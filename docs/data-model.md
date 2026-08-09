@@ -1303,9 +1303,12 @@ Migrations `0011_workspace_registry_tools`,
 SQLite invariants; `0024_multi_tool_effect_classes` widens the effect-class
 vocabulary and lifts the single-definition assumption described below,
 `0025_console_mutation_approvals` adds the console-scoped mutation consent
-dispatch requires alongside a grant, and `0026_workspace_write_capability`
+dispatch requires alongside a grant, `0026_workspace_write_capability`
 widens the two capability pins 0024 deliberately left alone and couples the
-write capability to its effect class. Runtime
+write capability to its effect class, and
+`0027_conditional_mutation_evidence` adds the digest evidence that makes a
+mutation's completion provable after process loss — as an extension of a
+`tool_calls` row, not a second ledger. Runtime
 reconciliation of the one compiled definition, immutable snapshot persistence,
 exact snapshot admission, and typed logical call/attempt operations are
 implemented.
@@ -1514,6 +1517,13 @@ deliberate: `tool_calls_validate_lineage` already requires the call's capability
 and effect class to equal the referenced definition's, but that is a
 `before insert` trigger, and a column constraint is what survives a future
 rebuild that narrows it.
+
+Migration 0027 hangs conditional-mutation evidence off this table through
+`workspace_mutations`, keyed by `(id, generation)`. That table adds no status,
+no retention, and no recovery worklist of its own: the recovery scan is still
+`tool_calls_recovery_idx`, the recovery outcome is still written here through
+the terminal single-assignment and generation fence above, and a proven
+non-effect re-dispatches by advancing this row's `generation`.
 
 The 0026 downgrade fails closed on the same rule, with the same ordering: the
 `tool_calls` pin is reported before the `tool_definitions` pin it necessarily
@@ -1726,6 +1736,104 @@ the asymmetry is deliberate: those narrow a column carrying authority, where
 discarding a row would remove authority with no audit record. A consent row
 carries none — dropping the table removes only permission to proceed, so the
 downgrade fails closed by construction.
+
+#### `workspace_mutations`
+
+| Column | Meaning |
+|---|---|
+| `tool_call_id`, `dispatch_generation` | Owning `conditional_mutation` call and the call generation this evidence was recorded under |
+| `workspace_id`, `workspace_revision`, `workspace_grant_id`, `grant_revision` | Frozen lineage, pinned equal to the owning call's |
+| `operation` | `replace_with_expected_digest` or `create_if_absent` |
+| `path_sha256` | Digest of the normalized relative path; the path itself is not stored here |
+| `preimage_sha256` | Expected current digest; null means the target must be absent |
+| `postimage_sha256` | Digest of the intended content, known before the write |
+| `recorded_at` | Time the evidence became durable, which precedes the write |
+| `recovery_resolution` | `postimage_proved_complete`, `preimage_proved_unattempted`, or `ambiguous`; null until a recovery observes |
+| `observed_sha256` | What the re-read returned; null means the target was absent or unreadable |
+| `resolved_at` | Time the observation was made |
+
+Primary key `(tool_call_id, dispatch_generation)`.
+
+Migration `0027_conditional_mutation_evidence` records the two digests that make
+a `conditional_mutation` provable after process loss, which
+[ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md)
+requires and no existing column can hold. `tool_calls.arguments_json` holds what
+the model asked for, which is the request rather than evidence: it says nothing
+about the filesystem the daemon was about to act on.
+
+**This is not a second tool ledger.** ADR-0040 requires mutation and execution
+calls to remain `tool_calls` rows under the existing generation-fenced,
+single-assignment terminal contract, and four structural properties keep that
+true. There is no status column and no lifecycle here — a mutation's state is
+its call's `status`. The recovery worklist is still `tool_calls_recovery_idx`;
+recovery joins *to* this table to decide an item it already found, and never
+scans it to discover work. The outcome of a recovery decision is written to
+`tool_calls`, not here. And retention is not re-litigated: the row carries no
+`retention_status` and no `audit_hold`, cascades from `tool_calls`, and
+`workspace_mutations_are_deleted_only_with_their_call` refuses a direct delete
+while the owning call exists, so evidence lives and dies with exactly the call
+it is evidence for under migration 0012's contract.
+
+The row must be durable **before** the write. The write is not transactional, so
+the only available ordering is commit-then-write; a crash in the other order
+leaves recovery nothing to read.
+`workspace_mutations_validate_call` therefore admits an insert only while the
+owning call is `tool_pending` or `tool_dispatched`, and only when the call is a
+write-capable `conditional_mutation` whose frozen lineage and live generation
+equal the row's. Evidence cannot be back-filled onto a call that already reached
+a terminal result.
+
+Four recovery outcomes are representable and no contradictory one is. An
+observation matching the postimage proves completion; one matching the preimage
+proves non-effect; anything else, including an absent or unreadable target, is
+ambiguous. Absence is expressed as a null `observed_sha256`, which is why the
+digest comparisons in the CHECK constraints use null-safe `is`/`is not`: for
+`create_if_absent` a null preimage and a null observation are a *match*, and `=`
+would make that row unrepresentable. The fourth outcome is the benign case
+ADR-0040 names by itself — a mutation whose intended content equals the current
+content records equal digests, so an observation matches both and proves
+nothing. It is resolved as unattempted and re-dispatched, and a CHECK refuses to
+record `postimage_proved_complete` on any row whose two digests are equal. The
+store never accepts a resolution as a parameter; it derives one from the
+observed digest through `classify_mutation_recovery`, which tests the preimage
+first for the same reason.
+
+"One fenced dispatch may proceed" is bounded by proof, not by a count.
+`workspace_mutations_fence_redispatch` admits a successor row only after the
+previous one resolved `preimage_proved_unattempted`, and only at a strictly
+newer `dispatch_generation`; combined with the generation equality above, the
+call's own fence must advance first, so re-dispatch rides the existing
+`tool_calls` generation contract rather than a private counter. An unresolved,
+ambiguous, or proven-complete row refuses a successor outright.
+`workspace_mutations_redispatch_keeps_target` additionally requires a successor
+to name the same file and the same digests, and
+`workspace_mutations_resolution_is_single_assignment` makes everything recorded
+before the write immutable and the resolution write-once. No attempt ceiling is
+declared: ADR-0040 records the attempt-ordinal ceiling as still open.
+
+No raw path is stored. The normalized relative path has one durable home, in the
+owning call's `arguments_json`, and recovery reads it from there to perform the
+handle-relative traversal; a second copy would be a second thing to redact and a
+second thing that could disagree. `path_sha256` is a stable correlation key that
+lets the whole row be projected into telemetry and operator reconciliation
+output without any call site deciding which column is sensitive. It is not a
+confidentiality control — a relative path inside a known project is guessable.
+
+`workspace_mutations_reconciliation_idx` is a partial index over ambiguous rows,
+which are the operator-visible reconciliation queue.
+
+The downgrade fails closed on two guards, on the rule migrations 0023, 0024, and
+0026 established, and the contrast with 0025 is the difference between
+permission and proof: consent can be given again, while the digests here were
+computed against a filesystem state that no longer exists to be re-measured. The
+in-flight guard is reported first, because taking the downgrade past evidence
+whose call has not reached a terminal result converts a mutation recovery could
+have proven into one that fails closed forever, and no operator action clears it
+directly. The second guard counts every remaining row and, unlike 0024's and
+0026's pins, *is* clearable: evidence has no retention lifecycle of its own, so
+an operator reaches the downgrade only by letting the ordinary retention pipeline
+archive and delete the owning calls. There is no way to discard the evidence
+while keeping the calls.
 
 #### `artifacts`
 

@@ -1109,6 +1109,81 @@ export struct console_mutation_approval {
   timestamp     approved_at_;        /**< Time consent was recorded. */
 };
 
+/**
+ * @brief The closed ADR-0040 file-mutation surface.
+ *
+ * Deletion is absent by decision rather than by omission: a deleted file leaves no digest
+ * distinguishing a completed deletion from an external one, which would make it the one
+ * mutation whose completion could never be proven.
+ */
+export enum class workspace_mutation_operation {
+  replace_with_expected_digest, /**< Whole-file replacement gated on an exact preimage digest. */
+  create_if_absent,             /**< Creation whose preimage is the target's absence. */
+};
+
+/**
+ * @brief What re-reading a mutation's target after process loss proved.
+ *
+ * These are ADR-0040's three outcomes and nothing else. They are an *observation*, not a
+ * status: the mutation's state remains its `tool_calls.status`, and a value here is the
+ * evidence that decided the recovery, recorded once and never revised.
+ */
+export enum class workspace_mutation_resolution {
+  postimage_proved_complete,   /**< The target already holds the intended content; commit without rewriting. */
+  preimage_proved_unattempted, /**< The target is unchanged; one fenced dispatch may proceed. */
+  ambiguous,                   /**< Neither digest matched; fail closed for operator reconciliation. */
+};
+
+/** @brief What the daemon is about to write, recorded before it writes it. */
+export struct workspace_mutation_intent {
+  std::string                  tool_call_id_;     /**< Owning `conditional_mutation` tool call. */
+  workspace_mutation_operation operation_;        /**< Mutation surface being used. */
+  std::string                  path_sha256_;      /**< Digest of the normalized relative path; the path itself is not stored. */
+  std::optional<std::string>   preimage_sha256_;  /**< Expected current digest; empty means the target must be absent. */
+  std::string                  postimage_sha256_; /**< Digest of the intended content, known before the write. */
+  timestamp                    recorded_at_;      /**< Time the evidence was made durable, which precedes the write. */
+};
+
+/** @brief One durable mutation-evidence row, at one dispatch generation of one tool call. */
+export struct workspace_mutation_record {
+  std::string                                 tool_call_id_;        /**< Owning tool call. */
+  std::uint64_t                               dispatch_generation_; /**< Call generation this evidence was recorded under. */
+  std::string                                 workspace_id_;        /**< Frozen root, projected from the call. */
+  std::uint64_t                               workspace_revision_;  /**< Frozen root revision. */
+  std::string                                 workspace_grant_id_;  /**< Frozen authorizing grant. */
+  std::uint64_t                               grant_revision_;      /**< Frozen grant revision. */
+  workspace_mutation_operation                operation_;           /**< Mutation surface. */
+  std::string                                 path_sha256_;         /**< Digest of the normalized relative path. */
+  std::optional<std::string>                  preimage_sha256_;     /**< Expected preimage; empty means absence. */
+  std::string                                 postimage_sha256_;    /**< Intended postimage. */
+  timestamp                                   recorded_at_;         /**< Time the evidence became durable. */
+  std::optional<workspace_mutation_resolution> resolution_;         /**< Recovery observation, empty until one is made. */
+  std::optional<std::string>                  observed_sha256_;     /**< What the re-read returned; empty means absent or unreadable. */
+  std::optional<timestamp>                    resolved_at_;         /**< Time the observation was made. */
+};
+
+/**
+ * @brief Decide which of ADR-0040's three outcomes an observed digest proves.
+ *
+ * The preimage is tested before the postimage, and that ordering is the whole of the benign
+ * case. A mutation whose intended content equals the current content records equal digests,
+ * so an observation matches both and the interrupted instance is undecidable by
+ * construction; ADR-0040 resolves it as unattempted and re-dispatches, which is exactly what
+ * testing the preimage first produces. Reversing the two would report a completion that was
+ * never proven, and is the single defect that separates "exactly-once observable effect"
+ * from an over-claimed "exactly once".
+ *
+ * An empty @p observed means the target was absent or unreadable. That proves non-effect for
+ * @ref workspace_mutation_operation::create_if_absent, whose preimage is absence, and is
+ * ambiguous for a replacement, whose target must exist either way.
+ * @param evidence Row recorded before the write.
+ * @param observed Digest the re-read returned, empty when the target was absent or unreadable.
+ * @return The proven outcome; @ref workspace_mutation_resolution::ambiguous when neither digest matched.
+ */
+export [[nodiscard]] auto classify_mutation_recovery(const workspace_mutation_record&  evidence,
+                                                     std::optional<std::string_view> observed) noexcept
+    -> workspace_mutation_resolution;
+
 /** @brief Typed transactional access to registered roots and console selection. */
 export class workspace_repository {
   database* _database;
@@ -1269,6 +1344,64 @@ public:
    */
   auto approve_mutation(std::string_view console_session_id, timestamp approved_at)
       -> std::expected<console_mutation_approval, error>;
+
+  /**
+   * @brief Probe that the conditional-mutation evidence schema is present and current.
+   *
+   * A database migrated below `0027` fails at prepare time here rather than at the first
+   * mutation, which is the difference between refusing to advertise mutation and performing
+   * one that recovery could never decide.
+   * @return Success when the evidence schema is queryable, otherwise a classified store error.
+   */
+  [[nodiscard]] auto probe_mutation_evidence() const -> std::expected<void, error>;
+
+  /**
+   * @brief Record what a mutation is about to do, before it does it.
+   *
+   * This must be committed *before* the file write. The write is not transactional, so the
+   * only ordering available is "commit, then write"; a crash between the two leaves recovery
+   * a row to decide, while the reverse ordering leaves it nothing and makes every
+   * interrupted mutation ambiguous by construction.
+   *
+   * The workspace lineage and the dispatch generation are not parameters. They are projected
+   * from the owning call inside the inserting statement, so this evidence cannot claim an
+   * authority, a root revision, or a fence that the call it belongs to does not carry. The
+   * durable trigger re-proves the same equality for any other writer.
+   * @param intent Target digests and the mutation surface in use.
+   * @return The recorded evidence, or `invalid_state` when the call is not a live
+   *         write-capable conditional mutation, or `conflict` when its fence refuses.
+   */
+  auto record_mutation(const workspace_mutation_intent& intent) -> std::expected<workspace_mutation_record, error>;
+
+  /**
+   * @brief Read the newest evidence recorded for one tool call.
+   *
+   * Newest by dispatch generation, which is the row a recovery decides: earlier rows exist
+   * only where a proven non-effect already admitted a fenced re-dispatch, and each of those
+   * carries its own resolution already.
+   * @param tool_call_id Owning call.
+   * @return The evidence, or empty when the call has none.
+   */
+  [[nodiscard]] auto find_mutation(std::string_view tool_call_id) const
+      -> std::expected<std::optional<workspace_mutation_record>, error>;
+
+  /**
+   * @brief Record what re-reading a mutation's target proved.
+   *
+   * The resolution is derived from @p observed by @ref classify_mutation_recovery rather
+   * than supplied, so a caller cannot report a completion the digests do not prove — the
+   * benign equal-digest case in particular. Single assignment: a row that already carries a
+   * resolution is refused rather than revised, on the same discipline the terminal tool
+   * result it supports is held to.
+   * @param tool_call_id Owning call.
+   * @param dispatch_generation Generation whose evidence is being resolved.
+   * @param observed Digest the re-read returned, empty when the target was absent or unreadable.
+   * @param resolved_at Observation time.
+   * @return The resolved evidence, or `not_found` when no unresolved row matches.
+   */
+  auto resolve_mutation(std::string_view tool_call_id, std::uint64_t dispatch_generation,
+                        std::optional<std::string_view> observed, timestamp resolved_at)
+      -> std::expected<workspace_mutation_record, error>;
 
   /** @brief Advance an owned workspace through one legal lifecycle transition. @param principal Authenticated owner. @param id Workspace identity. @param expected_revision Required current revision. @param target Target lifecycle. @param changed_at Mutation time. @return Updated root; removal fencing rejects active selections. */
   auto transition(std::string_view principal, std::string_view id, std::uint64_t expected_revision, workspace_status target,

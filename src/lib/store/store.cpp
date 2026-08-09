@@ -6317,6 +6317,283 @@ WHERE approvals.console_session_id = ?1
   return approval;
 }
 
+namespace {
+
+auto mutation_operation_name(workspace_mutation_operation value) noexcept -> std::string_view {
+  switch (value) {
+  case workspace_mutation_operation::replace_with_expected_digest:
+    return "replace_with_expected_digest";
+  case workspace_mutation_operation::create_if_absent:
+    return "create_if_absent";
+  }
+  return {};
+}
+
+auto parse_mutation_operation(std::string_view value) -> std::expected<workspace_mutation_operation, error> {
+  if (value == "replace_with_expected_digest")
+    return workspace_mutation_operation::replace_with_expected_digest;
+  if (value == "create_if_absent")
+    return workspace_mutation_operation::create_if_absent;
+  return std::unexpected(error(error_code::invalid_data, "workspace mutation operation is not recognized"));
+}
+
+auto mutation_resolution_name(workspace_mutation_resolution value) noexcept -> std::string_view {
+  switch (value) {
+  case workspace_mutation_resolution::postimage_proved_complete:
+    return "postimage_proved_complete";
+  case workspace_mutation_resolution::preimage_proved_unattempted:
+    return "preimage_proved_unattempted";
+  case workspace_mutation_resolution::ambiguous:
+    return "ambiguous";
+  }
+  return {};
+}
+
+auto parse_mutation_resolution(std::string_view value) -> std::expected<workspace_mutation_resolution, error> {
+  if (value == "postimage_proved_complete")
+    return workspace_mutation_resolution::postimage_proved_complete;
+  if (value == "preimage_proved_unattempted")
+    return workspace_mutation_resolution::preimage_proved_unattempted;
+  if (value == "ambiguous")
+    return workspace_mutation_resolution::ambiguous;
+  return std::unexpected(error(error_code::invalid_data, "workspace mutation recovery resolution is not recognized"));
+}
+
+// The one projection every read of this table uses, so no caller can pick up the columns in
+// a different order than `read_mutation_row` expects them.
+constexpr std::string_view mutation_evidence_columns =
+    "tool_call_id, dispatch_generation, workspace_id, workspace_revision, workspace_grant_id, "
+    "grant_revision, operation, path_sha256, preimage_sha256, postimage_sha256, recorded_at, "
+    "recovery_resolution, observed_sha256, resolved_at";
+
+auto read_mutation_row(sqlite3_stmt* source) -> std::expected<workspace_mutation_record, error> {
+  auto tool_call_id = required_text(source, 0, "mutation tool call");
+  auto workspace_id = required_text(source, 2, "mutation workspace");
+  auto grant_id     = required_text(source, 4, "mutation grant");
+  auto operation    = required_text(source, 6, "mutation operation");
+  auto path         = required_text(source, 7, "mutation path digest");
+  auto postimage    = required_text(source, 9, "mutation postimage digest");
+  if (!tool_call_id || !workspace_id || !grant_id || !operation || !path || !postimage)
+    return std::unexpected(error(error_code::invalid_data, "recorded workspace mutation is incomplete"));
+  auto parsed_operation = parse_mutation_operation(*operation);
+  if (!parsed_operation)
+    return std::unexpected(std::move(parsed_operation.error()));
+  std::optional<workspace_mutation_resolution> resolution;
+  if (auto text = optional_text(source, 11); text) {
+    auto parsed = parse_mutation_resolution(*text);
+    if (!parsed)
+      return std::unexpected(std::move(parsed.error()));
+    resolution = *parsed;
+  }
+  std::optional<timestamp> resolved_at;
+  if (sqlite3_column_type(source, 13) != SQLITE_NULL)
+    resolved_at = from_milliseconds(sqlite3_column_int64(source, 13));
+  return workspace_mutation_record{
+      .tool_call_id_        = std::move(*tool_call_id),
+      .dispatch_generation_ = static_cast<std::uint64_t>(sqlite3_column_int64(source, 1)),
+      .workspace_id_        = std::move(*workspace_id),
+      .workspace_revision_  = static_cast<std::uint64_t>(sqlite3_column_int64(source, 3)),
+      .workspace_grant_id_  = std::move(*grant_id),
+      .grant_revision_      = static_cast<std::uint64_t>(sqlite3_column_int64(source, 5)),
+      .operation_           = *parsed_operation,
+      .path_sha256_         = std::move(*path),
+      .preimage_sha256_     = optional_text(source, 8),
+      .postimage_sha256_    = std::move(*postimage),
+      .recorded_at_         = from_milliseconds(sqlite3_column_int64(source, 10)),
+      .resolution_          = resolution,
+      .observed_sha256_     = optional_text(source, 12),
+      .resolved_at_         = resolved_at,
+  };
+}
+
+} // namespace
+
+auto classify_mutation_recovery(const workspace_mutation_record&  evidence,
+                                std::optional<std::string_view> observed) noexcept -> workspace_mutation_resolution {
+  // Preimage first. Where the two digests are equal the observation proves nothing, and
+  // ADR-0040 resolves that case as unattempted; testing the postimage first would report a
+  // completion on exactly the evidence that cannot establish one.
+  const auto matches = [](const std::optional<std::string>& recorded, std::optional<std::string_view> seen) {
+    if (!recorded.has_value() || !seen.has_value())
+      return !recorded.has_value() && !seen.has_value();
+    return std::string_view(*recorded) == *seen;
+  };
+  if (matches(evidence.preimage_sha256_, observed))
+    return workspace_mutation_resolution::preimage_proved_unattempted;
+  if (matches(std::optional<std::string>(evidence.postimage_sha256_), observed))
+    return workspace_mutation_resolution::postimage_proved_complete;
+  return workspace_mutation_resolution::ambiguous;
+}
+
+auto workspace_repository::probe_mutation_evidence() const -> std::expected<void, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot probe workspace mutation evidence in a closed database"));
+  return probe_schema(_database->_impl->connection,
+                      std::format("SELECT {} FROM workspace_mutations LIMIT 0", mutation_evidence_columns),
+                      "probe workspace mutation evidence schema");
+}
+
+auto workspace_repository::record_mutation(const workspace_mutation_intent& intent)
+    -> std::expected<workspace_mutation_record, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot record a workspace mutation in a closed database"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin workspace mutation record"); !begun)
+    return std::unexpected(std::move(begun.error()));
+
+  // INSERT ... SELECT from the owning call, so the lineage and the generation are read from
+  // the call rather than accepted from the caller. The durable trigger requires the same
+  // equality of any writer; expressing it here as well means this path cannot even form a
+  // row that would need to be rejected.
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO workspace_mutations (
+  tool_call_id, dispatch_generation, workspace_id, workspace_revision, workspace_grant_id,
+  grant_revision, operation, path_sha256, preimage_sha256, postimage_sha256, recorded_at
+)
+SELECT tool_calls.id, tool_calls.generation, tool_calls.workspace_id, tool_calls.workspace_revision,
+       tool_calls.workspace_grant_id, tool_calls.grant_revision, ?2, ?3, ?4, ?5, ?6
+FROM tool_calls
+WHERE tool_calls.id = ?1
+  AND tool_calls.effect_class = 'conditional_mutation'
+  AND tool_calls.capability = 'filesystem.workspace.write'
+  AND tool_calls.status IN ('tool_pending', 'tool_dispatched')
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, insert.get(), 1, intent.tool_call_id_, "bind mutation call"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, insert.get(), 2, mutation_operation_name(intent.operation_), "bind mutation operation");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, insert.get(), 3, intent.path_sha256_, "bind mutation path digest"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert.get(), 4, intent.preimage_sha256_, "bind mutation preimage digest");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, insert.get(), 5, intent.postimage_sha256_, "bind mutation postimage digest"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert.get(), 6, to_milliseconds(intent.recorded_at_)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind mutation record time"));
+  if (sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "record workspace mutation"));
+  if (sqlite3_changes(connection) == 0)
+    return std::unexpected(error(error_code::invalid_state,
+                                 "tool call is not a live write-capable conditional mutation"));
+
+  statement query;
+  if (auto prepared = query.prepare(connection,
+                                    std::format("SELECT {} FROM workspace_mutations WHERE tool_call_id = ?1 "
+                                                "ORDER BY dispatch_generation DESC LIMIT 1",
+                                                mutation_evidence_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, intent.tool_call_id_, "bind recorded mutation call"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read the recorded workspace mutation"));
+  auto recorded = read_mutation_row(query.get());
+  if (!recorded)
+    return std::unexpected(std::move(recorded.error()));
+  if (auto committed = transaction.commit("commit workspace mutation record"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return recorded;
+}
+
+auto workspace_repository::find_mutation(std::string_view tool_call_id) const
+    -> std::expected<std::optional<workspace_mutation_record>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read a workspace mutation in a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection,
+                                    std::format("SELECT {} FROM workspace_mutations WHERE tool_call_id = ?1 "
+                                                "ORDER BY dispatch_generation DESC LIMIT 1",
+                                                mutation_evidence_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, tool_call_id, "bind mutation lookup call"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<workspace_mutation_record>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read a workspace mutation"));
+  auto found = read_mutation_row(query.get());
+  if (!found)
+    return std::unexpected(std::move(found.error()));
+  return std::optional<workspace_mutation_record>{std::move(*found)};
+}
+
+auto workspace_repository::resolve_mutation(std::string_view tool_call_id, std::uint64_t dispatch_generation,
+                                            std::optional<std::string_view> observed, timestamp resolved_at)
+    -> std::expected<workspace_mutation_record, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot resolve a workspace mutation in a closed database"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin workspace mutation resolution"); !begun)
+    return std::unexpected(std::move(begun.error()));
+
+  // The row is read first because the resolution is *derived* from it. A caller supplies what
+  // it saw, never what that means; the classification lives in one place beside the digests it
+  // compares, so the benign equal-digest rule cannot be reimplemented differently per site.
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format("SELECT {} FROM workspace_mutations "
+                                                            "WHERE tool_call_id = ?1 AND dispatch_generation = ?2",
+                                                            mutation_evidence_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, tool_call_id, "bind resolving mutation call"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(query.get(), 2, static_cast<std::int64_t>(dispatch_generation)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind resolving mutation generation"));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::unexpected(error(error_code::not_found, "no workspace mutation evidence at that dispatch generation"));
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read the workspace mutation being resolved"));
+  auto evidence = read_mutation_row(query.get());
+  if (!evidence)
+    return std::unexpected(std::move(evidence.error()));
+  if (evidence->resolution_.has_value())
+    return std::unexpected(error(error_code::conflict, "workspace mutation evidence is already resolved"));
+
+  const auto resolution = classify_mutation_recovery(*evidence, observed);
+  statement  update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workspace_mutations
+SET recovery_resolution = ?3, observed_sha256 = ?4, resolved_at = ?5
+WHERE tool_call_id = ?1 AND dispatch_generation = ?2 AND recovery_resolution IS NULL
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, update.get(), 1, tool_call_id, "bind resolved mutation call"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 2, static_cast<std::int64_t>(dispatch_generation)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind resolved mutation generation"));
+  if (auto bound = bind_text(connection, update.get(), 3, mutation_resolution_name(resolution), "bind mutation resolution");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto observed_value = observed.has_value() ? std::optional<std::string>(std::string(*observed)) : std::nullopt;
+  if (auto bound = bind_optional_text(connection, update.get(), 4, observed_value, "bind observed mutation digest"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 5, to_milliseconds(resolved_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind mutation resolution time"));
+  if (sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "resolve workspace mutation"));
+  if (sqlite3_changes(connection) == 0)
+    return std::unexpected(error(error_code::conflict, "workspace mutation evidence is already resolved"));
+
+  evidence->resolution_      = resolution;
+  evidence->observed_sha256_ = observed_value;
+  evidence->resolved_at_     = resolved_at;
+  if (auto committed = transaction.commit("commit workspace mutation resolution"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return *evidence;
+}
+
 auto workspace_repository::transition(std::string_view principal, std::string_view id, std::uint64_t expected_revision,
                                       workspace_status target, timestamp changed_at) -> std::expected<workspace, error> {
   if (!_database->is_open())

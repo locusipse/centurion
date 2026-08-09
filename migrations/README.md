@@ -331,6 +331,22 @@ leaves every grant intact while admitting no mutation. See
 [data-model.md](../docs/data-model.md) for the key that makes consent
 per-session and per-workspace, and for why this is not an `interactions` row.
 
+`0027_conditional_mutation_evidence` adds `workspace_mutations`, the preimage
+and postimage digests that make a `conditional_mutation`'s completion provable
+after process loss. It is an extension of a `tool_calls` row rather than a
+second ledger: no status, no retention, keyed by `(tool_call_id,
+dispatch_generation)`, cascading from the call, and pinned by trigger to the
+call's frozen lineage and live generation. The row must be durable before the
+write, so inserts are admitted only while the owning call is pending or
+dispatched. CHECK constraints make ADR-0040's four recovery outcomes
+representable and the contradictory ones not — including the benign equal-digest
+case, which may never be recorded as a proven completion — and the re-dispatch
+fence is expressed as "a strictly newer generation after a proven non-effect"
+rather than as an attempt ceiling ADR-0040 leaves open. Its downgrade fails
+closed on two guards, in-flight evidence first; unlike 0024's and 0026's pins the
+second guard is clearable, but only by archiving and deleting the owning calls.
+See [data-model.md](../docs/data-model.md) for why no raw path is stored.
+
 The closing generalized-turn and service-plane release does not add another
 schema revision. Generalized turn/checkpoint authority remains migrations
 0016–0020 and 0022; resumable artifact publication remains migrations 0016 and
