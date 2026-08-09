@@ -1422,10 +1422,25 @@ export enum class tool_effect_class {
   opaque_effect,        /**< Consequences are unknown to Centurion and a recovered dispatch is never repeated. */
 };
 
-/** @brief Frozen version-1 ceilings for one workspace read tool definition or snapshot. */
+/**
+ * @brief Frozen version-1 ceilings shared by every tool in one definition or snapshot.
+ *
+ * These stay **snapshot-wide** now that a snapshot freezes an ordered multi-tool surface,
+ * because every ceiling here is either a per-turn budget that the whole surface competes for
+ * (`maximum_sequential_calls_per_turn_`, `maximum_continuations_per_turn_`,
+ * `blocking_queue_admission_`) or a workspace-wide bound that means the same thing whatever
+ * the tool is (`maximum_path_bytes_`, `maximum_result_bytes_`). Splitting them per entry
+ * would let one entry's ceiling raise the turn's cost, which is exactly what the turn budget
+ * exists to prevent.
+ *
+ * What is *not* shared is how a ceiling is spent. `maximum_read_bytes_` bounds returned bytes
+ * for a read and **argument content bytes** for a mutation, so the admissible size of one
+ * call's arguments is derived per definition from these shared ceilings rather than read off
+ * one of them — see `centurion::daemon`'s argument codec.
+ */
 export struct workspace_read_tool_limits {
   std::uint64_t             maximum_path_bytes_{4096};             /**< Canonical relative-path byte ceiling. */
-  std::uint64_t             maximum_read_bytes_{262144};           /**< Bytes returned by one read. */
+  std::uint64_t             maximum_read_bytes_{262144};           /**< Payload bytes: returned by a read, carried by a write. */
   std::uint64_t             maximum_result_bytes_{393216};         /**< Serialized canonical-result ceiling. */
   std::uint64_t             maximum_sequential_calls_per_turn_{8}; /**< Sequential calls admitted per turn. */
   std::uint64_t             maximum_continuations_per_turn_{8};    /**< Model continuations admitted per turn. */
@@ -1464,18 +1479,27 @@ export struct tool_snapshot_authority {
 
 /** @brief Internal snapshot request used only after daemon-owned admission proves context-console authority. */
 struct new_agent_tool_snapshot {
-  std::string                            id_;                     /**< Fresh snapshot UUIDv7. */
-  std::string                            session_id_;             /**< Owning durable agent session. */
-  std::optional<tool_snapshot_authority> authority_;              /**< Optional selected workspace authority. */
-  workspace_read_tool_limits             limits_;                 /**< Effective limits, never above defaults. */
-  bool                                   include_workspace_read_; /**< Whether ordinal one freezes the read tool. */
-  timestamp                              created_at_;             /**< Admission time. */
+  std::string                            id_;          /**< Fresh snapshot UUIDv7. */
+  std::string                            session_id_;  /**< Owning durable agent session. */
+  std::optional<tool_snapshot_authority> authority_;   /**< Optional selected workspace authority. */
+  workspace_read_tool_limits             limits_;      /**< Effective limits, never above defaults. */
+  std::vector<std::string>               surface_ids_; /**< Compiled definition identities to freeze, in presentation order. */
+  timestamp                              created_at_;  /**< Admission time. */
 };
 
-/** @brief One ordered immutable entry in an agent tool snapshot. */
+/**
+ * @brief One ordered immutable entry in an agent tool snapshot.
+ *
+ * `ordinal_` is **presentation order only**: it fixes the sequence the frozen surface is
+ * advertised to the model in, and it is what makes the snapshot digest depend on the order
+ * rather than merely on the set. Nothing authorizes on it. Authorization matches a call to
+ * its entry by @ref tool_definition_id_ — see the ADR-0039 note on
+ * `centurion::daemon::model_tool_continuation` — so reordering a snapshot's entries can
+ * never change which rules a given call is validated under, only what the model is shown.
+ */
 export struct agent_tool_snapshot_entry {
-  std::size_t ordinal_;            /**< Stable one-based presentation order. */
-  std::string tool_definition_id_; /**< Exact compiled definition identity. */
+  std::size_t ordinal_;            /**< Stable one-based presentation order, never an authorization key. */
+  std::string tool_definition_id_; /**< Exact compiled definition identity; the authorization match key. */
   std::string definition_sha256_;  /**< Exact compiled definition digest. */
 };
 
@@ -1525,17 +1549,39 @@ export constexpr std::string_view workspace_write_file_definition_sha256 =
  * @brief Construct the exact compiled workspace-mutation definition.
  *
  * This is compiled evidence and nothing more. **No path reconciles it**: daemon startup
- * registers the read definition alone, and `tool_registry_repository::reconcile` still
- * refuses any registry holding a definition it was not handed. Its purpose here is to be the
- * authority for @ref workspace_write_file_definition_sha256 — the digest capability
- * advertisement compares a durable row against — so that constant is derived rather than
- * asserted. Until the mutation executor registers it, no store carries the row and the write
- * capability is therefore never operational, which is the intended fail-closed state.
+ * registers the read definition alone. `tool_registry_repository::reconcile` no longer
+ * refuses a registry that also holds this definition — it refuses definitions outside the
+ * compiled catalog — but permitting a row is not writing one, and nothing writes it. Its
+ * purpose here is to be the authority for @ref workspace_write_file_definition_sha256 — the
+ * digest capability advertisement compares a durable row against — so that constant is
+ * derived rather than asserted. Until the mutation executor registers it, no store carries
+ * the row and the write capability is therefore never operational, which is the intended
+ * fail-closed state.
  *
  * @param created_at First reconciliation time.
  * @return Canonical definition metadata and digest.
  */
 export auto compiled_workspace_write_file_definition(timestamp created_at) -> tool_definition;
+
+/**
+ * @brief Look one identity up in the closed catalog of definitions this build compiles.
+ *
+ * The catalog is the single place that answers "is this a definition Centurion knows", and
+ * every layer that must decide whether a durable identity is legitimate consults it rather
+ * than re-listing identities: the registry refuses to hold anything outside it, a frozen
+ * snapshot entry must name a member and carry that member's digest, and the model codec
+ * validates an advertised tool against the member the call names. Adding a compiled tool is
+ * therefore one edit here rather than a search for every hard-coded identity comparison.
+ *
+ * @param id Candidate compiled definition identity.
+ * @param created_at Reconciliation time stamped onto the returned definition.
+ * @return The compiled definition, or empty when the identity is not a compiled tool.
+ */
+export auto compiled_tool_definition(std::string_view id, timestamp created_at) -> std::optional<tool_definition>;
+
+/** @brief The complete ordered set of identities @ref compiled_tool_definition accepts. */
+export constexpr std::array<std::string_view, 2> compiled_tool_definition_ids{workspace_read_file_definition_id,
+                                                                              workspace_write_file_definition_id};
 
 /** @brief Typed access to compiled tool definitions and immutable agent snapshots. */
 export class tool_registry_repository {
@@ -1545,7 +1591,7 @@ public:
   /** @brief Attach to an open database. @param target Database that outlives this repository. */
   explicit tool_registry_repository(database& target) noexcept;
 
-  /** @brief Reconcile the complete one-definition compiled registry. @param definition Exact compiled definition. @return Exact replay or classified drift/error. */
+  /** @brief Reconcile one member of the compiled catalog into the durable registry. @param definition Exact compiled definition. @return Exact replay or classified drift/error. */
   auto reconcile(const tool_definition& definition) -> std::expected<void, error>;
 
   /** @brief Read one compiled definition by identity. @param id Stable definition identity. @return Definition, empty if absent, or store error. */

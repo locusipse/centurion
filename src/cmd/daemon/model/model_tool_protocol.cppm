@@ -76,10 +76,20 @@ export auto model_tool_protocol_error_name(model_tool_protocol_error value) noex
 
 /** @brief One complete provider-neutral tool call accepted from a normalized model stream. */
 export struct accepted_model_tool_call {
-  std::string                     provider_call_id_;         /**< Provider provenance, never the logical durable identity. */
-  std::string                     tool_name_;                /**< Exact versioned compiled tool name. */
-  store::workspace_read_arguments arguments_;                /**< Typed normalized and bounded arguments. */
-  std::string                     canonical_arguments_json_; /**< Canonical bounded arguments for durable admission. */
+  std::string provider_call_id_;  /**< Provider provenance, never the logical durable identity. */
+  std::string tool_definition_id_;/**< Frozen snapshot entry this call was matched to and validated under. */
+  std::string tool_name_;         /**< Exact versioned compiled tool name. */
+  /**
+   * @brief Typed read arguments, present only for the workspace-read definition.
+   *
+   * Empty for every other admitted capability. The canonical bounded arguments below are
+   * always present and are what durable admission records; a typed executor-facing form for
+   * the mutation capability arrives with the mutation executor, and until then a caller that
+   * needs the typed form must refuse rather than reinterpret another tool's arguments as a
+   * read.
+   */
+  std::optional<store::workspace_read_arguments> arguments_;
+  std::string                                    canonical_arguments_json_; /**< Canonical bounded arguments. */
 };
 
 /** @brief Provider-neutral outcome of validating one complete normalized model response. */
@@ -119,15 +129,19 @@ export auto render_openai_chat_request(std::string_view model_name, std::string_
 
 /**
  * @brief Render an OpenAI-compatible request from one exact durable tool snapshot.
+ *
+ * Every entry of the frozen surface is advertised, in snapshot ordinal order.
+ *
  * @param model_name Exact frozen route model identity.
  * @param context_json Compiled provider-neutral user/assistant context array.
- * @param snapshot Immutable empty or exact-one-tool agent snapshot.
- * @param definition Exact compiled tool definition referenced by the snapshot.
+ * @param snapshot Immutable empty or ordered multi-tool agent snapshot.
+ * @param surface Compiled definitions positionally matching the snapshot's ordered entries.
  * @param continuation Provider-neutral accepted-call/result messages reconstructed from durable state.
  * @return Canonical provider request, or a content-free fail-closed classification.
  */
 export auto render_openai_chat_request(std::string_view model_name, std::string_view context_json,
-                                       const store::agent_tool_snapshot& snapshot, const store::tool_definition& definition,
+                                       const store::agent_tool_snapshot&                snapshot,
+                                       std::span<const store::tool_definition>          surface,
                                        std::span<const model_tool_continuation_message> continuation = {})
     -> std::expected<std::string, model_tool_protocol_error>;
 
@@ -135,35 +149,51 @@ export auto render_openai_chat_request(std::string_view model_name, std::string_
  * @brief Render an OpenAI-compatible request from one accepted provider-neutral handoff checkpoint.
  * @param model_name Exact frozen fallback-route model identity.
  * @param checkpoint_json Canonical accepted handoff checkpoint compiled by the turn repository.
- * @param snapshot Immutable empty or exact-one-tool agent snapshot.
- * @param definition Exact compiled tool definition referenced by the snapshot.
+ * @param snapshot Immutable empty or ordered multi-tool agent snapshot.
+ * @param surface Compiled definitions positionally matching the snapshot's ordered entries.
  * @param continuation Provider-neutral accepted-call/result messages reconstructed from durable state.
  * @return Canonical provider request, or a content-free fail-closed classification.
  */
 export auto render_openai_chat_handoff_request(std::string_view model_name, std::string_view checkpoint_json,
                                                const store::agent_tool_snapshot&                snapshot,
-                                               const store::tool_definition&                    definition,
+                                               std::span<const store::tool_definition>          surface,
                                                std::span<const model_tool_continuation_message> continuation = {})
     -> std::expected<std::string, model_tool_protocol_error>;
 
 /**
  * @brief Validate one normalized OpenAI-compatible response against the frozen agent tool snapshot.
+ *
+ * A call is matched to the frozen entry whose definition carries the name the call used, and
+ * is then validated — arguments schema, canonicalization, and bounds — under **that** entry's
+ * definition. A name no frozen entry carries is @ref model_tool_protocol_error::unknown_tool
+ * per ADR-0039 and terminates the owning turn.
+ *
  * @param response Complete stream-normalized provider response.
- * @param snapshot Immutable empty or exact-one-tool agent snapshot.
- * @param definition Exact compiled tool definition referenced by the snapshot.
+ * @param snapshot Immutable empty or ordered multi-tool agent snapshot.
+ * @param surface Compiled definitions positionally matching the snapshot's ordered entries.
  * @return Preserved text response or one non-empty normalized bounded ordered tool batch.
  */
-export auto normalize_openai_model_response(const model::openai_chat::response& response,
-                                            const store::agent_tool_snapshot& snapshot, const store::tool_definition& definition)
+export auto normalize_openai_model_response(const model::openai_chat::response&     response,
+                                            const store::agent_tool_snapshot&       snapshot,
+                                            std::span<const store::tool_definition> surface)
     -> std::expected<normalized_model_response, model_tool_protocol_error>;
 
 /**
  * @brief Reconstruct the accepted assistant call and exact terminal result from one durable logical call.
+ *
+ * The call is matched to its frozen entry by `tool_call::tool_definition_id_` — a lookup, not
+ * a position — and every subsequent check (digest, tool name, arguments codec) is the matched
+ * entry's. A call naming one tool can therefore never be validated under another tool's
+ * rules; a call whose definition the snapshot never froze is refused outright, which keeps
+ * the ADR-0039 authority violation terminal rather than repairable.
+ *
  * @param snapshot Immutable snapshot that authorized the call.
+ * @param surface Compiled definitions positionally matching the snapshot's ordered entries.
  * @param call Terminal durable logical call containing canonical arguments and result or deterministic error.
  * @return Exactly two provider-neutral continuation messages.
  */
-export auto model_tool_continuation(const store::agent_tool_snapshot& snapshot, const store::tool_call& call)
+export auto model_tool_continuation(const store::agent_tool_snapshot& snapshot, std::span<const store::tool_definition> surface,
+                                    const store::tool_call& call)
     -> std::expected<std::array<model_tool_continuation_message, 2>, model_tool_protocol_error>;
 
 } // namespace centurion::daemon

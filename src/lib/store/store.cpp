@@ -7076,17 +7076,27 @@ auto valid_tool_limits(const workspace_read_tool_limits& limits) -> bool {
          limits.blocking_queue_admission_ <= defaults.blocking_queue_admission_;
 }
 
-auto snapshot_manifest(const new_agent_tool_snapshot& request, const tool_definition& definition) -> std::string {
+// The digest covers the ordered surface, one object per entry in ordinal order, so two
+// snapshots holding the same tools in a different presentation order are different frozen
+// surfaces. A single read entry serializes byte-for-byte as it did when the surface could
+// only ever be that one entry, which is why widening the surface needs no migration and
+// leaves every already-frozen snapshot's `snapshot_sha256` verifying.
+auto snapshot_manifest(const new_agent_tool_snapshot& request) -> std::string {
   const auto authority = request.authority_
                              ? std::format("{{\"grant_revision\":{},\"workspace_grant_id\":\"{}\","
                                            "\"workspace_id\":\"{}\",\"workspace_revision\":{}}}",
                                            request.authority_->grant_revision_, request.authority_->workspace_grant_id_,
                                            request.authority_->workspace_id_, request.authority_->workspace_revision_)
                              : std::string("null");
-  const auto entries   = request.include_workspace_read_ ? std::format("[{{\"definition_sha256\":\"{}\",\"ordinal\":1,"
-                                                                       "\"tool_definition_id\":\"{}\"}}]",
-                                                                       definition.definition_sha256_, definition.id_)
-                                                         : std::string("[]");
+  std::string entries{"["};
+  for (std::size_t index = 0; index < request.surface_ids_.size(); ++index) {
+    const auto compiled = compiled_tool_definition(request.surface_ids_[index], request.created_at_);
+    if (index != 0U)
+      entries.push_back(',');
+    entries += std::format("{{\"definition_sha256\":\"{}\",\"ordinal\":{},\"tool_definition_id\":\"{}\"}}",
+                           compiled ? compiled->definition_sha256_ : std::string{}, index + 1U, request.surface_ids_[index]);
+  }
+  entries.push_back(']');
   return std::format("{{\"authority\":{},\"entries\":{},\"limits\":{},\"session_id\":\"{}\"}}", authority, entries,
                      tool_limits_json(request.limits_), request.session_id_);
 }
@@ -7151,11 +7161,20 @@ FROM agent_tool_snapshot_entries WHERE snapshot_id = ?1 ORDER BY ordinal
   }
   if (entry_step != SQLITE_DONE)
     return std::unexpected(sqlite_error(connection, "read agent tool snapshot entries"));
-  const auto includes_workspace_read = snapshot.entries_.size() == 1U && snapshot.entries_[0].ordinal_ == 1U &&
-                                       snapshot.entries_[0].tool_definition_id_ == workspace_read_file_definition_id &&
-                                       snapshot.entries_[0].definition_sha256_ == workspace_read_file_definition_sha256;
-  if ((!snapshot.authority_ && !snapshot.entries_.empty()) ||
-      (snapshot.authority_ && (!includes_workspace_read || snapshot.entries_.size() != 1U)))
+  // Every entry must name a member of the compiled catalog and carry that member's exact
+  // digest, at a contiguous one-based ordinal, without repeating a definition. A snapshot is
+  // tool-bearing exactly when it froze workspace authority, in both directions.
+  std::vector<std::string> surface_ids;
+  surface_ids.reserve(snapshot.entries_.size());
+  for (std::size_t index = 0; index < snapshot.entries_.size(); ++index) {
+    const auto& entry    = snapshot.entries_[index];
+    const auto  compiled = compiled_tool_definition(entry.tool_definition_id_, snapshot.created_at_);
+    if (entry.ordinal_ != index + 1U || !compiled || entry.definition_sha256_ != compiled->definition_sha256_ ||
+        std::ranges::find(surface_ids, entry.tool_definition_id_) != surface_ids.end())
+      return std::unexpected(error(error_code::invalid_data, "agent tool snapshot shape or exact definition is invalid"));
+    surface_ids.push_back(entry.tool_definition_id_);
+  }
+  if (snapshot.authority_.has_value() == snapshot.entries_.empty())
     return std::unexpected(error(error_code::invalid_data, "agent tool snapshot shape or exact definition is invalid"));
   if (snapshot.authority_) {
     statement authority_query;
@@ -7183,21 +7202,27 @@ WHERE agent_sessions.id = ?1
       return std::unexpected(error(error_code::invalid_data, "agent tool snapshot context principal is invalid"));
   }
   const new_agent_tool_snapshot durable_request{
-      .id_                     = snapshot.id_,
-      .session_id_             = snapshot.session_id_,
-      .authority_              = snapshot.authority_,
-      .limits_                 = snapshot.limits_,
-      .include_workspace_read_ = includes_workspace_read,
-      .created_at_             = snapshot.created_at_,
+      .id_          = snapshot.id_,
+      .session_id_  = snapshot.session_id_,
+      .authority_   = snapshot.authority_,
+      .limits_      = snapshot.limits_,
+      .surface_ids_ = std::move(surface_ids),
+      .created_at_  = snapshot.created_at_,
   };
-  const auto expected_digest =
-      crypto::sha256_hex(snapshot_manifest(durable_request, compiled_workspace_read_file_definition(snapshot.created_at_)));
+  const auto expected_digest = crypto::sha256_hex(snapshot_manifest(durable_request));
   if (snapshot.snapshot_sha256_ != expected_digest)
     return std::unexpected(error(error_code::invalid_data, "agent tool snapshot digest is invalid"));
   return std::optional<agent_tool_snapshot>{std::move(snapshot)};
 }
 
-auto reconciled_workspace_read_definition(sqlite3* connection, timestamp observed_at) -> std::expected<tool_definition, error> {
+// A snapshot may only freeze a definition the durable registry actually holds and that still
+// agrees byte-for-byte with what this build compiles, so a surface can never advertise a tool
+// the daemon would then refuse to execute.
+auto reconciled_compiled_definition(sqlite3* connection, std::string_view id, timestamp observed_at)
+    -> std::expected<tool_definition, error> {
+  const auto compiled = compiled_tool_definition(id, observed_at);
+  if (!compiled)
+    return std::unexpected(error(error_code::conflict, "compiled workspace tool definition is not reconciled"));
   statement query;
   if (auto prepared = query.prepare(connection, R"sql(
 SELECT id, name, version, effect_class, capability, arguments_schema_json, result_schema_json,
@@ -7206,33 +7231,42 @@ FROM tool_definitions WHERE id = ?1
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
-  if (auto bound = bind_text(connection, query.get(), 1, workspace_read_file_definition_id, "bind compiled tool identity");
-      !bound)
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind compiled tool identity"); !bound)
     return std::unexpected(std::move(bound.error()));
   if (sqlite3_step(query.get()) != SQLITE_ROW)
-    return std::unexpected(error(error_code::conflict, "compiled workspace read definition is not reconciled"));
+    return std::unexpected(error(error_code::conflict, "compiled workspace tool definition is not reconciled"));
   auto durable = read_tool_definition_row(query.get());
   if (!durable)
     return std::unexpected(std::move(durable.error()));
-  const auto compiled = compiled_workspace_read_file_definition(observed_at);
-  if (!same_tool_definition(*durable, compiled))
-    return std::unexpected(error(error_code::conflict, "compiled workspace read definition is not reconciled"));
+  if (!same_tool_definition(*durable, *compiled))
+    return std::unexpected(error(error_code::conflict, "compiled workspace tool definition is not reconciled"));
   return *durable;
 }
 
-auto freeze_tool_snapshot_row(sqlite3* connection, const new_agent_tool_snapshot& request, const tool_definition& compiled)
+auto freeze_tool_snapshot_row(sqlite3* connection, const new_agent_tool_snapshot& request)
     -> std::expected<agent_tool_snapshot, error> {
-  const auto digest   = crypto::sha256_hex(snapshot_manifest(request, compiled));
+  std::vector<tool_definition> surface;
+  surface.reserve(request.surface_ids_.size());
+  for (const auto& id : request.surface_ids_) {
+    auto compiled = reconciled_compiled_definition(connection, id, request.created_at_);
+    if (!compiled)
+      return std::unexpected(std::move(compiled.error()));
+    if (std::ranges::find(surface, compiled->id_, &tool_definition::id_) != surface.end())
+      return std::unexpected(error(error_code::invalid_data, "agent tool snapshot surface repeats a definition"));
+    surface.push_back(std::move(*compiled));
+  }
+  const auto digest   = crypto::sha256_hex(snapshot_manifest(request));
   auto       existing = read_agent_tool_snapshot(connection, "session_id", request.session_id_);
   if (!existing)
     return std::unexpected(std::move(existing.error()));
   if (*existing) {
     const auto& value         = **existing;
-    const auto  entry_matches = request.include_workspace_read_
-                                    ? value.entries_.size() == 1U && value.entries_[0].ordinal_ == 1U &&
-                                          value.entries_[0].tool_definition_id_ == compiled.id_ &&
-                                          value.entries_[0].definition_sha256_ == compiled.definition_sha256_
-                                    : value.entries_.empty();
+    const auto  entry_matches = value.entries_.size() == surface.size() &&
+                               std::ranges::all_of(std::views::iota(std::size_t{0}, surface.size()), [&](std::size_t index) {
+                                 return value.entries_[index].ordinal_ == index + 1U &&
+                                        value.entries_[index].tool_definition_id_ == surface[index].id_ &&
+                                        value.entries_[index].definition_sha256_ == surface[index].definition_sha256_;
+                               });
     if (value.id_ != request.id_ || value.authority_ != request.authority_ || value.limits_ != request.limits_ ||
         value.snapshot_sha256_ != digest || value.created_at_ != request.created_at_ || !entry_matches)
       return std::unexpected(error(error_code::conflict, "agent tool snapshot replay disagrees with durable lineage"));
@@ -7272,21 +7306,25 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
   if (sqlite3_bind_int64(insert.get(), 9, to_milliseconds(request.created_at_)) != SQLITE_OK ||
       sqlite3_step(insert.get()) != SQLITE_DONE)
     return std::unexpected(constraint_error(connection, "insert agent tool snapshot"));
-  if (request.include_workspace_read_) {
+  // Ordinals are written explicitly rather than left to the schema's next-ordinal trigger so
+  // the frozen presentation order is the one the caller asked for, not the one insertion
+  // order happened to produce.
+  for (std::size_t index = 0; index < surface.size(); ++index) {
     statement entry;
     if (auto prepared = entry.prepare(connection, R"sql(
 INSERT INTO agent_tool_snapshot_entries (snapshot_id, ordinal, tool_definition_id, definition_sha256)
-VALUES (?1, 1, ?2, ?3)
+VALUES (?1, ?2, ?3, ?4)
 )sql");
         !prepared)
       return std::unexpected(std::move(prepared.error()));
-    for (const auto& [index, value] :
-         std::array{std::pair{1, std::string_view(request.id_)}, std::pair{2, std::string_view(compiled.id_)},
-                    std::pair{3, std::string_view(compiled.definition_sha256_)}}) {
-      if (auto bound = bind_text(connection, entry.get(), index, value, "bind tool snapshot entry"); !bound)
+    for (const auto& [binding, value] :
+         std::array{std::pair{1, std::string_view(request.id_)}, std::pair{3, std::string_view(surface[index].id_)},
+                    std::pair{4, std::string_view(surface[index].definition_sha256_)}}) {
+      if (auto bound = bind_text(connection, entry.get(), binding, value, "bind tool snapshot entry"); !bound)
         return std::unexpected(std::move(bound.error()));
     }
-    if (sqlite3_step(entry.get()) != SQLITE_DONE)
+    if (sqlite3_bind_int64(entry.get(), 2, static_cast<sqlite3_int64>(index + 1U)) != SQLITE_OK ||
+        sqlite3_step(entry.get()) != SQLITE_DONE)
       return std::unexpected(constraint_error(connection, "insert agent tool snapshot entry"));
   }
   auto created = read_agent_tool_snapshot(connection, "id", request.id_);
@@ -7334,6 +7372,14 @@ auto compiled_workspace_write_file_definition(timestamp created_at) -> tool_defi
   return definition;
 }
 
+auto compiled_tool_definition(std::string_view id, timestamp created_at) -> std::optional<tool_definition> {
+  if (id == workspace_read_file_definition_id)
+    return compiled_workspace_read_file_definition(created_at);
+  if (id == workspace_write_file_definition_id)
+    return compiled_workspace_write_file_definition(created_at);
+  return std::nullopt;
+}
+
 tool_registry_repository::tool_registry_repository(database& target) noexcept : _database(&target) {
 }
 
@@ -7369,14 +7415,13 @@ auto tool_registry_repository::reconcile(const tool_definition& compiled) -> std
   // or the reverse. The digest is then re-derived from the manifest either way, which is what
   // keeps each frozen `..._definition_sha256` constant honest rather than merely asserted.
   //
-  // The single-definition rule below is deliberately NOT widened with this: the registry
-  // still refuses to hold any definition other than the one being reconciled, so admitting
-  // the mutation definition's identity here does not create a two-tool registry. Registering
-  // both is the mutation executor's change, not this one.
-  const auto expected = compiled.id_ == workspace_write_file_definition_id
-                            ? compiled_workspace_write_file_definition(compiled.created_at_)
-                            : compiled_workspace_read_file_definition(compiled.created_at_);
-  if (!same_tool_definition(compiled, expected) ||
+  // The rule below is now "no definition outside the compiled catalog", not "no definition
+  // besides this one": a registry may hold every compiled tool at once, which is what lets a
+  // snapshot freeze an ordered multi-tool surface. It is still a closed set — an identity
+  // this build does not compile is refused — and permitting a row is not writing one, so
+  // which definitions a given daemon actually reconciles remains that daemon's decision.
+  const auto expected = compiled_tool_definition(compiled.id_, compiled.created_at_);
+  if (!expected || !same_tool_definition(compiled, *expected) ||
       compiled.definition_sha256_ != crypto::sha256_hex(tool_definition_manifest(compiled)))
     return std::unexpected(error(error_code::invalid_data, "compiled workspace tool definition is invalid"));
   auto*              connection = _database->_impl->connection;
@@ -7384,10 +7429,14 @@ auto tool_registry_repository::reconcile(const tool_definition& compiled) -> std
   if (auto begun = transaction.begin("begin tool registry reconciliation"); !begun)
     return std::unexpected(std::move(begun.error()));
   statement count;
-  if (auto prepared = count.prepare(connection, "SELECT count(*) FROM tool_definitions WHERE id <> ?1"); !prepared)
+  if (auto prepared = count.prepare(connection, "SELECT count(*) FROM tool_definitions WHERE id NOT IN (?1, ?2)"); !prepared)
     return std::unexpected(std::move(prepared.error()));
-  if (auto bound = bind_text(connection, count.get(), 1, compiled.id_, "bind compiled tool identity"); !bound)
-    return std::unexpected(std::move(bound.error()));
+  for (std::size_t index = 0; index < compiled_tool_definition_ids.size(); ++index) {
+    if (auto bound = bind_text(connection, count.get(), static_cast<int>(index + 1U), compiled_tool_definition_ids[index],
+                               "bind compiled tool identity");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+  }
   if (sqlite3_step(count.get()) != SQLITE_ROW)
     return std::unexpected(sqlite_error(connection, "count unknown tool definitions"));
   if (sqlite3_column_int64(count.get(), 0) != 0)
@@ -14829,9 +14878,18 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
   if (generalized_definition != request.generalized_turn_.has_value())
     return std::unexpected(error(error_code::conflict, "agent turn admission does not match the frozen definition version"));
 
-  auto compiled = reconciled_workspace_read_definition(connection, request.session_.started_at_);
-  if (!compiled)
-    return std::unexpected(std::move(compiled.error()));
+  // Which tools a policy may freeze is a policy decision, not a mechanism one. The snapshot
+  // machinery below freezes whatever ordered surface it is handed; the executable policies
+  // recognized above still select the read tool alone, so widening the mechanism does not
+  // widen what any shipped workflow can do. Adding the mutation tool to a surface is a policy
+  // edit here, gated on the mutation executor.
+  const std::vector<std::string> executable_surface{std::string(workspace_read_file_definition_id)};
+  // Checked here as well as per-entry inside the freeze, because a zero-tool session freezes
+  // no entries at all and must still refuse to start against an unreconciled registry.
+  if (auto registry_ready =
+          reconciled_compiled_definition(connection, workspace_read_file_definition_id, request.session_.started_at_);
+      !registry_ready)
+    return std::unexpected(std::move(registry_ready.error()));
 
   const auto admit_generalized_turn =
       [&](const agent_tool_snapshot& tool_snapshot) -> std::expected<std::optional<agent_turn>, error> {
@@ -14899,15 +14957,22 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
       return std::unexpected(error(error_code::conflict, "existing agent session has no immutable tool snapshot"));
     if (retained_zero_tool && ((**existing_snapshot).authority_ || !(**existing_snapshot).entries_.empty()))
       return std::unexpected(error(error_code::conflict, "retained zero-tool definition has a tool-bearing snapshot"));
+    // Replay reproduces the durable surface entry by entry rather than re-deriving it from
+    // policy, so an exact replay stays exact even if the policy that first froze the session
+    // would select a different surface today.
+    std::vector<std::string> replayed_surface;
+    replayed_surface.reserve((**existing_snapshot).entries_.size());
+    for (const auto& entry : (**existing_snapshot).entries_)
+      replayed_surface.push_back(entry.tool_definition_id_);
     const new_agent_tool_snapshot replay{
-        .id_                     = request.tool_snapshot_id_,
-        .session_id_             = session->id_,
-        .authority_              = (**existing_snapshot).authority_,
-        .limits_                 = request.tool_limits_,
-        .include_workspace_read_ = !(**existing_snapshot).entries_.empty(),
-        .created_at_             = request.session_.started_at_,
+        .id_          = request.tool_snapshot_id_,
+        .session_id_  = session->id_,
+        .authority_   = (**existing_snapshot).authority_,
+        .limits_      = request.tool_limits_,
+        .surface_ids_ = std::move(replayed_surface),
+        .created_at_  = request.session_.started_at_,
     };
-    auto frozen = freeze_tool_snapshot_row(connection, replay, *compiled);
+    auto frozen = freeze_tool_snapshot_row(connection, replay);
     if (!frozen)
       return std::unexpected(std::move(frozen.error()));
     auto generalized_turn = admit_generalized_turn(*frozen);
@@ -14954,16 +15019,16 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
     }
   }
 
-  const auto                    include_workspace_read = frozen_authority.has_value();
+  const auto                    tool_bearing = frozen_authority.has_value();
   const new_agent_tool_snapshot snapshot_request{
-      .id_                     = request.tool_snapshot_id_,
-      .session_id_             = session->id_,
-      .authority_              = std::move(frozen_authority),
-      .limits_                 = request.tool_limits_,
-      .include_workspace_read_ = include_workspace_read,
-      .created_at_             = request.session_.started_at_,
+      .id_          = request.tool_snapshot_id_,
+      .session_id_  = session->id_,
+      .authority_   = std::move(frozen_authority),
+      .limits_      = request.tool_limits_,
+      .surface_ids_ = tool_bearing ? executable_surface : std::vector<std::string>{},
+      .created_at_  = request.session_.started_at_,
   };
-  auto frozen = freeze_tool_snapshot_row(connection, snapshot_request, *compiled);
+  auto frozen = freeze_tool_snapshot_row(connection, snapshot_request);
   if (!frozen)
     return std::unexpected(std::move(frozen.error()));
   auto generalized_turn = admit_generalized_turn(*frozen);

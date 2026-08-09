@@ -205,8 +205,12 @@ cannot query an existing selection because the accepted five-method wire
 contract has no selection query.
 The daemon now reconciles the one exact compiled read-tool definition, rejects
 durable registry drift, and atomically admits workflow-owned agent sessions with
-immutable empty or one-tool snapshots resolved from the selected console's
-current owner grant, revisions, definition hash, and bounded limits. Typed
+immutable empty or ordered multi-tool snapshots resolved from the selected
+console's current owner grant, revisions, definition hashes, and bounded limits.
+The snapshot, the turn-admission parser, and the adapter presentation all carry
+an ordered multi-capability surface and match each call to the entry whose
+definition it names; the executable workflow policies still select the read
+definition alone, so what a shipped daemon presents is unchanged. Typed
 logical tool-call/attempt persistence now binds
 exact snapshot, definition, workspace, grant, model-attempt, canonical argument,
 generation, dispatch, terminal-result, and forward-retention lineage. Tool

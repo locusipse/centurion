@@ -9,6 +9,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <sqlite3.h>
 
+import centurion.crypto;
 import centurion.store;
 import std;
 
@@ -3031,4 +3032,243 @@ TEST_CASE("migration 0027 downgrades and reapplies when no mutation was ever rec
   REQUIRE(migrator.run(database).value() == 1U);
   REQUIRE(workspaces.probe_mutation_evidence().has_value());
   CHECK(workspaces.record_mutation(replacement()).has_value());
+}
+
+namespace {
+
+// A replica of the frozen-snapshot manifest, used only after the control below proves it
+// still agrees with a snapshot the repository itself froze. Without that control this would
+// be a hand-written digest asserting nothing: any manifest change would silently make both
+// the replica and the expectation wrong together.
+auto snapshot_manifest_replica(std::string_view session_id, const centurion::store::tool_snapshot_authority& authority,
+                               const centurion::store::workspace_read_tool_limits&                     limits,
+                               std::span<const std::pair<std::string_view, std::string_view>> ordered_entries) -> std::string {
+  std::string entries{"["};
+  for (std::size_t index = 0; index < ordered_entries.size(); ++index) {
+    if (index != 0U)
+      entries.push_back(',');
+    entries += std::format(R"json({{"definition_sha256":"{}","ordinal":{},"tool_definition_id":"{}"}})json",
+                           ordered_entries[index].second, index + 1U, ordered_entries[index].first);
+  }
+  entries.push_back(']');
+  const auto limits_json =
+      std::format(R"json({{"blocking_queue_admission_ms":{},"maximum_continuations_per_turn":{},"maximum_path_bytes":{},)json"
+                  R"json("maximum_read_bytes":{},"maximum_result_bytes":{},"maximum_sequential_calls_per_turn":{},)json"
+                  R"json("read_deadline_ms":{}}})json",
+                  limits.blocking_queue_admission_.count(), limits.maximum_continuations_per_turn_, limits.maximum_path_bytes_,
+                  limits.maximum_read_bytes_, limits.maximum_result_bytes_, limits.maximum_sequential_calls_per_turn_,
+                  limits.read_deadline_.count());
+  return std::format(
+      R"json({{"authority":{{"grant_revision":{},"workspace_grant_id":"{}","workspace_id":"{}","workspace_revision":{}}},)json"
+      R"json("entries":{},"limits":{},"session_id":"{}"}})json",
+      authority.grant_revision_, authority.workspace_grant_id_, authority.workspace_id_, authority.workspace_revision_, entries,
+      limits_json, session_id);
+}
+
+// Freezes one snapshot by raw SQL against a fresh sibling agent session, cloning the whole
+// interactive-turn lineage the admission triggers require. Written this way because the
+// admission path deliberately selects the read tool alone: the surface mechanism has to be
+// exercisable independently of the policy that decides what to put in it.
+auto freeze_raw_snapshot(const std::filesystem::path& path, unsigned index,
+                         const centurion::store::agent_tool_snapshot&                  reference,
+                         std::span<const std::pair<std::string_view, std::string_view>> ordered_entries,
+                         std::string_view digest) -> int {
+  const auto tag         = std::format("{:03}", index);
+  const auto run_id      = std::format("019b0000-0000-7000-8000-00000000c{}", tag);
+  const auto entry_id    = std::format("019b0000-0000-7000-8000-00000000d{}", tag);
+  const auto turn_id     = std::format("019b0000-0000-7000-8000-00000000e{}", tag);
+  const auto activity_id = std::format("019b0000-0000-7000-8000-00000000a{}", tag);
+  const auto context_id  = std::format("019b0000-0000-7000-8000-00000000b{}", tag);
+  const auto console_id  = std::format("019b0000-0000-7000-8000-000000008{}", tag);
+  const auto session_id  = std::format("019b0000-0000-7000-8000-00000000f{}", tag);
+  const auto snapshot_id = std::format("019b0000-0000-7000-8000-000000009{}", tag);
+  auto       sql         = std::format(R"sql(
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('{16}', 'centurion:test:owner', 'open', 200, 200);
+insert into workflow_runs (
+  id, definition_id, root_run_id, status, input_json, policy_snapshot_json,
+  budget_snapshot_json, auto_resume, created_at, updated_at
+) values (
+  '{0}', '00000000-0000-7000-8000-0000000000c3', '{0}', 'runnable', '{{}}', '{{}}', '{{}}', 1, 201, 201
+);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values ('{1}', '{16}', 1, 'user_input', '{{}}', 202);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values ('{16}', '{0}', '{1}', 'chat_turn', 203);
+insert into console_turns (
+  id, console_session_id, input_entry_id, run_id, response_commit_key,
+  terminal_notice_commit_key, status, created_at, updated_at
+) values (
+  '{2}', '{16}', '{1}', '{0}',
+  'tool-response-{7}', 'tool-notice-{7}', 'accepted', 204, 204
+);
+insert into activities (
+  id, run_id, command_key, activity_type, effect_class, reconciliation_policy_json,
+  late_result_policy_json, status, input_json, input_sha256, retry_policy_json, created_at
+) values (
+  '{3}', '{0}', 'interactive.chat.turn.agent', 'agent.run', 'idempotent', '{{}}', '{{}}', 'pending', '{{}}',
+  'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '{{}}', 205
+);
+insert into agent_context_snapshots (
+  id, context_kind, console_session_id, turn_id, run_id, activity_id, workflow_input_sha256, model_profile,
+  compiler_name, compiler_version, tokenizer_version, maximum_entries, maximum_bytes,
+  maximum_tokens, selected_entry_count, selected_bytes, selected_tokens, truncated,
+  snapshot_sha256, created_at
+) values (
+  '{4}', 'interactive_turn', '{16}', '{2}', '{0}', '{3}', null,
+  'interactive.chat.default', 'fixture', '1', '1', 1, 2, 1, 1, 2, 1, 0,
+  'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 206
+);
+insert into agent_sessions (
+  id, run_id, activity_id, context_snapshot_id, model_profile, status,
+  maximum_model_attempts, maximum_model_tokens, started_at
+) values ('{5}', '{0}', '{3}', '{4}', 'interactive.chat.default', 'running', 3, 4096, 207);
+insert into agent_tool_snapshots (
+  id, session_id, workspace_id, workspace_revision, workspace_grant_id, grant_revision,
+  limits_json, snapshot_sha256, created_at
+) values (
+  '{8}', '{5}', '{9}', {10}, '{11}', {12},
+  (select limits_json from agent_tool_snapshots where id = '{13}'), '{14}', {15}
+);
+)sql",
+                                       run_id, entry_id, turn_id, activity_id, context_id, session_id, 0U, tag, snapshot_id, reference.authority_->workspace_id_,
+                                       reference.authority_->workspace_revision_, reference.authority_->workspace_grant_id_,
+                                       reference.authority_->grant_revision_, reference.id_, digest,
+                                       reference.created_at_.time_since_epoch().count(), console_id);
+  for (std::size_t entry = 0; entry < ordered_entries.size(); ++entry)
+    sql += std::format(R"sql(
+insert into agent_tool_snapshot_entries (snapshot_id, ordinal, tool_definition_id, definition_sha256)
+values ('{}', {}, '{}', '{}');
+)sql",
+                       snapshot_id, entry + 1U, ordered_entries[entry].first, ordered_entries[entry].second);
+  UNSCOPED_INFO(sql);
+  auto outcome = execute_message(path, sql);
+  UNSCOPED_INFO(outcome.second);
+  return outcome.first;
+}
+
+auto raw_session_id(unsigned index) -> std::string {
+  return std::format("019b0000-0000-7000-8000-00000000f{:03}", index);
+}
+
+
+constexpr std::pair<std::string_view, std::string_view> read_entry{centurion::store::workspace_read_file_definition_id,
+                                                                  centurion::store::workspace_read_file_definition_sha256};
+constexpr std::pair<std::string_view, std::string_view> write_entry{centurion::store::workspace_write_file_definition_id,
+                                                                    centurion::store::workspace_write_file_definition_sha256};
+
+} // namespace
+
+TEST_CASE("the compiled registry holds the whole catalog at once and still refuses anything outside it",
+          "[store][workspace][tool][registry][multi-tool]") {
+  workspace_fixture fixture("registry-catalog");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 27U);
+
+  centurion::store::tool_registry_repository registry(database);
+  // Admitted positive control first: both compiled definitions coexist. This is the exact
+  // shape the previous single-definition rule refused, so it fails against the old rule and
+  // cannot pass for an unrelated reason.
+  REQUIRE(registry.reconcile(centurion::store::compiled_workspace_read_file_definition(at(400))).has_value());
+  REQUIRE(registry.reconcile(centurion::store::compiled_workspace_write_file_definition(at(401))).has_value());
+  auto read = registry.definition(centurion::store::workspace_read_file_definition_id);
+  auto write = registry.definition(centurion::store::workspace_write_file_definition_id);
+  REQUIRE(read.has_value());
+  REQUIRE(write.has_value());
+  REQUIRE(read->has_value());
+  REQUIRE(write->has_value());
+  CHECK((**read).capability_ == centurion::store::workspace_read_file_capability);
+  CHECK((**write).capability_ == centurion::store::workspace_write_file_capability);
+  // Reconciling either one again is still an exact replay, not a conflict, now that the other
+  // is present.
+  CHECK(registry.reconcile(centurion::store::compiled_workspace_read_file_definition(at(400))).has_value());
+
+  // The set is closed, not open: an identity this build does not compile is still refused,
+  // and the refusal is the unknown-definition conflict rather than the invalid-metadata one.
+  REQUIRE(insert_definition(fixture.database_path(), "019b0000-0000-7000-8000-000000000191", "workspace.unknown.v1",
+                            "idempotent_read", "filesystem.workspace.read", std::string(64U, 'e')) == SQLITE_OK);
+  auto refused = registry.reconcile(centurion::store::compiled_workspace_read_file_definition(at(400)));
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == centurion::store::error_code::conflict);
+  CHECK(refused.error().message() == "durable tool registry contains an unknown definition");
+}
+
+TEST_CASE("a frozen snapshot carries an ordered multi-tool surface and its digest covers that order",
+          "[store][workspace][tool][snapshot][multi-tool]") {
+  workspace_fixture fixture("snapshot-multi-tool");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 27U);
+  const auto frozen = seed_tool_lineage(database, fixture.database_path());
+  REQUIRE(frozen.authority_.has_value());
+  REQUIRE(frozen.entries_.size() == 1U);
+
+  // Control on the replica, not on the system: if the manifest ever changes shape, this
+  // fails here rather than letting every expectation below drift with it.
+  constexpr std::array read_only{read_entry};
+  CHECK(centurion::crypto::sha256_hex(
+            snapshot_manifest_replica(frozen.session_id_, *frozen.authority_, frozen.limits_, read_only)) ==
+        frozen.snapshot_sha256_);
+
+  centurion::store::tool_registry_repository registry(database);
+  REQUIRE(registry.reconcile(centurion::store::compiled_workspace_write_file_definition(at(200))).has_value());
+
+  constexpr std::array read_then_write{read_entry, write_entry};
+  constexpr std::array write_then_read{write_entry, read_entry};
+  const auto           forward_digest = centurion::crypto::sha256_hex(
+      snapshot_manifest_replica(raw_session_id(1), *frozen.authority_, frozen.limits_, read_then_write));
+  const auto reversed_digest = centurion::crypto::sha256_hex(
+      snapshot_manifest_replica(raw_session_id(2), *frozen.authority_, frozen.limits_, write_then_read));
+
+  SECTION("an ordered two-tool surface is admitted and read back in ordinal order") {
+    REQUIRE(freeze_raw_snapshot(fixture.database_path(), 1, frozen, read_then_write, forward_digest) == SQLITE_OK);
+    auto loaded = registry.snapshot_for_session(raw_session_id(1));
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->has_value());
+    REQUIRE((**loaded).entries_.size() == 2U);
+    CHECK((**loaded).entries_[0].ordinal_ == 1U);
+    CHECK((**loaded).entries_[0].tool_definition_id_ == centurion::store::workspace_read_file_definition_id);
+    CHECK((**loaded).entries_[1].ordinal_ == 2U);
+    CHECK((**loaded).entries_[1].tool_definition_id_ == centurion::store::workspace_write_file_definition_id);
+  }
+
+  SECTION("the reversed surface is a different frozen surface with a different digest") {
+    CHECK(forward_digest != reversed_digest);
+    // Admitted positive control for the reversed order under its *own* digest, so the
+    // refusal below pins the digest rule rather than some hidden read-tool-first rule.
+    REQUIRE(freeze_raw_snapshot(fixture.database_path(), 2, frozen, write_then_read, reversed_digest) == SQLITE_OK);
+    auto loaded = registry.snapshot_for_session(raw_session_id(2));
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->has_value());
+    REQUIRE((**loaded).entries_.size() == 2U);
+    CHECK((**loaded).entries_[0].tool_definition_id_ == centurion::store::workspace_write_file_definition_id);
+  }
+
+  SECTION("a surface digested as if it held one tool is refused") {
+    const auto understated = centurion::crypto::sha256_hex(
+        snapshot_manifest_replica(raw_session_id(3), *frozen.authority_, frozen.limits_, read_only));
+    REQUIRE(freeze_raw_snapshot(fixture.database_path(), 3, frozen, read_then_write, understated) == SQLITE_OK);
+    auto refused = registry.snapshot_for_session(raw_session_id(3));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == centurion::store::error_code::invalid_data);
+    CHECK(refused.error().message() == "agent tool snapshot digest is invalid");
+  }
+
+  SECTION("an entry naming a definition outside the compiled catalog is refused before the digest is even checked") {
+    REQUIRE(insert_definition(fixture.database_path(), "019b0000-0000-7000-8000-000000000192", "workspace.probe.v2",
+                              "idempotent_read", "filesystem.workspace.read", std::string(64U, 'f')) == SQLITE_OK);
+    constexpr std::pair<std::string_view, std::string_view> uncompiled{"019b0000-0000-7000-8000-000000000192",
+                                                                       "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+    const std::array                                        smuggled{read_entry, uncompiled};
+    const auto                                              digest = centurion::crypto::sha256_hex(
+        snapshot_manifest_replica(raw_session_id(4), *frozen.authority_, frozen.limits_, smuggled));
+    REQUIRE(freeze_raw_snapshot(fixture.database_path(), 4, frozen, smuggled, digest) == SQLITE_OK);
+    // The digest is internally consistent — the row would verify if the catalog check were
+    // absent — so this pins the catalog rule, not the digest rule.
+    auto refused = registry.snapshot_for_session(raw_session_id(4));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == centurion::store::error_code::invalid_data);
+    CHECK(refused.error().message() == "agent tool snapshot shape or exact definition is invalid");
+  }
 }

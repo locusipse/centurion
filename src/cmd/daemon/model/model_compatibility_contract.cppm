@@ -199,8 +199,8 @@ auto tool_event(std::string_view model_name, std::string_view arguments, bool fi
       json_string(model_name), json_string(arguments)));
 }
 
-auto definition() -> store::tool_definition {
-  return store::compiled_workspace_read_file_definition({});
+auto surface() -> std::array<store::tool_definition, 1> {
+  return {store::compiled_workspace_read_file_definition({})};
 }
 
 auto snapshot() -> store::agent_tool_snapshot {
@@ -339,9 +339,10 @@ export auto execute_compatibility_fixture(const reviewed_model_manifest_entry& e
         done ? decoder.finish()
              : std::expected<model::openai_chat::response, model::openai_chat::decode_error>{std::unexpected(done.error())};
     if (response) {
-      const auto normalized = normalize_openai_model_response(*response, detail::snapshot(), detail::definition());
+      const auto normalized = normalize_openai_model_response(*response, detail::snapshot(), detail::surface());
       evidence.tool_calls_  = normalized && normalized->tool_calls_.size() == 1U &&
-                                      normalized->tool_calls_.front().arguments_.normalized_path_ == corpus.expected_tool_path_ &&
+                                      normalized->tool_calls_.front().arguments_ &&
+                                      normalized->tool_calls_.front().arguments_->normalized_path_ == corpus.expected_tool_path_ &&
                                       normalized->tool_calls_.front().canonical_arguments_json_ == corpus.expected_tool_arguments_
                                   ? passed
                                   : failed;

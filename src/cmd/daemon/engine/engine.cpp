@@ -185,7 +185,8 @@ auto json_boolean(bool value) -> std::string_view {
 
 auto compile_executable_adapter_snapshot(const service::chat_model_route&           route,
                                          const service::prepared_agent_run_context& prepared,
-                                         const store::agent_tool_snapshot& tools, const store::tool_definition& definition)
+                                         const store::agent_tool_snapshot&       tools,
+                                         std::span<const store::tool_definition> surface)
     -> std::expected<executable_adapter_snapshot, std::string> {
   const auto profile = compiled_adapter_profile_for(route.endpoint_adapter_);
   if (!profile || profile->provider_ != route.provider_)
@@ -198,11 +199,15 @@ auto compile_executable_adapter_snapshot(const service::chat_model_route&       
     return std::unexpected("selected route has no executable compatibility fixture");
   if (prepared.compiler_version_.empty() || prepared.tokenizer_version_.empty())
     return std::unexpected("prepared context omitted compiler or tokenizer provenance");
-  if (tools.entries_.size() > 1U ||
-      (!tools.entries_.empty() &&
-       (tools.entries_.front().ordinal_ != 1U || tools.entries_.front().tool_definition_id_ != definition.id_ ||
-        tools.entries_.front().definition_sha256_ != definition.definition_sha256_)))
+  // The adapter's frozen presentation is the whole ordered surface, one entry per frozen
+  // tool. It must agree with the snapshot entry for entry, at the same ordinals.
+  if (tools.entries_.size() != surface.size())
     return std::unexpected("tool snapshot cannot be rendered by the selected adapter");
+  for (std::size_t index = 0; index < surface.size(); ++index) {
+    if (tools.entries_[index].ordinal_ != index + 1U || tools.entries_[index].tool_definition_id_ != surface[index].id_ ||
+        tools.entries_[index].definition_sha256_ != surface[index].definition_sha256_)
+      return std::unexpected("tool snapshot cannot be rendered by the selected adapter");
+  }
 
   constexpr std::string_view adapter_version  = "1";
   const auto                 adapter_manifest = std::format(
@@ -210,20 +215,35 @@ auto compile_executable_adapter_snapshot(const service::chat_model_route&       
       json_string(profile->name_), json_boolean(profile->openai_compatible_transport_), json_string(profile->provider_),
       json_boolean(profile->streaming_chat_), json_boolean(profile->structured_output_), json_boolean(profile->tool_calls_),
       json_string(adapter_version));
-  const auto tool_capability =
-      tools.entries_.empty() ? std::string{"[]"} : std::format("[{}]", json_string(definition.capability_));
+  // Distinct capabilities in surface order: the surface is multi-capability, and two tools
+  // sharing one capability must not advertise it twice.
+  std::vector<std::string_view> advertised;
+  std::string                   tool_capability{"["};
+  for (const auto& definition : surface) {
+    if (std::ranges::find(advertised, definition.capability_) != advertised.end())
+      continue;
+    if (!advertised.empty())
+      tool_capability.push_back(',');
+    tool_capability += json_string(definition.capability_);
+    advertised.push_back(definition.capability_);
+  }
+  tool_capability.push_back(']');
   const auto capabilities = std::format(
       R"json({{"compatibility_fixture":{},"streaming_chat":{},"structured_output":{},"tool_calls":{},"tool_capabilities":{},"tool_snapshot_sha256":{}}})json",
       json_string(fixture->fixture_set_), json_boolean(profile->streaming_chat_), json_boolean(profile->structured_output_),
       json_boolean(profile->tool_calls_), tool_capability, json_string(tools.snapshot_sha256_));
-  const auto entries =
-      tools.entries_.empty()
-          ? std::string{"[]"}
-          : std::format(
-                R"json([{{"arguments_schema":{},"capability":{},"definition_sha256":{},"implementation_version":{},"name":{},"ordinal":1,"result_schema":{},"version":{}}}])json",
-                definition.arguments_schema_json_, json_string(definition.capability_),
-                json_string(definition.definition_sha256_), json_string(definition.implementation_version_),
-                json_string(definition.name_), definition.result_schema_json_, definition.version_);
+  std::string entries{"["};
+  for (std::size_t index = 0; index < surface.size(); ++index) {
+    const auto& definition = surface[index];
+    if (index != 0U)
+      entries.push_back(',');
+    entries += std::format(
+        R"json({{"arguments_schema":{},"capability":{},"definition_sha256":{},"implementation_version":{},"name":{},"ordinal":{},"result_schema":{},"version":{}}})json",
+        definition.arguments_schema_json_, json_string(definition.capability_), json_string(definition.definition_sha256_),
+        json_string(definition.implementation_version_), json_string(definition.name_), index + 1U,
+        definition.result_schema_json_, definition.version_);
+  }
+  entries.push_back(']');
   const auto  tool_presentation = std::format(R"json({{"entries":{},"snapshot_id":{},"snapshot_sha256":{}}})json", entries,
                                               json_string(tools.id_), json_string(tools.snapshot_sha256_));
   std::string accepted_models{"["};
@@ -926,10 +946,6 @@ auto execute_agent_run(activity::activity_context context, const std::shared_ptr
   if (!prepared)
     co_return agent_failure("prompt_compilation_failed", std::string(prepared.error().message()));
 
-  auto definition = tools.definition(store::workspace_read_file_definition_id);
-  if (!definition || !*definition)
-    co_return agent_failure("tool_definition_unavailable", definition ? "compiled workspace-read definition is unavailable"
-                                                                      : std::string(definition.error().message()));
   store::agent_session             session;
   store::agent_tool_snapshot       snapshot;
   std::optional<store::agent_turn> generalized_turn = (**execution).generalized_turn_;
@@ -987,6 +1003,19 @@ auto execute_agent_run(activity::activity_context context, const std::shared_ptr
     execution        = repository.inspect_agent_execution(context.claim_.activity_.id_);
     if (!execution || !*execution)
       co_return agent_failure("lineage_unavailable", "agent session lineage cannot be reloaded");
+  }
+
+  // Resolve the frozen surface entry by entry, in the snapshot's own ordinal order, so what
+  // the model is advertised and what every call is validated against are the same ordered
+  // list the snapshot froze — not a fixed guess about which tool sits where.
+  std::vector<store::tool_definition> surface;
+  surface.reserve(snapshot.entries_.size());
+  for (const auto& entry : snapshot.entries_) {
+    auto resolved = tools.definition(entry.tool_definition_id_);
+    if (!resolved || !*resolved)
+      co_return agent_failure("tool_definition_unavailable", resolved ? "a frozen snapshot tool definition is unavailable"
+                                                                     : std::string(resolved.error().message()));
+    surface.push_back(std::move(**resolved));
   }
 
   std::optional<generalized_turn_supervisor> turn_supervisor;
@@ -1564,7 +1593,7 @@ auto execute_agent_run(activity::activity_context context, const std::shared_ptr
           co_return fail("adapter_snapshot_validation_failed", "recovered frozen attempt authority changed");
         adapter_snapshot_id = recovered_frozen_attempt->adapter_snapshot_.id_;
       } else {
-        auto adapter = compile_executable_adapter_snapshot(route, *prepared, snapshot, **definition);
+        auto adapter = compile_executable_adapter_snapshot(route, *prepared, snapshot, surface);
         if (!adapter)
           co_return fail("adapter_snapshot_validation_failed", adapter.error());
         adapter_snapshot_id = identifiers();
@@ -1664,17 +1693,17 @@ auto execute_agent_run(activity::activity_context context, const std::shared_ptr
     std::vector<model_tool_continuation_message> continuation;
     continuation.reserve(durable_calls.size() * 2U);
     for (const auto& call : durable_calls) {
-      auto messages = model_tool_continuation(snapshot, call);
+      auto messages = model_tool_continuation(snapshot, surface, call);
       if (!messages)
         co_return fail("tool_continuation_invalid", std::string(model_tool_protocol_error_name(messages.error())));
       continuation.insert(continuation.end(), std::make_move_iterator(messages->begin()),
                           std::make_move_iterator(messages->end()));
     }
     auto body = portable_handoff
-                    ? render_openai_chat_handoff_request(route.model_, *portable_handoff, snapshot, **definition, continuation)
+                    ? render_openai_chat_handoff_request(route.model_, *portable_handoff, snapshot, surface, continuation)
                 : snapshot.entries_.empty() ? render_openai_chat_request(route.model_, prepared->rendered_context_json_)
                                             : render_openai_chat_request(route.model_, prepared->rendered_context_json_, snapshot,
-                                                                         **definition, continuation);
+                                                                         surface, continuation);
     if (!body)
       co_return fail("prompt_render_failed", std::string(model_tool_protocol_error_name(body.error())));
     const auto                                                began = std::chrono::steady_clock::now();
@@ -1838,7 +1867,7 @@ auto execute_agent_run(activity::activity_context context, const std::shared_ptr
         co_return agent_failure("model_effect_finish_failed", finished.error());
       co_return fail("unsupported_model_capability");
     }
-    auto normalized = normalize_openai_model_response(*decoded, snapshot, **definition);
+    auto normalized = normalize_openai_model_response(*decoded, snapshot, surface);
     if (!normalized) {
       const auto code     = std::string(model_tool_protocol_error_name(normalized.error()));
       auto       finished = finish_failure(code, store::model_effect_kind::request_failed, latency);
@@ -1888,6 +1917,22 @@ auto execute_agent_run(activity::activity_context context, const std::shared_ptr
         if (!finished)
           co_return agent_failure("model_effect_finish_failed", finished.error());
         co_return fail("tool_budget_exceeded");
+      }
+      // Durable admission below records typed read arguments plus the read tool's capability
+      // and recovery policy. A call the snapshot legitimately authorized, but whose typed
+      // executor form this build does not compile yet, is refused here rather than admitted
+      // under the read tool's policy: the executors for the remaining capabilities land with
+      // the mutation executor, and until they do the fail-closed answer is the only correct
+      // one. This is not an authority decision — authority was already settled when the call
+      // was matched to its frozen entry — so it is a turn failure, not a repairable route
+      // failure.
+      if (std::ranges::any_of(normalized->tool_calls_, [](const auto& call) {
+            return call.tool_definition_id_ != store::workspace_read_file_definition_id || !call.arguments_;
+          })) {
+        auto finished = finish_failure("tool_capability_unexecutable", store::model_effect_kind::request_failed, latency);
+        if (!finished)
+          co_return agent_failure("model_effect_finish_failed", finished.error());
+        co_return fail("tool_capability_unexecutable");
       }
       std::string batch_arguments{"["};
       for (std::size_t index = 0; index < normalized->tool_calls_.size(); ++index) {
@@ -1942,7 +1987,7 @@ auto execute_agent_run(activity::activity_context context, const std::shared_ptr
              .model_attempt_id_   = attempt_id,
              .call_key_           = call.provider_call_id_,
              .tool_snapshot_id_   = snapshot.id_,
-             .arguments_          = call.arguments_,
+             .arguments_          = *call.arguments_,
              .provider_call_id_   = call.provider_call_id_,
              .authorization_json_ = std::format("{{\"allowed\":true,\"batch\":{},\"capability\":{},\"position\":{}}}",
                                                 batch_ordinal, json_string(store::workspace_read_file_capability), index + 1U),

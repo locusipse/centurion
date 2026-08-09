@@ -1325,10 +1325,13 @@ implemented.
 | `limits_json` | Startup-configured path, byte, result, call, continuation, deadline, and queue-admission ceilings |
 | `created_at` | Reconciliation time |
 
-Definition identity and hash are immutable. The registry a shipped daemon
-reconciles still contains exactly one definition: startup registers the compiled
-read tool and nothing else, and `tool_registry_repository::reconcile` refuses a
-registry holding any definition beside the one it was handed.
+Definition identity and hash are immutable. `tool_registry_repository::reconcile`
+admits the closed compiled catalog — today the read and mutation definitions —
+and refuses any registry holding an identity outside it. Permitting a row is not
+writing one: the registry a shipped daemon actually reconciles still contains
+exactly one definition, because startup registers the compiled read tool and
+nothing else. Advertisement reads durable rows, so the write capability stays
+non-operational until the mutation executor registers its definition.
 
 Migration 0024 widened `effect_class` from the single literal `idempotent_read`
 to the closed vocabulary [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md)
@@ -1426,10 +1429,18 @@ dropped pin keeps a structural enforcer:
 `agent_tool_snapshot_entries_require_next_ordinal` still requires the next
 ordinal, so entries stay dense from 1, and the composite foreign key on
 `(tool_definition_id, definition_sha256)` still requires the pair to name a
-registered definition at its exact recorded digest. This presents no second tool
-today, because the registry admits no definition outside the read-only
-capability; what changes is that the schema no longer hard-codes which one
-definition that is.
+registered definition at its exact recorded digest.
+
+The typed read path now matches the schema: it accepts any ordered surface whose
+entries are dense from ordinal 1, name distinct members of the compiled catalog,
+and carry each member's exact digest, and it recomputes the aggregate digest over
+the whole ordered surface — so reordering a snapshot's entries is a different
+frozen surface with a different `snapshot_sha256`. `ordinal` is presentation
+order and nothing else: authorization matches a call to its entry by
+`tool_definition_id`, never by position. What a shipped daemon actually presents
+is still one tool, because the executable workflow policies select the read
+definition alone; that is now a policy choice rather than a schema or codec
+limit.
 
 #### `tool_calls`
 

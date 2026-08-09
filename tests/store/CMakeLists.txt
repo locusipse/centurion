@@ -12,7 +12,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_store_tests
-  PRIVATE centurion::store centurion::options centurion::warnings SQLite::SQLite3
+  PRIVATE centurion::store centurion::crypto centurion::options centurion::warnings SQLite::SQLite3
           Catch2::Catch2 centurion_catch2_compat)
 
 catch_discover_tests(
