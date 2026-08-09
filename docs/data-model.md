@@ -1833,7 +1833,9 @@ directly. The second guard counts every remaining row and, unlike 0024's and
 0026's pins, *is* clearable: evidence has no retention lifecycle of its own, so
 an operator reaches the downgrade only by letting the ordinary retention pipeline
 archive and delete the owning calls. There is no way to discard the evidence
-while keeping the calls.
+while keeping the calls. Advancing a call to `archived` is implemented;
+*deleting* an archived call is not — no store operation deletes a `tool_calls`
+row today, so the final step of that route awaits the retention slice.
 
 #### `artifacts`
 

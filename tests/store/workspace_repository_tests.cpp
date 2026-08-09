@@ -75,6 +75,17 @@ auto execute(const std::filesystem::path& path, std::string_view sql) -> int {
   return result;
 }
 
+auto execute_message(const std::filesystem::path& path, std::string_view sql) -> std::pair<int, std::string> {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char*      message = nullptr;
+  const auto result  = sqlite3_exec(connection, std::string(sql).c_str(), nullptr, nullptr, &message);
+  auto       text    = std::string(message == nullptr ? sqlite3_errmsg(connection) : message);
+  sqlite3_free(message);
+  sqlite3_close(connection);
+  return {result, std::move(text)};
+}
+
 constexpr auto at(std::int64_t milliseconds) -> centurion::store::timestamp {
   return centurion::store::timestamp{std::chrono::milliseconds{milliseconds}};
 }
@@ -2729,10 +2740,20 @@ TEST_CASE("the schema refuses to record a completion that equal digests cannot p
                 .has_value());
   };
   const auto resolve = [&](std::string_view call, std::string_view resolution, std::string_view observed) {
-    return execute(fixture.database_path(),
-                   std::format("update workspace_mutations set recovery_resolution = '{}', observed_sha256 = '{}', "
-                               "resolved_at = 401 where tool_call_id = '{}';",
-                               resolution, observed, call));
+    return execute_message(fixture.database_path(),
+                           std::format("update workspace_mutations set recovery_resolution = '{}', observed_sha256 = '{}', "
+                                       "resolved_at = 401 where tool_call_id = '{}';",
+                                       resolution, observed, call));
+  };
+  // Each refusal below asserts the constraint SQLite names, not merely that something refused.
+  // Three named rules overlap on this one UPDATE, so a case that checked only the status code
+  // would pass while tripping a different rule than it claims -- including the enum vocabulary,
+  // which any mistyped resolution literal trips first and which proves nothing about the rules
+  // under test here.
+  const auto refused_by = [](const std::pair<int, std::string>& outcome, std::string_view constraint) {
+    INFO(outcome.second);
+    CHECK(outcome.first == SQLITE_CONSTRAINT);
+    CHECK(outcome.second == std::format("CHECK constraint failed: {}", constraint));
   };
 
   constexpr std::string_view differing = "019b0000-0000-7000-8000-0000000001c1";
@@ -2743,15 +2764,24 @@ TEST_CASE("the schema refuses to record a completion that equal digests cannot p
   seed(equal_alt, "provider-call-benign-3", postimage_digest);
 
   // Positive control: where the digests differ, a proven completion is recordable by raw SQL.
-  CHECK(resolve(differing, "postimage_proved_complete", postimage_digest) == SQLITE_OK);
-  // The same statement on an equal-digest row is refused by the CHECK rather than by anything
-  // about the observation, which is identical to the accepted one above.
-  CHECK(resolve(equal, "postimage_proved_complete", postimage_digest) == SQLITE_CONSTRAINT);
+  CHECK(resolve(differing, "postimage_proved_complete", postimage_digest).first == SQLITE_OK);
+  // The same statement on an equal-digest row is refused, and by the benign rule specifically
+  // rather than by anything about the observation, which is identical to the accepted one above.
+  refused_by(resolve(equal, "postimage_proved_complete", postimage_digest),
+             "workspace_mutations_equal_digests_prove_nothing");
   // And the resolution ADR-0040 actually prescribes for it is accepted on that same row.
-  CHECK(resolve(equal_alt, "preimage_proved_unattempted", postimage_digest) == SQLITE_OK);
+  CHECK(resolve(equal_alt, "preimage_proved_unattempted", postimage_digest).first == SQLITE_OK);
 
-  // An observation that supports neither recorded digest cannot be dressed up as a proof.
-  CHECK(resolve(equal, "postimage_proved_unattempted", foreign_digest) == SQLITE_CONSTRAINT);
+  // An observation that supports neither recorded digest cannot be dressed up as a proof. Both
+  // proofs are attempted, because only asserting one leaves the other direction unpinned.
+  refused_by(resolve(equal, "preimage_proved_unattempted", foreign_digest),
+             "workspace_mutations_resolution_follows_observation");
+  refused_by(resolve(equal, "postimage_proved_complete", foreign_digest),
+             "workspace_mutations_resolution_follows_observation");
+  // A mistyped resolution is refused by the vocabulary rule and by nothing else, which is what
+  // makes the two assertions above meaningful: they name a different constraint than this one.
+  refused_by(resolve(equal, "postimage_proved_unattempted", foreign_digest),
+             "workspace_mutations_resolution_vocabulary");
   CHECK(scalar(fixture.database_path(),
                std::format("select count(*) from workspace_mutations where tool_call_id = '{}' "
                            "and recovery_resolution is null",
@@ -2833,18 +2863,33 @@ TEST_CASE("a re-dispatched mutation is fenced on a proven non-effect at a newer 
   SECTION("a successor may not change what is being written") {
     REQUIRE(workspaces.resolve_mutation(mutation_evidence_call_id, 1U, preimage_digest, at(401)).has_value());
     advance(2U);
-    auto moved              = replacement();
-    moved.path_sha256_      = std::string{foreign_digest};
-    auto refused            = workspaces.record_mutation(moved);
+
+    // All four columns the trigger pins, not a sample of them: the call's arguments are
+    // immutable, so a successor differing in any of them would be evidence for something the
+    // call never asked for.
+    auto moved         = replacement();
+    moved.path_sha256_ = std::string{foreign_digest};
+    auto refused       = workspaces.record_mutation(moved);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code() == error_code::conflict);
 
-    auto rewritten             = replacement();
+    auto rewritten              = replacement();
     rewritten.postimage_sha256_ = std::string{foreign_digest};
     CHECK_FALSE(workspaces.record_mutation(rewritten).has_value());
 
+    auto regated             = replacement();
+    regated.preimage_sha256_ = std::string{foreign_digest};
+    CHECK_FALSE(workspaces.record_mutation(regated).has_value());
+
+    // A changed operation drops the preimage with it, so this also covers the null arm of the
+    // trigger's null-safe `is not` comparison.
+    auto recreated             = replacement();
+    recreated.operation_       = centurion::store::workspace_mutation_operation::create_if_absent;
+    recreated.preimage_sha256_ = std::nullopt;
+    CHECK_FALSE(workspaces.record_mutation(recreated).has_value());
+
     // Positive control on the same fenced state: the unchanged intent is admitted, so the
-    // two refusals above are about the target rather than about the fence.
+    // four refusals above are about the target rather than about the fence.
     CHECK(workspaces.record_mutation(replacement()).has_value());
   }
 }

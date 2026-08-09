@@ -94,7 +94,7 @@ create table workspace_mutations (
   -- The three outcomes ADR-0040 enumerates, and nothing else. Null while no recovery has
   -- observed this row, which is the state every mutation that completed normally stays in
   -- forever: this column is not a status, and its absence does not mean "in flight".
-  recovery_resolution text check (recovery_resolution in (
+  recovery_resolution text constraint workspace_mutations_resolution_vocabulary check (recovery_resolution in (
     'postimage_proved_complete', 'preimage_proved_unattempted', 'ambiguous'
   )),
   -- What the re-read actually returned. Null means the target was absent or unreadable.
@@ -107,23 +107,31 @@ create table workspace_mutations (
   ),
   resolved_at integer,
   primary key (tool_call_id, dispatch_generation),
+  -- The constraints below are NAMED, unlike every other CHECK in this schema. SQLite reports an
+  -- unnamed CHECK by its expression text and a named one by its name, and three of these refuse
+  -- overlapping shapes of the same UPDATE: a caller who mistypes a resolution trips the
+  -- vocabulary rule, one who mismatches observation and resolution trips
+  -- workspace_mutations_resolution_follows_observation, and one who claims the benign case
+  -- completed trips workspace_mutations_equal_digests_prove_nothing. Without names a refusal
+  -- test can only assert that *something* refused, which is how a test that meant to pin one of
+  -- them silently pins another. The names are the operator diagnostic too.
   -- The preimage's shape is decided by the operation, so the two cannot disagree. Written over
   -- `operation`, which is NOT NULL, so neither disjunct can evaluate to NULL and pass silently
   -- the way a CHECK over two nullable columns does.
-  check (
+  constraint workspace_mutations_preimage_matches_operation check (
     (operation = 'replace_with_expected_digest' and preimage_sha256 is not null)
     or (operation = 'create_if_absent' and preimage_sha256 is null)
   ),
   -- An observation and the time it was made are one fact. Every operand here is `is`/`is not`
   -- or a comparison against a non-null literal, so the constraint is three-valued nowhere.
-  check (
+  constraint workspace_mutations_observation_accompanies_resolution check (
     (recovery_resolution is null and observed_sha256 is null and resolved_at is null)
     or (recovery_resolution is not null and resolved_at is not null)
   ),
   -- The resolution must be the one the observation supports. `is` is null-safe, which matters
   -- for exactly one case: create_if_absent proved unattempted has a null preimage and a null
   -- observation -- the file is still absent -- and `=` would make that row unrepresentable.
-  check (
+  constraint workspace_mutations_resolution_follows_observation check (
     recovery_resolution is null
     or recovery_resolution = 'ambiguous'
     or (recovery_resolution = 'postimage_proved_complete' and observed_sha256 is postimage_sha256)
@@ -137,7 +145,7 @@ create table workspace_mutations (
   -- observable effect" from "exactly-once execution". The row is legal -- nothing above
   -- forbids equal digests -- but resolving it as proven complete is not, because the
   -- preceding CHECK would otherwise accept it on an observation that proves nothing.
-  check (
+  constraint workspace_mutations_equal_digests_prove_nothing check (
     recovery_resolution is null
     or recovery_resolution <> 'postimage_proved_complete'
     or preimage_sha256 is not postimage_sha256
@@ -255,6 +263,8 @@ end;
 -- while the owning call exists, so evidence cannot be removed from under a call that still
 -- claims it. The cascade is unaffected: by the time SQLite fires this trigger for a cascaded
 -- delete the parent row is already gone, so the guard sees no call and the row goes with it.
+-- That holds with recursive_triggers both off and on -- the guard does not depend on whether
+-- the cascade fires triggers at all, only on what it sees if it does.
 -- Retention is therefore decided in exactly one place, by 0012's contract on tool_calls.
 create trigger workspace_mutations_are_deleted_only_with_their_call
 before delete on workspace_mutations

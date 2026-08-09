@@ -6413,6 +6413,10 @@ auto classify_mutation_recovery(const workspace_mutation_record&  evidence,
   // Preimage first. Where the two digests are equal the observation proves nothing, and
   // ADR-0040 resolves that case as unattempted; testing the postimage first would report a
   // completion on exactly the evidence that cannot establish one.
+  //
+  // Nothing here allocates. This is `noexcept`, so a throwing allocation would terminate rather
+  // than report, and a 64-character digest is past libc++'s small-string threshold -- copying
+  // one into a `std::string` to compare it would put a heap allocation on exactly that path.
   const auto matches = [](const std::optional<std::string>& recorded, std::optional<std::string_view> seen) {
     if (!recorded.has_value() || !seen.has_value())
       return !recorded.has_value() && !seen.has_value();
@@ -6420,7 +6424,8 @@ auto classify_mutation_recovery(const workspace_mutation_record&  evidence,
   };
   if (matches(evidence.preimage_sha256_, observed))
     return workspace_mutation_resolution::preimage_proved_unattempted;
-  if (matches(std::optional<std::string>(evidence.postimage_sha256_), observed))
+  // The postimage is never null, so an absent target cannot match it and needs no null-safe arm.
+  if (observed.has_value() && std::string_view(evidence.postimage_sha256_) == *observed)
     return workspace_mutation_resolution::postimage_proved_complete;
   return workspace_mutation_resolution::ambiguous;
 }
