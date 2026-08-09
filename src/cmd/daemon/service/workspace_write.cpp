@@ -191,6 +191,8 @@ auto workspace_write_failure_name(workspace_write_failure_class value) noexcept 
     return "io_failure";
   case workspace_write_failure_class::result_too_large:
     return "result_too_large";
+  case workspace_write_failure_class::durability_unproven:
+    return "durability_unproven";
   }
   std::unreachable();
 }
@@ -421,9 +423,14 @@ auto workspace_file_writer::commit(workspace_write_plan plan) const
   if (::renameat(parent, temporary.c_str(), parent, plan._leaf.c_str()) != 0)
     return discard(errno == EACCES || errno == EPERM ? workspace_write_failure_class::permission_denied
                                                      : workspace_write_failure_class::io_failure);
-  // Past this point the temporary name no longer exists, so a failure must not unlink it.
+  // Past this point the temporary name no longer exists, so a failure must not unlink it -- and,
+  // more importantly, must not claim the mutation did not happen. The rename above published the
+  // new directory entry; a failed directory flush leaves that entry visible to the very next read
+  // and unproven only against power loss. `io_failure` would be a lie here, because every other
+  // site that returns it means the target was left untouched, and a caller cannot tell two
+  // identical classifications apart. This is the one classification that follows a real effect.
   if (!flush_directory(parent))
-    return refuse(workspace_write_failure_class::io_failure);
+    return refuse(workspace_write_failure_class::durability_unproven);
 
   // The result was settled and bounds-checked at plan time, so there is nothing left here that can
   // refuse. Once the rename is durable the mutation has happened, and this phase reports it rather

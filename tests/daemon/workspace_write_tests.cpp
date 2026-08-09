@@ -734,6 +734,14 @@ TEST_CASE("a mutation that fails after staging removes its temporary", "[daemon]
 
   auto committed = writer->commit(std::move(*planned));
   REQUIRE_FALSE(committed.has_value());
+  // `io_failure` is correct here precisely because the rename did NOT succeed: this is one of the
+  // eight no-effect refusals. The one classification that follows a successful rename is
+  // `durability_unproven`, and it is deliberately not asserted anywhere in this suite — a failing
+  // directory fsync cannot be provoked through the public API on either supported platform (a
+  // directory fd cannot be opened O_WRONLY, and fsync on one returns 0 even after the directory is
+  // removed), and inventing an injection seam to reach it would add production surface for a test.
+  // The vocabulary case below covers what is coverable; the branch itself is unexercised and said
+  // so rather than asserted vacuously.
   CHECK(committed.error().classification_ == workspace_write_failure_class::io_failure);
 
   // The failed mutation left nothing behind: no staged temporary, and the directory that blocked
@@ -742,6 +750,44 @@ TEST_CASE("a mutation that fails after staging removes its temporary", "[daemon]
   CHECK(staged_temporaries(workspace.root()) == 0U);
   CHECK(S_ISDIR(metadata_of(workspace.root() / "target.txt").st_mode));
   CHECK(workspace.get(workspace.root() / "target.txt" / "occupant.txt") == "occupied\n");
+}
+
+TEST_CASE("every mutation classification has a distinct stable spelling", "[daemon][workspace][tool][write][unit]") {
+  using centurion::daemon::workspace_write_failure_name;
+
+  // The classifications are the caller's whole contract: a dispatch caller branches on them to
+  // decide whether an effect happened. A duplicated or copy-pasted arm in the name function would
+  // make two rules indistinguishable in logs and diagnostics, which is the same defect as reusing
+  // one class for two rules. Exhaustiveness itself is compile-time — the switch has no default and
+  // the build runs -Werror — so what is checked here is that the arms are distinct and stable.
+  const std::vector<workspace_write_failure_class> every{
+      workspace_write_failure_class::invalid_path,        workspace_write_failure_class::path_too_long,
+      workspace_write_failure_class::root_unavailable,    workspace_write_failure_class::not_found,
+      workspace_write_failure_class::already_exists,      workspace_write_failure_class::permission_denied,
+      workspace_write_failure_class::symlink_rejected,    workspace_write_failure_class::not_regular,
+      workspace_write_failure_class::multiply_linked,     workspace_write_failure_class::preimage_conflict,
+      workspace_write_failure_class::content_not_utf8,    workspace_write_failure_class::content_too_large,
+      workspace_write_failure_class::io_failure,          workspace_write_failure_class::result_too_large,
+      workspace_write_failure_class::durability_unproven,
+  };
+
+  std::set<std::string_view> spellings;
+  for (const auto classification : every) {
+    const auto name = workspace_write_failure_name(classification);
+    INFO("classification spelled " << name);
+    CHECK_FALSE(name.empty());
+    CHECK(std::ranges::all_of(name, [](char character) {
+      return character == '_' || (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9');
+    }));
+    CHECK(spellings.insert(name).second);
+  }
+  CHECK(spellings.size() == every.size());
+
+  // The one classification that follows a real effect must not be spelled as, or confusable with,
+  // the one that means the target was left untouched.
+  CHECK(workspace_write_failure_name(workspace_write_failure_class::durability_unproven) == "durability_unproven");
+  CHECK(workspace_write_failure_name(workspace_write_failure_class::durability_unproven) !=
+        workspace_write_failure_name(workspace_write_failure_class::io_failure));
 }
 
 TEST_CASE("a symlinked workspace root is refused before any traversal", "[daemon][workspace][tool][write][unit]") {

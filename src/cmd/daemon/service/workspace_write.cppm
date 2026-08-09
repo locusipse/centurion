@@ -22,6 +22,10 @@ namespace centurion::daemon {
  * Every value names the rule that refused, not merely that something refused. That distinction is
  * the point: a containment test asserting only "the write failed" passes just as well when the
  * write failed because the fixture never built the trap it meant to defeat.
+ *
+ * Exactly one value is not a refusal. @ref workspace_write_failure_class::durability_unproven
+ * reports a mutation that already happened, and it is called out here rather than left for a reader
+ * to infer, because the whole reason it exists is that no other value in this enum can say it.
  */
 export enum class workspace_write_failure_class {
   invalid_path,      /**< The path was absolute, malformed, or contained a `..` component. */
@@ -36,8 +40,20 @@ export enum class workspace_write_failure_class {
   preimage_conflict, /**< The target's current digest is not the expected preimage. */
   content_not_utf8,  /**< The new content is not well-formed UTF-8, which ADR-0040 excludes. */
   content_too_large, /**< The new content, or the preimage that must be digested, exceeds the frozen ceiling. */
-  io_failure,        /**< A read, write, rename, or durability call failed. */
+  io_failure,        /**< A read, write, or rename failed before the mutation became visible. */
   result_too_large,  /**< The canonical result exceeded the frozen result ceiling. */
+  /**
+   * @brief The rename succeeded but flushing the directory did not, so the mutation is visible and
+   *        its survival of power loss is unproven.
+   *
+   * This is the only classification that can follow a successful rename, and the only one that does
+   * not mean "no effect". The new content **is** published: it is in the page cache, the next read
+   * through this same traversal returns it, and treating this as an unattempted mutation would
+   * contradict the caller's own next read. The window is not removable — a directory cannot be
+   * flushed before the rename that must be made durable, and renaming back would be racy and worse
+   * — so it is named rather than hidden.
+   */
+  durability_unproven,
 };
 
 /**
@@ -175,6 +191,18 @@ public:
    * Creates the temporary file in the same directory handle, writes the content, flushes it,
    * renames it over the leaf, and flushes the directory. The rename replaces the directory entry
    * rather than writing through an existing inode, so any other link to the old inode is untouched.
+   *
+   * **Effect contract.** Every failure this returns is unconditionally *no effect* — the target is
+   * untouched and the staged temporary has been removed — with exactly one exception:
+   * @ref workspace_write_failure_class::durability_unproven, which follows a rename that already
+   * succeeded. On that value the mutation **is** visible to the next read and must never be treated
+   * as unattempted; a caller recording durable evidence must record the postimage, not report that
+   * nothing happened. Every other value may be branched on as no-effect without re-reading.
+   *
+   * A crash absorbs this distinction on its own: recovery re-reads the target and compares digests,
+   * so `durability_unproven` resolves as `postimage_proved_complete` or
+   * `preimage_proved_unattempted` correctly either way. It is the live, no-crash caller that needs
+   * the distinction, because nothing re-reads between this return and the answer it hands back.
    * @param plan Validated plan, consumed by this call.
    * @return Canonical result, or a redacted failure.
    */
