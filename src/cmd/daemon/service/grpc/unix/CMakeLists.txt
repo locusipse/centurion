@@ -37,11 +37,13 @@ target_sources(
 
 set_target_properties(centurion_daemon_grpc_unix PROPERTIES CXX_MODULE_STD ON)
 
-# The generated header is reached as "centurion/v1/run.grpc.pb.h" through the
-# PUBLIC include dir exported by centurion_run_grpc_generated; its own nested
-# include of "centurion/v1/run.pb.h" resolves through centurion_protocol_generated.
+# The generated headers are reached as "centurion/v1/run.grpc.pb.h" and
+# "centurion/v1/console.grpc.pb.h" through the PUBLIC include dirs exported by
+# centurion_run_grpc_generated and centurion_console_grpc_generated; their own
+# nested includes of the corresponding "*.pb.h" resolve through
+# centurion_protocol_generated.
 target_link_libraries(
   centurion_daemon_grpc_unix
   PUBLIC centurion::async
-  PRIVATE centurion_run_grpc_generated centurion::daemon_grpc centurion::daemon_service
+  PRIVATE centurion_run_grpc_generated centurion_console_grpc_generated centurion::daemon_grpc centurion::daemon_service
           grpc++ centurion::options centurion::warnings)

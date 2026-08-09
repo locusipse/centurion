@@ -122,7 +122,7 @@ auto load_client_settings(const paths& layout) -> std::expected<client_settings,
     settings.transport_ = client_transport::loopback;
   } else if (**transport == "unix") {
     settings.transport_ = client_transport::unix_socket;
-    settings.target_    = target->value_or(std::format("unix:{}", (layout.runtime_ / "centurion-v1.sock").string()));
+    settings.target_    = target->value_or(std::format("unix:{}", (layout.runtime_ / "centuriond-v1.sock").string()));
     if (!valid_unix_target(*settings.target_)) {
       return invalid("client.json: unix target must be canonical unix:/absolute/socket-path without a network authority");
     }

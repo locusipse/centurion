@@ -9,6 +9,7 @@
  */
 #include "unix_listener.hpp"
 
+#include "centurion/v1/console.grpc.pb.h"
 #include "centurion/v1/run.grpc.pb.h"
 #include "local_reference.hpp"
 #include "rpc_dispatch.hpp"
@@ -338,9 +339,10 @@ auto unlink_socket_after_failed_bind(const std::filesystem::path& socket) noexce
 // and cannot diverge from the embedded or in-process transports.
 // ---------------------------------------------------------------------------
 struct unix_listener::impl {
-  config                                                     cfg_;
-  std::unique_ptr<::centurion::v1::RunService::AsyncService> service_;
-  std::unique_ptr<::grpc::ServerCompletionQueue>             server_cq_;
+  config                                                          cfg_;
+  std::unique_ptr<::centurion::v1::RunService::AsyncService>      service_;
+  std::unique_ptr<::centurion::v1::ConsoleService::AsyncService>  console_service_;
+  std::unique_ptr<::grpc::ServerCompletionQueue>                  server_cq_;
   std::unique_ptr<::grpc::Server>                            server_;
   std::unique_ptr<completion_adapter>                        adapter_;
   std::jthread                                               drain_;
@@ -452,6 +454,457 @@ struct unix_listener::impl {
     }
     responder.Finish(response, to_grpc_status(outcome), finish->tag());
     co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one ListConsoleSessions call, re-arm the acceptor, dispatch under the mapped principal, and answer (read, blocking pool). */
+  auto serve_list_consoles() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                                   context;
+    ::centurion::v1::ListConsoleSessionsRequest                             request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::ListConsoleSessionsResponse> responder(&context);
+    console_service_->RequestListConsoleSessions(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_list_consoles());
+    ::centurion::v1::ListConsoleSessionsResponse response;
+    const gate_outcome outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
+      auto result = local_list_consoles(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      response = std::move(*result);
+      return success_outcome();
+    });
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one GetConsoleCommandCatalog call, re-arm the acceptor, dispatch, and answer (read, blocking pool). */
+  auto serve_command_catalog() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                                       context;
+    ::centurion::v1::GetConsoleCommandCatalogRequest                            request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::GetConsoleCommandCatalogResponse> responder(&context);
+    console_service_->RequestGetConsoleCommandCatalog(&context, &request, &responder, server_cq_.get(), server_cq_.get(),
+                                                       accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_command_catalog());
+    ::centurion::v1::GetConsoleCommandCatalogResponse response;
+    const gate_outcome outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
+      auto result = local_command_catalog(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      response = std::move(*result);
+      return success_outcome();
+    });
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one ListModels call, re-arm the acceptor, dispatch, and answer (read, blocking pool). */
+  auto serve_list_models() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                             context;
+    ::centurion::v1::ListModelsRequest                                request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::ListModelsResponse> responder(&context);
+    console_service_->RequestListModels(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_list_models());
+    ::centurion::v1::ListModelsResponse response;
+    const gate_outcome outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
+      auto result = local_list_models(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      response = std::move(*result);
+      return success_outcome();
+    });
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one ExplainModel call, re-arm the acceptor, dispatch, and answer (read, blocking pool). */
+  auto serve_explain_model() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                                context;
+    ::centurion::v1::ExplainModelRequest                                 request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::ExplainModelResponse> responder(&context);
+    console_service_->RequestExplainModel(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_explain_model());
+    ::centurion::v1::ExplainModelResponse response;
+    const gate_outcome outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
+      auto result = local_explain_model(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      response = std::move(*result);
+      return success_outcome();
+    });
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one GetConsoleModelSelection call, re-arm the acceptor, dispatch, and answer (read, blocking pool). */
+  auto serve_get_console_model_selection() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                                            context;
+    ::centurion::v1::GetConsoleModelSelectionRequest                                 request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::GetConsoleModelSelectionResponse> responder(&context);
+    console_service_->RequestGetConsoleModelSelection(&context, &request, &responder, server_cq_.get(), server_cq_.get(),
+                                                       accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_get_console_model_selection());
+    ::centurion::v1::GetConsoleModelSelectionResponse response;
+    const gate_outcome outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
+      auto result = local_get_console_model_selection(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      response = std::move(*result);
+      return success_outcome();
+    });
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one CreateConsoleSession call, re-arm the acceptor, dispatch, and answer (mutation, writer executor). */
+  auto serve_create_console() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                                            context;
+    ::centurion::v1::CreateConsoleSessionRequest                                     request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::CreateConsoleSessionResponse> responder(&context);
+    console_service_->RequestCreateConsoleSession(&context, &request, &responder, server_cq_.get(), server_cq_.get(),
+                                                  accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_create_console());
+    ::centurion::v1::CreateConsoleSessionResponse response;
+    // CreateConsoleSession is a mutation: its durable commit runs on the daemon's
+    // serialized writer queue (ADR-0032), never on the multi-threaded blocking pool.
+    const gate_outcome outcome = co_await blocking_invoke(
+        cfg_.writer_executor_,
+        [this, &request, &response] {
+          auto result = local_create_console(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+          if (!result) {
+            return failure_outcome(result.error());
+          }
+          response = std::move(*result);
+          return success_outcome();
+        },
+        writer_saturated_outcome());
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one SubmitConsoleInput call, re-arm the acceptor, dispatch, and answer (mutation, writer executor). */
+  auto serve_submit_console() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                                          context;
+    ::centurion::v1::SubmitConsoleInputRequest                                     request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::SubmitConsoleInputResponse> responder(&context);
+    console_service_->RequestSubmitConsoleInput(&context, &request, &responder, server_cq_.get(), server_cq_.get(),
+                                                accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_submit_console());
+    ::centurion::v1::SubmitConsoleInputResponse response;
+    // SubmitConsoleInput is a mutation: its durable commit runs on the daemon's
+    // serialized writer queue (ADR-0032), never on the multi-threaded blocking pool.
+    // Serializing here is what makes concurrent submissions against one console
+    // produce gapless, strictly ordered entry sequences.
+    const gate_outcome outcome = co_await blocking_invoke(
+        cfg_.writer_executor_,
+        [this, &request, &response] {
+          auto result = local_submit_console(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+          if (!result) {
+            return failure_outcome(result.error());
+          }
+          response = std::move(*result);
+          return success_outcome();
+        },
+        writer_saturated_outcome());
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one CloseConsoleSession call, re-arm the acceptor, dispatch, and answer (mutation, writer executor). */
+  auto serve_close_console() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                                     context;
+    ::centurion::v1::CloseConsoleSessionRequest                               request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::CloseConsoleSessionResponse> responder(&context);
+    console_service_->RequestCloseConsoleSession(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_close_console());
+    ::centurion::v1::CloseConsoleSessionResponse response;
+    // CloseConsoleSession is a mutation: its durable commit runs on the daemon's
+    // serialized writer queue (ADR-0032), never on the multi-threaded blocking pool.
+    const gate_outcome outcome = co_await blocking_invoke(
+        cfg_.writer_executor_,
+        [this, &request, &response] {
+          auto result = local_close_console(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+          if (!result) {
+            return failure_outcome(result.error());
+          }
+          response = std::move(*result);
+          return success_outcome();
+        },
+        writer_saturated_outcome());
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one SelectConsoleModel call, re-arm the acceptor, dispatch, and answer (mutation, writer executor). */
+  auto serve_select_console_model() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                                       context;
+    ::centurion::v1::SelectConsoleModelRequest                                  request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::SelectConsoleModelResponse> responder(&context);
+    console_service_->RequestSelectConsoleModel(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_select_console_model());
+    ::centurion::v1::SelectConsoleModelResponse response;
+    // SelectConsoleModel is a mutation: its durable commit runs on the daemon's
+    // serialized writer queue (ADR-0032), never on the multi-threaded blocking pool.
+    const gate_outcome outcome = co_await blocking_invoke(
+        cfg_.writer_executor_,
+        [this, &request, &response] {
+          auto result = local_select_console_model(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+          if (!result) {
+            return failure_outcome(result.error());
+          }
+          response = std::move(*result);
+          return success_outcome();
+        },
+        writer_saturated_outcome());
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /**
+   * @brief Serve the bounded console-entry replay-then-follow stream under the mapped principal.
+   *
+   * Ported from the TLS listener's `serve_watch_console` (tech spec 565,
+   * "The streaming acceptor is ported, not rewritten") so the two transports
+   * cannot drift in stream semantics. The structure is re-sited verbatim — the
+   * same shared `bounded_stream_bridge` (bounded item/byte delivery, the
+   * producer never waits on a slow client), the same
+   * `AsyncNotifyWhenDone` → `observe_stream_completion` →
+   * `bridge->cancel()` cancellation-on-disconnect path, the same
+   * `relay_stream` producer/consumer loop, and the same tail that keeps the
+   * `ServerContext` alive until gRPC reports the call complete. Only the
+   * identity step differs, and only because this transport has no per-call
+   * identity to authenticate: the TLS listener derives the principal from the
+   * verified client leaf, while here the frozen listener policy's mapped
+   * principal and scopes are used, and the audit transport is `unix`.
+   */
+  auto serve_watch_console() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext context;
+    auto                  completed = adapter_->begin_operation();
+    if (completed)
+      context.AsyncNotifyWhenDone(completed->tag());
+    ::centurion::v1::WatchConsoleRequest                             request;
+    ::grpc::ServerAsyncWriter<::centurion::v1::WatchConsoleResponse> writer(&context);
+    console_service_->RequestWatchConsole(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_watch_console());
+    gate_outcome                                                                  outcome;
+    std::shared_ptr<bounded_stream_bridge<::centurion::v1::WatchConsoleResponse>> bridge;
+    if (!completed) {
+      outcome = failure_outcome(cs::error(cs::error_code::resource_exhausted, "gRPC completion admission is saturated"));
+    } else {
+      bridge = std::make_shared<bounded_stream_bridge<::centurion::v1::WatchConsoleResponse>>(cfg_.subscriber_items_,
+                                                                                             cfg_.subscriber_bytes_);
+      if (!adapter_->spawn_rpc(observe_stream_completion(std::move(*completed), bridge))) {
+        bridge->cancel();
+        bridge->complete_call();
+      }
+      outcome = co_await relay_stream(
+          writer,
+          [this, request](bounded_stream_bridge<::centurion::v1::WatchConsoleResponse>& bridge) {
+            auto result = local_watch_console(
+                cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_,
+                [&bridge](const auto& event) { return bridge.push(event); }, bridge.stop_token(), cfg_.console_engine_,
+                cs::audit_transport::unix);
+            if (!result)
+              return failure_outcome(result.error());
+            return success_outcome();
+          },
+          bridge);
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      if (bridge)
+        co_await bridge->call_completion();
+      else if (completed)
+        static_cast<void>(co_await completed->wait(std::stop_token{}));
+      co_return;
+    }
+    writer.Finish(to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+    if (bridge)
+      co_await bridge->call_completion();
+    else if (completed)
+      static_cast<void>(co_await completed->wait(std::stop_token{}));
+  }
+
+  /**
+   * @brief Serve the bounded model-catalog replay-then-follow stream under the mapped principal.
+   *
+   * Ported from the TLS listener's `serve_watch_models` on exactly the terms
+   * `serve_watch_console` above was ported (tech spec 565, "The streaming
+   * acceptor is ported, not rewritten"): the structure is re-sited verbatim so
+   * the two transports cannot drift in stream semantics. Same shared
+   * `bounded_stream_bridge` (bounded item/byte delivery; the producer never
+   * waits on a slow client), same `AsyncNotifyWhenDone` →
+   * `observe_stream_completion` → `bridge->cancel()` cancellation-on-disconnect
+   * path, same `relay_stream` producer/consumer loop, and the same tail that
+   * keeps the `ServerContext` alive until gRPC reports the call complete. Only
+   * the identity step differs, and only because this transport has no per-call
+   * identity to authenticate: the TLS listener derives the principal from the
+   * verified client leaf, while here the frozen listener policy's mapped
+   * principal and scopes are used, and the audit transport is `unix`.
+   */
+  auto serve_watch_models() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext context;
+    auto                  completed = adapter_->begin_operation();
+    if (completed)
+      context.AsyncNotifyWhenDone(completed->tag());
+    ::centurion::v1::WatchModelsRequest                             request;
+    ::grpc::ServerAsyncWriter<::centurion::v1::WatchModelsResponse> writer(&context);
+    console_service_->RequestWatchModels(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_watch_models());
+    gate_outcome                                                                 outcome;
+    std::shared_ptr<bounded_stream_bridge<::centurion::v1::WatchModelsResponse>> bridge;
+    if (!completed) {
+      outcome = failure_outcome(cs::error(cs::error_code::resource_exhausted, "gRPC completion admission is saturated"));
+    } else {
+      bridge = std::make_shared<bounded_stream_bridge<::centurion::v1::WatchModelsResponse>>(cfg_.subscriber_items_,
+                                                                                            cfg_.subscriber_bytes_);
+      if (!adapter_->spawn_rpc(observe_stream_completion(std::move(*completed), bridge))) {
+        bridge->cancel();
+        bridge->complete_call();
+      }
+      outcome = co_await relay_stream(
+          writer,
+          [this, request](bounded_stream_bridge<::centurion::v1::WatchModelsResponse>& bridge) {
+            auto result = local_watch_models(
+                cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_,
+                [&bridge](const auto& event) { return bridge.push(event); }, bridge.stop_token(), cfg_.console_engine_,
+                cs::audit_transport::unix);
+            if (!result)
+              return failure_outcome(result.error());
+            return success_outcome();
+          },
+          bridge);
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      if (bridge)
+        co_await bridge->call_completion();
+      else if (completed)
+        static_cast<void>(co_await completed->wait(std::stop_token{}));
+      co_return;
+    }
+    writer.Finish(to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+    if (bridge)
+      co_await bridge->call_completion();
+    else if (completed)
+      static_cast<void>(co_await completed->wait(std::stop_token{}));
   }
 
   /** @brief Accept one WatchRun call and relay replay-only or bounded live delivery in order. */
@@ -587,6 +1040,16 @@ auto unix_listener::create(config configuration) -> std::expected<std::unique_pt
   if (configuration.max_inflight_ == 0) {
     return std::unexpected(std::string("unix listener requires a non-zero in-flight record capacity"));
   }
+  // The daemon-shared console engine is what makes a live follow a follow. A
+  // null engine is not a benign fallback: every WatchConsole/WatchModels stream
+  // silently degrades to call-local replay-only polling, which is a capability
+  // regression no test of a *served* stream would notice. Fail startup instead,
+  // exactly as the TCP and TLS listeners do (tcp_listener.cpp, tls_listener.cpp),
+  // so a wiring regression in engine.cpp is loud at boot rather than quiet in
+  // production.
+  if (configuration.console_engine_ == nullptr) {
+    return std::unexpected(std::string("unix listener requires the daemon's shared console engine"));
+  }
   // Explicit local-principal mapping: the configured local identity maps to
   // exactly one non-empty principal with at least one declared scope. An empty
   // or absent mapping fails before readiness rather than serving an ambiguous
@@ -612,14 +1075,16 @@ auto unix_listener::create(config configuration) -> std::expected<std::unique_pt
   if (!adapter) {
     return std::unexpected(adapter.error());
   }
-  self->adapter_ = std::move(*adapter);
-  self->service_ = std::make_unique<::centurion::v1::RunService::AsyncService>();
+  self->adapter_         = std::move(*adapter);
+  self->service_         = std::make_unique<::centurion::v1::RunService::AsyncService>();
+  self->console_service_ = std::make_unique<::centurion::v1::ConsoleService::AsyncService>();
 
   const std::string     target = std::format("unix:{}", self->cfg_.socket_.string());
   int                   bound  = 0;
   ::grpc::ServerBuilder builder;
   builder.AddListeningPort(target, ::grpc::InsecureServerCredentials(), &bound);
   builder.RegisterService(self->service_.get());
+  builder.RegisterService(self->console_service_.get());
   self->server_cq_ = builder.AddCompletionQueue();
   self->server_    = builder.BuildAndStart();
   if (!self->server_ || bound == 0) {
@@ -674,6 +1139,35 @@ auto unix_listener::create(config configuration) -> std::expected<std::unique_pt
   raw->adapter_->spawn_rpc(raw->serve_start_run());
   raw->adapter_->spawn_rpc(raw->serve_get_run());
   raw->adapter_->spawn_rpc(raw->serve_watch_run());
+
+  // Arm the console surface: reads on the bounded blocking pool, every mutation
+  // on the serialized writer executor (ADR-0032; tech spec 565 "Mutations route
+  // to the writer executor, reads to the blocking pool"), and both follows
+  // (WatchConsole, WatchModels) as bounded streams.
+  //
+  // GetConsoleSession and RefreshModels are the only two methods left unarmed
+  // here: no consumer needs them on this transport and no `local_*` entry point
+  // exists for them. That is a deliberate choice, but it is NOT a free one, and
+  // the cost is easy to misread. Because `ConsoleService` IS registered, an
+  // unarmed method does not return `Unimplemented` — gRPC's C-core synthesizes
+  // that status only for a method belonging to no registered service at all. A
+  // registered method with no outstanding `RequestXxx` instead queues at the
+  // transport with no consumer and **hangs until the client's deadline
+  // expires**. Any method the binding spec says is served must therefore be
+  // armed below; leaving one out ships a hang, not a clean error. See question
+  // 935 and the long note on the "never completes a deliberately unarmed
+  // console method" test for the empirical write-up.
+  raw->adapter_->spawn_rpc(raw->serve_list_consoles());
+  raw->adapter_->spawn_rpc(raw->serve_command_catalog());
+  raw->adapter_->spawn_rpc(raw->serve_list_models());
+  raw->adapter_->spawn_rpc(raw->serve_explain_model());
+  raw->adapter_->spawn_rpc(raw->serve_get_console_model_selection());
+  raw->adapter_->spawn_rpc(raw->serve_create_console());
+  raw->adapter_->spawn_rpc(raw->serve_submit_console());
+  raw->adapter_->spawn_rpc(raw->serve_close_console());
+  raw->adapter_->spawn_rpc(raw->serve_select_console_model());
+  raw->adapter_->spawn_rpc(raw->serve_watch_console());
+  raw->adapter_->spawn_rpc(raw->serve_watch_models());
 
   return std::unique_ptr<unix_listener>(new unix_listener(std::move(self)));
 }

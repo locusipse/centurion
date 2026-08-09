@@ -2838,6 +2838,12 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
           .io_executor_       = runtime._io_executor.get(),
           .blocking_executor_ = runtime._blocking_executor.get(),
           .writer_executor_   = runtime._executor.get(),
+          // The daemon-shared console engine/notifier: the Unix console follow
+          // needs the same notifier the TLS follow uses, or it degrades to a
+          // call-local replay-only fallback that never sees a live entry.
+          .console_engine_    = runtime._consoles.get(),
+          .subscriber_items_  = limits.subscriber_items_,
+          .subscriber_bytes_  = limits.subscriber_bytes_,
           .max_inflight_      = limits.concurrent_rpcs_,
           .drain_deadline_    = limits.shutdown_drain_,
       });

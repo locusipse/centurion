@@ -32,6 +32,10 @@ class io_executor;
 class blocking_executor;
 } // namespace centurion::async
 
+namespace centurion::service {
+class console_engine;
+} // namespace centurion::service
+
 namespace centurion::daemon {
 
 /**
@@ -91,6 +95,11 @@ public:
         blocking_executor_{}; /**< Bounded synchronous read executor for non-mutating RPCs; must outlive the listener. */
     async::executor* writer_executor_{}; /**< Daemon-owned serialized writer queue; every mutating RPC's durable commit runs here
                                             (ADR-0032). Must outlive the listener. */
+    service::console_engine* console_engine_{}; /**< Daemon-shared console engine/notifier used by the live console and model
+                                                   follows. Required: `create` rejects a null engine rather than degrading every
+                                                   follow to a call-local replay-only fallback. Must outlive the listener. */
+    std::size_t subscriber_items_{128U};                /**< Per-subscriber queued item ceiling for served streams. */
+    std::size_t subscriber_bytes_{8U * 1024U * 1024U};  /**< Per-subscriber queued serialized-byte ceiling for served streams. */
     std::size_t               max_inflight_{256};    /**< Bounded concurrently admitted completion records. */
     std::chrono::milliseconds drain_deadline_{5000}; /**< Time active RPC coroutines are given to finish at shutdown. */
   };

@@ -223,4 +223,241 @@ auto local_watch_models(const std::filesystem::path& database_path, const ::cent
   });
 }
 
+auto local_list_consoles(const std::filesystem::path& database_path, const ::centurion::v1::ListConsoleSessionsRequest& request,
+                         std::string_view principal, std::span<const std::string> authorization_scopes,
+                         cs::audit_transport transport) -> std::expected<::centurion::v1::ListConsoleSessionsResponse, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database)
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::console_engine          engine(database_path);
+  cs::console_service         service(engine);
+  const auto gate = local_gate<cs::rpc_operation::list_consoles, cs::capability_probe_source::console>(
+      principal, audit, authorization_scopes, transport,
+      [&service](std::string_view key) { return service.advertised_capability(key); });
+  ::centurion::v1::ListConsoleSessionsResponse response;
+  auto dispatched = cs::dispatch_rpc_operation(cs::rpc_operation::list_consoles, request, gate, [&]() -> std::expected<void, cs::error> {
+    auto result = service.list(request, principal);
+    if (!result)
+      return std::unexpected(result.error());
+    response = std::move(*result);
+    return {};
+  });
+  if (!dispatched)
+    return std::unexpected(dispatched.error());
+  return response;
+}
+
+auto local_create_console(const std::filesystem::path& database_path, const ::centurion::v1::CreateConsoleSessionRequest& request,
+                          std::string_view principal, std::span<const std::string> authorization_scopes,
+                          cs::audit_transport transport) -> std::expected<::centurion::v1::CreateConsoleSessionResponse, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database)
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::console_engine          engine(database_path);
+  cs::console_service         service(engine);
+  const auto gate = local_gate<cs::rpc_operation::create_console, cs::capability_probe_source::console>(
+      principal, audit, authorization_scopes, transport,
+      [&service](std::string_view key) { return service.advertised_capability(key); });
+  ::centurion::v1::CreateConsoleSessionResponse response;
+  auto dispatched = cs::dispatch_rpc_operation(cs::rpc_operation::create_console, request, gate, [&]() -> std::expected<void, cs::error> {
+    auto result = service.create(request, principal);
+    if (!result)
+      return std::unexpected(result.error());
+    response = std::move(*result);
+    return {};
+  });
+  if (!dispatched)
+    return std::unexpected(dispatched.error());
+  return response;
+}
+
+auto local_submit_console(const std::filesystem::path& database_path, const ::centurion::v1::SubmitConsoleInputRequest& request,
+                          std::string_view principal, std::span<const std::string> authorization_scopes,
+                          cs::audit_transport transport) -> std::expected<::centurion::v1::SubmitConsoleInputResponse, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database)
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::console_engine          engine(database_path);
+  cs::console_service         service(engine);
+  const auto gate = local_gate<cs::rpc_operation::submit_console, cs::capability_probe_source::console>(
+      principal, audit, authorization_scopes, transport,
+      [&service](std::string_view key) { return service.advertised_capability(key); });
+  ::centurion::v1::SubmitConsoleInputResponse response;
+  auto dispatched = cs::dispatch_rpc_operation(cs::rpc_operation::submit_console, request, gate, [&]() -> std::expected<void, cs::error> {
+    auto result = service.submit(request, principal);
+    if (!result)
+      return std::unexpected(result.error());
+    response = std::move(*result);
+    return {};
+  });
+  if (!dispatched)
+    return std::unexpected(dispatched.error());
+  return response;
+}
+
+auto local_close_console(const std::filesystem::path& database_path, const ::centurion::v1::CloseConsoleSessionRequest& request,
+                         std::string_view principal, std::span<const std::string> authorization_scopes,
+                         cs::audit_transport transport) -> std::expected<::centurion::v1::CloseConsoleSessionResponse, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database)
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::console_engine          engine(database_path);
+  cs::console_service         service(engine);
+  const auto gate = local_gate<cs::rpc_operation::close_console, cs::capability_probe_source::console>(
+      principal, audit, authorization_scopes, transport,
+      [&service](std::string_view key) { return service.advertised_capability(key); });
+  ::centurion::v1::CloseConsoleSessionResponse response;
+  auto dispatched = cs::dispatch_rpc_operation(cs::rpc_operation::close_console, request, gate, [&]() -> std::expected<void, cs::error> {
+    auto result = service.close(request, principal);
+    if (!result)
+      return std::unexpected(result.error());
+    response = std::move(*result);
+    return {};
+  });
+  if (!dispatched)
+    return std::unexpected(dispatched.error());
+  return response;
+}
+
+auto local_command_catalog(const std::filesystem::path& database_path, const ::centurion::v1::GetConsoleCommandCatalogRequest& request,
+                           std::string_view principal, std::span<const std::string> authorization_scopes,
+                           cs::audit_transport transport) -> std::expected<::centurion::v1::GetConsoleCommandCatalogResponse, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database)
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::console_engine          engine(database_path);
+  cs::console_service         service(engine);
+  const auto gate = local_gate<cs::rpc_operation::command_catalog, cs::capability_probe_source::console>(
+      principal, audit, authorization_scopes, transport,
+      [&service](std::string_view key) { return service.advertised_capability(key); });
+  ::centurion::v1::GetConsoleCommandCatalogResponse response;
+  auto dispatched = cs::dispatch_rpc_operation(cs::rpc_operation::command_catalog, request, gate, [&]() -> std::expected<void, cs::error> {
+    auto result = service.command_catalog(request);
+    if (!result)
+      return std::unexpected(result.error());
+    response = std::move(*result);
+    return {};
+  });
+  if (!dispatched)
+    return std::unexpected(dispatched.error());
+  return response;
+}
+
+auto local_list_models(const std::filesystem::path& database_path, const ::centurion::v1::ListModelsRequest& request,
+                       std::string_view principal, std::span<const std::string> authorization_scopes,
+                       cs::audit_transport transport) -> std::expected<::centurion::v1::ListModelsResponse, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database)
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::console_engine          engine(database_path);
+  cs::console_service         service(engine);
+  const auto gate = local_gate<cs::rpc_operation::list_models, cs::capability_probe_source::console>(
+      principal, audit, authorization_scopes, transport,
+      [&service](std::string_view key) { return service.advertised_capability(key); });
+  ::centurion::v1::ListModelsResponse response;
+  auto dispatched = cs::dispatch_rpc_operation(cs::rpc_operation::list_models, request, gate, [&]() -> std::expected<void, cs::error> {
+    auto result = service.list_models(request, principal);
+    if (!result)
+      return std::unexpected(result.error());
+    response = std::move(*result);
+    return {};
+  });
+  if (!dispatched)
+    return std::unexpected(dispatched.error());
+  return response;
+}
+
+auto local_explain_model(const std::filesystem::path& database_path, const ::centurion::v1::ExplainModelRequest& request,
+                         std::string_view principal, std::span<const std::string> authorization_scopes,
+                         cs::audit_transport transport) -> std::expected<::centurion::v1::ExplainModelResponse, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database)
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::console_engine          engine(database_path);
+  cs::console_service         service(engine);
+  const auto gate = local_gate<cs::rpc_operation::explain_model, cs::capability_probe_source::console>(
+      principal, audit, authorization_scopes, transport,
+      [&service](std::string_view key) { return service.advertised_capability(key); });
+  ::centurion::v1::ExplainModelResponse response;
+  auto dispatched = cs::dispatch_rpc_operation(cs::rpc_operation::explain_model, request, gate, [&]() -> std::expected<void, cs::error> {
+    auto result = service.explain_model(request, principal);
+    if (!result)
+      return std::unexpected(result.error());
+    response = std::move(*result);
+    return {};
+  });
+  if (!dispatched)
+    return std::unexpected(dispatched.error());
+  return response;
+}
+
+auto local_get_console_model_selection(const std::filesystem::path& database_path,
+                                       const ::centurion::v1::GetConsoleModelSelectionRequest& request, std::string_view principal,
+                                       std::span<const std::string> authorization_scopes, cs::audit_transport transport)
+    -> std::expected<::centurion::v1::GetConsoleModelSelectionResponse, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database)
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::console_engine          engine(database_path);
+  cs::console_service         service(engine);
+  const auto gate = local_gate<cs::rpc_operation::get_console_model_selection, cs::capability_probe_source::console>(
+      principal, audit, authorization_scopes, transport,
+      [&service](std::string_view key) { return service.advertised_capability(key); });
+  ::centurion::v1::GetConsoleModelSelectionResponse response;
+  auto dispatched =
+      cs::dispatch_rpc_operation(cs::rpc_operation::get_console_model_selection, request, gate, [&]() -> std::expected<void, cs::error> {
+        auto result = service.current_model_selection(request, principal);
+        if (!result)
+          return std::unexpected(result.error());
+        response = std::move(*result);
+        return {};
+      });
+  if (!dispatched)
+    return std::unexpected(dispatched.error());
+  return response;
+}
+
+auto local_select_console_model(const std::filesystem::path& database_path, const ::centurion::v1::SelectConsoleModelRequest& request,
+                                std::string_view principal, std::span<const std::string> authorization_scopes,
+                                cs::audit_transport transport) -> std::expected<::centurion::v1::SelectConsoleModelResponse, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database)
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::console_engine          engine(database_path);
+  cs::console_service         service(engine);
+  const auto gate = local_gate<cs::rpc_operation::select_console_model, cs::capability_probe_source::console>(
+      principal, audit, authorization_scopes, transport,
+      [&service](std::string_view key) { return service.advertised_capability(key); });
+  ::centurion::v1::SelectConsoleModelResponse response;
+  auto dispatched =
+      cs::dispatch_rpc_operation(cs::rpc_operation::select_console_model, request, gate, [&]() -> std::expected<void, cs::error> {
+        auto result = service.select_model(request, principal);
+        if (!result)
+          return std::unexpected(result.error());
+        response = std::move(*result);
+        return {};
+      });
+  if (!dispatched)
+    return std::unexpected(dispatched.error());
+  return response;
+}
+
 } // namespace centurion::daemon

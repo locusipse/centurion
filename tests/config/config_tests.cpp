@@ -114,7 +114,7 @@ TEST_CASE("client Unix endpoint is explicit and bounded without acquiring local 
   const auto settings = centurion::config::load_client_settings(*layout);
   REQUIRE(settings.has_value());
   CHECK(settings->transport_ == centurion::config::client_transport::unix_socket);
-  CHECK(settings->target_ == std::format("unix:{}", (home.path() / "runtime/centurion-v1.sock").string()));
+  CHECK(settings->target_ == std::format("unix:{}", (home.path() / "runtime/centuriond-v1.sock").string()));
   CHECK(settings->deadline_ == std::chrono::milliseconds(1250));
 }
 

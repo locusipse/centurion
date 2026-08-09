@@ -149,4 +149,140 @@ namespace centurion::daemon {
                                       service::audit_transport transport     = service::audit_transport::unix)
     -> std::expected<void, service::error>;
 
+/**
+ * @brief List authorized console sessions through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical ListConsoleSessions request.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The authorized session page, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_list_consoles(const std::filesystem::path&                     database_path,
+                                       const ::centurion::v1::ListConsoleSessionsRequest& request, std::string_view principal,
+                                       std::span<const std::string> authorization_scopes,
+                                       service::audit_transport     transport = service::audit_transport::unix)
+    -> std::expected<::centurion::v1::ListConsoleSessionsResponse, service::error>;
+
+/**
+ * @brief Create a durable console session through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical CreateConsoleSession request, carrying the request-ledger admission identity.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The created (or idempotently replayed) session, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_create_console(const std::filesystem::path&                    database_path,
+                                        const ::centurion::v1::CreateConsoleSessionRequest& request, std::string_view principal,
+                                        std::span<const std::string> authorization_scopes,
+                                        service::audit_transport     transport = service::audit_transport::unix)
+    -> std::expected<::centurion::v1::CreateConsoleSessionResponse, service::error>;
+
+/**
+ * @brief Submit console input through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical SubmitConsoleInput request, carrying the request-ledger admission identity.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The submission disposition, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_submit_console(const std::filesystem::path&                   database_path,
+                                        const ::centurion::v1::SubmitConsoleInputRequest& request, std::string_view principal,
+                                        std::span<const std::string> authorization_scopes,
+                                        service::audit_transport     transport = service::audit_transport::unix)
+    -> std::expected<::centurion::v1::SubmitConsoleInputResponse, service::error>;
+
+/**
+ * @brief Close a console session through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical CloseConsoleSession request, carrying the request-ledger admission identity.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The closed (or idempotently replayed) session, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_close_console(const std::filesystem::path&                  database_path,
+                                       const ::centurion::v1::CloseConsoleSessionRequest& request, std::string_view principal,
+                                       std::span<const std::string> authorization_scopes,
+                                       service::audit_transport     transport = service::audit_transport::unix)
+    -> std::expected<::centurion::v1::CloseConsoleSessionResponse, service::error>;
+
+/**
+ * @brief Return the daemon's versioned command catalog through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical GetConsoleCommandCatalog request.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The versioned command catalog, or the first canonical gate/service failure. Commits nothing.
+ */
+[[nodiscard]] auto local_command_catalog(const std::filesystem::path&                       database_path,
+                                         const ::centurion::v1::GetConsoleCommandCatalogRequest& request,
+                                         std::string_view principal, std::span<const std::string> authorization_scopes,
+                                         service::audit_transport transport = service::audit_transport::unix)
+    -> std::expected<::centurion::v1::GetConsoleCommandCatalogResponse, service::error>;
+
+/**
+ * @brief List the daemon's known models through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical ListModels request.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The known model list, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_list_models(const std::filesystem::path& database_path, const ::centurion::v1::ListModelsRequest& request,
+                                     std::string_view principal, std::span<const std::string> authorization_scopes,
+                                     service::audit_transport transport = service::audit_transport::unix)
+    -> std::expected<::centurion::v1::ListModelsResponse, service::error>;
+
+/**
+ * @brief Explain one model through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical ExplainModel request.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The model explanation, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_explain_model(const std::filesystem::path& database_path,
+                                       const ::centurion::v1::ExplainModelRequest& request, std::string_view principal,
+                                       std::span<const std::string> authorization_scopes,
+                                       service::audit_transport     transport = service::audit_transport::unix)
+    -> std::expected<::centurion::v1::ExplainModelResponse, service::error>;
+
+/**
+ * @brief Read a console's current model selection through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical GetConsoleModelSelection request.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The current model selection, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_get_console_model_selection(const std::filesystem::path&                          database_path,
+                                                     const ::centurion::v1::GetConsoleModelSelectionRequest& request,
+                                                     std::string_view              principal,
+                                                     std::span<const std::string>  authorization_scopes,
+                                                     service::audit_transport      transport = service::audit_transport::unix)
+    -> std::expected<::centurion::v1::GetConsoleModelSelectionResponse, service::error>;
+
+/**
+ * @brief Select a console's model through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical SelectConsoleModel request, carrying the request-ledger admission identity.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The updated model selection, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_select_console_model(const std::filesystem::path&                     database_path,
+                                              const ::centurion::v1::SelectConsoleModelRequest& request,
+                                              std::string_view              principal,
+                                              std::span<const std::string>  authorization_scopes,
+                                              service::audit_transport      transport = service::audit_transport::unix)
+    -> std::expected<::centurion::v1::SelectConsoleModelResponse, service::error>;
+
 } // namespace centurion::daemon
