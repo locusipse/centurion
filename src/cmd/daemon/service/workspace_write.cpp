@@ -195,17 +195,14 @@ auto workspace_write_failure_name(workspace_write_failure_class value) noexcept 
   std::unreachable();
 }
 
-workspace_write_plan::workspace_write_plan(workspace_descriptor parent, std::string leaf, std::string normalized_path,
-                                           store::workspace_mutation_operation operation,
-                                           std::optional<std::string> preimage_sha256, std::string postimage_sha256,
-                                           std::string content, std::uint64_t result_ceiling, unsigned int mode)
-    : _parent(std::move(parent)), _leaf(std::move(leaf)), _normalized_path(std::move(normalized_path)), _operation(operation),
-      _preimage_sha256(std::move(preimage_sha256)), _postimage_sha256(std::move(postimage_sha256)), _content(std::move(content)),
-      _result_ceiling(result_ceiling), _mode(mode) {
+workspace_write_plan::workspace_write_plan(workspace_descriptor parent, std::string leaf, workspace_write_result result,
+                                           store::workspace_mutation_operation operation, std::string content, unsigned int mode)
+    : _parent(std::move(parent)), _leaf(std::move(leaf)), _result(std::move(result)), _operation(operation),
+      _content(std::move(content)), _mode(mode) {
 }
 
 auto workspace_write_plan::normalized_path() const noexcept -> const std::string& {
-  return _normalized_path;
+  return _result.normalized_path_;
 }
 
 auto workspace_write_plan::operation() const noexcept -> store::workspace_mutation_operation {
@@ -213,15 +210,15 @@ auto workspace_write_plan::operation() const noexcept -> store::workspace_mutati
 }
 
 auto workspace_write_plan::preimage_sha256() const noexcept -> const std::optional<std::string>& {
-  return _preimage_sha256;
+  return _result.preimage_sha256_;
 }
 
 auto workspace_write_plan::postimage_sha256() const noexcept -> const std::string& {
-  return _postimage_sha256;
+  return _result.postimage_sha256_;
 }
 
 auto workspace_write_plan::content_unchanged() const noexcept -> bool {
-  return _preimage_sha256.has_value() && *_preimage_sha256 == _postimage_sha256;
+  return _result.preimage_sha256_.has_value() && *_result.preimage_sha256_ == _result.postimage_sha256_;
 }
 
 auto workspace_write_plan::valid() const noexcept -> bool {
@@ -332,7 +329,13 @@ auto workspace_file_writer::plan(const workspace_write_request& request, const s
     if (!bytes)
       return std::unexpected(bytes.error());
     preimage = crypto::sha256_hex(*bytes);
-    mode     = static_cast<unsigned int>(metadata.st_mode) & 07777U;
+    // Permission bits carry across a replacement; privilege bits do not. ADR-0040 authorizes
+    // writing regular files, not propagating setuid, setgid, or sticky onto a new inode whose
+    // contents an untrusted model chose — a preserved setuid bit would name the daemon's own uid as
+    // the identity those bytes execute as, which is the host-compromise class the decision exists
+    // to keep closed. Preserving 0777 keeps an operator's executable script executable, which is
+    // what CCA-011 actually requires.
+    mode = static_cast<unsigned int>(metadata.st_mode) & 0777U;
   }
 
   // Optimistic concurrency, and the whole of what preserves an operator's concurrent edits: a file
@@ -341,9 +344,23 @@ auto workspace_file_writer::plan(const workspace_write_request& request, const s
   if (preimage != request.expected_sha256_)
     return refuse(workspace_write_failure_class::preimage_conflict);
 
-  auto postimage = crypto::sha256_hex(request.content_);
-  return workspace_write_plan(std::move(parent), leaf, normalized->normalized_, request.operation_, std::move(preimage),
-                              std::move(postimage), request.content_, limits.maximum_result_bytes_, mode);
+  // The canonical result is settled here, while refusing is still free. Every field is already
+  // known, so the serialized-size ceiling is a plan-phase decision; deferring it past the rename
+  // would report a failure for a mutation whose postimage is durable, and the evidence row recorded
+  // between the two phases would resolve against a state contradicting the reported outcome.
+  workspace_write_result result{
+      .normalized_path_  = normalized->normalized_,
+      .created_          = request.operation_ == store::workspace_mutation_operation::create_if_absent,
+      .preimage_sha256_  = std::move(preimage),
+      .postimage_sha256_ = crypto::sha256_hex(request.content_),
+      .bytes_written_    = static_cast<std::uint64_t>(request.content_.size()),
+      .canonical_json_   = {},
+  };
+  result.canonical_json_ = canonical_result_json(result);
+  if (result.canonical_json_.size() > limits.maximum_result_bytes_)
+    return refuse(workspace_write_failure_class::result_too_large);
+
+  return workspace_write_plan(std::move(parent), leaf, std::move(result), request.operation_, request.content_, mode);
 }
 
 auto workspace_file_writer::commit(workspace_write_plan plan) const
@@ -408,18 +425,10 @@ auto workspace_file_writer::commit(workspace_write_plan plan) const
   if (!flush_directory(parent))
     return refuse(workspace_write_failure_class::io_failure);
 
-  workspace_write_result result{
-      .normalized_path_  = plan._normalized_path,
-      .created_          = plan._operation == store::workspace_mutation_operation::create_if_absent,
-      .preimage_sha256_  = plan._preimage_sha256,
-      .postimage_sha256_ = plan._postimage_sha256,
-      .bytes_written_    = static_cast<std::uint64_t>(plan._content.size()),
-      .canonical_json_   = {},
-  };
-  result.canonical_json_ = canonical_result_json(result);
-  if (result.canonical_json_.size() > plan._result_ceiling)
-    return refuse(workspace_write_failure_class::result_too_large);
-  return result;
+  // The result was settled and bounds-checked at plan time, so there is nothing left here that can
+  // refuse. Once the rename is durable the mutation has happened, and this phase reports it rather
+  // than deciding anything about it.
+  return std::move(plan._result);
 }
 
 } // namespace centurion::daemon

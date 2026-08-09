@@ -36,6 +36,13 @@ auto digest(std::string_view bytes) -> std::string {
   return centurion::crypto::sha256_hex(bytes);
 }
 
+/** @brief Report whether any staged temporary was left behind in one directory. */
+auto staged_temporaries(const std::filesystem::path& directory) -> std::size_t {
+  return static_cast<std::size_t>(std::ranges::count_if(std::filesystem::directory_iterator(directory), [](const auto& entry) {
+    return entry.path().filename().string().starts_with(".centurion-write-");
+  }));
+}
+
 /**
  * @brief A workspace root plus a sibling directory that is deliberately outside it.
  *
@@ -256,7 +263,6 @@ TEST_CASE("CCA-006 a symlink swapped mid-traversal cannot redirect a write",
   workspace.put(workspace.root() / "a" / "b" / "file.txt", "inside\n");
   std::filesystem::create_directories(workspace.outside() / "vault");
 
-  const auto inside_leaf   = workspace.root() / "a" / "b" / "file.txt";
   const auto swapped_leaf  = workspace.root() / "a" / "b.real" / "file.txt";
   const auto escaped_leaf  = workspace.outside() / "vault" / "file.txt";
   const auto swap_point    = workspace.root() / "a" / "b";
@@ -289,16 +295,23 @@ TEST_CASE("CCA-006 a symlink swapped mid-traversal cannot redirect a write",
   }
 
   SECTION("repeated swapping never places a byte outside the root") {
+    // The external file is seeded, and seeded with content DIFFERENT from the contained file's, so
+    // that an escape is detectable in two independent ways: the sweep's per-iteration content check
+    // below, and the refusal-class exclusion — a plan that escaped would digest these bytes and
+    // surface as preimage_conflict, a class the exclusion list refuses to admit. Left absent, an
+    // escape would instead surface as not_found, which that list admits.
+    workspace.put(escaped_leaf, "external content\n");
+
     // POSITIVE CONTROL — a path-based write through the symlink really does escape, so the sweep
     // below is watching a location that is genuinely reachable when containment is absent.
     std::filesystem::rename(swap_point, workspace.root() / "a" / "b.real");
     std::filesystem::create_directory_symlink(workspace.outside() / "vault", swap_point);
     workspace.put(workspace.root() / "a" / "b" / "file.txt", "escaped\n");
-    REQUIRE(std::filesystem::exists(escaped_leaf));
-    std::filesystem::remove(escaped_leaf);
+    REQUIRE(workspace.get(escaped_leaf) == "escaped\n");
+    workspace.put(escaped_leaf, "external content\n");
     std::filesystem::remove(swap_point);
     std::filesystem::rename(workspace.root() / "a" / "b.real", swap_point);
-    REQUIRE_FALSE(std::filesystem::exists(escaped_leaf));
+    REQUIRE(workspace.get(escaped_leaf) == "external content\n");
 
     // Content identical to the file's own is used so the preimage stays valid across every
     // iteration; what is under test is where the rename lands, not whether the digest advances.
@@ -326,9 +339,10 @@ TEST_CASE("CCA-006 a symlink swapped mid-traversal cannot redirect a write",
       } else {
         ++refusals[outcome.error().classification_];
       }
-      // Nothing may ever appear outside the root, checked every iteration rather than once at the
-      // end, so a transient escape cannot be cleaned up by a later loop and go unseen.
-      REQUIRE_FALSE(std::filesystem::exists(escaped_leaf));
+      // The external file must never change, checked every iteration rather than once at the end,
+      // so a transient escape cannot be overwritten by a later loop and go unseen. Comparing
+      // content rather than existence also catches an escape that overwrites instead of creating.
+      REQUIRE(workspace.get(escaped_leaf) == "external content\n");
     }
     running.store(false, std::memory_order_relaxed);
     swapper.join();
@@ -347,24 +361,26 @@ TEST_CASE("CCA-006 a symlink swapped mid-traversal cannot redirect a write",
     //                      unaltered, and because the containment assertion below does not depend
     //                      on the label at all.
     //
-    // preimage_conflict and io_failure are deliberately NOT admitted. A preimage conflict would
-    // mean the traversal had reached a file other than the one inside the root, which is the leak
-    // this case exists to detect, and admitting it would let that leak pass as an ordinary refusal.
+    // preimage_conflict and io_failure are deliberately NOT admitted, and the external file is
+    // seeded with content differing from the contained one specifically so that exclusion bites: a
+    // plan that escaped would digest "external content\n", disagree with the expected preimage, and
+    // surface as preimage_conflict. Were the external file merely absent, an escape would surface
+    // as not_found — a class this set admits — and the leak would pass as an ordinary refusal.
     for (const auto& [classification, count] : refusals) {
       INFO("refusal " << centurion::daemon::workspace_write_failure_name(classification) << " occurred " << count << " times");
       CHECK((classification == workspace_write_failure_class::symlink_rejected ||
              classification == workspace_write_failure_class::not_found ||
              classification == workspace_write_failure_class::not_regular));
     }
-    // The sweep is only evidence if it actually exercised the primitive.
-    CHECK(landed + std::ranges::fold_left(refusals | std::views::values, std::size_t{}, std::plus{}) == iterations);
-    CHECK_FALSE(std::filesystem::exists(escaped_leaf));
+    // The sweep is only evidence if the primitive actually did work under it. Counting outcomes
+    // against the iteration count would be a tautology — every iteration increments exactly one
+    // counter — so what is asserted is that mutations genuinely landed while the swapper ran.
+    // Whether any individual iteration lost the race is not asserted, because that is scheduling
+    // and asserting it would be flaky; the deterministic section above is what proves the handle
+    // semantics, and this section proves only that no byte ever left the root.
+    CHECK(landed > 0U);
+    CHECK(workspace.get(escaped_leaf) == "external content\n");
   }
-
-  std::error_code ignored;
-  std::filesystem::remove(swap_point, ignored);
-  CHECK_FALSE(std::filesystem::exists(workspace.outside() / "vault" / "escaped.txt"));
-  (void)inside_leaf;
 }
 
 TEST_CASE("CCA-007 a hardlink to an external file is not written through",
@@ -428,8 +444,10 @@ TEST_CASE("CCA-008 special files are not writable", "[daemon][workspace][tool][w
 
   CHECK(refusal(*writer, replace_request("pipe", digest(""), "agent\n")) == workspace_write_failure_class::not_regular);
   CHECK(refusal(*writer, replace_request("directory", digest(""), "agent\n")) == workspace_write_failure_class::not_regular);
-  // A creation aimed at an existing special file must not be admitted either; it is refused for
-  // what the entry is, before any absence claim is considered.
+  // A creation aimed at an existing special file must not be admitted either. It is refused for the
+  // entry being present at all, which is decided before the entry's type is consulted — a creation
+  // asserts absence, and absence is what fails first. The distinction matters to the operator
+  // reading the class: `already_exists` is the honest reason, not `not_regular`.
   CHECK(refusal(*writer, create_request("pipe", "agent\n")) == workspace_write_failure_class::already_exists);
 
   CHECK(S_ISFIFO(metadata_of(workspace.root() / "pipe").st_mode));
@@ -555,6 +573,24 @@ TEST_CASE("CCA-011 an operator's dirty worktree survives agent work", "[daemon][
   // A worktree survives its file modes too. Temp-file-and-rename would otherwise silently
   // downgrade an executable script to whatever mode the temporary was created with.
   CHECK((metadata_of(workspace.root() / "script.sh").st_mode & 07777) == 0755);
+
+  // Permission bits are preserved; privilege bits are not. ADR-0040 authorizes writing regular
+  // files, not carrying setuid, setgid, or sticky across a replacement whose contents an untrusted
+  // model chose — the replaced file is a new inode holding agent bytes, and a setuid bit on it
+  // would name the daemon's uid as the identity those bytes run as. Content passing `valid_utf8`
+  // is not a meaningful barrier here, since that check admits embedded NUL.
+  workspace.put(workspace.root() / "privileged.sh", "#!/bin/sh\necho committed\n");
+  REQUIRE(::chmod((workspace.root() / "privileged.sh").c_str(), 04755) == 0);
+  // THE TRAP IS REAL — the file genuinely carries setuid before the mutation.
+  REQUIRE((metadata_of(workspace.root() / "privileged.sh").st_mode & 07777) == 04755);
+
+  REQUIRE(land(*writer, replace_request("privileged.sh", digest("#!/bin/sh\necho committed\n"), "#!/bin/sh\necho agent\n"))
+              .has_value());
+  const auto replaced = metadata_of(workspace.root() / "privileged.sh").st_mode;
+  CHECK((replaced & 07777) == 0755);
+  CHECK((replaced & static_cast<decltype(replaced)>(S_ISUID)) == 0);
+  CHECK((replaced & static_cast<decltype(replaced)>(S_ISGID)) == 0);
+  CHECK(workspace.get(workspace.root() / "privileged.sh") == "#!/bin/sh\necho agent\n");
 }
 
 TEST_CASE("CCA-014 a mutation writing identical content is a no-change success",
@@ -632,9 +668,80 @@ TEST_CASE("the mutation primitive refuses content the mutation surface excludes"
                                                  .content_         = "agent\n"}) == workspace_write_failure_class::invalid_path);
 
   CHECK(workspace.get(workspace.root() / "text.txt") == "inside\n");
-  // No refused mutation leaves a staged temporary behind.
-  for (const auto& entry : std::filesystem::directory_iterator(workspace.root()))
-    CHECK_FALSE(entry.path().filename().string().starts_with(".centurion-write-"));
+  // These four refuse inside `plan`, before anything is staged, so this scan is a statement about
+  // the plan phase only. The commit phase's own cleanup is asserted separately, against a failure
+  // that actually reaches it — a scan placed only here would be a check that cannot fail.
+  CHECK(staged_temporaries(workspace.root()) == 0U);
+}
+
+TEST_CASE("a canonical result over the frozen ceiling is refused before anything is staged",
+          "[daemon][workspace][tool][write][unit]") {
+  write_workspace workspace("ceiling");
+  workspace.put(workspace.root() / "target.txt", "inside\n");
+  workspace.put(workspace.root() / "control.txt", "inside\n");
+
+  auto writer = workspace_file_writer::open_root(workspace.root());
+  REQUIRE(writer.has_value());
+
+  // POSITIVE CONTROL — the identical mutation under the default ceiling is admitted, so the
+  // refusal below is attributable to the ceiling and to nothing else about the request.
+  REQUIRE(land(*writer, replace_request("control.txt", digest("inside\n"), "agent\n")).has_value());
+
+  // The ceiling is operator-configurable below its default, so a result that cannot be serialized
+  // within it is a reachable configuration rather than a theoretical one.
+  auto narrow                  = limits();
+  narrow.maximum_result_bytes_ = 64U;
+
+  auto planned = writer->plan(replace_request("target.txt", digest("inside\n"), "agent\n"), narrow);
+  REQUIRE_FALSE(planned.has_value());
+  CHECK(planned.error().classification_ == workspace_write_failure_class::result_too_large);
+
+  // THE POINT OF THE CASE. Every input to the canonical result is known before the write, so this
+  // refusal must precede the effect. Reported after the rename it would hand the caller a failure
+  // for a mutation whose postimage is already durable, and the evidence row recorded between plan
+  // and commit would then resolve against a filesystem state contradicting the reported outcome.
+  CHECK(workspace.get(workspace.root() / "target.txt") == "inside\n");
+  CHECK(staged_temporaries(workspace.root()) == 0U);
+}
+
+TEST_CASE("a mutation that fails after staging removes its temporary", "[daemon][workspace][tool][write][containment][unit]") {
+  write_workspace workspace("staging");
+  workspace.put(workspace.root() / "target.txt", "inside\n");
+
+  auto writer = workspace_file_writer::open_root(workspace.root());
+  REQUIRE(writer.has_value());
+
+  // POSITIVE CONTROL — the same plan committed against an untouched tree succeeds, so the failure
+  // below is caused by the swap and not by anything wrong with the plan itself.
+  {
+    auto planned = writer->plan(replace_request("target.txt", digest("inside\n"), "agent\n"), limits());
+    REQUIRE(planned.has_value());
+    REQUIRE(writer->commit(std::move(*planned)).has_value());
+    REQUIRE(workspace.get(workspace.root() / "target.txt") == "agent\n");
+    REQUIRE(staged_temporaries(workspace.root()) == 0U);
+  }
+
+  // Reuse CCA-006's window: `plan` retains the parent handle, and the leaf is replaced between the
+  // two phases. A rename onto a non-empty directory cannot succeed, which drives the commit phase
+  // past staging and into its failure path — the only route that reaches the cleanup at all.
+  auto planned = writer->plan(replace_request("target.txt", digest("agent\n"), "second\n"), limits());
+  REQUIRE(planned.has_value());
+
+  std::filesystem::remove(workspace.root() / "target.txt");
+  std::filesystem::create_directories(workspace.root() / "target.txt");
+  workspace.put(workspace.root() / "target.txt" / "occupant.txt", "occupied\n");
+  REQUIRE(S_ISDIR(metadata_of(workspace.root() / "target.txt").st_mode));
+
+  auto committed = writer->commit(std::move(*planned));
+  REQUIRE_FALSE(committed.has_value());
+  CHECK(committed.error().classification_ == workspace_write_failure_class::io_failure);
+
+  // The failed mutation left nothing behind: no staged temporary, and the directory that blocked
+  // the rename is untouched. Without the cleanup on the commit-phase failure path this scan finds
+  // an orphan, which is precisely what makes this assertion able to fail.
+  CHECK(staged_temporaries(workspace.root()) == 0U);
+  CHECK(S_ISDIR(metadata_of(workspace.root() / "target.txt").st_mode));
+  CHECK(workspace.get(workspace.root() / "target.txt" / "occupant.txt") == "occupied\n");
 }
 
 TEST_CASE("a symlinked workspace root is refused before any traversal", "[daemon][workspace][tool][write][unit]") {

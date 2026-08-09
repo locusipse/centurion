@@ -81,21 +81,23 @@ export struct workspace_write_result {
  * component swapped in that window cannot redirect the write.
  */
 export class workspace_write_plan {
-  workspace_descriptor                _parent;
-  std::string                         _leaf;
-  std::string                         _normalized_path;
+  workspace_descriptor _parent;
+  std::string          _leaf;
+  // The complete canonical result, including its serialized form, is settled here rather than after
+  // the rename. Every input to it — path, operation, both digests, byte count — is known before a
+  // byte is staged, so every reason to refuse is available while refusing is still free. A refusal
+  // raised after the rename would report failure for a mutation whose postimage is already durable,
+  // and the evidence row the caller records between the two phases would then be resolved against a
+  // filesystem state that contradicts the outcome the caller was handed.
+  workspace_write_result              _result;
   store::workspace_mutation_operation _operation{};
-  std::optional<std::string>          _preimage_sha256;
-  std::string                         _postimage_sha256;
   std::string                         _content;
-  std::uint64_t                       _result_ceiling{};
   unsigned int                        _mode{};
 
   friend class workspace_file_writer;
 
-  workspace_write_plan(workspace_descriptor parent, std::string leaf, std::string normalized_path,
-                       store::workspace_mutation_operation operation, std::optional<std::string> preimage_sha256,
-                       std::string postimage_sha256, std::string content, std::uint64_t result_ceiling, unsigned int mode);
+  workspace_write_plan(workspace_descriptor parent, std::string leaf, workspace_write_result result,
+                       store::workspace_mutation_operation operation, std::string content, unsigned int mode);
 
 public:
   /** @brief Canonical relative path this plan will land against. @return Normalized path. */
