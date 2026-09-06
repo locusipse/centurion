@@ -48,6 +48,8 @@ What becomes easier, what becomes harder, what is now a commitment.
 
 ## Index
 
+- [0041 — Embeddable runtime and registered extensions](0041-embeddable-runtime-and-registered-extensions.md) (accepted; [library-consumption status and delivery plan](../library-consumption.md))
+
 - [0001 — Versioned Lua durable-activity host](0001-versioned-lua-activity-host.md) (accepted)
 - [0002 — libuv and libcurl runtime topology](0002-libuv-libcurl-runtime-topology.md) (accepted)
 - [0003 — Containerized development-stack topology](0003-containerized-dev-stack-topology.md) (accepted)

@@ -11,3 +11,9 @@ add_subdirectory(model)
 add_subdirectory(activity)
 add_subdirectory(workflow)
 add_subdirectory(lua)
+# Runtime composition is shared by the stock daemon and future integration
+# hosts. These targets must remain library-owned so the runtime never depends
+# on command application targets.
+add_subdirectory(daemon_service)
+add_subdirectory(daemon_model)
+add_subdirectory(runtime)

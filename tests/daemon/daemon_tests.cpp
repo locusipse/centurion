@@ -1158,6 +1158,26 @@ TEST_CASE("daemon loads migrations from an explicit relocated directory", "[daem
   REQUIRE(std::filesystem::exists(workspace.database_path()));
 }
 
+TEST_CASE("runtime reports missing migration resources and releases startup state", "[daemon][lifecycle][scenario-2650]") {
+  daemon_workspace           workspace;
+  const auto                 missing_resources = workspace.database_path().parent_path() / "missing-migrations";
+  centurion::daemon::runtime runtime(centurion::daemon::runtime_configuration{
+      .database_path_   = workspace.database_path(),
+      .migrations_path_ = missing_resources,
+      .mode_            = centurion::daemon::run_mode::continuous,
+  });
+
+  auto initialized = runtime.initialize();
+  REQUIRE_FALSE(initialized.has_value());
+  CHECK(initialized.error().contains(missing_resources.string()));
+  CHECK_FALSE(runtime.running());
+  CHECK(runtime.shutdown().has_value());
+
+  std::error_code removed;
+  std::filesystem::remove(workspace.database_path(), removed);
+  CHECK_FALSE(removed);
+}
+
 TEST_CASE("continuous daemon honors embedded cancellation and drains cleanly", "[daemon][shutdown]") {
   daemon_workspace                                workspace;
   std::mutex                                      outcome_mutex;
@@ -2431,9 +2451,8 @@ auto create_console_over_tcp(std::uint16_t port, std::string_view request_id) ->
     ::centurion::v1::ErrorDetail detail;
     const auto                   decoded =
         detail.ParseFromString(frame->payload_) ? detail.DebugString() : std::string("<not decodable as ErrorDetail>");
-    FAIL("create console session returned frame kind " << static_cast<unsigned>(frame->kind_) << ": as ErrorDetail ["
-                                                       << decoded << "], raw payload [" << escape_payload(frame->payload_)
-                                                       << "]");
+    FAIL("create console session returned frame kind " << static_cast<unsigned>(frame->kind_) << ": as ErrorDetail [" << decoded
+                                                       << "], raw payload [" << escape_payload(frame->payload_) << "]");
     return {};
   }
   ::centurion::v1::CreateConsoleSessionResponse response;
@@ -5687,7 +5706,7 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
 // in every other test and in production.
 
 TEST_CASE("engine initialize() runs its phases in the fixed order for continuous mode and tears down cleanly",
-          "[daemon][lifecycle][phases]") {
+          "[daemon][lifecycle][phases][scenario-2649]") {
   daemon_workspace           workspace;
   std::vector<std::string>   observed;
   centurion::daemon::runtime runtime(
@@ -5841,8 +5860,8 @@ TEST_CASE("engine initialize() drains once after register_activities and stops b
   CHECK(runtime.shutdown().has_value());
 }
 
-TEST_CASE("injected once-mode factory drains a workflow and its durable activity before supervision",
-          "[daemon][lifecycle][once][store-injection][workflow][activity]") {
+TEST_CASE("runtime fixture starts and drains a durable activity before supervision",
+          "[daemon][lifecycle][once][store-injection][workflow][activity][scenario-2648]") {
   daemon_workspace workspace;
   auto             edge_database = migrated_database(workspace.database_path());
   const auto       run_id =

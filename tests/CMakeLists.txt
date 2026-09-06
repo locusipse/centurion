@@ -69,7 +69,7 @@ add_subdirectory(activity)
 add_subdirectory(workflow)
 add_subdirectory(lua)
 
-if(TARGET centurion_daemon_app)
+if(TARGET centurion_runtime)
   add_subdirectory(daemon)
 endif()
 

@@ -1,17 +1,11 @@
 # ------------------------------------------------------------------------------
 # centuriond — the workflow agent runner daemon.
 #
-# model/ owns the `centurion.daemon.model` module. service/ owns the
-# `centurion::service` handlers and the transport adapter, and
-# is the documented modules-first exception (generated Protobuf headers cannot
-# compile in a module unit; see service/CMakeLists.txt). engine/ owns the
-# `centurion.daemon` module: the composition root and lifecycle API. main.cpp is
-# the process entry point and the only daemon translation unit outside a module.
+# The reusable runtime, model, services, and transports live under `src/lib/`.
+# This directory owns only stock-host process policy: invocation configuration,
+# signal handling, health checks, and exit policy.
 # ------------------------------------------------------------------------------
 add_subdirectory(config)
-add_subdirectory(service)
-add_subdirectory(model)
-add_subdirectory(engine)
 
 add_library(centurion_daemon_healthcheck STATIC)
 add_library(centurion::daemon_healthcheck ALIAS centurion_daemon_healthcheck)
@@ -38,7 +32,7 @@ set_target_properties(centuriond PROPERTIES CXX_MODULE_STD ON)
 
 target_link_libraries(
   centuriond
-  PRIVATE centurion::daemon_app centurion::daemon_healthcheck
+  PRIVATE centurion::runtime centurion::daemon_healthcheck
           centurion::daemon_workspace_tool_config
           etc::argpcli
           centurion::config

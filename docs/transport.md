@@ -30,7 +30,7 @@ It explicitly does **not** own, and only references at the seam:
   facade.
 
 Directory-level orientation is in
-[`src/cmd/daemon/service/README.md`](../src/cmd/daemon/service/README.md); the
+[`src/lib/daemon_service/README.md`](../src/lib/daemon_service/README.md); the
 line-by-line request flow is in `tcp_listener.cpp` and is deliberately not
 restated here.
 
@@ -47,7 +47,7 @@ restated here.
 | Full method roster (run/console/workspace/interaction/models/health/agent/artifact) | Built | `dispatch()` ladder |
 | Embedded in-process adapter (no socket)                 | Built   | `ingress.{hpp,cpp}` `start_run_embedded` |
 | Durable `(principal, request_id)` ledger on mutations   | Built   | ADR-0005 |
-| Fail-closed capability advertisement (health + pre-dispatch gate) | Built | `advertised_capability`, `artifact_readiness`, `workspace_readiness` — see [service/README.md](../src/cmd/daemon/service/README.md#capability-advertisement) |
+| Fail-closed capability advertisement (health + pre-dispatch gate) | Built | `advertised_capability`, `artifact_readiness`, `workspace_readiness` — see [service README](../src/lib/daemon_service/README.md#capability-advertisement) |
 | Advertisement scoped to the requesting principal/transport | Built (not yet differentiating) | the workspace tool keys carry an authorization axis — `dispatch()` threads this listener's principal and its fixed `loopback` transport into `workspace_capability_probe`. One shared bearer token means every authenticated caller resolves to the same principal, so the axis is enforced but cannot yet differentiate one operator from another (GAP-007) |
 | Distinct wire error code for unauthenticated/permission | Partial | maps to `invalid_argument` — the `centurion.v1.ErrorCode` enum has no dedicated value |
 | gRPC transport adapter                                  | Planned | ADR-0032 (accepted) |
@@ -55,7 +55,7 @@ restated here.
 
 ## The invariant that shapes everything
 
-> **No generated Protobuf header is included outside `src/cmd/daemon/service/`.**
+> **No generated Protobuf header is included outside `src/lib/daemon_service/`.**
 
 Generated Protobuf headers do not compile inside a C++ module unit on the pinned
 toolchain (protobuf declares `VarintParseSlowArm` with internal linkage; Clang
@@ -285,7 +285,7 @@ ADR-0010).
 - [tech-spec.md](tech-spec.md) — runtime topology (ADR-0002), engine facade,
   client side.
 - [workflow-engine.md](workflow-engine.md) — the runtime the services drive.
-- [`src/cmd/daemon/service/README.md`](../src/cmd/daemon/service/README.md) —
+- [`src/lib/daemon_service/README.md`](../src/lib/daemon_service/README.md) —
   directory orientation and the module-boundary rationale.
 - ADR-0002 — libuv/libcurl runtime topology.
 - ADR-0003 — containerized development-stack topology (selects the loopback TCP
