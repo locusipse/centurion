@@ -3,8 +3,9 @@
 ## Status and scope
 
 Accepted Centurion-only runtime-extraction design, governed by
-[ADR-0041](adr/0041-embeddable-runtime-and-registered-extensions.md). Inspection
-baseline: `9ed54f31`, 2026-09-06; working tree clean before this proposal.
+[ADR-0042](adr/0042-consumer-boundary-for-library-consumption.md), which
+supersedes [ADR-0041](adr/0041-embeddable-runtime-and-registered-extensions.md).
+Inspection baseline: `9ed54f31`, 2026-09-06; working tree clean before this proposal.
 Source and existing tests were inspected before implementation. Public runtime
 composition is now owned by `src/lib/runtime/` as `centurion::runtime`; its
 module name remains `centurion.daemon` while source-consumption/package export
@@ -21,8 +22,8 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 |---|---|---|
 | Embeddable lifecycle | Built | `src/lib/runtime/engine.cppm`: initialize/running/shutdown and caller stop token; the stock daemon remains a thin process host. |
 | Registered activities | Partial | `src/lib/activity/activity.cppm`: type/effect/coroutine callback registry; context exposes store claim type; no public abstract extension contract or version/schema descriptor. |
-| Durable workflow execution | Built | `src/lib/workflow/`, `src/lib/lua/`, existing workflow tests; reuse rather than create another runner. |
-| Consumer-selected workflow admission | Partial | Versioned definitions exist; `WorkflowService` exposes get/list, not registration. Console-derived agent authority is not general headless admission. |
+| Durable workflow execution | Built | `src/lib/workflow/`, `src/lib/lua/`, and existing workflow tests provide the execution authority that the runtime composes. |
+| Consumer-selected workflow admission | Partial | Versioned definitions exist; `WorkflowService` exposes get/list, not registration. Generic non-console admission remains a Centurion capability to design. |
 | Reusable protocol client | Partial | Run stubs and client composition live under `src/cmd/cli/`; extract from presentation without importing daemon execution. |
 | Library-only runtime build | In progress | Runtime composition has moved to `src/lib/runtime/`; independent source-consumer target publication follows this extraction. |
 | Dependency/resource packaging | Partial | Public module file sets exist; no supported runtime/client package export. Engine defaults migrations to source checkout; shared dependency composition needs proof. |
@@ -33,20 +34,20 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 ## Architecture
 
 ```text
-planar-execute -> Centurion client -> local service -> integration host
-                                                    | runtime library
-                                                    | registered extensions
-                                                    | durable Lua workflows
-                                                    v
-                                              Centurion state
-
-Planar coordination extension -> planar / planar-agent CLI -> Planar state
+consumer application -> Centurion client -> local service -> integration host
+                                                       | runtime library
+                                                       | registered extensions
+                                                       | durable Lua workflows
+                                                       v
+                                                 Centurion state
 ```
 
 The host owns process lifetime. The runtime owns engine composition and durable
 execution. An extension supplies an activity implementation through the public
 abstract interface. The client owns no Lua VM, scheduling, or execution database.
-Stock `centuriond` and a Planar-specific host exercise the same runtime.
+Stock `centuriond` and an integration host exercise the same runtime. Consumer
+workflow conversion, host wiring, and coordination state are outside this
+document's scope; see [ADR-0042](adr/0042-consumer-boundary-for-library-consumption.md).
 
 ### Extension contract
 
@@ -85,31 +86,16 @@ invented success and leaves uncertain effects for recovery.
 Separate runtime/client targets from executable options. Audit unconditional
 dependencies, global cache settings, target-name collisions, and transitive
 module requirements. Build against a compatible pinned compiler/libc++/language
-configuration, including the C++23 Centurion/C++26 Planar boundary. Use a pinned
-release archive with hash and checked-in dependency cache, following repository
-vendoring policy. Resolve migrations without the original source checkout.
+configuration. Use a pinned release archive with hash and checked-in dependency
+cache, following repository vendoring policy. Resolve migrations without the
+original source checkout.
 
 A separately installed CMake package and prebuilt ABI distribution are later
 packaging options; first prove source consumption in an independent build.
 
-## Existing Planar work
-
-| Existing plan | Disposition proposed for this work |
-|---|---|
-| 905 — daemon lifecycle refactor (done) | Reuse its facade and lifecycle separation; do not reopen. |
-| 980 / 982 — coding authority / file mutation | Audit relevant effect, authority, and recovery tasks before implementing headless capabilities. Do not require all native editing features for library extraction. |
-| 983 / 984 — contained commands / recovery | Coordinate subprocess containment and ambiguous effects; avoid a second process supervisor with conflicting semantics. |
-| 985 / 986 — lifecycle/release and deferred work | Reuse applicable verification; retain unrelated work separately. |
-| 990 / 995 — Unix console parity and verification | Current HEAD serves console methods. Reuse remaining transport tests, especially drain and reconnect. Full console parity is not automatically a prerequisite for the minimal run client. |
-
-No old task is marked complete based on this inspection. The 109 previously
-listed todo tasks and 14 open questions need targeted reconciliation, not blanket
-abandonment. Plans live under `project:centurion`; the new plan records this
-proposal's milestones without duplicating the old task graph.
-
 ## Delivery milestones
 
-1. **Freeze the consumption contract.** Review ADR-0041, map affected accepted
+1. **Freeze the consumption contract.** Review ADR-0042, map affected accepted
    ADRs, finalize extension ownership/concurrency/versioning and headless admission.
    Gate: each public boundary, compatibility rule, and old-plan dependency is
    explicit; resolve transport and resource-policy choices below.
@@ -131,15 +117,13 @@ proposal's milestones without duplicating the old task graph.
    Gate: racing callers start one host; submitting during retirement loses no
    acknowledged work; caller death leaves execution alive; parked interaction
    survives restart; timer behavior and bounded shutdown match policy.
-6. **Prove Planar integration.** Pinned source consumption, a thin extension host,
-   one Planar workflow, and a fake headless-agent activity before real providers.
-   Gate: task/run correlation, claim heartbeat, exactly one coordinated terminal
-   outcome, crash reconciliation, and evidence collection work across both state
-   stores. Planar removes its Lua execution path only after workflow inventory,
-   activity mapping, compatibility and acceptance parity are verified.
+6. **Prove independent consumer acceptance.** Pinned source consumption, a thin
+   extension host, and a fixture workflow establish the generic runtime,
+   registration, and client contracts. Gate: the fixture proves the documented
+   Centurion behavior without consumer product code or state.
 
 Milestones 2 and 3 establish library consumption. Milestones 4–6 establish the
-intended product integration; extraction alone does not make that integration ready.
+remaining generic Centurion contracts; consumer integration is separate work.
 
 ## Open design choices
 
@@ -152,8 +136,8 @@ intended product integration; extraction alone does not make that integration re
 - Choose packaged migration directory versus embedded immutable migration assets.
 - Define provider CLI adapters' containment, credentials, global budget accounting,
   and process-tree reconciliation before allowing real agent effects.
-- Choose the Planar-side host binary name and the owner of claim heartbeat and
-  terminal reconciliation; avoid two independent owners of one claim.
+- Consumer startup, workflow conversion, and coordination policy belong to
+  consumer-specific design work, outside this delivery.
 
 ## Invariants
 

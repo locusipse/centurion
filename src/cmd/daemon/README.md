@@ -22,8 +22,8 @@ libraries below.
 | `config.cppm` | (module, owned by the exe) | Command-line schema + effective invocation resolution. Composition-root policy; nothing else links it. |
 | `config/` | `centurion::daemon_workspace_tool_config` (`centurion.daemon.workspace_tool_config`) | The workspace-tool configuration entries, their GAP-011 reload classification (declared as data only — the daemon has no reload path, so nothing enforces it at runtime), the typed projection, and the redacted diagnostic. A library rather than part of `config.cppm` so a test target can link it. |
 | [`../../lib/runtime/`](../../lib/runtime/) | `centurion::runtime` (`centurion.daemon`) | The reusable composition root and lifecycle API. Production injects `runtime_configuration`; tests alone inject exported `engine_test_config`. See its [README](../../lib/runtime/README.md). |
-| `model/` | `centurion::daemon_model` (`centurion.daemon.model`) | Model qualification, refresh, adapter profiles, catalog. Clean C++ modules. |
-| `service/` | `centurion::daemon_service` (`centurion::service`) | Protobuf-facing application services + the transport adapter. The modules-first exception. See [service/README.md](service/README.md). |
+| [`../../lib/daemon_model/`](../../lib/daemon_model/) | `centurion::daemon_model` (`centurion.daemon.model`) | Model qualification, refresh, adapter profiles, catalog. Clean C++ modules. |
+| [`../../lib/daemon_service/`](../../lib/daemon_service/) | `centurion::daemon_service` (`centurion::service`) | Protobuf-facing application services + the transport adapter. The modules-first exception. See its [README](../../lib/daemon_service/README.md). |
 
 ## How the layers stack
 
@@ -46,6 +46,6 @@ the `centurion.v1` Protobuf contract (ADR-0010).
 
 1. This file — the layout.
 2. [Runtime README](../../lib/runtime/README.md) — the composition root and lifecycle.
-3. [service/README.md](service/README.md) — how requests enter and services run.
+3. [Service README](../../lib/daemon_service/README.md) — how requests enter and services run.
 4. [docs/workflow-engine.md](../../../docs/workflow-engine.md) and
    [docs/tech-spec.md](../../../docs/tech-spec.md) — the durable architecture.

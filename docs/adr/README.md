@@ -48,7 +48,8 @@ What becomes easier, what becomes harder, what is now a commitment.
 
 ## Index
 
-- [0041 — Embeddable runtime and registered extensions](0041-embeddable-runtime-and-registered-extensions.md) (accepted; [library-consumption status and delivery plan](../library-consumption.md))
+- [0042 — Consumer boundary for library consumption](0042-consumer-boundary-for-library-consumption.md) (accepted; supersedes ADR-0041; [library-consumption status and delivery plan](../library-consumption.md))
+- [0041 — Embeddable runtime and registered extensions](0041-embeddable-runtime-and-registered-extensions.md) (superseded by ADR-0042)
 
 - [0001 — Versioned Lua durable-activity host](0001-versioned-lua-activity-host.md) (accepted)
 - [0002 — libuv and libcurl runtime topology](0002-libuv-libcurl-runtime-topology.md) (accepted)

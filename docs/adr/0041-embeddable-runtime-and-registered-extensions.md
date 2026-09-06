@@ -1,6 +1,6 @@
 # 0041 — Embeddable runtime and registered extensions
 
-- Status: accepted
+- Status: superseded by 0042
 - Date: 2026-09-06
 
 ## Context
