@@ -92,9 +92,11 @@ public:
 
 /** @brief Timing and identity policy for one durable activity worker. */
 export struct worker_config {
-  std::string               worker_id_;          /**< Stable worker identity stored in leases. */
-  std::chrono::milliseconds lease_duration_;     /**< Lease duration from claim or heartbeat time. */
-  std::chrono::milliseconds heartbeat_interval_; /**< Delay between lease renewals. */
+  std::string                worker_id_;                    /**< Stable worker identity stored in leases. */
+  std::chrono::milliseconds  lease_duration_;               /**< Lease duration from claim or heartbeat time. */
+  std::chrono::milliseconds  heartbeat_interval_;           /**< Delay between lease renewals. */
+  std::optional<std::size_t> result_bytes_reservation_{};   /**< Bounded result capacity requested for each attempt. */
+  std::optional<std::size_t> evidence_bytes_reservation_{}; /**< Bounded evidence capacity requested for each attempt. */
 };
 
 /** @brief UTC wall-clock source used only for durable timestamps. */

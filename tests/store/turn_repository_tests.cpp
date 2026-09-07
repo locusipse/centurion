@@ -1491,13 +1491,17 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
   const auto reverted = migrations->revert(database);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
-  CHECK(**reverted == 22);
+  CHECK(**reverted == 23);
+  const auto reverted_checkpoint_history = migrations->revert(database);
+  REQUIRE(reverted_checkpoint_history.has_value());
+  REQUIRE(reverted_checkpoint_history->has_value());
+  CHECK(**reverted_checkpoint_history == 22);
   auto rejected = turns.admit(request);
   REQUIRE_FALSE(rejected.has_value());
 
   const auto reapplied = migrations->run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 1U);
+  CHECK(*reapplied == 2U);
   auto admitted = turns.admit(request);
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());

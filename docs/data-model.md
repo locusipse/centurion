@@ -677,6 +677,14 @@ reconciliation_required
 
 Unique `(activity_id, ordinal)`.
 
+#### `run_resource_budgets` and `activity_attempt_resource_reservations`
+
+Migration 0023 implements [ADR-0043](adr/0043-durable-run-resource-reservations.md). `run_resource_budgets` has one row per root run and owns the frozen non-secret policy fingerprint, legacy-unbounded marker, canonical input/result/evidence byte ceilings, activity-concurrency and attempt ceilings, absolute deadline, and settled usage counters. The root row is the only aggregate authority: child and continuation runs use its capacity and cannot create a second budget.
+
+`activity_attempt_resource_reservations` is keyed by concrete `attempt_id` and records that attempt's root-run ID, reserved input/result/evidence bytes, status, actual usage, canonical completion evidence, and settlement time. `reserved` moves once to `settled` on fenced completion or classified safe failure; `uncertain` is retained after cancellation, lease loss, or ambiguous dispatch and only a reconciler may settle it. A settled row, its requested vector, and its evidence are immutable. The same-root trigger prevents an attempt from charging a different root.
+
+The activity repository owns atomic claim-plus-reservation, fenced completion, failure settlement, uncertainty retention, and reconciliation. It computes canonical UTF-8 byte consumption with SQLite BLOB length, keeps `used + reserved + uncertain + request` within every frozen ceiling, and reconstructs the aggregate from durable rows after restart. Extensions receive only the resulting projection and cannot widen it.
+
 #### `durable_timers`
 
 | Column | Meaning |

@@ -85,7 +85,7 @@ auto sample_run(std::string id = "01980000-0000-7000-8000-000000000010") -> cent
       .input_json_            = R"json({"goal":"prove durability"})json",
       .policy_snapshot_json_  = R"json({"auto_resume":true})json",
       .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"max_events":100,"result_bytes":1048576})json",
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"max_events":100,"result_bytes":1048576,"run_deadline_ms":1800000})json",
       .auto_resume_          = true,
       .event_id_             = "01980000-0000-7000-8000-000000000011",
       .correlation_id_       = "01980000-0000-7000-8000-000000000012",
@@ -129,7 +129,7 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 22U);
+  CHECK(*applied == 23U);
 
   auto repeated = migrations->run(connection);
   REQUIRE(repeated.has_value());
@@ -138,17 +138,22 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto reverted_twenty_two = migrations->revert(connection);
   REQUIRE(reverted_twenty_two.has_value());
   REQUIRE(reverted_twenty_two->has_value());
-  CHECK(**reverted_twenty_two == 22);
+  CHECK(**reverted_twenty_two == 23);
 
   auto reverted_twenty_one = migrations->revert(connection);
   REQUIRE(reverted_twenty_one.has_value());
   REQUIRE(reverted_twenty_one->has_value());
-  CHECK(**reverted_twenty_one == 21);
+  CHECK(**reverted_twenty_one == 22);
 
   auto reverted_twenty = migrations->revert(connection);
   REQUIRE(reverted_twenty.has_value());
   REQUIRE(reverted_twenty->has_value());
-  CHECK(**reverted_twenty == 20);
+  CHECK(**reverted_twenty == 21);
+
+  auto reverted_resource_projection = migrations->revert(connection);
+  REQUIRE(reverted_resource_projection.has_value());
+  REQUIRE(reverted_resource_projection->has_value());
+  CHECK(**reverted_resource_projection == 20);
 
   auto reverted_nineteen = migrations->revert(connection);
   REQUIRE(reverted_nineteen.has_value());
@@ -263,7 +268,7 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto reapplied = migrations->run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 22U);
+  CHECK(*reapplied == 23U);
 }
 
 TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][workflow]") {

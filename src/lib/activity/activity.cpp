@@ -185,10 +185,12 @@ auto activity_worker::create(store::activity_repository& repository, activity_re
 auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bool, error> {
   const auto now     = _clock();
   auto       claimed = _repository->claim_next(store::claim_activity_request{
-      .worker_id_        = _configuration.worker_id_,
-      .attempt_id_       = _identifiers(),
-      .now_              = now,
-      .lease_expires_at_ = now + _configuration.lease_duration_,
+      .worker_id_                  = _configuration.worker_id_,
+      .attempt_id_                 = _identifiers(),
+      .now_                        = now,
+      .lease_expires_at_           = now + _configuration.lease_duration_,
+      .result_bytes_reservation_   = _configuration.result_bytes_reservation_,
+      .evidence_bytes_reservation_ = _configuration.evidence_bytes_reservation_,
   });
   if (!claimed) {
     return std::unexpected(error(error_code::store, std::string(claimed.error().message())));

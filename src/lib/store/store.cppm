@@ -3020,10 +3020,12 @@ export struct schedule_activity_request {
 
 /** @brief Worker request to claim the next eligible durable activity. */
 export struct claim_activity_request {
-  std::string worker_id_;        /**< Worker acquiring the lease. */
-  std::string attempt_id_;       /**< Identifier for the new concrete attempt. */
-  timestamp   now_;              /**< Claim decision time. */
-  timestamp   lease_expires_at_; /**< Exclusive lease deadline. */
+  std::string                worker_id_;                    /**< Worker acquiring the lease. */
+  std::string                attempt_id_;                   /**< Identifier for the new concrete attempt. */
+  timestamp                  now_;                          /**< Claim decision time. */
+  timestamp                  lease_expires_at_;             /**< Exclusive lease deadline. */
+  std::optional<std::size_t> result_bytes_reservation_{};   /**< Bounded canonical result capacity for this attempt. */
+  std::optional<std::size_t> evidence_bytes_reservation_{}; /**< Bounded canonical evidence capacity for this attempt. */
 };
 
 /** @brief Frozen or legacy-unbounded budget projection for one root workflow run. */
@@ -3058,6 +3060,16 @@ export struct activity_claim {
   activity                                             activity_;    /**< Claimed logical activity projection. */
   activity_attempt                                     attempt_;     /**< New concrete attempt record. */
   std::optional<activity_attempt_resource_reservation> reservation_; /**< Durable reservation, when the root is budgeted. */
+};
+
+/** @brief Authoritative bounded settlement of an uncertain concrete attempt. */
+export struct reconcile_activity_resource_request {
+  std::string attempt_id_;               /**< Attempt whose unknown consumption was externally verified. */
+  std::size_t input_bytes_used_{};       /**< Verified canonical input consumption. */
+  std::size_t result_bytes_used_{};      /**< Verified canonical result consumption. */
+  std::size_t evidence_bytes_used_{};    /**< Verified canonical evidence consumption. */
+  std::string completion_evidence_json_; /**< Canonical evidence for the authoritative finding. */
+  timestamp   settled_at_;               /**< Authority observation time. */
 };
 
 /** @brief Fenced heartbeat request for one running activity attempt. */
@@ -3464,6 +3476,9 @@ public:
    * @return Counts returned to pending and stopped for reconciliation.
    */
   auto recover_expired(timestamp now) -> std::expected<activity_recovery, error>;
+
+  /** @brief Settle one uncertain reservation exactly once from authoritative usage evidence. */
+  auto reconcile_resource(const reconcile_activity_resource_request& request) -> std::expected<void, error>;
 
   /** @brief Read the frozen resource budget for a root run. */
   [[nodiscard]] auto resource_budget(std::string_view root_run_id) const

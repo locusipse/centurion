@@ -85,7 +85,7 @@ auto new_run() -> centurion::store::new_workflow_run {
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
       .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json",
       .auto_resume_          = true,
       .event_id_             = "019b0000-0000-7000-8000-000000000011",
       .correlation_id_       = "019b0000-0000-7000-8000-000000000012",

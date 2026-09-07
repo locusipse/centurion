@@ -33,15 +33,16 @@ create table activity_attempt_resource_reservations (
   input_bytes_used integer check (input_bytes_used is null or input_bytes_used >= 0),
   result_bytes_used integer check (result_bytes_used is null or result_bytes_used >= 0),
   evidence_bytes_used integer check (evidence_bytes_used is null or evidence_bytes_used >= 0),
+  completion_evidence_json text check (completion_evidence_json is null or json_valid(completion_evidence_json)),
   settled_at integer,
   check (
     (
       status = 'settled' and input_bytes_used is not null and result_bytes_used is not null
-      and evidence_bytes_used is not null and settled_at is not null
+      and evidence_bytes_used is not null and completion_evidence_json is not null and settled_at is not null
     )
     or (
       status in ('reserved', 'uncertain') and input_bytes_used is null and result_bytes_used is null
-      and evidence_bytes_used is null and settled_at is null
+      and evidence_bytes_used is null and completion_evidence_json is null and settled_at is null
     )
   )
 );
