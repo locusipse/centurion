@@ -39,7 +39,8 @@ namespace centurion::daemon {
  * @return The validated StartRun response, or the first canonical gate/service failure.
  */
 [[nodiscard]] auto embedded_start_run(const std::filesystem::path& database_path, const service::start_run_request& request,
-                                      service::audit_transport transport = service::audit_transport::embedded)
+                                      service::audit_transport transport = service::audit_transport::embedded,
+                                      std::string policy_snapshot = {}, std::string budget_snapshot = {})
     -> std::expected<service::start_run_response, service::error>;
 
 /**

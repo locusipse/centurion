@@ -705,7 +705,8 @@ struct tls_listener::impl {
       outcome = co_await blocking_invoke(
           cfg_.writer_executor_,
           [this, &request, &response, mapped, scopes] {
-            auto result = local_start_run(cfg_.database_path_, request, mapped, scopes, cs::audit_transport::tls);
+            auto result = local_start_run(cfg_.database_path_, request, mapped, scopes, cs::audit_transport::tls,
+                                          cfg_.policy_snapshot_, cfg_.budget_snapshot_);
             if (!result) {
               return failure_outcome(result.error());
             }

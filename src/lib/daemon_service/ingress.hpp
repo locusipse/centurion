@@ -36,6 +36,8 @@ struct start_run_input {
   std::string                      request_id;        /**< Principal-scoped UUIDv7 idempotency key. */
   std::string                      definition_id;     /**< Identifier of an existing workflow definition. */
   std::string                      input_json{"{}"};  /**< Canonical JSON object supplied as workflow input. */
+  std::string                      policy_snapshot{}; /**< Resolved canonical policy frozen for this admission. */
+  std::string                      budget_snapshot{}; /**< Resolved canonical budget frozen for this admission. */
   bool                             auto_resume{true}; /**< Whether startup recovery may resume the run. */
 };
 

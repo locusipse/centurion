@@ -395,8 +395,14 @@ auto sqlite_integer(std::uint64_t value, std::string_view field) -> std::expecte
 }
 
 /** Insert the immutable root budget selected by validated public admission. */
+auto validate_admission_snapshots(sqlite3* connection, std::string_view policy_snapshot, std::string_view budget_snapshot)
+    -> std::expected<void, error>;
+auto bounded_default_admission_snapshots() -> std::pair<std::string_view, std::string_view>;
+
 auto insert_run_resource_budget(sqlite3* connection, std::string_view root_run_id, std::string_view policy_snapshot,
                                 std::string_view budget_snapshot) -> std::expected<void, error> {
+  if (auto valid = validate_admission_snapshots(connection, policy_snapshot, budget_snapshot); !valid)
+    return valid;
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO run_resource_budgets (
@@ -409,30 +415,6 @@ SELECT ?1, json_extract(?2, '$.fingerprint'), 0,
        json_extract(?3, '$.evidence_bytes'), json_extract(?3, '$.activity_concurrency'),
        json_extract(?3, '$.attempt_ceiling'),
        (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms')
-WHERE json_valid(?2)
-  AND json(?2) = ?2
-  AND json_type(?2, '$.fingerprint') = 'text'
-  AND length(json_extract(?2, '$.fingerprint')) = 64
-  AND json_type(?2, '$.force_stop_grace_ms') = 'integer'
-  AND json_type(?2, '$.graceful_shutdown_ms') = 'integer'
-  AND json_type(?2, '$.idle_grace_ms') = 'integer'
-  AND json_type(?2, '$.startup_timeout_ms') = 'integer'
-  AND json_type(?2, '$.provenance') = 'object'
-  AND json_extract(?2, '$.version') = 1
-  AND json_valid(?3)
-  AND json(?3) = ?3
-  AND json_type(?3, '$.input_bytes') = 'integer'
-  AND json_type(?3, '$.result_bytes') = 'integer'
-  AND json_type(?3, '$.evidence_bytes') = 'integer'
-  AND json_type(?3, '$.activity_concurrency') = 'integer'
-  AND json_type(?3, '$.attempt_ceiling') = 'integer'
-  AND json_type(?3, '$.run_deadline_ms') = 'integer'
-  AND json_extract(?3, '$.input_bytes') >= 0
-  AND json_extract(?3, '$.result_bytes') >= 0
-  AND json_extract(?3, '$.evidence_bytes') >= 0
-  AND json_extract(?3, '$.activity_concurrency') > 0
-  AND json_extract(?3, '$.attempt_ceiling') > 0
-  AND json_extract(?3, '$.run_deadline_ms') > 0
 )sql");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
@@ -3427,6 +3409,15 @@ WHERE principal = ?1 AND request_id = ?2
     return std::unexpected(error(error_code::invalid_data, "a root workflow run must identify itself as its root"));
   }
 
+  std::string_view policy_snapshot = request.policy_snapshot_json_;
+  std::string_view budget_snapshot = request.budget_snapshot_json_;
+  if (root_run_id == request.id_ &&
+      ((policy_snapshot.empty() && budget_snapshot.empty()) || (policy_snapshot == "{}" && budget_snapshot == "{}"))) {
+    const auto defaults = bounded_default_admission_snapshots();
+    policy_snapshot     = defaults.first;
+    budget_snapshot     = defaults.second;
+  }
+
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO workflow_runs (
@@ -3477,11 +3468,11 @@ INSERT INTO workflow_runs (
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
-  if (auto bound = bind_run_text(9, request.policy_snapshot_json_, "bind workflow run policy"); !bound) {
+  if (auto bound = bind_run_text(9, policy_snapshot, "bind workflow run policy"); !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
-  if (auto bound = bind_run_text(10, request.budget_snapshot_json_, "bind workflow run budget"); !bound) {
+  if (auto bound = bind_run_text(10, budget_snapshot, "bind workflow run budget"); !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
@@ -3496,9 +3487,7 @@ INSERT INTO workflow_runs (
     return std::unexpected(std::move(failure));
   }
   if (root_run_id == request.id_) {
-    if (auto budget =
-            insert_run_resource_budget(connection, request.id_, request.policy_snapshot_json_, request.budget_snapshot_json_);
-        !budget) {
+    if (auto budget = insert_run_resource_budget(connection, request.id_, policy_snapshot, budget_snapshot); !budget) {
       rollback(connection);
       return std::unexpected(std::move(budget.error()));
     }
@@ -8863,6 +8852,13 @@ auto insert_root_run(sqlite3* connection, const new_workflow_run& request) -> st
       (request.root_run_id_ && *request.root_run_id_ != request.id_) || request.history_generation_ != 0) {
     return std::unexpected(error(error_code::invalid_data, "console chat workflow must be a root generation-zero run"));
   }
+  std::string_view policy_snapshot = request.policy_snapshot_json_;
+  std::string_view budget_snapshot = request.budget_snapshot_json_;
+  if ((policy_snapshot.empty() && budget_snapshot.empty()) || (policy_snapshot == "{}" && budget_snapshot == "{}")) {
+    const auto defaults = bounded_default_admission_snapshots();
+    policy_snapshot     = defaults.first;
+    budget_snapshot     = defaults.second;
+  }
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO workflow_runs
@@ -8877,8 +8873,8 @@ VALUES (?1, ?2, ?1, 0, 'pending', ?3, ?4, ?5, ?6, ?7, ?7)
       std::tuple{1, std::string_view(request.id_), std::string_view("bind console run id")},
       std::tuple{2, std::string_view(request.definition_id_), std::string_view("bind console run definition")},
       std::tuple{3, std::string_view(request.input_json_), std::string_view("bind console run input")},
-      std::tuple{4, std::string_view(request.policy_snapshot_json_), std::string_view("bind console run policy")},
-      std::tuple{5, std::string_view(request.budget_snapshot_json_), std::string_view("bind console run budget")},
+      std::tuple{4, policy_snapshot, std::string_view("bind console run policy")},
+      std::tuple{5, budget_snapshot, std::string_view("bind console run budget")},
   };
   for (const auto& [index, value, context] : values) {
     if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound) {
@@ -8890,9 +8886,7 @@ VALUES (?1, ?2, ?1, 0, 'pending', ?3, ?4, ?5, ?6, ?7, ?7)
       sqlite3_step(insert.get()) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "insert console workflow run"));
   }
-  if (auto budget =
-          insert_run_resource_budget(connection, request.id_, request.policy_snapshot_json_, request.budget_snapshot_json_);
-      !budget) {
+  if (auto budget = insert_run_resource_budget(connection, request.id_, policy_snapshot, budget_snapshot); !budget) {
     return std::unexpected(std::move(budget.error()));
   }
   return insert_event(connection, workflow_event{
@@ -16410,6 +16404,81 @@ auto validate_canonical_json(sqlite3* connection, std::string_view value, std::s
     return std::unexpected(error(error_code::sqlite, "canonical JSON validation returned malformed data"));
   if (*canonical != value || *type != required_type)
     return std::unexpected(error(error_code::invalid_data, std::format("{} is not canonical {} JSON", field, required_type)));
+  return {};
+}
+
+/** Validate the complete, mutually-bound documents produced by runtime policy resolution. */
+auto bounded_default_admission_snapshots() -> std::pair<std::string_view, std::string_view> {
+  // This is the only legacy compatibility path: a root request that supplied
+  // neither document is resolved to the compiled bounded policy. A partial or
+  // non-empty forged request still reaches the strict validator below.
+  return {
+      R"json({"fingerprint":"d24089224555ab949ed213a246b50c55b29d3ebbd1a08bd7d70a84049abf5496","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json",
+      R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json",
+  };
+}
+
+auto validate_admission_snapshots(sqlite3* connection, std::string_view policy_snapshot, std::string_view budget_snapshot)
+    -> std::expected<void, error> {
+  if (auto valid = validate_canonical_json(connection, policy_snapshot, 16U * 1024U, "object", "run admission policy"); !valid)
+    return valid;
+  if (auto valid = validate_canonical_json(connection, budget_snapshot, 16U * 1024U, "object", "run admission budget"); !valid)
+    return valid;
+
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT json_extract(?1, '$.fingerprint'),
+       json_extract(?1, '$.startup_timeout_ms'), json_extract(?1, '$.idle_grace_ms'),
+       json_extract(?1, '$.graceful_shutdown_ms'), json_extract(?1, '$.force_stop_grace_ms'),
+       json_extract(?2, '$.input_bytes'), json_extract(?2, '$.result_bytes'),
+       json_extract(?2, '$.evidence_bytes'), json_extract(?2, '$.activity_concurrency'),
+       json_extract(?2, '$.attempt_ceiling'), json_extract(?2, '$.run_deadline_ms')
+WHERE json_extract(?1, '$.version') = 1
+  AND (SELECT count(*) FROM json_each(?1)) = 7
+  AND json_type(?1, '$.fingerprint') = 'text'
+  AND length(json_extract(?1, '$.fingerprint')) = 64
+  AND json_extract(?1, '$.fingerprint') NOT GLOB '*[^0-9a-f]*'
+  AND json_type(?1, '$.startup_timeout_ms') = 'integer' AND json_extract(?1, '$.startup_timeout_ms') > 0
+  AND json_type(?1, '$.idle_grace_ms') = 'integer' AND json_extract(?1, '$.idle_grace_ms') >= 0
+  AND json_type(?1, '$.graceful_shutdown_ms') = 'integer' AND json_extract(?1, '$.graceful_shutdown_ms') > 0
+  AND json_type(?1, '$.force_stop_grace_ms') = 'integer' AND json_extract(?1, '$.force_stop_grace_ms') > 0
+  AND json_type(?1, '$.provenance') = 'object'
+  AND (SELECT count(*) FROM json_each(?1, '$.provenance')) = 11
+  AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.provenance')
+                  WHERE key NOT IN ('startup_timeout', 'idle_grace', 'graceful_shutdown', 'force_stop_grace',
+                                    'input_bytes', 'result_bytes', 'evidence_bytes', 'activity_concurrency',
+                                    'attempt_ceiling', 'run_deadline', 'token_limit')
+                     OR type <> 'text' OR value NOT IN ('defaults', 'profile', 'invocation'))
+  AND (SELECT count(*) FROM json_each(?2)) = 6
+  AND json_type(?2, '$.input_bytes') = 'integer' AND json_extract(?2, '$.input_bytes') > 0
+  AND json_type(?2, '$.result_bytes') = 'integer' AND json_extract(?2, '$.result_bytes') > 0
+  AND json_type(?2, '$.evidence_bytes') = 'integer' AND json_extract(?2, '$.evidence_bytes') > 0
+  AND json_type(?2, '$.activity_concurrency') = 'integer' AND json_extract(?2, '$.activity_concurrency') > 0
+  AND json_type(?2, '$.attempt_ceiling') = 'integer' AND json_extract(?2, '$.attempt_ceiling') > 0
+  AND json_type(?2, '$.run_deadline_ms') = 'integer' AND json_extract(?2, '$.run_deadline_ms') > 0
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, policy_snapshot, "bind run admission policy validation"); !bound)
+    return bound;
+  if (auto bound = bind_text(connection, query.get(), 2, budget_snapshot, "bind run admission budget validation"); !bound)
+    return bound;
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(
+        error(error_code::invalid_data, "run admission policy and budget must be complete canonical documents"));
+  auto fingerprint = required_text(query.get(), 0, "run admission policy fingerprint");
+  if (!fingerprint)
+    return std::unexpected(std::move(fingerprint.error()));
+  std::string                                 canonical;
+  constexpr std::array<std::string_view, 11U> keys{"startup_timeout", "idle_grace",   "graceful_shutdown", "force_stop_grace",
+                                                   "input_bytes",     "result_bytes", "evidence_bytes",    "activity_concurrency",
+                                                   "attempt_ceiling", "run_deadline", "token_limit"};
+  for (int column = 1; column != 11; ++column)
+    std::format_to(std::back_inserter(canonical), "{}={};", keys[static_cast<std::size_t>(column - 1)],
+                   sqlite3_column_int64(query.get(), column));
+  std::format_to(std::back_inserter(canonical), "{}=none;", keys.back());
+  if (*fingerprint != crypto::sha256_hex(canonical))
+    return std::unexpected(error(error_code::invalid_data, "run admission fingerprint does not bind policy and budget"));
   return {};
 }
 

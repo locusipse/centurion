@@ -272,7 +272,8 @@ struct inprocess_server::impl {
     const gate_outcome outcome = co_await blocking_invoke(
         cfg_.writer_executor_,
         [this, &request, &response] {
-          auto result = embedded_start_run(cfg_.database_path_, request, cs::audit_transport::grpc_in_process);
+          auto result = embedded_start_run(cfg_.database_path_, request, cs::audit_transport::grpc_in_process,
+                                           cfg_.policy_snapshot_, cfg_.budget_snapshot_);
           if (!result) {
             return failure_outcome(result.error());
           }

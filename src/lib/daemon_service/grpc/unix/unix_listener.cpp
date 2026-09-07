@@ -409,7 +409,8 @@ struct unix_listener::impl {
     const gate_outcome outcome = co_await blocking_invoke(
         cfg_.writer_executor_,
         [this, &request, &response] {
-          auto result = local_start_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+          auto result = local_start_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_, cs::audit_transport::unix,
+                                        cfg_.policy_snapshot_, cfg_.budget_snapshot_);
           if (!result) {
             return failure_outcome(result.error());
           }

@@ -78,7 +78,9 @@ auto create_running_run(
     centurion::store::workflow_repository& repository, std::string run_id, std::string start_event_id,
     std::string runnable_event_id, std::string running_event_id, std::string correlation_id,
     std::string budget_snapshot =
-        R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json")
+        R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json",
+    std::string policy_snapshot =
+        R"json({"fingerprint":"d24089224555ab949ed213a246b50c55b29d3ebbd1a08bd7d70a84049abf5496","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json")
     -> centurion::store::workflow_run {
   auto created = repository.create_run(centurion::store::new_workflow_run{
       .id_                    = std::move(run_id),
@@ -89,14 +91,13 @@ auto create_running_run(
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_ =
-          R"json({"fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{},"startup_timeout_ms":30000,"version":1})json",
-      .budget_snapshot_json_ = std::move(budget_snapshot),
-      .auto_resume_          = true,
-      .event_id_             = std::move(start_event_id),
-      .correlation_id_       = correlation_id,
-      .started_payload_json_ = "{}",
-      .created_at_           = activity_time(1),
+      .policy_snapshot_json_  = std::move(policy_snapshot),
+      .budget_snapshot_json_  = std::move(budget_snapshot),
+      .auto_resume_           = true,
+      .event_id_              = std::move(start_event_id),
+      .correlation_id_        = correlation_id,
+      .started_payload_json_  = "{}",
+      .created_at_            = activity_time(1),
   });
   REQUIRE(created.has_value());
   auto runnable = repository.transition_run(centurion::store::run_transition{
@@ -401,7 +402,8 @@ TEST_CASE("dispatched cancellation retains and fences uncertain resource settlem
     auto run = create_running_run(
         workflows, run_id, "01990000-0000-7000-8000-000000000d11", "01990000-0000-7000-8000-000000000d12",
         "01990000-0000-7000-8000-000000000d13", "01990000-0000-7000-8000-000000000d90",
-        R"json({"activity_concurrency":1,"attempt_ceiling":2,"evidence_bytes":64,"input_bytes":64,"result_bytes":64,"run_deadline_ms":1800000})json");
+        R"json({"activity_concurrency":1,"attempt_ceiling":2,"evidence_bytes":64,"input_bytes":64,"result_bytes":64,"run_deadline_ms":1800000})json",
+        R"json({"fingerprint":"d81d52b0ecdf5bc14b2d397e5079a01788bcf171987750c62ddc1f4a9d70cd6f","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json");
     REQUIRE(activities
                 .schedule(schedule_request(run, "01990000-0000-7000-8000-000000000d20", "01990000-0000-7000-8000-000000000d21",
                                            "budget-one", centurion::store::activity_effect::idempotent, 'd', 10))
@@ -503,7 +505,8 @@ TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", 
   const auto root = create_running_run(
       workflows, "01990000-0000-7000-8000-000000000f10", "01990000-0000-7000-8000-000000000f11",
       "01990000-0000-7000-8000-000000000f12", "01990000-0000-7000-8000-000000000f13", "01990000-0000-7000-8000-000000000f90",
-      R"json({"activity_concurrency":2,"attempt_ceiling":3,"evidence_bytes":64,"input_bytes":128,"result_bytes":64,"run_deadline_ms":1800000})json");
+      R"json({"activity_concurrency":2,"attempt_ceiling":3,"evidence_bytes":64,"input_bytes":128,"result_bytes":64,"run_deadline_ms":1800000})json",
+      R"json({"fingerprint":"08baa244773893a79586cb66da47152daaf9327ff6a49f71d6fa7ae466f0fb2c","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json");
   const auto first  = create_running_child_run(workflows, root, "01990000-0000-7000-8000-000000000f20", "child-one",
                                                "01990000-0000-7000-8000-000000000f21", "01990000-0000-7000-8000-000000000f22",
                                                "01990000-0000-7000-8000-000000000f23", "01990000-0000-7000-8000-000000000f90");
@@ -628,7 +631,8 @@ TEST_CASE("resource claims reject zero fallback capacity and retain the activity
   auto run = create_running_run(
       workflows, "01990000-0000-7000-8000-000000000e40", "01990000-0000-7000-8000-000000000e41",
       "01990000-0000-7000-8000-000000000e42", "01990000-0000-7000-8000-000000000e43", "01990000-0000-7000-8000-000000000e90",
-      R"json({"activity_concurrency":4,"attempt_ceiling":4,"evidence_bytes":1,"input_bytes":64,"result_bytes":1,"run_deadline_ms":1800000})json");
+      R"json({"activity_concurrency":4,"attempt_ceiling":4,"evidence_bytes":1,"input_bytes":64,"result_bytes":1,"run_deadline_ms":1800000})json",
+      R"json({"fingerprint":"b1787c5782b633529ee26fbfa5464fe5f5f00ea54ad58fb6850311a4ff45bca7","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json");
   auto scheduled =
       activities.schedule(schedule_request(run, "01990000-0000-7000-8000-000000000e44", "01990000-0000-7000-8000-000000000e45",
                                            "zero-fallback", centurion::store::activity_effect::idempotent, 'e', 10));

@@ -2334,6 +2334,8 @@ auto engine::recover_and_reconcile(state& runtime) -> std::expected<void, error>
         .request_id       = request_id,
         .definition_id    = std::string(store::builtin_workflow_definition_id),
         .input_json       = configuration.start_input_json_,
+        .policy_snapshot  = configuration.run_policy_snapshot_,
+        .budget_snapshot  = configuration.run_budget_snapshot_,
         .auto_resume      = true,
     });
     if (!started) {
@@ -2820,6 +2822,8 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
 
     auto inprocess = inprocess_server::create(inprocess_server::config{
         .database_path_     = database_path,
+        .policy_snapshot_   = configuration.run_policy_snapshot_,
+        .budget_snapshot_   = configuration.run_budget_snapshot_,
         .io_executor_       = runtime._io_executor.get(),
         .blocking_executor_ = runtime._blocking_executor.get(),
         .writer_executor_   = runtime._executor.get(),
@@ -2838,6 +2842,8 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
           .principal_         = service_plane.local_.principal_,
           .scopes_            = service_plane.local_.scopes_,
           .database_path_     = database_path,
+          .policy_snapshot_   = configuration.run_policy_snapshot_,
+          .budget_snapshot_   = configuration.run_budget_snapshot_,
           .io_executor_       = runtime._io_executor.get(),
           .blocking_executor_ = runtime._blocking_executor.get(),
           .writer_executor_   = runtime._executor.get(),
@@ -2862,6 +2868,8 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
       auto remote = tls_listener::create(tls_listener::config{
           .snapshot_          = &service_plane,
           .database_path_     = database_path,
+          .policy_snapshot_   = configuration.run_policy_snapshot_,
+          .budget_snapshot_   = configuration.run_budget_snapshot_,
           .io_executor_       = runtime._io_executor.get(),
           .blocking_executor_ = runtime._blocking_executor.get(),
           .writer_executor_   = runtime._executor.get(),

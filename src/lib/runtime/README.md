@@ -41,8 +41,11 @@ descendants. It does not start a runtime or own a store.
 
 `runtime_configuration` accepts the same selected profile and explicit
 invocation entries. `runtime::initialize()` resolves them before opening
-admission, and every run started through either the run or console path stores
-that one canonical, non-secret policy and resource ceiling.
+admission, then forwards the same canonical, non-secret policy and resource
+ceiling to the embedded, in-process, Unix, TLS, and loopback RunService
+adapters as well as the console path. Every root-run insertion validates that
+its policy fingerprint binds the complete policy and budget documents before
+storing the resource ceiling.
 
 ## Files
 

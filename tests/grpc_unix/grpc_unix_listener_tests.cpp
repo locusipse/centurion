@@ -276,13 +276,12 @@ auto create_run(cstore::workflow_repository& repository, std::string_view run_id
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-      .auto_resume_          = true,
-      .event_id_             = std::string(event_id),
-      .correlation_id_       = std::string(run_id),
-      .started_payload_json_ = "{}",
-      .created_at_           = fixed_time(),
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = true,
+      .event_id_              = std::string(event_id),
+      .correlation_id_        = std::string(run_id),
+      .started_payload_json_  = "{}",
+      .created_at_            = fixed_time(),
   });
   INFO((created.has_value() ? std::string_view{} : created.error().message()));
   REQUIRE(created.has_value());

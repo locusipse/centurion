@@ -5,7 +5,10 @@
 The library-consumption configuration slice now resolves closed selected-profile
 and invocation settings at the public runtime boundary, records redacted
 provenance and a stable fingerprint, and freezes its canonical policy and
-resource ceiling for both RunService and console-originated workflow admission.
+resource ceiling for every RunService adapter (embedded, in-process, Unix, TLS,
+and loopback TCP) and console-originated workflow admission. Store admission
+rejects incomplete, forged, or unbound policy/budget snapshots before it can
+create a resource budget.
 Durable reservation settlement and recovery remain tracked by ADR-0043.
 
 Draft execution sequence for the product described in

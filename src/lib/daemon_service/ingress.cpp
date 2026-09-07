@@ -35,7 +35,8 @@ auto start_run_embedded(const start_run_input& input) -> std::expected<start_run
     return std::unexpected(std::string(database.error().message()));
   }
   store::workflow_repository repository(*database);
-  service::run_service       service(repository);
+  service::run_service       service(repository, {}, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {},
+                                     input.policy_snapshot, input.budget_snapshot);
 
   service::start_run_request request;
   request.set_request_id(input.request_id);

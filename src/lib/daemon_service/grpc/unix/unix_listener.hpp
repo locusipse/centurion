@@ -86,11 +86,13 @@ class unix_listener {
 public:
   /** @brief Construction and runtime configuration for the owner-only Unix listener. */
   struct config {
-    std::filesystem::path    socket_;        /**< Instance-fixed socket beneath the owner-only runtime directory. */
-    std::string              principal_;     /**< Explicit authenticated principal for the mapped local identity. */
-    std::vector<std::string> scopes_;        /**< Explicit local authority carried with the principal. */
-    std::filesystem::path    database_path_; /**< Migrated SQLite database opened per call. */
-    async::io_executor*      io_executor_{}; /**< Daemon-owned libuv I/O executor; must outlive the listener. */
+    std::filesystem::path    socket_;            /**< Instance-fixed socket beneath the owner-only runtime directory. */
+    std::string              principal_;         /**< Explicit authenticated principal for the mapped local identity. */
+    std::vector<std::string> scopes_;            /**< Explicit local authority carried with the principal. */
+    std::filesystem::path    database_path_;     /**< Migrated SQLite database opened per call. */
+    std::string              policy_snapshot_{}; /**< Resolved canonical policy used by every StartRun admission. */
+    std::string              budget_snapshot_{}; /**< Resolved canonical budget used by every StartRun admission. */
+    async::io_executor*      io_executor_{};     /**< Daemon-owned libuv I/O executor; must outlive the listener. */
     async::blocking_executor*
         blocking_executor_{}; /**< Bounded synchronous read executor for non-mutating RPCs; must outlive the listener. */
     async::executor* writer_executor_{}; /**< Daemon-owned serialized writer queue; every mutating RPC's durable commit runs here

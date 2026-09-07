@@ -71,8 +71,10 @@ class inprocess_server {
 public:
   /** @brief Construction and runtime configuration for the in-process listener. */
   struct config {
-    std::filesystem::path database_path_; /**< Migrated SQLite database opened per call. */
-    async::io_executor*   io_executor_{}; /**< Daemon-owned libuv I/O executor; must outlive the server. */
+    std::filesystem::path database_path_;     /**< Migrated SQLite database opened per call. */
+    std::string           policy_snapshot_{}; /**< Resolved canonical policy used by every StartRun admission. */
+    std::string           budget_snapshot_{}; /**< Resolved canonical budget used by every StartRun admission. */
+    async::io_executor*   io_executor_{};     /**< Daemon-owned libuv I/O executor; must outlive the server. */
     async::blocking_executor*
         blocking_executor_{};            /**< Bounded synchronous read executor for non-mutating RPCs; must outlive the server. */
     async::executor* writer_executor_{}; /**< Daemon-owned serialized writer queue; every mutating RPC's durable commit runs here

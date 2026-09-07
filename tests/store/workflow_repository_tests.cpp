@@ -83,14 +83,13 @@ auto sample_run(std::string id = "01980000-0000-7000-8000-000000000010") -> cent
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"json({"goal":"prove durability"})json",
-      .policy_snapshot_json_  = R"json({"auto_resume":true})json",
-      .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"max_events":100,"result_bytes":1048576,"run_deadline_ms":1800000})json",
-      .auto_resume_          = true,
-      .event_id_             = "01980000-0000-7000-8000-000000000011",
-      .correlation_id_       = "01980000-0000-7000-8000-000000000012",
-      .started_payload_json_ = R"json({"schema_version":1})json",
-      .created_at_           = test_time(1),
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = true,
+      .event_id_              = "01980000-0000-7000-8000-000000000011",
+      .correlation_id_        = "01980000-0000-7000-8000-000000000012",
+      .started_payload_json_  = R"json({"schema_version":1})json",
+      .created_at_            = test_time(1),
   };
 }
 
