@@ -12,6 +12,7 @@
 import centurion.async;
 import centurion.lua;
 import centurion.notify;
+import centurion.runtime.policy;
 import centurion.store;
 import centurion.workflow;
 import std;
@@ -53,6 +54,13 @@ auto open_database(const std::filesystem::path& path) -> centurion::store::datab
   REQUIRE(migrations.has_value());
   REQUIRE(migrations->run(*database).has_value());
   return std::move(*database);
+}
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
 }
 
 auto execute_sql(const std::filesystem::path& path, std::string_view sql) -> void {
@@ -109,14 +117,13 @@ auto seed_runnable(centurion::store::workflow_repository& repository, std::strin
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"json({"value":42})json",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-      .auto_resume_          = true,
-      .event_id_             = "019d0000-0000-7000-8000-000000000011",
-      .correlation_id_       = run_id,
-      .started_payload_json_ = "{}",
-      .created_at_           = workflow_time(1),
+      .policy_snapshot_json_  = default_admission_snapshots().first,
+      .budget_snapshot_json_  = default_admission_snapshots().second,
+      .auto_resume_           = true,
+      .event_id_              = "019d0000-0000-7000-8000-000000000011",
+      .correlation_id_        = run_id,
+      .started_payload_json_  = "{}",
+      .created_at_            = workflow_time(1),
   });
   REQUIRE(created.has_value());
   auto runnable = repository.transition_run(centurion::store::run_transition{
@@ -169,14 +176,13 @@ auto seed_pending(centurion::store::workflow_repository& repository, std::string
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"json({"value":7})json",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-      .auto_resume_          = true,
-      .event_id_             = "019d0000-0000-7000-8000-000000000051",
-      .correlation_id_       = run_id,
-      .started_payload_json_ = "{}",
-      .created_at_           = workflow_time(1),
+      .policy_snapshot_json_  = default_admission_snapshots().first,
+      .budget_snapshot_json_  = default_admission_snapshots().second,
+      .auto_resume_           = true,
+      .event_id_              = "019d0000-0000-7000-8000-000000000051",
+      .correlation_id_        = run_id,
+      .started_payload_json_  = "{}",
+      .created_at_            = workflow_time(1),
   });
   REQUIRE(created.has_value());
   // Run is now in pending state (not yet admitted).

@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 import centurion.store;
+import centurion.runtime.policy;
 import centurion.daemon.healthcheck;
 import centurion.test.ephemeral_port;
 import centurion.test.process_warmup;
@@ -31,6 +32,13 @@ extern "C" char** environ;
 namespace {
 
 constexpr std::string_view bearer_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
 
 // Rooted at a short, fixed directory rather than
 // std::filesystem::temp_directory_path(): the spawned daemon resolves its
@@ -449,14 +457,13 @@ auto seed_pending_run(const std::filesystem::path& database_path) -> std::string
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"({"goal":"recover after signal"})",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-      .auto_resume_          = true,
-      .event_id_             = "019d0000-0000-7000-8000-000000000002",
-      .correlation_id_       = std::string(run_id),
-      .started_payload_json_ = R"({"schema_version":1})",
-      .created_at_           = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()),
+      .policy_snapshot_json_  = default_admission_snapshots().first,
+      .budget_snapshot_json_  = default_admission_snapshots().second,
+      .auto_resume_           = true,
+      .event_id_              = "019d0000-0000-7000-8000-000000000002",
+      .correlation_id_        = std::string(run_id),
+      .started_payload_json_  = R"({"schema_version":1})",
+      .created_at_            = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()),
   });
   INFO((created.has_value() ? std::string_view{} : created.error().message()));
   REQUIRE(created.has_value());
@@ -476,40 +483,37 @@ auto seed_failed_console_turn(const std::filesystem::path& database_path) -> std
                                .title_           = "restart reconciliation",
                                .created_at_      = committed_at})
               .has_value());
-  auto turn = consoles.admit_turn(
-      {.principal_                  = "principal:process-recovery",
-       .input_entry_                = {.id_                 = "019d0000-0000-7000-8000-000000000021",
-                                       .console_session_id_ = std::string(session_id),
-                                       .kind_               = centurion::store::console_entry_kind::user_input,
-                                       .commit_key_         = std::nullopt,
-                                       .content_json_       = R"({"text":"recover"})",
-                                       .created_at_         = committed_at},
-       .turn_id_                    = "019d0000-0000-7000-8000-000000000022",
-       .response_commit_key_        = "response:process-recovery",
-       .terminal_notice_commit_key_ = "notice:process-recovery",
-       .run_ =
-           {.id_                    = "019d0000-0000-7000-8000-000000000023",
-            .definition_id_         = std::string(centurion::store::builtin_workflow_definition_id),
-            .parent_run_id_         = std::nullopt,
-            .root_run_id_           = std::nullopt,
-            .continued_from_run_id_ = std::nullopt,
-            .history_generation_    = 0,
-            .parent_command_key_    = std::nullopt,
-            .input_json_            = "{}",
-            .policy_snapshot_json_  = "{}",
-            .budget_snapshot_json_ =
-                R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-            .auto_resume_          = false,
-            .event_id_             = "019d0000-0000-7000-8000-000000000024",
-            .correlation_id_       = "019d0000-0000-7000-8000-000000000023",
-            .started_payload_json_ = "{}",
-            .created_at_           = committed_at}},
-      {.principal_      = "principal:process-recovery",
-       .request_id_     = "019d0000-0000-7000-8000-000000000025",
-       .api_version_    = "centurion.v1",
-       .service_        = "centurion.v1.ConsoleService",
-       .method_         = "SubmitConsoleInput",
-       .request_sha256_ = std::string(64, 'a')});
+  auto turn = consoles.admit_turn({.principal_                  = "principal:process-recovery",
+                                   .input_entry_                = {.id_                 = "019d0000-0000-7000-8000-000000000021",
+                                                                   .console_session_id_ = std::string(session_id),
+                                                                   .kind_               = centurion::store::console_entry_kind::user_input,
+                                                                   .commit_key_         = std::nullopt,
+                                                                   .content_json_       = R"({"text":"recover"})",
+                                                                   .created_at_         = committed_at},
+                                   .turn_id_                    = "019d0000-0000-7000-8000-000000000022",
+                                   .response_commit_key_        = "response:process-recovery",
+                                   .terminal_notice_commit_key_ = "notice:process-recovery",
+                                   .run_ = {.id_            = "019d0000-0000-7000-8000-000000000023",
+                                            .definition_id_ = std::string(centurion::store::builtin_workflow_definition_id),
+                                            .parent_run_id_ = std::nullopt,
+                                            .root_run_id_   = std::nullopt,
+                                            .continued_from_run_id_ = std::nullopt,
+                                            .history_generation_    = 0,
+                                            .parent_command_key_    = std::nullopt,
+                                            .input_json_            = "{}",
+                                            .policy_snapshot_json_  = default_admission_snapshots().first,
+                                            .budget_snapshot_json_  = default_admission_snapshots().second,
+                                            .auto_resume_           = false,
+                                            .event_id_              = "019d0000-0000-7000-8000-000000000024",
+                                            .correlation_id_        = "019d0000-0000-7000-8000-000000000023",
+                                            .started_payload_json_  = "{}",
+                                            .created_at_            = committed_at}},
+                                  {.principal_      = "principal:process-recovery",
+                                   .request_id_     = "019d0000-0000-7000-8000-000000000025",
+                                   .api_version_    = "centurion.v1",
+                                   .service_        = "centurion.v1.ConsoleService",
+                                   .method_         = "SubmitConsoleInput",
+                                   .request_sha256_ = std::string(64, 'a')});
   REQUIRE(turn.has_value());
   auto transition = [&](centurion::store::run_status from, std::uint64_t sequence, centurion::store::run_status to,
                         std::string event_id, std::int64_t offset) {

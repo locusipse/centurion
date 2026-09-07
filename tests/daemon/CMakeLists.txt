@@ -83,7 +83,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_daemon_process_tests
-  PRIVATE centurion::daemon_healthcheck centurion::store centurion::options centurion::warnings
+  PRIVATE centurion::daemon_healthcheck centurion::runtime_policy centurion::store centurion::options centurion::warnings
           centurion::test_support Catch2::Catch2WithMain centurion_catch2_compat)
 
 add_dependencies(centurion_daemon_process_tests centuriond centurion-cli)
@@ -132,7 +132,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_interaction_service_tests
-  PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::options centurion::warnings
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::runtime_policy centurion::store centurion::options centurion::warnings
           SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
@@ -164,7 +164,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_artifact_service_tests
-  PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::crypto centurion::options
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::runtime_policy centurion::store centurion::crypto centurion::options
           centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
@@ -242,7 +242,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_console_service_tests
-  PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::options centurion::warnings
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::runtime_policy centurion::store centurion::options centurion::warnings
           SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
@@ -270,7 +270,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_tcp_listener_tests
-  PRIVATE centurion::daemon_service centurion::daemon_model centurion::notify centurion::store
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::notify centurion::runtime_policy centurion::store
           centurion::crypto centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)
 

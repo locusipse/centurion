@@ -12,6 +12,7 @@
 #include <sqlite3.h>
 
 import centurion.crypto;
+import centurion.runtime.policy;
 import centurion.store;
 import std;
 
@@ -32,6 +33,13 @@ constexpr std::uint64_t max_artifact_size = 64U * 1024U * 1024U;
 
 auto fixed_time() -> centurion::store::timestamp {
   return centurion::store::timestamp{std::chrono::milliseconds{1000}};
+}
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
 }
 
 auto digest_bytes(std::string_view content) -> std::string {
@@ -142,14 +150,13 @@ private:
         .history_generation_    = 0,
         .parent_command_key_    = std::nullopt,
         .input_json_            = "{}",
-        .policy_snapshot_json_  = "{}",
-        .budget_snapshot_json_ =
-            R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-        .auto_resume_          = true,
-        .event_id_             = "01990000-0000-7000-8000-0000000000f0",
-        .correlation_id_       = std::string(run_id),
-        .started_payload_json_ = "{}",
-        .created_at_           = fixed_time(),
+        .policy_snapshot_json_  = default_admission_snapshots().first,
+        .budget_snapshot_json_  = default_admission_snapshots().second,
+        .auto_resume_           = true,
+        .event_id_              = "01990000-0000-7000-8000-0000000000f0",
+        .correlation_id_        = std::string(run_id),
+        .started_payload_json_  = "{}",
+        .created_at_            = fixed_time(),
     });
     REQUIRE(created.has_value());
     const auto sql = std::format(R"sql(

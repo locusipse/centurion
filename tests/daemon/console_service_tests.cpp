@@ -32,8 +32,16 @@
 
 import centurion.store;
 import centurion.daemon.model;
+import centurion.runtime.policy;
 
 namespace {
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
 
 // The authorization axis the loopback listener composes for an authenticated
 // frame. Health cases that are about the configured or operational axes hold it
@@ -905,7 +913,7 @@ TEST_CASE("all-ready test seam admits one durable conversational run", "[daemon]
   REQUIRE(admitted_run.has_value());
   REQUIRE(admitted_run->has_value());
   CHECK((**admitted_run).definition_id_ == centurion::store::interactive_chat_workflow_definition_id);
-  CHECK((**admitted_run).policy_snapshot_json_ == centurion::store::interactive_chat_workflow_default_policy);
+  CHECK((**admitted_run).policy_snapshot_json_ == default_admission_snapshots().first);
 }
 
 TEST_CASE("selection committed during an active turn applies only to the next admitted turn",
@@ -2360,40 +2368,38 @@ TEST_CASE("console replay hydrates complete turn and run lineage after reconnect
   auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
   REQUIRE(database.has_value());
   centurion::store::console_repository consoles(*database);
-  const auto                           admitted = consoles.admit_turn(
-      {.principal_                  = std::string(alice),
-       .input_entry_                = {.id_                 = "01990000-0000-7000-8000-000000005211",
-                                       .console_session_id_ = created->session().id(),
-                                       .kind_               = centurion::store::console_entry_kind::user_input,
-                                       .commit_key_         = std::nullopt,
-                                       .content_json_       = R"json({"text":"hello"})json",
-                                       .created_at_         = now()},
-       .turn_id_                    = "01990000-0000-7000-8000-000000005212",
-       .response_commit_key_        = "response:lineage",
-       .terminal_notice_commit_key_ = "notice:lineage",
-       .run_ =
-           {.id_                    = "01990000-0000-7000-8000-000000005213",
-            .definition_id_         = std::string(centurion::store::builtin_workflow_definition_id),
-            .parent_run_id_         = std::nullopt,
-            .root_run_id_           = std::nullopt,
-            .continued_from_run_id_ = std::nullopt,
-            .history_generation_    = 0,
-            .parent_command_key_    = std::nullopt,
-            .input_json_            = "{}",
-            .policy_snapshot_json_  = "{}",
-            .budget_snapshot_json_ =
-                R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-            .auto_resume_          = true,
-            .event_id_             = "01990000-0000-7000-8000-000000005214",
-            .correlation_id_       = "01990000-0000-7000-8000-000000005213",
-            .started_payload_json_ = "{}",
-            .created_at_           = now()}},
-      {.principal_      = std::string(alice),
-       .request_id_     = "01990000-0000-7000-8000-000000005215",
-       .api_version_    = "centurion.v1",
-       .service_        = "centurion.v1.ConsoleService",
-       .method_         = "SubmitConsoleInput",
-       .request_sha256_ = std::string(64, 'a')});
+  const auto                           admitted =
+      consoles.admit_turn({.principal_                  = std::string(alice),
+                           .input_entry_                = {.id_                 = "01990000-0000-7000-8000-000000005211",
+                                                           .console_session_id_ = created->session().id(),
+                                                           .kind_               = centurion::store::console_entry_kind::user_input,
+                                                           .commit_key_         = std::nullopt,
+                                                           .content_json_       = R"json({"text":"hello"})json",
+                                                           .created_at_         = now()},
+                           .turn_id_                    = "01990000-0000-7000-8000-000000005212",
+                           .response_commit_key_        = "response:lineage",
+                           .terminal_notice_commit_key_ = "notice:lineage",
+                           .run_ = {.id_                    = "01990000-0000-7000-8000-000000005213",
+                                    .definition_id_         = std::string(centurion::store::builtin_workflow_definition_id),
+                                    .parent_run_id_         = std::nullopt,
+                                    .root_run_id_           = std::nullopt,
+                                    .continued_from_run_id_ = std::nullopt,
+                                    .history_generation_    = 0,
+                                    .parent_command_key_    = std::nullopt,
+                                    .input_json_            = "{}",
+                                    .policy_snapshot_json_  = default_admission_snapshots().first,
+                                    .budget_snapshot_json_  = default_admission_snapshots().second,
+                                    .auto_resume_           = true,
+                                    .event_id_              = "01990000-0000-7000-8000-000000005214",
+                                    .correlation_id_        = "01990000-0000-7000-8000-000000005213",
+                                    .started_payload_json_  = "{}",
+                                    .created_at_            = now()}},
+                          {.principal_      = std::string(alice),
+                           .request_id_     = "01990000-0000-7000-8000-000000005215",
+                           .api_version_    = "centurion.v1",
+                           .service_        = "centurion.v1.ConsoleService",
+                           .method_         = "SubmitConsoleInput",
+                           .request_sha256_ = std::string(64, 'a')});
   REQUIRE(admitted.has_value());
   const auto completed_at = now() + std::chrono::milliseconds(5);
   auto       completed = consoles.commit_response({.turn_id_  = admitted->id_,

@@ -94,6 +94,13 @@ constexpr std::string_view stream_run_id    = "01990000-0000-7000-8000-000000000
 constexpr std::string_view stream_run_ev    = "01990000-0000-7000-8000-0000000000e0";
 constexpr std::string_view mapped_principal = "local-owner";
 
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
+
 auto configured_snapshots() -> std::pair<std::string, std::string> {
   const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"},
                            centurion::runtime_policy::configuration_entry{"run_deadline", "30s"}};
@@ -277,7 +284,8 @@ auto insert_definition(cstore::workflow_repository& repository) -> void {
 }
 
 auto create_run(cstore::workflow_repository& repository, std::string_view run_id, std::string_view event_id) -> void {
-  auto created = repository.create_run(cstore::new_workflow_run{
+  const auto [policy_snapshot, budget_snapshot] = default_admission_snapshots();
+  auto created                                  = repository.create_run(cstore::new_workflow_run{
       .id_                    = std::string(run_id),
       .definition_id_         = std::string(definition_id),
       .parent_run_id_         = std::nullopt,
@@ -286,8 +294,8 @@ auto create_run(cstore::workflow_repository& repository, std::string_view run_id
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = policy_snapshot,
+      .budget_snapshot_json_  = budget_snapshot,
       .auto_resume_           = true,
       .event_id_              = std::string(event_id),
       .correlation_id_        = std::string(run_id),

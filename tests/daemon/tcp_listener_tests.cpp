@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.notify;
+import centurion.runtime.policy;
 import centurion.store;
 import centurion.async;
 import centurion.crypto;
@@ -58,6 +59,13 @@ import centurion.crypto;
 // round-trip rather than a test that merely echoes the implementation.
 
 namespace {
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
 
 #if defined(__linux__)
 class scoped_sigpipe_ignore {
@@ -206,14 +214,13 @@ auto create_run(centurion::store::workflow_repository& repository, std::string_v
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-      .auto_resume_          = true,
-      .event_id_             = std::string(run_id),
-      .correlation_id_       = std::string(run_id),
-      .started_payload_json_ = std::move(started_payload),
-      .created_at_           = fixed_time(),
+      .policy_snapshot_json_  = default_admission_snapshots().first,
+      .budget_snapshot_json_  = default_admission_snapshots().second,
+      .auto_resume_           = true,
+      .event_id_              = std::string(run_id),
+      .correlation_id_        = std::string(run_id),
+      .started_payload_json_  = std::move(started_payload),
+      .created_at_            = fixed_time(),
   });
   INFO((created.has_value() ? std::string_view{} : created.error().message()));
   REQUIRE(created.has_value());
@@ -2165,23 +2172,21 @@ TEST_CASE("loopback listener reconciles stale console turns before becoming reac
       .turn_id_                    = std::string(turn_id),
       .response_commit_key_        = "response:listener-readiness",
       .terminal_notice_commit_key_ = "notice:listener-readiness",
-      .run_ =
-          {.id_                    = std::string(run_id),
-           .definition_id_         = std::string(definition_id),
-           .parent_run_id_         = std::nullopt,
-           .root_run_id_           = std::nullopt,
-           .continued_from_run_id_ = std::nullopt,
-           .history_generation_    = 0,
-           .parent_command_key_    = std::nullopt,
-           .input_json_            = "{}",
-           .policy_snapshot_json_  = "{}",
-           .budget_snapshot_json_ =
-               R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-           .auto_resume_          = true,
-           .event_id_             = "01990000-0000-7000-8000-000000005405",
-           .correlation_id_       = std::string(run_id),
-           .started_payload_json_ = "{}",
-           .created_at_           = fixed_time()},
+      .run_                        = {.id_                    = std::string(run_id),
+                                      .definition_id_         = std::string(definition_id),
+                                      .parent_run_id_         = std::nullopt,
+                                      .root_run_id_           = std::nullopt,
+                                      .continued_from_run_id_ = std::nullopt,
+                                      .history_generation_    = 0,
+                                      .parent_command_key_    = std::nullopt,
+                                      .input_json_            = "{}",
+                                      .policy_snapshot_json_  = default_admission_snapshots().first,
+                                      .budget_snapshot_json_  = default_admission_snapshots().second,
+                                      .auto_resume_           = true,
+                                      .event_id_              = "01990000-0000-7000-8000-000000005405",
+                                      .correlation_id_        = std::string(run_id),
+                                      .started_payload_json_  = "{}",
+                                      .created_at_            = fixed_time()},
   };
   REQUIRE(consoles
               .admit_turn(admission, {.principal_      = principal,
