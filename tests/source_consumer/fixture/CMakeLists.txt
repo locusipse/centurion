@@ -10,6 +10,13 @@ endif()
 
 project(centurion_source_consumer LANGUAGES CXX)
 
+# Select the consumer's language mode before configuring either the compatible
+# foundation targets or Centurion. This keeps every source-built C++ module BMI
+# in the public runtime graph on one language standard.
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 # Model the consuming superproject's ownership of the compatible logging and
 # foundation module stack. Centurion must reuse these targets rather than add a
 # second etc/spdlog/simdjson composition with independent module state.
@@ -49,5 +56,5 @@ if(NOT TARGET etc::error OR NOT TARGET etc::log OR NOT TARGET simdjson::simdjson
 endif()
 
 add_executable(centurion-source-consumer main.cpp)
-set_target_properties(centurion-source-consumer PROPERTIES CXX_MODULE_STD ON CXX_STANDARD 26 CXX_STANDARD_REQUIRED ON)
+set_target_properties(centurion-source-consumer PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(centurion-source-consumer PRIVATE centurion::runtime)

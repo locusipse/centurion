@@ -86,8 +86,10 @@ invented success and leaves uncertain effects for recovery.
 Separate runtime/client targets from executable options. Audit unconditional
 dependencies, global cache settings, target-name collisions, and transitive
 module requirements. Build against a compatible pinned compiler/libc++/language
-configuration. Use a pinned release archive with hash and checked-in dependency
-cache, following repository vendoring policy. Resolve migrations through
+configuration. Source consumers choose `CMAKE_CXX_STANDARD` before
+`add_subdirectory()`; Centurion requires C++23 or later and builds its complete
+module graph at that selected standard. Use a pinned release archive with hash
+and checked-in dependency cache, following repository vendoring policy. Resolve migrations through
 `CENTURION_MIGRATIONS_PATH` or `runtime_configuration::migrations_path_`, never
 by requiring the original source checkout at runtime.
 

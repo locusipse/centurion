@@ -61,9 +61,17 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 
 # ------------------------------------------------------------------------------
-# Language standard: C++23 and beyond, no compiler extensions
+# Language standard: C++23 minimum, no compiler extensions. A source consumer
+# may select a newer standard before add_subdirectory(); its module graph must
+# be built consistently at that standard rather than mixing its exported BMIs
+# with C++23 dependency BMIs.
 # ------------------------------------------------------------------------------
-set(CMAKE_CXX_STANDARD 23)
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 23)
+endif()
+if(CMAKE_CXX_STANDARD LESS 23)
+  message(FATAL_ERROR "Centurion requires C++23 or later (got C++${CMAKE_CXX_STANDARD})")
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
