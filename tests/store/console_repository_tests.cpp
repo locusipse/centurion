@@ -144,12 +144,13 @@ auto run(std::string id, std::string event_id, std::string correlation_id, std::
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"json({"input":"hello"})json",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = std::move(event_id),
-      .correlation_id_        = std::move(correlation_id),
-      .started_payload_json_  = R"json({"schema_version":1})json",
-      .created_at_            = at(offset),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = std::move(event_id),
+      .correlation_id_       = std::move(correlation_id),
+      .started_payload_json_ = R"json({"schema_version":1})json",
+      .created_at_           = at(offset),
   };
 }
 

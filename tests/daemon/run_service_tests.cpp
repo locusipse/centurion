@@ -141,7 +141,7 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
   static_assert(
       [](const auto& table) constexpr {
         for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
-          const auto probed     = static_cast<rpc_operation>(value);
+          const auto  probed      = static_cast<rpc_operation>(value);
           std::size_t occurrences = 0U;
           for (const auto& entry : table) {
             if (entry.first == probed) {
@@ -323,8 +323,8 @@ TEST_CASE("the dispatch gate fails every workspace operation closed on an unreso
   // The binding under test, restated from the contract rather than read back
   // from the table: the four operator-facing registry operations share one key,
   // and explicit console selection is a separate key with its own evidence.
-  constexpr std::string_view registry  = "centurion.workspace.registry";
-  constexpr std::string_view selection = "centurion.workspace.selection";
+  constexpr std::string_view                                      registry  = "centurion.workspace.registry";
+  constexpr std::string_view                                      selection = "centurion.workspace.selection";
   const std::array<std::pair<rpc_operation, std::string_view>, 5> bound{{
       {rpc_operation::register_workspace, registry},
       {rpc_operation::unregister_workspace, registry},
@@ -369,7 +369,7 @@ TEST_CASE("the dispatch gate fails every workspace operation closed on an unreso
 
     // Per-key binding: advertising the *other* workspace key does not admit this
     // operation, so a partially degraded daemon degrades per layer.
-    const auto other = capability == registry ? selection : registry;
+    const auto other   = capability == registry ? selection : registry;
     const auto crossed = authorize_rpc_capability(operation, only(other, 1U));
     REQUIRE_FALSE(crossed.has_value());
     CHECK(crossed.error().code() == error_code::unavailable);
@@ -500,8 +500,8 @@ TEST_CASE("every canonical RPC operation is bound to its declared capability, or
       // Expectation restated from the contract, not read back from the producer:
       // a method of `centurion.v1.WorkspaceService` carries exactly one detail,
       // and every other operation carries none.
-      const auto wire            = authorized.error().detail();
-      const auto expects_typed   = policy.name_.starts_with("centurion.v1.WorkspaceService.");
+      const auto wire          = authorized.error().detail();
+      const auto expects_typed = policy.name_.starts_with("centurion.v1.WorkspaceService.");
       REQUIRE(wire.details_size() == (expects_typed ? 1 : 0));
       if (expects_typed) {
         ::centurion::v1::WorkspaceErrorDetail typed;
@@ -567,8 +567,8 @@ TEST_CASE("the capability refusal detail is additive and changes neither the ref
   // An empty probe disables the gate for a workspace operation exactly as before,
   // so no detail can be produced on a transport that supplies no probe.
   CHECK(authorize_rpc_capability(rpc_operation::register_workspace, {}).has_value());
-  for (const auto operation : {rpc_operation::start_run, rpc_operation::get_run, rpc_operation::watch_run,
-                               rpc_operation::check_health})
+  for (const auto operation :
+       {rpc_operation::start_run, rpc_operation::get_run, rpc_operation::watch_run, rpc_operation::check_health})
     CHECK(authorize_rpc_capability(operation, nothing).has_value());
 }
 
@@ -755,12 +755,13 @@ auto create_follow_run(centurion::store::workflow_repository& repository, std::s
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = std::string(event_id),
-      .correlation_id_        = std::string(run_id),
-      .started_payload_json_  = "{}",
-      .created_at_            = fixed_time(),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = std::string(event_id),
+      .correlation_id_       = std::string(run_id),
+      .started_payload_json_ = "{}",
+      .created_at_           = fixed_time(),
   });
   INFO((created.has_value() ? std::string_view{} : created.error().message()));
   REQUIRE(created.has_value());
@@ -1902,8 +1903,8 @@ TEST_CASE("WatchRun cannot reach a foreign console's run by omitting console_ses
   // The streaming path enforces the same rule and never touches its sink.
   bool             sink_called = false;
   std::stop_source stop;
-  auto             followed = service.follow_run(
-      watch_request(follow_run_id), [&](const auto&) { sink_called = true; }, stop.get_token(), intruder);
+  auto             followed =
+      service.follow_run(watch_request(follow_run_id), [&](const auto&) { sink_called = true; }, stop.get_token(), intruder);
   REQUIRE_FALSE(followed.has_value());
   CHECK(followed.error().code() == centurion::service::error_code::not_found);
   CHECK_FALSE(sink_called);
@@ -1923,8 +1924,7 @@ TEST_CASE("WatchRun cannot reach a foreign console's run by omitting console_ses
   CHECK(bare->size() == 1U);
 }
 
-TEST_CASE("GetRun cannot read a foreign console's run and leaks no existence oracle",
-          "[service][run][authorization][lineage]") {
+TEST_CASE("GetRun cannot read a foreign console's run and leaks no existence oracle", "[service][run][authorization][lineage]") {
   service_workspace workspace("get-run-lineage");
   const auto        database_path = workspace.path() / "centurion.db";
   auto              db            = open_database(database_path);
@@ -1982,9 +1982,9 @@ TEST_CASE("shared run dispatch denies a foreign principal for each authorized me
   create_follow_run(repo, follow_run_id, "01981000-0000-7000-8000-0000000000a0");
   link_control_console(database_path, follow_run_id);
 
-  centurion::store::console_repository consoles(db);
-  centurion::service::run_service      service(repo, fixed_time, nullptr, std::chrono::milliseconds(5), &consoles);
-  constexpr std::string_view           intruder = "principal:intruder";
+  centurion::store::console_repository       consoles(db);
+  centurion::service::run_service            service(repo, fixed_time, nullptr, std::chrono::milliseconds(5), &consoles);
+  constexpr std::string_view                 intruder = "principal:intruder";
   const centurion::service::rpc_gate_context gate{.principal_ = intruder};
 
   // TLS maps only the authenticated principal into this shared boundary. These
@@ -2159,8 +2159,8 @@ TEST_CASE("follow_run exposes non-advancing keepalives without durable mutation"
       db, [&notifier](std::string_view run_id, std::uint64_t sequence) { notifier.publish(run_id, sequence); });
   insert_follow_definition(writer);
   create_follow_run(writer, follow_run_id, "01981000-0000-7000-8000-00000000c101");
-  auto                                           follower_db = open_database(workspace.path() / "centurion.db", false);
-  centurion::store::workflow_repository          follower_repo(follower_db);
+  auto                                  follower_db = open_database(workspace.path() / "centurion.db", false);
+  centurion::store::workflow_repository follower_repo(follower_db);
   // Keep the producer's durable recheck and the consumer's keepalive on a
   // realistic interval. A 20 ms interval makes their independent steady-clock
   // waits race under instrumentation instead of testing the wire contract.

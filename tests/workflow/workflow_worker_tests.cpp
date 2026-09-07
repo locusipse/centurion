@@ -110,12 +110,13 @@ auto seed_runnable(centurion::store::workflow_repository& repository, std::strin
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"json({"value":42})json",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = "019d0000-0000-7000-8000-000000000011",
-      .correlation_id_        = run_id,
-      .started_payload_json_  = "{}",
-      .created_at_            = workflow_time(1),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = "019d0000-0000-7000-8000-000000000011",
+      .correlation_id_       = run_id,
+      .started_payload_json_ = "{}",
+      .created_at_           = workflow_time(1),
   });
   REQUIRE(created.has_value());
   auto runnable = repository.transition_run(centurion::store::run_transition{
@@ -169,12 +170,13 @@ auto seed_pending(centurion::store::workflow_repository& repository, std::string
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"json({"value":7})json",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = "019d0000-0000-7000-8000-000000000051",
-      .correlation_id_        = run_id,
-      .started_payload_json_  = "{}",
-      .created_at_            = workflow_time(1),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = "019d0000-0000-7000-8000-000000000051",
+      .correlation_id_       = run_id,
+      .started_payload_json_ = "{}",
+      .created_at_           = workflow_time(1),
   });
   REQUIRE(created.has_value());
   // Run is now in pending state (not yet admitted).

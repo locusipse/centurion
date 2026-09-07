@@ -478,8 +478,8 @@ TEST_CASE("health advertises the workspace tool keys once the opt-in is set and 
   REQUIRE(probe_tools.reconcile(centurion::store::compiled_workspace_read_file_definition(now())).has_value());
 
   centurion::service::console_engine operations(target.database_path(), now);
-  const auto                         probe =
-      centurion::service::workspace_capability_probe({.tools_enabled_ = true}, loopback_caller(), [&probe_workspaces, &probe_tools] {
+  const auto                         probe = centurion::service::workspace_capability_probe(
+      {.tools_enabled_ = true}, loopback_caller(), [&probe_workspaces, &probe_tools] {
         return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
       });
   centurion::service::console_service adapter(operations, probe);
@@ -495,8 +495,8 @@ TEST_CASE("health advertises the workspace tool keys once the opt-in is set and 
   // The same daemon with the opt-in cleared advertises neither tool key, so the
   // configuration axis — not the reconciled definition — is what makes them
   // appear.
-  const auto opted_out =
-      centurion::service::workspace_capability_probe({.tools_enabled_ = false}, loopback_caller(), [&probe_workspaces, &probe_tools] {
+  const auto opted_out = centurion::service::workspace_capability_probe(
+      {.tools_enabled_ = false}, loopback_caller(), [&probe_workspaces, &probe_tools] {
         return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
       });
   centurion::service::console_service unconfigured(operations, opted_out);
@@ -540,7 +540,7 @@ TEST_CASE("health advertises the workspace tool keys once the opt-in is set and 
 // so a since-revoked capability is never advertised beyond one TTL window.
 TEST_CASE("capability-gate readiness is memoized within its TTL and re-derived after it",
           "[daemon][console][capability][cache]") {
-  workspace                          target("capability-cache");
+  workspace target("capability-cache");
   prepare(target);
   centurion::service::console_engine operations(target.database_path(), now);
 
@@ -1859,7 +1859,7 @@ TEST_CASE("console watch resumable overflow names the last delivered entry, not 
   watch.set_console_session_id(created->session().id());
   watch.set_replay_only(true);
   std::vector<std::uint64_t> accepted;
-  auto overflow = adapter.watch(watch, alice, [&](const ::centurion::v1::WatchConsoleResponse& response) {
+  auto                       overflow = adapter.watch(watch, alice, [&](const ::centurion::v1::WatchConsoleResponse& response) {
     // Accept the first two transcript entries, then refuse the third. Refusing by
     // sequence (not by call count) keeps the assertion stable regardless of how
     // many entries each submission appends.
@@ -1954,7 +1954,7 @@ auto current_catalog_high_water(const workspace& target) -> std::uint64_t {
   auto database = centurion::store::database::open({.path_ = target.database_path()});
   REQUIRE(database.has_value());
   centurion::store::model_registry_repository models(*database);
-  auto high_water = models.latest_catalog_revision_sequence();
+  auto                                        high_water = models.latest_catalog_revision_sequence();
   REQUIRE(high_water.has_value());
   return *high_water;
 }
@@ -2104,7 +2104,7 @@ TEST_CASE("model catalog watch delivers a committed revision live via the in-pro
   centurion::service::console_service adapter(operations);
 
   const auto tail = current_catalog_high_water(target); // Durable tail replayed before the live follow.
-  const auto live = tail + 1U;                           // The revision committed after replay drains.
+  const auto live = tail + 1U;                          // The revision committed after replay drains.
 
   ::centurion::v1::WatchModelsRequest watch;
   watch.set_after_revision(0);
@@ -2360,38 +2360,40 @@ TEST_CASE("console replay hydrates complete turn and run lineage after reconnect
   auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
   REQUIRE(database.has_value());
   centurion::store::console_repository consoles(*database);
-  const auto                           admitted =
-      consoles.admit_turn({.principal_                  = std::string(alice),
-                           .input_entry_                = {.id_                 = "01990000-0000-7000-8000-000000005211",
-                                                           .console_session_id_ = created->session().id(),
-                                                           .kind_               = centurion::store::console_entry_kind::user_input,
-                                                           .commit_key_         = std::nullopt,
-                                                           .content_json_       = R"json({"text":"hello"})json",
-                                                           .created_at_         = now()},
-                           .turn_id_                    = "01990000-0000-7000-8000-000000005212",
-                           .response_commit_key_        = "response:lineage",
-                           .terminal_notice_commit_key_ = "notice:lineage",
-                           .run_ = {.id_                    = "01990000-0000-7000-8000-000000005213",
-                                    .definition_id_         = std::string(centurion::store::builtin_workflow_definition_id),
-                                    .parent_run_id_         = std::nullopt,
-                                    .root_run_id_           = std::nullopt,
-                                    .continued_from_run_id_ = std::nullopt,
-                                    .history_generation_    = 0,
-                                    .parent_command_key_    = std::nullopt,
-                                    .input_json_            = "{}",
-                                    .policy_snapshot_json_  = "{}",
-                                    .budget_snapshot_json_  = "{}",
-                                    .auto_resume_           = true,
-                                    .event_id_              = "01990000-0000-7000-8000-000000005214",
-                                    .correlation_id_        = "01990000-0000-7000-8000-000000005213",
-                                    .started_payload_json_  = "{}",
-                                    .created_at_            = now()}},
-                          {.principal_      = std::string(alice),
-                           .request_id_     = "01990000-0000-7000-8000-000000005215",
-                           .api_version_    = "centurion.v1",
-                           .service_        = "centurion.v1.ConsoleService",
-                           .method_         = "SubmitConsoleInput",
-                           .request_sha256_ = std::string(64, 'a')});
+  const auto                           admitted = consoles.admit_turn(
+      {.principal_                  = std::string(alice),
+       .input_entry_                = {.id_                 = "01990000-0000-7000-8000-000000005211",
+                                       .console_session_id_ = created->session().id(),
+                                       .kind_               = centurion::store::console_entry_kind::user_input,
+                                       .commit_key_         = std::nullopt,
+                                       .content_json_       = R"json({"text":"hello"})json",
+                                       .created_at_         = now()},
+       .turn_id_                    = "01990000-0000-7000-8000-000000005212",
+       .response_commit_key_        = "response:lineage",
+       .terminal_notice_commit_key_ = "notice:lineage",
+       .run_ =
+           {.id_                    = "01990000-0000-7000-8000-000000005213",
+            .definition_id_         = std::string(centurion::store::builtin_workflow_definition_id),
+            .parent_run_id_         = std::nullopt,
+            .root_run_id_           = std::nullopt,
+            .continued_from_run_id_ = std::nullopt,
+            .history_generation_    = 0,
+            .parent_command_key_    = std::nullopt,
+            .input_json_            = "{}",
+            .policy_snapshot_json_  = "{}",
+            .budget_snapshot_json_ =
+                R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+            .auto_resume_          = true,
+            .event_id_             = "01990000-0000-7000-8000-000000005214",
+            .correlation_id_       = "01990000-0000-7000-8000-000000005213",
+            .started_payload_json_ = "{}",
+            .created_at_           = now()}},
+      {.principal_      = std::string(alice),
+       .request_id_     = "01990000-0000-7000-8000-000000005215",
+       .api_version_    = "centurion.v1",
+       .service_        = "centurion.v1.ConsoleService",
+       .method_         = "SubmitConsoleInput",
+       .request_sha256_ = std::string(64, 'a')});
   REQUIRE(admitted.has_value());
   const auto completed_at = now() + std::chrono::milliseconds(5);
   auto       completed = consoles.commit_response({.turn_id_  = admitted->id_,
@@ -2653,9 +2655,9 @@ TEST_CASE("the service-plane capability composition advertises no workspace key 
   // through this composition is refused, and refused for the capability reason.
   // This is what "the first workspace method added here fails closed" means.
   const auto probe = [&service_plane](std::string_view key) { return service_plane.advertised_capability(key); };
-  for (const auto operation : {centurion::service::rpc_operation::register_workspace,
-                               centurion::service::rpc_operation::list_workspaces,
-                               centurion::service::rpc_operation::select_workspace}) {
+  for (const auto operation :
+       {centurion::service::rpc_operation::register_workspace, centurion::service::rpc_operation::list_workspaces,
+        centurion::service::rpc_operation::select_workspace}) {
     const auto authorized = centurion::service::authorize_rpc_capability(operation, probe);
     REQUIRE_FALSE(authorized.has_value());
     CHECK(authorized.error().code() == centurion::service::error_code::unavailable);
@@ -2708,14 +2710,14 @@ TEST_CASE("every capability key an operation declares is emitted by the health s
   // The fully composed chain the loopback listener builds: workspace probe
   // fronting artifact probe, behind the console's own resolution. Any narrower
   // composition would be asserting less than the health contract covers.
-  centurion::service::console_service adapter(
-      operations, centurion::service::workspace_capability_probe(
-                      {.tools_enabled_ = true}, loopback_caller(),
-                      [&probe_workspaces, &probe_tools] {
-                        return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
-                      },
-                      centurion::service::artifact_capability_probe(staging, published)));
-  const auto health = adapter.health();
+  centurion::service::console_service adapter(operations, centurion::service::workspace_capability_probe(
+                                                              {.tools_enabled_ = true}, loopback_caller(),
+                                                              [&probe_workspaces, &probe_tools] {
+                                                                return centurion::service::evaluate_workspace_runtime_readiness(
+                                                                    probe_workspaces, probe_tools);
+                                                              },
+                                                              centurion::service::artifact_capability_probe(staging, published)));
+  const auto                          health = adapter.health();
 
   for (auto value = 0U; value <= static_cast<unsigned>(centurion::service::rpc_operation::abort_artifact_upload); ++value) {
     const auto key = centurion::service::rpc_semantics(static_cast<centurion::service::rpc_operation>(value)).capability_;

@@ -203,12 +203,13 @@ auto seed_foreign_console_run(const std::filesystem::path& database_path) -> voi
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = "01992000-0000-7000-8000-000000000003",
-      .correlation_id_        = std::string(lineage_run_id),
-      .started_payload_json_  = "{}",
-      .created_at_            = cstore::timestamp(std::chrono::milliseconds(1'750'000'000'123)),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = "01992000-0000-7000-8000-000000000003",
+      .correlation_id_       = std::string(lineage_run_id),
+      .started_payload_json_ = "{}",
+      .created_at_           = cstore::timestamp(std::chrono::milliseconds(1'750'000'000'123)),
   });
   REQUIRE(created_run.has_value());
 
@@ -524,31 +525,30 @@ TEST_CASE("tls adapter normalizes malformed authorization deadline replay and re
                                              tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
     return std::pair{channel, ::centurion::v1::RunService::NewStub(channel)};
   };
-  auto [channel, runs] = make_stub();
+  auto [channel, runs]   = make_stub();
   const auto runs_before = workflow_run_count(harness.database_path);
 
   SECTION("malformed authenticated mutation") {
-    ::centurion::v1::StartRunRequest request;
+    ::centurion::v1::StartRunRequest  request;
     ::centurion::v1::StartRunResponse response;
-    grpc::ClientContext context;
-    const auto status = runs->StartRun(&context, request, &response);
+    grpc::ClientContext               context;
+    const auto                        status = runs->StartRun(&context, request, &response);
     CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
     CHECK(response.run().id().empty());
     CHECK(workflow_run_count(harness.database_path) == runs_before);
   }
 
   SECTION("authorization fails before malformed parsing") {
-    live_tls_harness denied_harness("tls-run-owner", {"run.observe"});
+    live_tls_harness       denied_harness("tls-run-owner", {"run.observe"});
     grpc::ChannelArguments denied_arguments;
     denied_arguments.SetSslTargetNameOverride("localhost");
-    auto denied_channel = grpc::CreateCustomChannel(
-        std::format("127.0.0.1:{}", denied_harness.listener->bound_port()),
-        tls_credentials("mapped-client.pem", "mapped-client.key"), denied_arguments);
-    auto denied_runs = ::centurion::v1::RunService::NewStub(denied_channel);
-    ::centurion::v1::StartRunRequest request;
+    auto denied_channel = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", denied_harness.listener->bound_port()),
+                                                    tls_credentials("mapped-client.pem", "mapped-client.key"), denied_arguments);
+    auto denied_runs    = ::centurion::v1::RunService::NewStub(denied_channel);
+    ::centurion::v1::StartRunRequest  request;
     ::centurion::v1::StartRunResponse response;
-    grpc::ClientContext context;
-    const auto status = denied_runs->StartRun(&context, request, &response);
+    grpc::ClientContext               context;
+    const auto                        status = denied_runs->StartRun(&context, request, &response);
     CHECK(status.error_code() == grpc::StatusCode::PERMISSION_DENIED);
     CHECK(workflow_run_count(denied_harness.database_path) == 1);
   }
@@ -557,7 +557,7 @@ TEST_CASE("tls adapter normalizes malformed authorization deadline replay and re
     ::centurion::v1::GetRunRequest request;
     request.set_run_id(std::string(lineage_run_id));
     ::centurion::v1::GetRunResponse response;
-    grpc::ClientContext context;
+    grpc::ClientContext             context;
     context.set_deadline(std::chrono::system_clock::now() - 1s);
     CHECK(runs->GetRun(&context, request, &response).error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
   }
@@ -568,7 +568,7 @@ TEST_CASE("tls adapter normalizes malformed authorization deadline replay and re
     request.set_workflow_definition_id(std::string(lineage_definition_id));
     request.set_auto_resume(true);
     ::centurion::v1::StartRunResponse first;
-    grpc::ClientContext first_context;
+    grpc::ClientContext               first_context;
     REQUIRE(runs->StartRun(&first_context, request, &first).ok());
 
     runs.reset();
@@ -576,10 +576,10 @@ TEST_CASE("tls adapter normalizes malformed authorization deadline replay and re
     harness.listener.reset();
     harness.start_listener();
     auto reconnected = make_stub();
-    channel = std::move(reconnected.first);
-    runs = std::move(reconnected.second);
+    channel          = std::move(reconnected.first);
+    runs             = std::move(reconnected.second);
     ::centurion::v1::StartRunResponse replay;
-    grpc::ClientContext replay_context;
+    grpc::ClientContext               replay_context;
     REQUIRE(runs->StartRun(&replay_context, request, &replay).ok());
     CHECK(replay.run().id() == first.run().id());
     CHECK(replay.run().last_event_sequence() == first.run().last_event_sequence());

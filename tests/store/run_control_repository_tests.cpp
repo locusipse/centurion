@@ -103,21 +103,23 @@ auto definition() -> centurion::store::workflow_definition {
 auto new_run(std::string id, std::string event_id, std::optional<std::string> parent = std::nullopt)
     -> centurion::store::new_workflow_run {
   const auto root = parent ? std::optional<std::string>{"019a0000-0000-7000-8000-000000000010"} : std::nullopt;
-  return {.id_                    = std::move(id),
-          .definition_id_         = "019a0000-0000-7000-8000-000000000001",
-          .parent_run_id_         = std::move(parent),
-          .root_run_id_           = root,
-          .continued_from_run_id_ = std::nullopt,
-          .history_generation_    = 0,
-          .parent_command_key_    = root ? std::optional<std::string>{"child-one"} : std::nullopt,
-          .input_json_            = "{}",
-          .policy_snapshot_json_  = "{}",
-          .budget_snapshot_json_  = "{}",
-          .auto_resume_           = true,
-          .event_id_              = std::move(event_id),
-          .correlation_id_        = "019a0000-0000-7000-8000-000000000090",
-          .started_payload_json_  = "{}",
-          .created_at_            = at(1)};
+  return {
+      .id_                    = std::move(id),
+      .definition_id_         = "019a0000-0000-7000-8000-000000000001",
+      .parent_run_id_         = std::move(parent),
+      .root_run_id_           = root,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = root ? std::optional<std::string>{"child-one"} : std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = std::move(event_id),
+      .correlation_id_       = "019a0000-0000-7000-8000-000000000090",
+      .started_payload_json_ = "{}",
+      .created_at_           = at(1)};
 }
 
 auto link_console(const std::filesystem::path& path, std::string_view run_id) -> void {

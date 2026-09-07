@@ -27,6 +27,7 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 | Reusable protocol client | Partial | Run stubs and client composition live under `src/cmd/cli/`; extract from presentation without importing daemon execution. |
 | Library-only runtime build | Built | `centurion::runtime` is source-consumable through `add_subdirectory()` with both stock command targets disabled; `tests/source_consumer/` configures, builds, starts, and drains that separate consumer. |
 | Dependency/resource packaging | Built for source consumption | `CENTURION_MIGRATIONS_PATH` selects an explicit resource directory; installed reversible migrations and the consumer fixture prove startup after the compiled fallback path is absent. FTXUI remains CLI-only, so library consumers do not compose terminal targets. A separately installed CMake package and prebuilt ABI remain deferred. |
+| Effective configuration and run budgets | Partial | `src/lib/runtime/policy.cppm` exercises closed precedence and an in-memory reservation seam; [ADR-0043](adr/0043-durable-run-resource-reservations.md) proposes the required durable admission/recovery implementation. |
 | Effectful Lua extensions | Planned | `src/lib/lua/lua.cpp` activity binding fixes effect to `pure`, one attempt, and no timeout. |
 | On-demand shared host | Planned | Existing continuous/once modes do not establish exclusive startup, idle retirement, or submission/drain negotiation. |
 | Headless-agent extension | Planned | Existing model/tool loop is not a complete external agent-process adapter. |

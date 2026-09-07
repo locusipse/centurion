@@ -68,6 +68,7 @@ add_subdirectory(notify)
 add_subdirectory(activity)
 add_subdirectory(workflow)
 add_subdirectory(lua)
+add_subdirectory(runtime)
 
 if(TARGET centurion_runtime)
   add_subdirectory(daemon)

@@ -143,12 +143,13 @@ private:
         .parent_command_key_    = std::nullopt,
         .input_json_            = "{}",
         .policy_snapshot_json_  = "{}",
-        .budget_snapshot_json_  = "{}",
-        .auto_resume_           = true,
-        .event_id_              = "01990000-0000-7000-8000-0000000000f0",
-        .correlation_id_        = std::string(run_id),
-        .started_payload_json_  = "{}",
-        .created_at_            = fixed_time(),
+        .budget_snapshot_json_ =
+            R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+        .auto_resume_          = true,
+        .event_id_             = "01990000-0000-7000-8000-0000000000f0",
+        .correlation_id_       = std::string(run_id),
+        .started_payload_json_ = "{}",
+        .created_at_           = fixed_time(),
     });
     REQUIRE(created.has_value());
     const auto sql = std::format(R"sql(

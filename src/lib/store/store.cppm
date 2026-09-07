@@ -3026,10 +3026,37 @@ export struct claim_activity_request {
   timestamp   lease_expires_at_; /**< Exclusive lease deadline. */
 };
 
+/** @brief Frozen or legacy-unbounded budget projection for one root workflow run. */
+export struct run_resource_budget {
+  std::string                run_id_;                       /**< Root run owning the shared capacity. */
+  std::string                policy_fingerprint_;           /**< Redacted frozen-policy fingerprint. */
+  bool                       legacy_unbounded_{};           /**< Whether this predates durable resource accounting. */
+  std::optional<std::size_t> input_bytes_ceiling_;          /**< Shared canonical input-byte ceiling. */
+  std::optional<std::size_t> result_bytes_ceiling_;         /**< Shared canonical result-byte ceiling. */
+  std::optional<std::size_t> evidence_bytes_ceiling_;       /**< Shared canonical evidence-byte ceiling. */
+  std::optional<std::size_t> activity_concurrency_ceiling_; /**< Shared live-reservation ceiling. */
+  std::optional<std::size_t> attempt_ceiling_;              /**< Shared admitted-attempt ceiling. */
+  std::size_t                input_bytes_used_{};           /**< Settled input-byte usage. */
+  std::size_t                result_bytes_used_{};          /**< Settled result-byte usage. */
+  std::size_t                evidence_bytes_used_{};        /**< Settled evidence-byte usage. */
+  std::size_t                settled_attempts_{};           /**< Number of fenced settlements. */
+};
+
+/** @brief Durable per-attempt capacity retained through settlement or uncertainty. */
+export struct activity_attempt_resource_reservation {
+  std::string attempt_id_;                /**< Concrete attempt identity. */
+  std::string run_id_;                    /**< Root run sharing this reservation. */
+  std::size_t input_bytes_reserved_{};    /**< Canonical input bytes charged while pending. */
+  std::size_t result_bytes_reserved_{};   /**< Canonical result bytes charged while pending. */
+  std::size_t evidence_bytes_reserved_{}; /**< Canonical evidence bytes charged while pending. */
+  std::string status_;                    /**< `reserved`, `settled`, or `uncertain`. */
+};
+
 /** @brief Activity and attempt atomically created by one successful claim. */
 export struct activity_claim {
-  activity         activity_; /**< Claimed logical activity projection. */
-  activity_attempt attempt_;  /**< New concrete attempt record. */
+  activity                                             activity_;    /**< Claimed logical activity projection. */
+  activity_attempt                                     attempt_;     /**< New concrete attempt record. */
+  std::optional<activity_attempt_resource_reservation> reservation_; /**< Durable reservation, when the root is budgeted. */
 };
 
 /** @brief Fenced heartbeat request for one running activity attempt. */
@@ -3435,6 +3462,14 @@ public:
    * @return Counts returned to pending and stopped for reconciliation.
    */
   auto recover_expired(timestamp now) -> std::expected<activity_recovery, error>;
+
+  /** @brief Read the frozen resource budget for a root run. */
+  [[nodiscard]] auto resource_budget(std::string_view root_run_id) const
+      -> std::expected<std::optional<run_resource_budget>, error>;
+
+  /** @brief Read one attempt's durable resource reservation. */
+  [[nodiscard]] auto resource_reservation(std::string_view attempt_id) const
+      -> std::expected<std::optional<activity_attempt_resource_reservation>, error>;
 
   /**
    * @brief Look up one activity projection by identifier.

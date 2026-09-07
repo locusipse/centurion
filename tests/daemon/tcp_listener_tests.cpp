@@ -78,26 +78,26 @@ public:
 };
 #endif
 
-constexpr std::uint8_t method_start_run          = 1;
-constexpr std::uint8_t method_get_run            = 2;
-constexpr std::uint8_t method_watch_run          = 3;
-constexpr std::uint8_t method_create_console     = 4;
-constexpr std::uint8_t method_get_console        = 5;
-constexpr std::uint8_t method_list_consoles      = 6;
-constexpr std::uint8_t method_close_console      = 7;
-constexpr std::uint8_t method_check_health       = 8;
-constexpr std::uint8_t method_submit_console     = 9;
-constexpr std::uint8_t method_watch_console      = 10;
-constexpr std::uint8_t method_command_catalog    = 11;
-constexpr std::uint8_t method_prepare_run_follow = 13;
-constexpr std::uint8_t method_list_interactions  = 17;
-constexpr std::uint8_t method_answer_interaction = 18;
+constexpr std::uint8_t method_start_run            = 1;
+constexpr std::uint8_t method_get_run              = 2;
+constexpr std::uint8_t method_watch_run            = 3;
+constexpr std::uint8_t method_create_console       = 4;
+constexpr std::uint8_t method_get_console          = 5;
+constexpr std::uint8_t method_list_consoles        = 6;
+constexpr std::uint8_t method_close_console        = 7;
+constexpr std::uint8_t method_check_health         = 8;
+constexpr std::uint8_t method_submit_console       = 9;
+constexpr std::uint8_t method_watch_console        = 10;
+constexpr std::uint8_t method_command_catalog      = 11;
+constexpr std::uint8_t method_prepare_run_follow   = 13;
+constexpr std::uint8_t method_list_interactions    = 17;
+constexpr std::uint8_t method_answer_interaction   = 18;
 constexpr std::uint8_t method_register_workspace   = 19;
 constexpr std::uint8_t method_unregister_workspace = 20;
 constexpr std::uint8_t method_list_workspaces      = 21;
 constexpr std::uint8_t method_show_workspace       = 22;
 constexpr std::uint8_t method_select_workspace     = 23;
-constexpr std::uint8_t method_get_agent_turn     = 29;
+constexpr std::uint8_t method_get_agent_turn       = 29;
 // ArtifactService loopback method bytes (ADR-0032), written from the daemon's
 // wire contract, not read out of the implementation: the `centurion.v1` proto
 // carries no method-byte numbering, so these bytes are the transport's own,
@@ -207,12 +207,13 @@ auto create_run(centurion::store::workflow_repository& repository, std::string_v
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = std::string(run_id),
-      .correlation_id_        = std::string(run_id),
-      .started_payload_json_  = std::move(started_payload),
-      .created_at_            = fixed_time(),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = std::string(run_id),
+      .correlation_id_       = std::string(run_id),
+      .started_payload_json_ = std::move(started_payload),
+      .created_at_           = fixed_time(),
   });
   INFO((created.has_value() ? std::string_view{} : created.error().message()));
   REQUIRE(created.has_value());
@@ -490,14 +491,14 @@ struct fixture {
     REQUIRE(console_engine->reconcile().has_value());
 
     auto configuration = centurion::service::tcp_listener::config{
-        .database_path_     = workspace.database_path(),
-        .port_              = 0,
-        .notifier_          = &notifier,
-        .poll_interval_     = std::chrono::milliseconds(50),
-        .expected_token_    = std::string(valid_token),
-        .io_executor_       = &io_executor,
-        .blocking_executor_ = &blocking_executor,
-        .writer_executor_   = &writer_executor,
+        .database_path_           = workspace.database_path(),
+        .port_                    = 0,
+        .notifier_                = &notifier,
+        .poll_interval_           = std::chrono::milliseconds(50),
+        .expected_token_          = std::string(valid_token),
+        .io_executor_             = &io_executor,
+        .blocking_executor_       = &blocking_executor,
+        .writer_executor_         = &writer_executor,
         .console_engine_          = console_engine.get(),
         .workspace_tools_enabled_ = enable_workspace_tools,
     };
@@ -577,11 +578,11 @@ TEST_CASE("loopback Run RPCs persist one redacted audit entry at the shared disp
   REQUIRE(get_end->kind_ == frame_end);
   ::close(fd);
 
-  auto database = centurion::store::database::open(
-      centurion::store::options{.path_ = harness.workspace.database_path(), .create_ = false});
+  auto database =
+      centurion::store::database::open(centurion::store::options{.path_ = harness.workspace.database_path(), .create_ = false});
   REQUIRE(database.has_value());
   centurion::store::rpc_audit_repository audit(*database);
-  auto entries = audit.entries();
+  auto                                   entries = audit.entries();
   REQUIRE(entries.has_value());
   REQUIRE(entries->size() == 2U);
   CHECK(entries->at(0).transport_ == centurion::store::rpc_audit_transport::loopback);
@@ -601,8 +602,7 @@ TEST_CASE("loopback Run RPCs persist one redacted audit entry at the shared disp
   CHECK(entries->at(1).peer_json_ == "{}");
 }
 
-TEST_CASE("loopback listener records one audit outcome for a rejected live WatchRun",
-          "[service][tcp][listener][audit]") {
+TEST_CASE("loopback listener records one audit outcome for a rejected live WatchRun", "[service][tcp][listener][audit]") {
   fixture harness("loopback-live-watch-audit-rejection");
 
   // Parsing is intentionally separate from the shared dispatch validation.
@@ -625,11 +625,11 @@ TEST_CASE("loopback listener records one audit outcome for a rejected live Watch
   CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
   ::close(fd);
 
-  auto database = centurion::store::database::open(
-      centurion::store::options{.path_ = harness.workspace.database_path(), .create_ = false});
+  auto database =
+      centurion::store::database::open(centurion::store::options{.path_ = harness.workspace.database_path(), .create_ = false});
   REQUIRE(database.has_value());
   centurion::store::rpc_audit_repository audit(*database);
-  auto entries = audit.entries();
+  auto                                   entries = audit.entries();
   REQUIRE(entries.has_value());
   REQUIRE(entries->size() == 1U);
   CHECK(entries->front().transport_ == centurion::store::rpc_audit_transport::loopback);
@@ -2165,21 +2165,23 @@ TEST_CASE("loopback listener reconciles stale console turns before becoming reac
       .turn_id_                    = std::string(turn_id),
       .response_commit_key_        = "response:listener-readiness",
       .terminal_notice_commit_key_ = "notice:listener-readiness",
-      .run_                        = {.id_                    = std::string(run_id),
-                                      .definition_id_         = std::string(definition_id),
-                                      .parent_run_id_         = std::nullopt,
-                                      .root_run_id_           = std::nullopt,
-                                      .continued_from_run_id_ = std::nullopt,
-                                      .history_generation_    = 0,
-                                      .parent_command_key_    = std::nullopt,
-                                      .input_json_            = "{}",
-                                      .policy_snapshot_json_  = "{}",
-                                      .budget_snapshot_json_  = "{}",
-                                      .auto_resume_           = true,
-                                      .event_id_              = "01990000-0000-7000-8000-000000005405",
-                                      .correlation_id_        = std::string(run_id),
-                                      .started_payload_json_  = "{}",
-                                      .created_at_            = fixed_time()},
+      .run_ =
+          {.id_                    = std::string(run_id),
+           .definition_id_         = std::string(definition_id),
+           .parent_run_id_         = std::nullopt,
+           .root_run_id_           = std::nullopt,
+           .continued_from_run_id_ = std::nullopt,
+           .history_generation_    = 0,
+           .parent_command_key_    = std::nullopt,
+           .input_json_            = "{}",
+           .policy_snapshot_json_  = "{}",
+           .budget_snapshot_json_ =
+               R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+           .auto_resume_          = true,
+           .event_id_             = "01990000-0000-7000-8000-000000005405",
+           .correlation_id_       = std::string(run_id),
+           .started_payload_json_ = "{}",
+           .created_at_           = fixed_time()},
   };
   REQUIRE(consoles
               .admit_turn(admission, {.principal_      = principal,

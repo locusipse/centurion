@@ -74,8 +74,11 @@ auto insert_activity_definition(centurion::store::workflow_repository& repositor
   REQUIRE(inserted.has_value());
 }
 
-auto create_running_run(centurion::store::workflow_repository& repository, std::string run_id, std::string start_event_id,
-                        std::string runnable_event_id, std::string running_event_id, std::string correlation_id)
+auto create_running_run(
+    centurion::store::workflow_repository& repository, std::string run_id, std::string start_event_id,
+    std::string runnable_event_id, std::string running_event_id, std::string correlation_id,
+    std::string budget_snapshot =
+        R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json")
     -> centurion::store::workflow_run {
   auto created = repository.create_run(centurion::store::new_workflow_run{
       .id_                    = std::move(run_id),
@@ -87,7 +90,7 @@ auto create_running_run(centurion::store::workflow_repository& repository, std::
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = std::move(budget_snapshot),
       .auto_resume_           = true,
       .event_id_              = std::move(start_event_id),
       .correlation_id_        = correlation_id,
@@ -319,6 +322,52 @@ TEST_CASE("heartbeat and completion require the current lease generation", "[sto
   auto stale_completion = activities.complete(complete_request(**claimed, "01990000-0000-7000-8000-000000000124", 51));
   REQUIRE_FALSE(stale_completion.has_value());
   CHECK(stale_completion.error().code() == error_code::conflict);
+}
+
+TEST_CASE("budgeted claims settle once and lease recovery retains uncertainty", "[store][activity][budget]") {
+  activity_workspace workspace("resource-budget");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(
+      workflows, "01990000-0000-7000-8000-000000000d10", "01990000-0000-7000-8000-000000000d11",
+      "01990000-0000-7000-8000-000000000d12", "01990000-0000-7000-8000-000000000d13", "01990000-0000-7000-8000-000000000d90",
+      R"json({"activity_concurrency":1,"attempt_ceiling":2,"evidence_bytes":64,"input_bytes":64,"result_bytes":64})json");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "01990000-0000-7000-8000-000000000d20", "01990000-0000-7000-8000-000000000d21",
+                                         "budget-one", centurion::store::activity_effect::idempotent, 'd', 10))
+              .has_value());
+  auto claimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000d22", "worker-budget", 20, 40));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  REQUIRE((**claimed).reservation_.has_value());
+  CHECK((**claimed).reservation_->status_ == "reserved");
+  REQUIRE(activities.complete(complete_request(**claimed, "01990000-0000-7000-8000-000000000d23", 30)).has_value());
+  auto budget = activities.resource_budget(run.id_);
+  REQUIRE(budget.has_value());
+  REQUIRE(budget->has_value());
+  CHECK_FALSE((**budget).legacy_unbounded_);
+  CHECK((**budget).settled_attempts_ == 1U);
+
+  auto second_run = create_running_run(
+      workflows, "01990000-0000-7000-8000-000000000e10", "01990000-0000-7000-8000-000000000e11",
+      "01990000-0000-7000-8000-000000000e12", "01990000-0000-7000-8000-000000000e13", "01990000-0000-7000-8000-000000000e90",
+      R"json({"activity_concurrency":1,"attempt_ceiling":2,"evidence_bytes":64,"input_bytes":64,"result_bytes":64})json");
+  REQUIRE(
+      activities
+          .schedule(schedule_request(second_run, "01990000-0000-7000-8000-000000000e20", "01990000-0000-7000-8000-000000000e21",
+                                     "budget-two", centurion::store::activity_effect::idempotent, 'e', 10))
+          .has_value());
+  auto lost = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000e22", "worker-lost", 20, 40));
+  REQUIRE(lost.has_value());
+  REQUIRE(lost->has_value());
+  REQUIRE(activities.recover_expired(activity_time(50)).has_value());
+  auto uncertain = activities.resource_reservation((**lost).attempt_.id_);
+  REQUIRE(uncertain.has_value());
+  REQUIRE(uncertain->has_value());
+  CHECK((**uncertain).status_ == "uncertain");
 }
 
 TEST_CASE("invalid completion event rolls back result and attempt", "[store][activity][transaction]") {

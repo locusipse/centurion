@@ -45,6 +45,12 @@ Migration 0020 preserves immutable migration-0016 bytes while adding
 workflow-profile routing authority and the canonical adapter-manifest,
 tool-presentation, and identity-digest sources required for complete restart
 reconstruction.
+Migration 0023 adds the ADR-0043 `run_resource_budgets` root-run projection
+and fenced `activity_attempt_resource_reservations` rows. New admitted runs
+freeze a non-secret policy fingerprint and complete canonical byte/slot
+ceilings; preexisting roots are explicitly legacy-unbounded rather than being
+assigned a contemporary default. A lease loss retains its reservation as
+`uncertain` until authoritative settlement.
 The shared store layer now compiles a handoff from an existing checkpoint's
 committed references without adding schema authority: it revalidates context,
 accepted entries, terminal generalized tool results, authorized artifact

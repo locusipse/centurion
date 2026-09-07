@@ -128,23 +128,26 @@ auto seed(centurion::store::database& database, const std::filesystem::path& pat
           bool expiring = false) -> centurion::store::interaction {
   const auto                            run_id = std::format("019c0000-0000-7000-8000-{}", suffix);
   centurion::store::workflow_repository workflows(database);
-  REQUIRE(workflows
-              .create_run({.id_                    = run_id,
-                           .definition_id_         = "019c0000-0000-7000-8000-000000000001",
-                           .parent_run_id_         = std::nullopt,
-                           .root_run_id_           = std::nullopt,
-                           .continued_from_run_id_ = std::nullopt,
-                           .history_generation_    = 0,
-                           .parent_command_key_    = std::nullopt,
-                           .input_json_            = "{}",
-                           .policy_snapshot_json_  = "{}",
-                           .budget_snapshot_json_  = "{}",
-                           .auto_resume_           = true,
-                           .event_id_              = std::format("019c0000-0000-7000-8001-{}", suffix),
-                           .correlation_id_        = run_id,
-                           .started_payload_json_  = "{}",
-                           .created_at_            = at(offset)})
-              .has_value());
+  REQUIRE(
+      workflows
+          .create_run(
+              {.id_                    = run_id,
+               .definition_id_         = "019c0000-0000-7000-8000-000000000001",
+               .parent_run_id_         = std::nullopt,
+               .root_run_id_           = std::nullopt,
+               .continued_from_run_id_ = std::nullopt,
+               .history_generation_    = 0,
+               .parent_command_key_    = std::nullopt,
+               .input_json_            = "{}",
+               .policy_snapshot_json_  = "{}",
+               .budget_snapshot_json_ =
+                   R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+               .auto_resume_          = true,
+               .event_id_             = std::format("019c0000-0000-7000-8001-{}", suffix),
+               .correlation_id_       = run_id,
+               .started_payload_json_ = "{}",
+               .created_at_           = at(offset)})
+          .has_value());
   const auto transition = [&](centurion::store::run_status from, centurion::store::run_status to, std::uint64_t sequence,
                               std::string event_id, std::string event_type) {
     return workflows.transition_run({.run_id_             = run_id,

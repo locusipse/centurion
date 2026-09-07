@@ -189,11 +189,12 @@ RUN set -eu; \
       0019_adapter_response_schema_snapshot \
       0020_reconstructable_adapter_authority \
       0021_artifact_upload_commit_object_key \
-      0022_checkpoint_history_authority; do \
+      0022_checkpoint_history_authority \
+      0023_run_resource_reservations; do \
       test -f "$migration_dir/${migration}.up.sql"; \
       test -f "$migration_dir/${migration}.down.sql"; \
     done; \
-    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 44; \
+    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 46; \
     set +e; \
     /opt/centurion-smoke/bin/centurion --help >/tmp/centurion-cli-probe.out 2>&1; \
     cli_status=$?; \

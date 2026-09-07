@@ -484,12 +484,13 @@ auto seed_fake_echo(const std::filesystem::path& path) -> std::string {
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = "019c0000-0000-7000-8000-000000000011",
-      .correlation_id_        = "019c0000-0000-7000-8000-000000000010",
-      .started_payload_json_  = "{}",
-      .created_at_            = daemon_time(1),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = "019c0000-0000-7000-8000-000000000011",
+      .correlation_id_       = "019c0000-0000-7000-8000-000000000010",
+      .started_payload_json_ = "{}",
+      .created_at_           = daemon_time(1),
   });
   REQUIRE(run.has_value());
   auto runnable = workflows.transition_run(centurion::store::run_transition{
@@ -582,12 +583,13 @@ auto seed_recovery_run(const std::filesystem::path& path, bool auto_resume,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = auto_resume,
-      .event_id_              = "019c0000-0000-7000-8000-000000000111",
-      .correlation_id_        = "019c0000-0000-7000-8000-000000000110",
-      .started_payload_json_  = "{}",
-      .created_at_            = daemon_time(1),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = auto_resume,
+      .event_id_             = "019c0000-0000-7000-8000-000000000111",
+      .correlation_id_       = "019c0000-0000-7000-8000-000000000110",
+      .started_payload_json_ = "{}",
+      .created_at_           = daemon_time(1),
   });
   REQUIRE(run.has_value());
   auto runnable = workflows.transition_run(centurion::store::run_transition{
@@ -686,12 +688,13 @@ auto seed_pending_fake_run(const std::filesystem::path& path, std::string engine
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = "019c0000-0000-7000-8000-000000000211",
-      .correlation_id_        = "019c0000-0000-7000-8000-000000000210",
-      .started_payload_json_  = "{}",
-      .created_at_            = daemon_time(1),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = "019c0000-0000-7000-8000-000000000211",
+      .correlation_id_       = "019c0000-0000-7000-8000-000000000210",
+      .started_payload_json_ = "{}",
+      .created_at_           = daemon_time(1),
   });
   REQUIRE(run.has_value());
   return run->id_;
@@ -730,12 +733,13 @@ auto seed_running_fake_run(const std::filesystem::path& path, bool auto_resume, 
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = auto_resume,
-      .event_id_              = "019c0000-0000-7000-8000-000000000311",
-      .correlation_id_        = "019c0000-0000-7000-8000-000000000310",
-      .started_payload_json_  = "{}",
-      .created_at_            = daemon_time(1),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = auto_resume,
+      .event_id_             = "019c0000-0000-7000-8000-000000000311",
+      .correlation_id_       = "019c0000-0000-7000-8000-000000000310",
+      .started_payload_json_ = "{}",
+      .created_at_           = daemon_time(1),
   });
   REQUIRE(run.has_value());
   auto runnable = workflows.transition_run(centurion::store::run_transition{

@@ -99,12 +99,13 @@ auto prepare_running_workflow(centurion::store::workflow_repository& workflows, 
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
       .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = worker_id(event_base),
-      .correlation_id_        = run_id,
-      .started_payload_json_  = "{}",
-      .created_at_            = worker_time(1),
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = worker_id(event_base),
+      .correlation_id_       = run_id,
+      .started_payload_json_ = "{}",
+      .created_at_           = worker_time(1),
   });
   REQUIRE(created.has_value());
   auto runnable = workflows.transition_run(centurion::store::run_transition{

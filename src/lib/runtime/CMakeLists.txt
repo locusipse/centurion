@@ -14,6 +14,19 @@
 add_library(centurion_runtime STATIC)
 add_library(centurion::runtime ALIAS centurion_runtime)
 
+# A consumer can validate and freeze its profile before it constructs the
+# heavyweight daemon composition. Keep that contract in a narrow target so it
+# neither starts an engine nor pulls in command application policy.
+add_library(centurion_runtime_policy STATIC)
+add_library(centurion::runtime_policy ALIAS centurion_runtime_policy)
+
+target_sources(centurion_runtime_policy PUBLIC FILE_SET CXX_MODULES FILES policy.cppm)
+target_sources(centurion_runtime_policy PRIVATE policy.cpp)
+
+set_target_properties(centurion_runtime_policy PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(centurion_runtime_policy PUBLIC centurion::crypto PRIVATE centurion::options centurion::warnings)
+
 target_sources(
   centurion_runtime
   PRIVATE engine.cpp

@@ -74,21 +74,23 @@ auto definition() -> centurion::store::workflow_definition {
 }
 
 auto new_run() -> centurion::store::new_workflow_run {
-  return {.id_                    = "019b0000-0000-7000-8000-000000000010",
-          .definition_id_         = "019b0000-0000-7000-8000-000000000001",
-          .parent_run_id_         = std::nullopt,
-          .root_run_id_           = std::nullopt,
-          .continued_from_run_id_ = std::nullopt,
-          .history_generation_    = 0,
-          .parent_command_key_    = std::nullopt,
-          .input_json_            = "{}",
-          .policy_snapshot_json_  = "{}",
-          .budget_snapshot_json_  = "{}",
-          .auto_resume_           = true,
-          .event_id_              = "019b0000-0000-7000-8000-000000000011",
-          .correlation_id_        = "019b0000-0000-7000-8000-000000000012",
-          .started_payload_json_  = "{}",
-          .created_at_            = at(1)};
+  return {
+      .id_                    = "019b0000-0000-7000-8000-000000000010",
+      .definition_id_         = "019b0000-0000-7000-8000-000000000001",
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
+      .auto_resume_          = true,
+      .event_id_             = "019b0000-0000-7000-8000-000000000011",
+      .correlation_id_       = "019b0000-0000-7000-8000-000000000012",
+      .started_payload_json_ = "{}",
+      .created_at_           = at(1)};
 }
 
 auto transition(centurion::store::run_status expected, centurion::store::run_status target, std::uint64_t sequence,

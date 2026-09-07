@@ -33,6 +33,12 @@ resources with `runtime_configuration::migrations_path_`; the configured
 `CENTURION_MIGRATIONS_PATH` is only the fallback for a host that deliberately
 chooses one.
 
+`centurion.runtime.policy` is a separate, narrower public module in this
+directory. A consumer uses it before composing an engine to resolve closed
+profile/invocation settings, inspect redacted provenance and a stable
+fingerprint, then share frozen resource capacity among a run's activity
+descendants. It does not start a runtime or own a store.
+
 ## Files
 
 | File | Role |
@@ -43,6 +49,7 @@ chooses one.
 | `engine-support.cppm` | `:support` partition — shared helpers (e.g. `utc_now`). |
 | `engine-supervision.cppm` | `:supervision` partition — `recover_workflows`, `reconcile_run_controls`, supervisor drivers. |
 | `engine.cpp` | The single implementation unit. `engine::initialize()` / `shutdown()` and the `runtime` facade that wraps them live here — the whole wiring. |
+| `policy.cppm`, `policy.cpp` | Public closed configuration resolution and in-memory shared run-budget reservations, independent of daemon composition. |
 
 Partitions are importable **only from inside `centurion.daemon`**, so `:core`
 and `:error` are unreachable to consumers by the language rules, not by

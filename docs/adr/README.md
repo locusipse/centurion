@@ -48,6 +48,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 
 ## Index
 
+- [0043 — Durable run resource reservations](0043-durable-run-resource-reservations.md) (accepted)
 - [0042 — Consumer boundary for library consumption](0042-consumer-boundary-for-library-consumption.md) (accepted; supersedes ADR-0041; [library-consumption status and delivery plan](../library-consumption.md))
 - [0041 — Embeddable runtime and registered extensions](0041-embeddable-runtime-and-registered-extensions.md) (superseded by ADR-0042)
 
