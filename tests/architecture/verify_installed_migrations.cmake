@@ -59,6 +59,8 @@ set(expected_migrations
     0022_checkpoint_history_authority.down.sql
     0022_checkpoint_history_authority.up.sql
     0023_run_resource_reservations.down.sql
+    0023_run_resource_reservations.up.sql
+    0023_run_resource_reservations.down.sql
     0023_run_resource_reservations.up.sql)
 
 function(has_exact_migration_set migration_dir result)
