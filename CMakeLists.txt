@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 4.3)
 
+# This stays anchored to Centurion when this project is brought into a separate
+# consumer through add_subdirectory(); CMAKE_SOURCE_DIR then belongs to the
+# consumer.
+set(CENTURION_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
+
 # ------------------------------------------------------------------------------
 # Guard against in-source builds — BEFORE project() so a bare `cmake .` aborts
 # before compiler detection writes CMakeCache.txt/CMakeFiles into the source
@@ -48,12 +53,11 @@ project(
 # configure, so it always points at the build you last configured — keep a debug
 # build configured for editor tooling.
 # ------------------------------------------------------------------------------
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
 if(PROJECT_IS_TOP_LEVEL)
-  file(REMOVE "${CMAKE_SOURCE_DIR}/compile_commands.json")
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+  file(REMOVE "${CENTURION_SOURCE_ROOT}/compile_commands.json")
   file(CREATE_LINK "${CMAKE_BINARY_DIR}/compile_commands.json"
-       "${CMAKE_SOURCE_DIR}/compile_commands.json" SYMBOLIC)
+       "${CENTURION_SOURCE_ROOT}/compile_commands.json" SYMBOLIC)
 endif()
 
 # ------------------------------------------------------------------------------
@@ -110,7 +114,7 @@ include(GNUInstallDirs)
 # artifact. Keep it beneath the conventional architecture-independent data
 # directory so an arbitrary --prefix install remains self-contained.
 install(
-  DIRECTORY "${PROJECT_SOURCE_DIR}/migrations/"
+  DIRECTORY "${CENTURION_SOURCE_ROOT}/migrations/"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/centurion/migrations"
   FILES_MATCHING
   PATTERN "*.up.sql"
@@ -126,6 +130,10 @@ set(CENTURION_SANITIZER
 set_property(CACHE CENTURION_SANITIZER PROPERTY STRINGS "" "address+undefined" "thread")
 option(CENTURION_BUILD_CLI "Build the centurion CLI" ON)
 option(CENTURION_BUILD_DAEMON "Build the centurion daemon" ON)
+set(CENTURION_MIGRATIONS_PATH
+    "${CENTURION_SOURCE_ROOT}/migrations"
+    CACHE PATH
+          "Default SQL migration directory for centurion::runtime; consumers may supply installed resources")
 
 include(CTest)
 
@@ -206,12 +214,12 @@ endif()
 # dependency is fetched the build never touches the network again.
 # ------------------------------------------------------------------------------
 set(CPM_SOURCE_CACHE
-    "${CMAKE_CURRENT_SOURCE_DIR}/vendor"
+    "${CENTURION_SOURCE_ROOT}/vendor"
     CACHE PATH "Directory where CPM vendors third-party sources")
 
 # Bootstrap CPM.cmake on first configure if it isn't checked in yet. The
 # scripts/get_cpm.sh helper does the same thing for command-line/CI use.
-set(_cpm_file "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CPM.cmake")
+set(_cpm_file "${CENTURION_SOURCE_ROOT}/cmake/CPM.cmake")
 if(NOT EXISTS "${_cpm_file}")
   message(STATUS "Downloading latest CPM.cmake -> ${_cpm_file}")
   file(
@@ -259,9 +267,9 @@ add_subdirectory(src/cmd)
 
 include(cmake/architecture.cmake)
 centurion_assert_target_architecture(
-  SHARED_DIRECTORY "${PROJECT_SOURCE_DIR}/src/lib"
-  CLI_DIRECTORY "${PROJECT_SOURCE_DIR}/src/cmd/cli"
-  DAEMON_DIRECTORY "${PROJECT_SOURCE_DIR}/src/cmd/daemon"
+  SHARED_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/lib"
+  CLI_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/cmd/cli"
+  DAEMON_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/cmd/daemon"
   CLIENT_EXECUTION_TARGETS centurion::store centurion::workflow
                            centurion::model centurion::activity)
 
@@ -279,5 +287,6 @@ message(STATUS "  Compiler ............. ${CMAKE_CXX_COMPILER_ID} "
                "${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "  Build daemon ......... ${CENTURION_BUILD_DAEMON}")
 message(STATUS "  Build CLI ............ ${CENTURION_BUILD_CLI}")
+message(STATUS "  Runtime migrations ... ${CENTURION_MIGRATIONS_PATH}")
 message(STATUS "  Warnings as errors ... ${CENTURION_WARNINGS_AS_ERRORS}")
 message(STATUS "  Sanitizer ............ ${CENTURION_SANITIZER}")

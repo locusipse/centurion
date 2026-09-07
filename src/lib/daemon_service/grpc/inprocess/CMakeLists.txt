@@ -22,7 +22,7 @@
 # ------------------------------------------------------------------------------
 
 set(_inprocess_generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
-set(_run_proto_root "${PROJECT_SOURCE_DIR}/protos")
+set(_run_proto_root "${CENTURION_SOURCE_ROOT}/protos")
 
 # Generate ONLY the gRPC service stub for run.proto; the message .pb.{h,cc} are
 # owned by centurion_protocol_generated and reused via its public include dir.

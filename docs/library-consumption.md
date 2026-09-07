@@ -25,8 +25,8 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 | Durable workflow execution | Built | `src/lib/workflow/`, `src/lib/lua/`, and existing workflow tests provide the execution authority that the runtime composes. |
 | Consumer-selected workflow admission | Partial | Versioned definitions exist; `WorkflowService` exposes get/list, not registration. Generic non-console admission remains a Centurion capability to design. |
 | Reusable protocol client | Partial | Run stubs and client composition live under `src/cmd/cli/`; extract from presentation without importing daemon execution. |
-| Library-only runtime build | In progress | Runtime composition has moved to `src/lib/runtime/`; independent source-consumer target publication follows this extraction. |
-| Dependency/resource packaging | Partial | Public module file sets exist; no supported runtime/client package export. Engine defaults migrations to source checkout; shared dependency composition needs proof. |
+| Library-only runtime build | Built | `centurion::runtime` is source-consumable through `add_subdirectory()` with both stock command targets disabled; `tests/source_consumer/` configures, builds, starts, and drains that separate consumer. |
+| Dependency/resource packaging | Built for source consumption | `CENTURION_MIGRATIONS_PATH` selects an explicit resource directory; installed reversible migrations and the consumer fixture prove startup after the compiled fallback path is absent. FTXUI remains CLI-only, so library consumers do not compose terminal targets. A separately installed CMake package and prebuilt ABI remain deferred. |
 | Effectful Lua extensions | Planned | `src/lib/lua/lua.cpp` activity binding fixes effect to `pure`, one attempt, and no timeout. |
 | On-demand shared host | Planned | Existing continuous/once modes do not establish exclusive startup, idle retirement, or submission/drain negotiation. |
 | Headless-agent extension | Planned | Existing model/tool loop is not a complete external agent-process adapter. |
@@ -87,8 +87,9 @@ Separate runtime/client targets from executable options. Audit unconditional
 dependencies, global cache settings, target-name collisions, and transitive
 module requirements. Build against a compatible pinned compiler/libc++/language
 configuration. Use a pinned release archive with hash and checked-in dependency
-cache, following repository vendoring policy. Resolve migrations without the
-original source checkout.
+cache, following repository vendoring policy. Resolve migrations through
+`CENTURION_MIGRATIONS_PATH` or `runtime_configuration::migrations_path_`, never
+by requiring the original source checkout at runtime.
 
 A separately installed CMake package and prebuilt ABI distribution are later
 packaging options; first prove source consumption in an independent build.

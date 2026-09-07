@@ -30,7 +30,7 @@ set_target_properties(centurion_runtime PROPERTIES CXX_MODULE_STD ON)
 
 target_compile_definitions(
   centurion_runtime
-  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+  PRIVATE CENTURION_MIGRATIONS="${CENTURION_MIGRATIONS_PATH}")
 
 target_link_libraries(
   centurion_runtime

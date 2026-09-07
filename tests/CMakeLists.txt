@@ -71,6 +71,7 @@ add_subdirectory(lua)
 
 if(TARGET centurion_runtime)
   add_subdirectory(daemon)
+  add_subdirectory(source_consumer)
 endif()
 
 if(TARGET centurion_cli_app AND TARGET centurion_daemon_service)

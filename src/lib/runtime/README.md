@@ -27,6 +27,12 @@ wraps — is daemon-private by the language, see the partition note below.
 (`main.cpp`, or an embedded/test harness) drives `running()` and the
 `std::stop_token` itself (tech-spec 524 §1 "Edge-owned lifecycle").
 
+Source consumers configure Centurion with `CENTURION_BUILD_DAEMON=OFF` and
+`CENTURION_BUILD_CLI=OFF`, then link `centurion::runtime`. Supply packaged SQL
+resources with `runtime_configuration::migrations_path_`; the configured
+`CENTURION_MIGRATIONS_PATH` is only the fallback for a host that deliberately
+chooses one.
+
 ## Files
 
 | File | Role |
