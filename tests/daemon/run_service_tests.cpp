@@ -15,6 +15,7 @@
 #include <centurion/v1/workspace.pb.h>
 
 import centurion.notify;
+import centurion.runtime.policy;
 import centurion.store;
 
 #include <array>
@@ -1035,6 +1036,35 @@ TEST_CASE("embedded service starts, gets, and replays a run", "[service][run]") 
   auto tail = service.watch_run(watch);
   REQUIRE(tail.has_value());
   CHECK(tail->empty());
+}
+
+TEST_CASE("configured run admission persists the resolved policy and budget", "[service][run][configuration]") {
+  service_workspace workspace("configured-admission");
+  auto              connection = open_database(workspace.path() / "centurion.db");
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"},
+                           centurion::runtime_policy::configuration_entry{"run_deadline", "30s"},
+                           centurion::runtime_policy::configuration_entry{"api_key", "not-durable"}};
+  const std::array invocation{centurion::runtime_policy::configuration_entry{"input_bytes", "1024"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, invocation);
+  REQUIRE(configuration.has_value());
+  const auto                      policy = centurion::runtime_policy::policy_snapshot_json(*configuration);
+  const auto                      budget = centurion::runtime_policy::budget_snapshot_json(*configuration);
+  centurion::service::run_service service(repository, fixed_time, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {},
+                                          policy, budget);
+
+  auto started = service.start_run(start_request("01980000-0000-7000-8000-000000001045"));
+  REQUIRE(started.has_value());
+  const auto durable = repository.run(started->run().id());
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).policy_snapshot_json_ == policy);
+  CHECK((**durable).budget_snapshot_json_ == budget);
+  CHECK((**durable).policy_snapshot_json_.find("not-durable") == std::string::npos);
+  CHECK((**durable).policy_snapshot_json_.find("\"input_bytes\":\"invocation\"") != std::string::npos);
+  CHECK((**durable).budget_snapshot_json_.find("\"input_bytes\":1024") != std::string::npos);
 }
 
 TEST_CASE("start run retries are idempotent and semantic conflicts fail", "[service][run][idempotency]") {

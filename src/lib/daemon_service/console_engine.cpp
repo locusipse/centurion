@@ -1304,8 +1304,10 @@ console_engine::console_engine(database_factory_handle database_factory, std::sh
                                model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
                                clock_source clock, console_run_control_operation control_run,
                                console_interaction_list_operation   list_interactions,
-                               console_interaction_answer_operation answer_interaction)
-    : _database_factory(std::move(database_factory)), _clock(std::move(clock)), _chat_gate(std::move(chat_gate)),
+                               console_interaction_answer_operation answer_interaction, std::string policy_snapshot,
+                               std::string budget_snapshot)
+    : _database_factory(std::move(database_factory)), _policy_snapshot(std::move(policy_snapshot)),
+      _budget_snapshot(std::move(budget_snapshot)), _clock(std::move(clock)), _chat_gate(std::move(chat_gate)),
       _refresh_models(std::move(refresh_models)), _authorize_model_admin(std::move(authorize_model_admin)),
       _control_run(std::move(control_run)), _list_interactions(std::move(list_interactions)),
       _answer_interaction(std::move(answer_interaction)), _notifications(std::make_unique<notification_state>()) {
@@ -1872,9 +1874,17 @@ auto console_engine::close(const console_principal& principal, const close_conso
 
 auto console_engine::submit(const console_principal& principal, const submit_console_request& request)
     -> std::expected<submit_console_result, console_error> {
-  const auto configuration = runtime_policy::resolve_configuration({}, {});
-  if (!configuration)
-    return std::unexpected(console_error(console_error_code::invalid_argument, configuration.error()));
+  if (_policy_snapshot.empty() != _budget_snapshot.empty())
+    return std::unexpected(console_error(console_error_code::invalid_argument, "run admission configuration is incomplete"));
+  std::string policy_snapshot = _policy_snapshot;
+  std::string budget_snapshot = _budget_snapshot;
+  if (policy_snapshot.empty()) {
+    const auto configuration = runtime_policy::resolve_configuration({}, {});
+    if (!configuration)
+      return std::unexpected(console_error(console_error_code::invalid_argument, configuration.error()));
+    policy_snapshot = runtime_policy::policy_snapshot_json(*configuration);
+    budget_snapshot = runtime_policy::budget_snapshot_json(*configuration);
+  }
   if (auto valid = validate_principal(principal); !valid)
     return std::unexpected(std::move(valid.error()));
   if (auto valid = validate_id(request.request_id_, "request_id"); !valid)
@@ -2613,36 +2623,35 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       wr.end_object();
       return wr.finish().value_or(std::string{});
     }();
-    auto admitted =
-        consoles.admit_workflow({.principal_     = principal.id_,
-                                 .request_entry_ = {.id_                 = request_entry_id,
-                                                    .console_session_id_ = request.console_session_id_,
-                                                    .kind_               = store::console_entry_kind::command_request,
-                                                    .commit_key_         = std::nullopt,
-                                                    .content_json_       = request_content,
-                                                    .created_at_         = now},
-                                 .result_entry_  = {.id_                 = result_entry_id,
-                                                    .console_session_id_ = request.console_session_id_,
-                                                    .kind_               = store::console_entry_kind::command_result,
-                                                    .commit_key_         = std::nullopt,
-                                                    .content_json_       = workflow_run_result_json,
-                                                    .created_at_         = now},
-                                 .run_           = {.id_                    = run_id,
-                                                    .definition_id_         = definition_id,
-                                                    .parent_run_id_         = std::nullopt,
-                                                    .root_run_id_           = std::nullopt,
-                                                    .continued_from_run_id_ = std::nullopt,
-                                                    .history_generation_    = 0,
-                                                    .parent_command_key_    = std::nullopt,
-                                                    .input_json_            = workflow_input,
-                                                    .policy_snapshot_json_  = runtime_policy::policy_snapshot_json(*configuration),
-                                                    .budget_snapshot_json_  = runtime_policy::budget_snapshot_json(*configuration),
-                                                    .auto_resume_           = true,
-                                                    .event_id_              = event_id,
-                                                    .correlation_id_        = run_id,
-                                                    .started_payload_json_  = started_payload(**definition, workflow_input),
-                                                    .created_at_            = now}},
-                                ledger);
+    auto admitted = consoles.admit_workflow({.principal_     = principal.id_,
+                                             .request_entry_ = {.id_                 = request_entry_id,
+                                                                .console_session_id_ = request.console_session_id_,
+                                                                .kind_               = store::console_entry_kind::command_request,
+                                                                .commit_key_         = std::nullopt,
+                                                                .content_json_       = request_content,
+                                                                .created_at_         = now},
+                                             .result_entry_  = {.id_                 = result_entry_id,
+                                                                .console_session_id_ = request.console_session_id_,
+                                                                .kind_               = store::console_entry_kind::command_result,
+                                                                .commit_key_         = std::nullopt,
+                                                                .content_json_       = workflow_run_result_json,
+                                                                .created_at_         = now},
+                                             .run_ = {.id_                    = run_id,
+                                                      .definition_id_         = definition_id,
+                                                      .parent_run_id_         = std::nullopt,
+                                                      .root_run_id_           = std::nullopt,
+                                                      .continued_from_run_id_ = std::nullopt,
+                                                      .history_generation_    = 0,
+                                                      .parent_command_key_    = std::nullopt,
+                                                      .input_json_            = workflow_input,
+                                                      .policy_snapshot_json_  = policy_snapshot,
+                                                      .budget_snapshot_json_  = budget_snapshot,
+                                                      .auto_resume_           = true,
+                                                      .event_id_              = event_id,
+                                                      .correlation_id_        = run_id,
+                                                      .started_payload_json_  = started_payload(**definition, workflow_input),
+                                                      .created_at_            = now}},
+                                            ledger);
     if (!admitted)
       return durable_error(domain_error(std::move(admitted.error())));
     _notifications->notifier_.publish_key(console_notification_key(request.console_session_id_),
@@ -2774,8 +2783,8 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                                 .history_generation_    = 0,
                                                 .parent_command_key_    = std::nullopt,
                                                 .input_json_            = workflow_input,
-                                                .policy_snapshot_json_  = runtime_policy::policy_snapshot_json(*configuration),
-                                                .budget_snapshot_json_  = runtime_policy::budget_snapshot_json(*configuration),
+                                                .policy_snapshot_json_  = policy_snapshot,
+                                                .budget_snapshot_json_  = budget_snapshot,
                                                 .auto_resume_           = true,
                                                 .event_id_              = identifiers(),
                                                 .correlation_id_        = run_id,

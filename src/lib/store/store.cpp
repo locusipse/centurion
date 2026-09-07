@@ -394,7 +394,7 @@ auto sqlite_integer(std::uint64_t value, std::string_view field) -> std::expecte
   return static_cast<std::int64_t>(value);
 }
 
-/** Insert the immutable root budget selected at admission. Missing resource keys deliberately mean legacy-unbounded. */
+/** Insert the immutable root budget selected by validated public admission. */
 auto insert_run_resource_budget(sqlite3* connection, std::string_view root_run_id, std::string_view policy_snapshot,
                                 std::string_view budget_snapshot) -> std::expected<void, error> {
   statement insert;
@@ -404,12 +404,23 @@ INSERT INTO run_resource_budgets (
     result_bytes_ceiling, evidence_bytes_ceiling, activity_concurrency_ceiling,
     attempt_ceiling, run_deadline_at
 )
-SELECT ?1, ?2, 0,
+SELECT ?1, json_extract(?2, '$.fingerprint'), 0,
        json_extract(?3, '$.input_bytes'), json_extract(?3, '$.result_bytes'),
        json_extract(?3, '$.evidence_bytes'), json_extract(?3, '$.activity_concurrency'),
        json_extract(?3, '$.attempt_ceiling'),
        (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms')
-WHERE json_valid(?3)
+WHERE json_valid(?2)
+  AND json(?2) = ?2
+  AND json_type(?2, '$.fingerprint') = 'text'
+  AND length(json_extract(?2, '$.fingerprint')) = 64
+  AND json_type(?2, '$.force_stop_grace_ms') = 'integer'
+  AND json_type(?2, '$.graceful_shutdown_ms') = 'integer'
+  AND json_type(?2, '$.idle_grace_ms') = 'integer'
+  AND json_type(?2, '$.startup_timeout_ms') = 'integer'
+  AND json_type(?2, '$.provenance') = 'object'
+  AND json_extract(?2, '$.version') = 1
+  AND json_valid(?3)
+  AND json(?3) = ?3
   AND json_type(?3, '$.input_bytes') = 'integer'
   AND json_type(?3, '$.result_bytes') = 'integer'
   AND json_type(?3, '$.evidence_bytes') = 'integer'
@@ -426,10 +437,9 @@ WHERE json_valid(?3)
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }
-  const auto fingerprint = crypto::sha256_hex(std::format("{}\n{}", policy_snapshot, budget_snapshot));
   if (auto bound = bind_text(connection, insert.get(), 1, root_run_id, "bind resource budget root run"); !bound)
     return std::unexpected(std::move(bound.error()));
-  if (auto bound = bind_text(connection, insert.get(), 2, fingerprint, "bind resource budget fingerprint"); !bound)
+  if (auto bound = bind_text(connection, insert.get(), 2, policy_snapshot, "bind resource budget policy"); !bound)
     return std::unexpected(std::move(bound.error()));
   if (auto bound = bind_text(connection, insert.get(), 3, budget_snapshot, "bind resource budget snapshot"); !bound)
     return std::unexpected(std::move(bound.error()));

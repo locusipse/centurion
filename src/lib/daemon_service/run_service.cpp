@@ -860,9 +860,11 @@ auto error::detail() const -> error_detail {
 
 run_service::run_service(store::workflow_repository& repository, clock_source clock, notify::run_notifier* notifier,
                          std::chrono::milliseconds poll_interval, store::console_repository* console_repository,
-                         store::run_control_repository* control_repository, run_control_signal control_signal)
+                         store::run_control_repository* control_repository, run_control_signal control_signal,
+                         std::string policy_snapshot, std::string budget_snapshot)
     : _repository(std::addressof(repository)), _console_repository(console_repository), _control_repository(control_repository),
-      _clock(std::move(clock)), _notifier(notifier), _poll_interval(poll_interval), _control_signal(std::move(control_signal)) {
+      _clock(std::move(clock)), _notifier(notifier), _poll_interval(poll_interval), _control_signal(std::move(control_signal)),
+      _policy_snapshot(std::move(policy_snapshot)), _budget_snapshot(std::move(budget_snapshot)) {
   if (!_clock) {
     _clock = [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); };
   }
@@ -980,10 +982,18 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
   if (principal.empty()) {
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   }
-  const auto auto_resume   = request.has_auto_resume() ? request.auto_resume() : true;
-  const auto configuration = runtime_policy::resolve_configuration({}, {});
-  if (!configuration)
-    return std::unexpected(error(error_code::invalid_argument, configuration.error()));
+  const auto auto_resume = request.has_auto_resume() ? request.auto_resume() : true;
+  if (_policy_snapshot.empty() != _budget_snapshot.empty())
+    return std::unexpected(error(error_code::invalid_argument, "run admission configuration is incomplete"));
+  std::string policy_snapshot = _policy_snapshot;
+  std::string budget_snapshot = _budget_snapshot;
+  if (_policy_snapshot.empty()) {
+    const auto configuration = runtime_policy::resolve_configuration({}, {});
+    if (!configuration)
+      return std::unexpected(error(error_code::invalid_argument, configuration.error()));
+    policy_snapshot = runtime_policy::policy_snapshot_json(*configuration);
+    budget_snapshot = runtime_policy::budget_snapshot_json(*configuration);
+  }
 
   const auto has_non_finite_input = contains_non_finite(request.input());
   auto       input_json           = std::string{"{}"};
@@ -1015,8 +1025,8 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
           .history_generation_    = 0,
           .parent_command_key_    = std::nullopt,
           .input_json_            = std::move(input_json),
-          .policy_snapshot_json_  = runtime_policy::policy_snapshot_json(*configuration),
-          .budget_snapshot_json_  = runtime_policy::budget_snapshot_json(*configuration),
+          .policy_snapshot_json_  = std::move(policy_snapshot),
+          .budget_snapshot_json_  = std::move(budget_snapshot),
           .auto_resume_           = auto_resume,
           .event_id_              = event_id,
           .correlation_id_        = run_id,

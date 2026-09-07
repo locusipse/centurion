@@ -543,7 +543,8 @@ public:
                           model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
                           clock_source clock = {}, console_run_control_operation control_run = {},
                           console_interaction_list_operation   list_interactions  = {},
-                          console_interaction_answer_operation answer_interaction = {});
+                          console_interaction_answer_operation answer_interaction = {}, std::string policy_snapshot = {},
+                          std::string budget_snapshot = {});
   ~console_engine();
 
   auto create(const console_principal& principal, const create_console_request& request)
@@ -659,6 +660,8 @@ public:
 
 private:
   database_factory_handle                 _database_factory;
+  std::string                             _policy_snapshot;
+  std::string                             _budget_snapshot;
   clock_source                            _clock;
   std::shared_ptr<chat_prerequisite_gate> _chat_gate;
   model_refresh_operation                 _refresh_models;

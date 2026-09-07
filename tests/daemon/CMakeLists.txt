@@ -101,7 +101,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_run_service_tests
-  PRIVATE centurion::daemon_service centurion::daemon_model centurion::notify centurion::store
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::notify centurion::runtime_policy centurion::store
           centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)
 

@@ -20,6 +20,7 @@ import :error;
 
 import centurion.config;
 import centurion.daemon.model;
+import centurion.runtime.policy;
 import centurion.store;
 import std;
 
@@ -83,6 +84,9 @@ export struct engine_test_config {
 export struct runtime_configuration {
   std::filesystem::path database_path_;     /**< SQLite database path. */
   std::filesystem::path migrations_path_{}; /**< SQL migration directory; empty selects the build default. */
+  std::vector<runtime_policy::configuration_entry> profile_configuration_{}; /**< Selected closed profile settings. */
+  std::vector<runtime_policy::configuration_entry>
+      invocation_configuration_{}; /**< Explicit settings that override the profile. */
   std::shared_ptr<database_connection_factory>
       database_factory_{}; /**< Optional edge-prepared factory; when absent the lifecycle facade prepares the default factory. */
   run_mode                  mode_{run_mode::continuous};            /**< Invocation lifecycle mode. */

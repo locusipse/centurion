@@ -33,17 +33,18 @@ auto parse_duration(std::string_view text, bool allow_zero, std::string_view key
   if (!text.ends_with("ms") && !text.ends_with("s"))
     return std::unexpected(std::format("{} must use ms or s units", key));
   const auto suffix_length = text.ends_with("ms") ? 2U : 1U;
-  const auto count =
-      parse_unsigned(text.substr(0U, text.size() - suffix_length), static_cast<std::uint64_t>(maximum_duration.count()), key);
+  const auto count = parse_unsigned(text.substr(0U, text.size() - suffix_length), std::numeric_limits<std::uint64_t>::max(), key);
   if (!count) {
     if (allow_zero && (text == "0s" || text == "0ms"))
       return std::chrono::milliseconds::zero();
     return std::unexpected(count.error());
   }
-  const auto duration = suffix_length == 2U ? std::chrono::milliseconds(*count) : std::chrono::seconds(*count);
-  if (duration > maximum_duration)
+  constexpr auto maximum_milliseconds =
+      static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(maximum_duration).count());
+  const auto multiplier = suffix_length == 2U ? std::uint64_t{1U} : std::uint64_t{1000U};
+  if (*count > maximum_milliseconds / multiplier)
     return std::unexpected(std::format("{} exceeds the maximum duration", key));
-  return std::chrono::duration_cast<std::chrono::milliseconds>(duration);
+  return std::chrono::milliseconds(*count * multiplier);
 }
 
 auto is_secret(std::string_view key) -> bool {
@@ -201,10 +202,19 @@ auto resolve_configuration(std::span<const configuration_entry> profile, std::sp
 }
 
 auto policy_snapshot_json(const effective_configuration& configuration) -> std::string {
+  std::string provenance;
+  for (const auto& item : configuration.provenance_) {
+    if (!provenance.empty())
+      provenance.push_back(',');
+    const auto source = item.source_ == configuration_source::defaults  ? "defaults"
+                        : item.source_ == configuration_source::profile ? "profile"
+                                                                        : "invocation";
+    std::format_to(std::back_inserter(provenance), R"json("{}":"{}")json", item.key_, source);
+  }
   return std::format(
-      R"json({{"fingerprint":"{}","force_stop_grace_ms":{},"graceful_shutdown_ms":{},"idle_grace_ms":{},"startup_timeout_ms":{},"version":1}})json",
+      R"json({{"fingerprint":"{}","force_stop_grace_ms":{},"graceful_shutdown_ms":{},"idle_grace_ms":{},"provenance":{{{}}},"startup_timeout_ms":{},"version":1}})json",
       configuration.fingerprint_, configuration.force_stop_grace_.count(), configuration.graceful_shutdown_.count(),
-      configuration.idle_grace_.count(), configuration.startup_timeout_.count());
+      configuration.idle_grace_.count(), provenance, configuration.startup_timeout_.count());
 }
 
 auto budget_snapshot_json(const effective_configuration& configuration) -> std::string {

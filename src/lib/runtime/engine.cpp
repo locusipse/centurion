@@ -2294,7 +2294,8 @@ auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
   runtime._consoles = std::make_unique<service::console_engine>(
       configuration.database_factory_, runtime._chat_prerequisites, std::move(refresh_models),
       [](std::string_view principal) { return !principal.empty(); }, service::console_engine::clock_source{},
-      std::move(control_run), std::move(interaction_operations.list_), std::move(interaction_operations.answer_));
+      std::move(control_run), std::move(interaction_operations.list_), std::move(interaction_operations.answer_),
+      configuration.run_policy_snapshot_, configuration.run_budget_snapshot_);
   auto make_hook = [notifier = runtime._notifier.get(), consoles = runtime._consoles.get()](std::string_view run_id,
                                                                                             std::uint64_t    sequence) {
     notifier->publish(run_id, sequence);
@@ -2788,6 +2789,8 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
         // The advertisement opt-in, carried to the one place that composes the
         // workspace capability probe. Nothing else in the listener reads it.
         .workspace_tools_enabled_ = configuration.workspace_tools_enabled_,
+        .run_policy_snapshot_     = configuration.run_policy_snapshot_,
+        .run_budget_snapshot_     = configuration.run_budget_snapshot_,
         .control_signal_ =
             [&runtime](std::string_view run_id, bool stop_workflow, bool stop_activities) {
               if (stop_workflow && runtime._workflow_worker)
@@ -3051,7 +3054,8 @@ auto to_engine_model_child_fault(model_child_fault fault) -> engine_model_child_
   std::unreachable();
 }
 
-auto to_engine_configuration(runtime_configuration configuration, engine_test_config test_configuration) -> engine_configuration {
+auto to_engine_configuration(runtime_configuration configuration, engine_test_config test_configuration,
+                             const runtime_policy::effective_configuration& policy) -> engine_configuration {
   return engine_configuration{
       .database_factory_                 = std::move(configuration.database_factory_),
       .mode_                             = to_engine_mode(configuration.mode_),
@@ -3077,6 +3081,8 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
                                       .on_phase_enter_       = std::move(test_configuration.on_phase_enter_)},
       .workspace_tools_enabled_    = configuration.workspace_tools_enabled_,
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
+      .run_policy_snapshot_        = runtime_policy::policy_snapshot_json(policy),
+      .run_budget_snapshot_        = runtime_policy::budget_snapshot_json(policy),
       .on_supervisor_terminal_     = std::move(configuration.on_supervisor_terminal_),
   };
 }
@@ -3137,7 +3143,11 @@ auto runtime::initialize() -> std::expected<void, std::string> {
     return std::unexpected("migrate-only must run through migrate_database at the invocation edge");
   }
   if (!_state->_engine) {
-    auto& configuration = _state->_configuration;
+    auto&      configuration = _state->_configuration;
+    const auto policy =
+        runtime_policy::resolve_configuration(configuration.profile_configuration_, configuration.invocation_configuration_);
+    if (!policy)
+      return std::unexpected(std::format("runtime configuration is invalid: {}", policy.error()));
     if (!configuration.database_factory_) {
       if (auto migrated = migrate_database(configuration.database_path_, configuration.migrations_path_); !migrated) {
         return std::unexpected(std::move(migrated.error()));
@@ -3146,8 +3156,8 @@ auto runtime::initialize() -> std::expected<void, std::string> {
       configuration.database_factory_ = std::make_shared<database_connection_factory>(
           configuration.database_path_, [options] { return store::database::open(options); });
     }
-    _state->_engine =
-        std::make_unique<engine>(to_engine_configuration(std::move(configuration), std::move(_state->_test_configuration)));
+    _state->_engine = std::make_unique<engine>(
+        to_engine_configuration(std::move(configuration), std::move(_state->_test_configuration), *policy));
   }
   if (auto initialized = _state->_engine->initialize(); !initialized) {
     return std::unexpected(std::string(initialized.error().message()));

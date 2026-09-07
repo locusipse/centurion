@@ -39,6 +39,11 @@ profile/invocation settings, inspect redacted provenance and a stable
 fingerprint, then share frozen resource capacity among a run's activity
 descendants. It does not start a runtime or own a store.
 
+`runtime_configuration` accepts the same selected profile and explicit
+invocation entries. `runtime::initialize()` resolves them before opening
+admission, and every run started through either the run or console path stores
+that one canonical, non-secret policy and resource ceiling.
+
 ## Files
 
 | File | Role |

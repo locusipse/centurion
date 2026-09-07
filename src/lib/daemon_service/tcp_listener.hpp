@@ -134,7 +134,9 @@ public:
     // tool is on offer. It grants no authority, registers no tool, and does not
     // enable or disable the read runtime, which is gated per turn by the durable
     // grant and snapshot. Default `false` fails advertisement closed.
-    bool workspace_tools_enabled_{false}; /**< Frozen `workspace.tools.enabled`; advertisement opt-in only. */
+    bool        workspace_tools_enabled_{false}; /**< Frozen `workspace.tools.enabled`; advertisement opt-in only. */
+    std::string run_policy_snapshot_{};          /**< Validated canonical policy for run admission. */
+    std::string run_budget_snapshot_{};          /**< Validated canonical resource ceiling for run admission. */
     std::function<void(std::string_view, bool, bool)> control_signal_{}; /**< Stop workflow/activity work after control commit. */
     bool                                              bind_all_interfaces_{
         false}; /**< ADR-0004 container-only opt-in; see the class doc comment. Never set from a CLI flag. */

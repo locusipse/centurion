@@ -681,11 +681,13 @@ struct tcp_listener::impl {
       store::tool_call_repository   tool_repository(*database);
       store::rpc_request_repository request_repository(*database);
       store::rpc_audit_repository   audit_repository(*database);
-      run_service service(repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
-                          [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
-                            if (signal)
-                              signal(run_id, action != run_control_action::resume, action == run_control_action::cancel);
-                          });
+      run_service                   service(
+          repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
+          [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
+            if (signal)
+              signal(run_id, action != run_control_action::resume, action == run_control_action::cancel);
+          },
+          configuration_.run_policy_snapshot_, configuration_.run_budget_snapshot_);
       interaction_service interactions(interaction_repository, console_repository);
       workspace_service   workspaces(workspace_repository, request_repository);
       agent_service       agents(turn_repository, tool_repository, repository);

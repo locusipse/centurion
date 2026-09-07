@@ -33,6 +33,8 @@ TEST_CASE("effective configuration gives invocation precedence and redacts secre
   CHECK(configured->fingerprint_.size() == 64U);
   CHECK(configured->fingerprint_.find("secret") == std::string::npos);
   CHECK(centurion::runtime_policy::policy_snapshot_json(*configured).find("profile-secret") == std::string::npos);
+  CHECK(centurion::runtime_policy::policy_snapshot_json(*configured).find("\"startup_timeout\":\"invocation\"") !=
+        std::string::npos);
   CHECK(centurion::runtime_policy::budget_snapshot_json(*configured).find("\"input_bytes\":2048") != std::string::npos);
   CHECK(std::ranges::none_of(configured->provenance_,
                              [](const auto& item) { return item.key_ == "api_key" || item.key_ == "credential"; }));
@@ -68,6 +70,28 @@ TEST_CASE("invalid configuration and unaccountable token limits refuse admission
   centurion::runtime_policy::shared_budget    budget(ceiling);
   CHECK_FALSE(budget.reserve("attempt-a", resource_request{.tokens_ = 1U}).has_value());
   CHECK_FALSE(budget.reserve("attempt-wide", resource_request{.input_bytes_ = ceiling.input_bytes_ + 1U}).has_value());
+}
+
+TEST_CASE("duration configuration accepts equivalent units and rejects invalid boundaries",
+          "[runtime][configuration][duration]") {
+  const std::array milliseconds{configuration_entry{"startup_timeout", "30000ms"},
+                                configuration_entry{"run_deadline", "86400000ms"}};
+  const std::array seconds{configuration_entry{"startup_timeout", "30s"}, configuration_entry{"run_deadline", "86400s"}};
+  const auto       from_milliseconds = centurion::runtime_policy::resolve_configuration(milliseconds, {});
+  const auto       from_seconds      = centurion::runtime_policy::resolve_configuration(seconds, {});
+  REQUIRE(from_milliseconds.has_value());
+  REQUIRE(from_seconds.has_value());
+  CHECK(from_milliseconds->startup_timeout_ == from_seconds->startup_timeout_);
+  CHECK(from_milliseconds->ceiling_.run_deadline_ == from_seconds->ceiling_.run_deadline_);
+
+  const std::array zero{configuration_entry{"startup_timeout", "0ms"}};
+  const std::array negative{configuration_entry{"startup_timeout", "-1ms"}};
+  const std::array over_limit{configuration_entry{"run_deadline", "86400001ms"}};
+  const std::array overflow{configuration_entry{"run_deadline", "18446744073709551616ms"}};
+  CHECK_FALSE(centurion::runtime_policy::resolve_configuration(zero, {}).has_value());
+  CHECK_FALSE(centurion::runtime_policy::resolve_configuration(negative, {}).has_value());
+  CHECK_FALSE(centurion::runtime_policy::resolve_configuration(over_limit, {}).has_value());
+  CHECK_FALSE(centurion::runtime_policy::resolve_configuration(overflow, {}).has_value());
 }
 
 TEST_CASE("concurrent reservations serialize against one shared run ceiling", "[runtime][budget][concurrency]") {

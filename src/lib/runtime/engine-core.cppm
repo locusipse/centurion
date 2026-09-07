@@ -85,6 +85,8 @@ export struct engine_configuration {
   engine_test_configuration      test_{};                                /**< Test-only deterministic seams. */
   bool workspace_tools_enabled_{false}; /**< Startup-configured `workspace.tools.enabled`; advertisement opt-in only. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */
+  std::string                       run_policy_snapshot_{}; /**< Validated canonical policy used for every newly admitted run. */
+  std::string run_budget_snapshot_{}; /**< Validated canonical resource ceiling used for every newly admitted run. */
   // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
   // §1); see `centurion::daemon::runtime_configuration::on_supervisor_terminal_` for
   // the full contract. Forwarded verbatim by `to_engine_configuration`.

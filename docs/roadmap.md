@@ -2,6 +2,12 @@
 
 ## Status
 
+The library-consumption configuration slice now resolves closed selected-profile
+and invocation settings at the public runtime boundary, records redacted
+provenance and a stable fingerprint, and freezes its canonical policy and
+resource ceiling for both RunService and console-originated workflow admission.
+Durable reservation settlement and recovery remain tracked by ADR-0043.
+
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
 [data-model.md](data-model.md). Milestones are ordered to prove the durability

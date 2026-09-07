@@ -227,6 +227,8 @@ class run_service {
   notify::run_notifier*          _notifier;
   std::chrono::milliseconds      _poll_interval;
   run_control_signal             _control_signal;
+  std::string                    _policy_snapshot;
+  std::string                    _budget_snapshot;
 
   /**
    * @brief Authorize one run-scoped watch/follow call against console lineage.
@@ -306,7 +308,8 @@ public:
   explicit run_service(store::workflow_repository& repository, clock_source clock = {}, notify::run_notifier* notifier = nullptr,
                        std::chrono::milliseconds      poll_interval      = std::chrono::milliseconds{250},
                        store::console_repository*     console_repository = nullptr,
-                       store::run_control_repository* control_repository = nullptr, run_control_signal control_signal = {});
+                       store::run_control_repository* control_repository = nullptr, run_control_signal control_signal = {},
+                       std::string policy_snapshot = {}, std::string budget_snapshot = {});
 
   /** @brief Admit or replay durable pause intent through selected-console lineage. */
   auto pause_run(const pause_run_request& request, std::string_view principal) -> std::expected<pause_run_response, error>;
