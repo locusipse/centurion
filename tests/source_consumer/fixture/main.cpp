@@ -1,3 +1,15 @@
+/**
+ * @file
+ * @brief Exercises the public runtime from a daemon- and CLI-free source consumer.
+ *
+ * This fixture receives an explicit installed migrations directory and database
+ * path from the source-consumer CMake scenario. It proves that
+ * `centurion::runtime` rejects missing resources, then initializes and shuts
+ * down with the installed resources after the staged Centurion checkout is
+ * removed.
+ *
+ * @see tests/source_consumer/run_source_consumer.cmake
+ */
 import centurion.daemon;
 import std;
 
