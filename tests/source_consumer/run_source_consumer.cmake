@@ -22,9 +22,19 @@ if(NOT install_result EQUAL 0)
   message(FATAL_ERROR "Source-consumer resource installation failed.\n${install_output}${install_error}")
 endif()
 set(migrations_path "${RESOURCE_PREFIX}/${INSTALL_DATADIR}/centurion/migrations")
-if(NOT EXISTS "${migrations_path}/0001_workflow_core.up.sql")
-  message(FATAL_ERROR "Installed migration resources are missing from ${migrations_path}")
-endif()
+file(
+  GLOB_RECURSE
+  migration_resources
+  RELATIVE "${CENTURION_SOURCE_DIR}/migrations"
+  "${CENTURION_SOURCE_DIR}/migrations/*.up.sql"
+  "${CENTURION_SOURCE_DIR}/migrations/*.down.sql")
+foreach(migration_resource IN LISTS migration_resources)
+  if(NOT EXISTS "${migrations_path}/${migration_resource}")
+    message(
+      FATAL_ERROR
+        "Installed migration resource is missing: ${migrations_path}/${migration_resource}")
+  endif()
+endforeach()
 
 execute_process(
   COMMAND "${CMAKE_COMMAND}" -G "${GENERATOR}" -S "${CONSUMER_SOURCE_DIR}" -B "${CONSUMER_BINARY_DIR}"

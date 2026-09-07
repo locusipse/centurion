@@ -30,6 +30,20 @@ set(CENTURION_MIGRATIONS_PATH "${CENTURION_MIGRATIONS_PATH}" CACHE PATH "" FORCE
 
 add_subdirectory("${CENTURION_SOURCE_DIR}" centurion)
 
+foreach(
+  stock_command_target
+  IN ITEMS
+           centuriond
+           centurion-cli
+           centurion_daemon_healthcheck
+           centurion_daemon_workspace_tool_config
+           centurion_cli_app
+           centurion_cli_grpc_generated)
+  if(TARGET "${stock_command_target}")
+    message(FATAL_ERROR "Source consumer unexpectedly configured stock command target: ${stock_command_target}")
+  endif()
+endforeach()
+
 if(NOT TARGET etc::error OR NOT TARGET etc::log OR NOT TARGET simdjson::simdjson OR NOT TARGET spdlog::spdlog)
   message(FATAL_ERROR "Consumer-owned compatible foundation targets were not retained")
 endif()
