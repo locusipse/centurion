@@ -3036,6 +3036,7 @@ export struct run_resource_budget {
   std::optional<std::size_t> evidence_bytes_ceiling_;       /**< Shared canonical evidence-byte ceiling. */
   std::optional<std::size_t> activity_concurrency_ceiling_; /**< Shared live-reservation ceiling. */
   std::optional<std::size_t> attempt_ceiling_;              /**< Shared admitted-attempt ceiling. */
+  std::optional<timestamp>   run_deadline_at_;              /**< Absolute root-run admission deadline. */
   std::size_t                input_bytes_used_{};           /**< Settled input-byte usage. */
   std::size_t                result_bytes_used_{};          /**< Settled result-byte usage. */
   std::size_t                evidence_bytes_used_{};        /**< Settled evidence-byte usage. */
@@ -3086,6 +3087,7 @@ export struct complete_activity_request {
   std::string   worker_id_;          /**< Current lease owner. */
   std::uint64_t lease_generation_;   /**< Current ownership generation. */
   std::string   result_json_;        /**< Successful activity result as JSON. */
+  std::string   evidence_json_{};    /**< Canonical non-secret completion evidence. */
   std::string   event_id_;           /**< `activity.completed` event identifier. */
   std::string   correlation_id_;     /**< Cross-run correlation identifier. */
   std::string   event_payload_json_; /**< Versioned completed-event payload as JSON. */

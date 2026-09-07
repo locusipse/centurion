@@ -78,7 +78,7 @@ auto create_running_run(
     centurion::store::workflow_repository& repository, std::string run_id, std::string start_event_id,
     std::string runnable_event_id, std::string running_event_id, std::string correlation_id,
     std::string budget_snapshot =
-        R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json")
+        R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json")
     -> centurion::store::workflow_run {
   auto created = repository.create_run(centurion::store::new_workflow_run{
       .id_                    = std::move(run_id),
@@ -334,7 +334,7 @@ TEST_CASE("budgeted claims settle once and lease recovery retains uncertainty", 
   auto run = create_running_run(
       workflows, "01990000-0000-7000-8000-000000000d10", "01990000-0000-7000-8000-000000000d11",
       "01990000-0000-7000-8000-000000000d12", "01990000-0000-7000-8000-000000000d13", "01990000-0000-7000-8000-000000000d90",
-      R"json({"activity_concurrency":1,"attempt_ceiling":2,"evidence_bytes":64,"input_bytes":64,"result_bytes":64})json");
+      R"json({"activity_concurrency":1,"attempt_ceiling":2,"evidence_bytes":64,"input_bytes":64,"result_bytes":64,"run_deadline_ms":1800000})json");
   REQUIRE(activities
               .schedule(schedule_request(run, "01990000-0000-7000-8000-000000000d20", "01990000-0000-7000-8000-000000000d21",
                                          "budget-one", centurion::store::activity_effect::idempotent, 'd', 10))
@@ -354,7 +354,7 @@ TEST_CASE("budgeted claims settle once and lease recovery retains uncertainty", 
   auto second_run = create_running_run(
       workflows, "01990000-0000-7000-8000-000000000e10", "01990000-0000-7000-8000-000000000e11",
       "01990000-0000-7000-8000-000000000e12", "01990000-0000-7000-8000-000000000e13", "01990000-0000-7000-8000-000000000e90",
-      R"json({"activity_concurrency":1,"attempt_ceiling":2,"evidence_bytes":64,"input_bytes":64,"result_bytes":64})json");
+      R"json({"activity_concurrency":1,"attempt_ceiling":2,"evidence_bytes":64,"input_bytes":64,"result_bytes":64,"run_deadline_ms":1800000})json");
   REQUIRE(
       activities
           .schedule(schedule_request(second_run, "01990000-0000-7000-8000-000000000e20", "01990000-0000-7000-8000-000000000e21",

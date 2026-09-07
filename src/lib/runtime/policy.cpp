@@ -160,6 +160,8 @@ auto resolve_configuration(std::span<const configuration_entry> profile, std::sp
     if (!parsed)
       return std::unexpected(parsed.error());
     result.ceiling_.token_limit_ = *parsed;
+    if (result.ceiling_.token_accounting_ != token_accounting::trustworthy)
+      return std::unexpected("token_limit requires trustworthy adapter accounting");
   }
 
   constexpr std::array<std::string_view, 11U> keys{"startup_timeout", "idle_grace",   "graceful_shutdown", "force_stop_grace",
@@ -207,9 +209,10 @@ auto policy_snapshot_json(const effective_configuration& configuration) -> std::
 
 auto budget_snapshot_json(const effective_configuration& configuration) -> std::string {
   return std::format(
-      R"json({{"activity_concurrency":{},"attempt_ceiling":{},"evidence_bytes":{},"input_bytes":{},"result_bytes":{}}})json",
+      R"json({{"activity_concurrency":{},"attempt_ceiling":{},"evidence_bytes":{},"input_bytes":{},"result_bytes":{},"run_deadline_ms":{}}})json",
       configuration.ceiling_.activity_concurrency_, configuration.ceiling_.attempt_ceiling_,
-      configuration.ceiling_.evidence_bytes_, configuration.ceiling_.input_bytes_, configuration.ceiling_.result_bytes_);
+      configuration.ceiling_.evidence_bytes_, configuration.ceiling_.input_bytes_, configuration.ceiling_.result_bytes_,
+      configuration.ceiling_.run_deadline_.count());
 }
 
 shared_budget::shared_budget(resource_ceiling ceiling) : _ceiling(std::move(ceiling)), _state(std::make_unique<state>()) {

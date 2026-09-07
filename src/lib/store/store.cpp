@@ -402,23 +402,26 @@ auto insert_run_resource_budget(sqlite3* connection, std::string_view root_run_i
 INSERT INTO run_resource_budgets (
     run_id, policy_fingerprint, legacy_unbounded, input_bytes_ceiling,
     result_bytes_ceiling, evidence_bytes_ceiling, activity_concurrency_ceiling,
-    attempt_ceiling
+    attempt_ceiling, run_deadline_at
 )
 SELECT ?1, ?2, 0,
        json_extract(?3, '$.input_bytes'), json_extract(?3, '$.result_bytes'),
        json_extract(?3, '$.evidence_bytes'), json_extract(?3, '$.activity_concurrency'),
-       json_extract(?3, '$.attempt_ceiling')
+       json_extract(?3, '$.attempt_ceiling'),
+       (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms')
 WHERE json_valid(?3)
   AND json_type(?3, '$.input_bytes') = 'integer'
   AND json_type(?3, '$.result_bytes') = 'integer'
   AND json_type(?3, '$.evidence_bytes') = 'integer'
   AND json_type(?3, '$.activity_concurrency') = 'integer'
   AND json_type(?3, '$.attempt_ceiling') = 'integer'
+  AND json_type(?3, '$.run_deadline_ms') = 'integer'
   AND json_extract(?3, '$.input_bytes') >= 0
   AND json_extract(?3, '$.result_bytes') >= 0
   AND json_extract(?3, '$.evidence_bytes') >= 0
   AND json_extract(?3, '$.activity_concurrency') > 0
   AND json_extract(?3, '$.attempt_ceiling') > 0
+  AND json_extract(?3, '$.run_deadline_ms') > 0
 )sql");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
@@ -4362,12 +4365,14 @@ INSERT INTO activity_attempt_resource_reservations (
     attempt_id, run_id, input_bytes_reserved, result_bytes_reserved,
     evidence_bytes_reserved, status
 )
-SELECT ?1, run.root_run_id, length(activity.input_json), 0, 0, 'reserved'
+SELECT ?1, run.root_run_id, length(activity.input_json), budget.result_bytes_ceiling,
+       budget.evidence_bytes_ceiling, 'reserved'
 FROM activities AS activity
 INNER JOIN workflow_runs AS run ON run.id = activity.run_id
 INNER JOIN run_resource_budgets AS budget ON budget.run_id = run.root_run_id
 WHERE activity.id = ?2
   AND budget.legacy_unbounded = 0
+  AND budget.run_deadline_at > ?3
   AND budget.settled_attempts + (
     SELECT count(*) FROM activity_attempt_resource_reservations AS reservation
     WHERE reservation.run_id = run.root_run_id AND reservation.status <> 'settled'
@@ -4393,6 +4398,10 @@ WHERE activity.id = ?2
   if (auto bound = bind_text(connection, reserve.get(), 2, candidate->id_, "bind resource reservation activity"); !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(reserve.get(), 3, to_milliseconds(request.now_)) != SQLITE_OK) {
+    rollback(connection);
+    return std::unexpected(sqlite_error(connection, "bind resource reservation deadline"));
   }
   if (sqlite3_step(reserve.get()) != SQLITE_DONE) {
     auto failure = constraint_error(connection, "reserve activity resources");
@@ -4644,6 +4653,35 @@ auto activity_repository::complete(const complete_activity_request& request) -> 
     rollback(connection);
     return std::unexpected(error(error_code::not_found, "completed activity does not exist"));
   }
+  if ((**current).status_ == activity_status::completed) {
+    statement prior_event;
+    if (auto prepared = prior_event.prepare(connection, R"sql(
+SELECT 1 FROM workflow_events
+WHERE id = ?1 AND activity_id = ?2 AND event_type = 'activity.completed'
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, prior_event.get(), 1, request.event_id_, "bind repeated completion event"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_text(connection, prior_event.get(), 2, request.activity_id_, "bind repeated completion activity");
+        !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if ((**current).result_json_ == request.result_json_ && sqlite3_step(prior_event.get()) == SQLITE_ROW) {
+      if (auto committed = execute_sql(connection, "COMMIT", "observe repeated activity completion"); !committed) {
+        rollback(connection);
+        return std::unexpected(std::move(committed.error()));
+      }
+      return std::move(**current);
+    }
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "repeated activity completion changed its result"));
+  }
   if ((**current).status_ != activity_status::running || (**current).lease_owner_ != request.worker_id_ ||
       (**current).lease_generation_ != request.lease_generation_ || !(**current).lease_expires_at_ ||
       request.completed_at_ >= *(**current).lease_expires_at_) {
@@ -4735,19 +4773,22 @@ WHERE id = ?2 AND activity_id = ?3 AND worker_id = ?4
   if (auto prepared = settle_reservation.prepare(connection, R"sql(
 UPDATE activity_attempt_resource_reservations
 SET status = 'settled', input_bytes_used = input_bytes_reserved,
-    result_bytes_used = result_bytes_reserved, evidence_bytes_used = evidence_bytes_reserved,
-    settled_at = ?1
-WHERE attempt_id = ?2 AND status IN ('reserved', 'uncertain')
+    result_bytes_used = ?1, evidence_bytes_used = ?2,
+    settled_at = ?3
+WHERE attempt_id = ?4 AND status IN ('reserved', 'uncertain')
+  AND ?1 <= result_bytes_reserved AND ?2 <= evidence_bytes_reserved
 )sql");
       !prepared) {
     rollback(connection);
     return std::unexpected(std::move(prepared.error()));
   }
-  if (sqlite3_bind_int64(settle_reservation.get(), 1, to_milliseconds(request.completed_at_)) != SQLITE_OK) {
+  if (sqlite3_bind_int64(settle_reservation.get(), 1, static_cast<sqlite3_int64>(request.result_json_.size())) != SQLITE_OK ||
+      sqlite3_bind_int64(settle_reservation.get(), 2, static_cast<sqlite3_int64>(request.evidence_json_.size())) != SQLITE_OK ||
+      sqlite3_bind_int64(settle_reservation.get(), 3, to_milliseconds(request.completed_at_)) != SQLITE_OK) {
     rollback(connection);
     return std::unexpected(sqlite_error(connection, "bind resource settlement time"));
   }
-  if (auto bound = bind_text(connection, settle_reservation.get(), 2, request.attempt_id_, "bind settled resource attempt");
+  if (auto bound = bind_text(connection, settle_reservation.get(), 4, request.attempt_id_, "bind settled resource attempt");
       !bound) {
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
@@ -5292,6 +5333,35 @@ WHERE activity_id = ?1 AND status = 'pending'
     }
   }
 
+  // Cancellation cannot prove that a dispatched handler consumed no capacity.
+  // Keep its complete reservation charged for restart reconciliation.
+  if (current_status == activity_status::running) {
+    statement retain_uncertain;
+    if (auto prepared = retain_uncertain.prepare(connection, R"sql(
+UPDATE activity_attempt_resource_reservations
+SET status = 'uncertain'
+WHERE attempt_id = (
+  SELECT id FROM activity_attempts
+  WHERE activity_id = ?1 AND lease_generation = ?2
+) AND status = 'reserved'
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, retain_uncertain.get(), 1, request.activity_id_, "bind cancelled resource activity");
+        !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    auto generation = sqlite_integer((**current).lease_generation_, "cancelled resource generation");
+    if (!generation || sqlite3_bind_int64(retain_uncertain.get(), 2, *generation) != SQLITE_OK ||
+        sqlite3_step(retain_uncertain.get()) != SQLITE_DONE) {
+      rollback(connection);
+      return std::unexpected(sqlite_error(connection, "retain cancelled resource reservation"));
+    }
+  }
+
   statement update_activity;
   if (auto prepared = update_activity.prepare(connection, R"sql(
 UPDATE activities
@@ -5517,7 +5587,7 @@ auto activity_repository::resource_budget(std::string_view root_run_id) const
   if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
 SELECT run_id, policy_fingerprint, legacy_unbounded, input_bytes_ceiling,
        result_bytes_ceiling, evidence_bytes_ceiling, activity_concurrency_ceiling,
-       attempt_ceiling, input_bytes_used, result_bytes_used, evidence_bytes_used,
+       attempt_ceiling, run_deadline_at, input_bytes_used, result_bytes_used, evidence_bytes_used,
        settled_attempts
 FROM run_resource_budgets WHERE run_id = ?1
 )sql");
@@ -5548,10 +5618,13 @@ FROM run_resource_budgets WHERE run_id = ?1
       .evidence_bytes_ceiling_       = optional_size(5),
       .activity_concurrency_ceiling_ = optional_size(6),
       .attempt_ceiling_              = optional_size(7),
-      .input_bytes_used_             = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 8)),
-      .result_bytes_used_            = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 9)),
-      .evidence_bytes_used_          = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 10)),
-      .settled_attempts_             = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 11)),
+      .run_deadline_at_              = sqlite3_column_type(query.get(), 8) == SQLITE_NULL
+                                           ? std::nullopt
+                                           : std::optional(from_milliseconds(sqlite3_column_int64(query.get(), 8))),
+      .input_bytes_used_             = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 9)),
+      .result_bytes_used_            = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 10)),
+      .evidence_bytes_used_          = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 11)),
+      .settled_attempts_             = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 12)),
   }};
 }
 

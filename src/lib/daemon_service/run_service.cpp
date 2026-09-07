@@ -24,6 +24,7 @@
 
 import centurion.crypto;
 import centurion.notify;
+import centurion.runtime.policy;
 import centurion.store;
 
 import centurion.daemon.bounded_stream;
@@ -979,7 +980,10 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
   if (principal.empty()) {
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   }
-  const auto auto_resume = request.has_auto_resume() ? request.auto_resume() : true;
+  const auto auto_resume   = request.has_auto_resume() ? request.auto_resume() : true;
+  const auto configuration = runtime_policy::resolve_configuration({}, {});
+  if (!configuration)
+    return std::unexpected(error(error_code::invalid_argument, configuration.error()));
 
   const auto has_non_finite_input = contains_non_finite(request.input());
   auto       input_json           = std::string{"{}"};
@@ -1011,14 +1015,13 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
           .history_generation_    = 0,
           .parent_command_key_    = std::nullopt,
           .input_json_            = std::move(input_json),
-          .policy_snapshot_json_  = R"json({"configuration_version":1,"source":"compiled_defaults"})json",
-          .budget_snapshot_json_ =
-              R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-          .auto_resume_          = auto_resume,
-          .event_id_             = event_id,
-          .correlation_id_       = run_id,
-          .started_payload_json_ = {},
-          .created_at_           = created_at,
+          .policy_snapshot_json_  = runtime_policy::policy_snapshot_json(*configuration),
+          .budget_snapshot_json_  = runtime_policy::budget_snapshot_json(*configuration),
+          .auto_resume_           = auto_resume,
+          .event_id_              = event_id,
+          .correlation_id_        = run_id,
+          .started_payload_json_  = {},
+          .created_at_            = created_at,
       },
       identity,
       [&request](const store::workflow_definition& definition) -> std::expected<std::string, store::error> {

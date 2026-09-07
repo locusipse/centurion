@@ -8,6 +8,7 @@ create table run_resource_budgets (
   evidence_bytes_ceiling integer check (evidence_bytes_ceiling is null or evidence_bytes_ceiling >= 0),
   activity_concurrency_ceiling integer check (activity_concurrency_ceiling is null or activity_concurrency_ceiling > 0),
   attempt_ceiling integer check (attempt_ceiling is null or attempt_ceiling > 0),
+  run_deadline_at integer check (run_deadline_at is null or run_deadline_at > 0),
   input_bytes_used integer not null default 0 check (input_bytes_used >= 0),
   result_bytes_used integer not null default 0 check (result_bytes_used >= 0),
   evidence_bytes_used integer not null default 0 check (evidence_bytes_used >= 0),
@@ -16,6 +17,7 @@ create table run_resource_budgets (
     (
       legacy_unbounded = 1 and input_bytes_ceiling is null and result_bytes_ceiling is null
       and evidence_bytes_ceiling is null and activity_concurrency_ceiling is null and attempt_ceiling is null
+      and run_deadline_at is null
     )
     or legacy_unbounded = 0
   )

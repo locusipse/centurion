@@ -60,7 +60,7 @@ target_link_libraries(
   centurion_daemon_service
   PUBLIC centurion_protocol_generated
   PRIVATE centurion::crypto centurion::identity centurion::model centurion::options centurion::warnings
-          centurion::store centurion::notify centurion::async etc::json uv_a)
+          centurion::store centurion::notify centurion::async centurion::runtime_policy etc::json uv_a)
 
 # grpc/ owns the narrow gRPC transport targets (ADR-0032); they are the only
 # targets that link gRPC. It is added last so its in-process listener subtarget
