@@ -3409,10 +3409,31 @@ WHERE principal = ?1 AND request_id = ?2
     return std::unexpected(error(error_code::invalid_data, "a root workflow run must identify itself as its root"));
   }
 
+  std::string      inherited_policy_snapshot;
+  std::string      inherited_budget_snapshot;
   std::string_view policy_snapshot = request.policy_snapshot_json_;
   std::string_view budget_snapshot = request.budget_snapshot_json_;
-  if (root_run_id == request.id_ &&
-      ((policy_snapshot.empty() && budget_snapshot.empty()) || (policy_snapshot == "{}" && budget_snapshot == "{}"))) {
+  if (root_run_id != request.id_) {
+    auto root = run(root_run_id);
+    if (!root) {
+      rollback(connection);
+      return std::unexpected(std::move(root.error()));
+    }
+    if (!*root) {
+      rollback(connection);
+      return std::unexpected(error(error_code::sqlite, "lineage root workflow run does not exist"));
+    }
+    const auto omitted =
+        (policy_snapshot.empty() && budget_snapshot.empty()) || (policy_snapshot == "{}" && budget_snapshot == "{}");
+    if (!omitted && (policy_snapshot != (**root).policy_snapshot_json_ || budget_snapshot != (**root).budget_snapshot_json_)) {
+      rollback(connection);
+      return std::unexpected(error(error_code::invalid_data, "descendant workflow run policy and budget must match its root"));
+    }
+    inherited_policy_snapshot = (**root).policy_snapshot_json_;
+    inherited_budget_snapshot = (**root).budget_snapshot_json_;
+    policy_snapshot           = inherited_policy_snapshot;
+    budget_snapshot           = inherited_budget_snapshot;
+  } else if (((policy_snapshot.empty() && budget_snapshot.empty()) || (policy_snapshot == "{}" && budget_snapshot == "{}"))) {
     const auto defaults = bounded_default_admission_snapshots();
     policy_snapshot     = defaults.first;
     budget_snapshot     = defaults.second;
@@ -16438,10 +16459,10 @@ WHERE json_extract(?1, '$.version') = 1
   AND json_type(?1, '$.fingerprint') = 'text'
   AND length(json_extract(?1, '$.fingerprint')) = 64
   AND json_extract(?1, '$.fingerprint') NOT GLOB '*[^0-9a-f]*'
-  AND json_type(?1, '$.startup_timeout_ms') = 'integer' AND json_extract(?1, '$.startup_timeout_ms') > 0
-  AND json_type(?1, '$.idle_grace_ms') = 'integer' AND json_extract(?1, '$.idle_grace_ms') >= 0
-  AND json_type(?1, '$.graceful_shutdown_ms') = 'integer' AND json_extract(?1, '$.graceful_shutdown_ms') > 0
-  AND json_type(?1, '$.force_stop_grace_ms') = 'integer' AND json_extract(?1, '$.force_stop_grace_ms') > 0
+  AND json_type(?1, '$.startup_timeout_ms') = 'integer' AND json_extract(?1, '$.startup_timeout_ms') BETWEEN 1 AND 86400000
+  AND json_type(?1, '$.idle_grace_ms') = 'integer' AND json_extract(?1, '$.idle_grace_ms') BETWEEN 0 AND 86400000
+  AND json_type(?1, '$.graceful_shutdown_ms') = 'integer' AND json_extract(?1, '$.graceful_shutdown_ms') BETWEEN 1 AND 86400000
+  AND json_type(?1, '$.force_stop_grace_ms') = 'integer' AND json_extract(?1, '$.force_stop_grace_ms') BETWEEN 1 AND 86400000
   AND json_type(?1, '$.provenance') = 'object'
   AND (SELECT count(*) FROM json_each(?1, '$.provenance')) = 11
   AND NOT EXISTS (SELECT 1 FROM json_each(?1, '$.provenance')
@@ -16450,12 +16471,12 @@ WHERE json_extract(?1, '$.version') = 1
                                     'attempt_ceiling', 'run_deadline', 'token_limit')
                      OR type <> 'text' OR value NOT IN ('defaults', 'profile', 'invocation'))
   AND (SELECT count(*) FROM json_each(?2)) = 6
-  AND json_type(?2, '$.input_bytes') = 'integer' AND json_extract(?2, '$.input_bytes') > 0
-  AND json_type(?2, '$.result_bytes') = 'integer' AND json_extract(?2, '$.result_bytes') > 0
-  AND json_type(?2, '$.evidence_bytes') = 'integer' AND json_extract(?2, '$.evidence_bytes') > 0
-  AND json_type(?2, '$.activity_concurrency') = 'integer' AND json_extract(?2, '$.activity_concurrency') > 0
-  AND json_type(?2, '$.attempt_ceiling') = 'integer' AND json_extract(?2, '$.attempt_ceiling') > 0
-  AND json_type(?2, '$.run_deadline_ms') = 'integer' AND json_extract(?2, '$.run_deadline_ms') > 0
+  AND json_type(?2, '$.input_bytes') = 'integer' AND json_extract(?2, '$.input_bytes') BETWEEN 1 AND 1073741824
+  AND json_type(?2, '$.result_bytes') = 'integer' AND json_extract(?2, '$.result_bytes') BETWEEN 1 AND 1073741824
+  AND json_type(?2, '$.evidence_bytes') = 'integer' AND json_extract(?2, '$.evidence_bytes') BETWEEN 1 AND 1073741824
+  AND json_type(?2, '$.activity_concurrency') = 'integer' AND json_extract(?2, '$.activity_concurrency') BETWEEN 1 AND 65536
+  AND json_type(?2, '$.attempt_ceiling') = 'integer' AND json_extract(?2, '$.attempt_ceiling') BETWEEN 1 AND 65536
+  AND json_type(?2, '$.run_deadline_ms') = 'integer' AND json_extract(?2, '$.run_deadline_ms') BETWEEN 1 AND 86400000
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));

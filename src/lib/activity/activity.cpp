@@ -288,6 +288,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .worker_id_          = state->claim_.attempt_.worker_id_,
         .lease_generation_   = state->claim_.activity_.lease_generation_,
         .result_json_        = *result.result_json_,
+        .evidence_json_      = "0",
         .event_id_           = _identifiers(),
         .correlation_id_     = state->claim_.activity_.run_id_,
         .event_payload_json_ = completed_payload(state->claim_, *result.result_json_),
