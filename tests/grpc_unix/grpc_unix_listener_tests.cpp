@@ -43,6 +43,7 @@
 
 import centurion.async;
 import centurion.daemon.model;
+import centurion.runtime.policy;
 import centurion.store;
 
 #include "centurion/v1/console.grpc.pb.h"
@@ -92,6 +93,16 @@ constexpr std::string_view definition_id    = "01990000-0000-7000-8000-000000000
 constexpr std::string_view stream_run_id    = "01990000-0000-7000-8000-0000000000e2";
 constexpr std::string_view stream_run_ev    = "01990000-0000-7000-8000-0000000000e0";
 constexpr std::string_view mapped_principal = "local-owner";
+
+auto configured_snapshots() -> std::pair<std::string, std::string> {
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"},
+                           centurion::runtime_policy::configuration_entry{"run_deadline", "30s"}};
+  const std::array invocation{centurion::runtime_policy::configuration_entry{"input_bytes", "1024"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, invocation);
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
 
 auto next_counter() -> unsigned {
   static std::atomic<unsigned> counter{0};
@@ -437,7 +448,8 @@ struct listener_harness {
   std::unique_ptr<::centurion::v1::RunService::Stub>     stub;
   std::unique_ptr<::centurion::v1::ConsoleService::Stub> consoles;
 
-  listener_harness() : database_path(runtime.dir / "state.db") {
+  explicit listener_harness(std::string policy_snapshot = {}, std::string budget_snapshot = {})
+      : database_path(runtime.dir / "state.db") {
     seed_database(database_path);
     consoles_engine.emplace(database_path);
     auto created = cdaemon::unix_listener::create({
@@ -445,6 +457,8 @@ struct listener_harness {
         .principal_         = std::string(mapped_principal),
         .scopes_            = {"centurion.local.v1"},
         .database_path_     = database_path,
+        .policy_snapshot_   = std::move(policy_snapshot),
+        .budget_snapshot_   = std::move(budget_snapshot),
         .io_executor_       = &io,
         .blocking_executor_ = &blocking,
         .writer_executor_   = &writer,
@@ -582,6 +596,25 @@ TEST_CASE("unix listener serves canonical operations under the explicit mapped p
     REQUIRE(other.has_value());
     CHECK(other->run().id() != run_id);
   }
+}
+
+TEST_CASE("unix StartRun persists the frozen configured admission snapshots", "[grpc][unix][configuration]") {
+  auto [policy, budget] = configured_snapshots();
+  listener_harness                  harness(policy, budget);
+  const auto                        request = make_start_request("01990000-0000-7000-8000-000000000a11");
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  const auto                        status = harness.stub->StartRun(&context, request, &response);
+  INFO(status.error_message());
+  REQUIRE(status.ok());
+  auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::workflow_repository repository(*database);
+  const auto                  durable = repository.run(response.run().id());
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).policy_snapshot_json_ == policy);
+  CHECK((**durable).budget_snapshot_json_ == budget);
 }
 
 TEST_CASE("unix adapter rejects malformed unauthorized cancelled and expired calls without mutation",

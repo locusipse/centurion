@@ -38,6 +38,7 @@ import centurion.async;
 import centurion.config;
 import centurion.http;
 import centurion.notify;
+import centurion.runtime.policy;
 import centurion.store;
 import centurion.test.ephemeral_port;
 import std;
@@ -1312,6 +1313,37 @@ TEST_CASE("one-pass daemon starts and completes a run through the embedded servi
   auto                                  after = replayed_repository.events(run_id);
   REQUIRE(after.has_value());
   CHECK(after->size() == committed_events);
+}
+
+TEST_CASE("embedded runtime start freezes profile and invocation configuration", "[daemon][ingress][configuration]") {
+  daemon_workspace  workspace;
+  const std::vector profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"},
+                            centurion::runtime_policy::configuration_entry{"run_deadline", "30s"}};
+  const std::vector invocation{centurion::runtime_policy::configuration_entry{"input_bytes", "1024"}};
+  const auto        configuration = centurion::runtime_policy::resolve_configuration(profile, invocation);
+  REQUIRE(configuration.has_value());
+  const auto                 policy     = centurion::runtime_policy::policy_snapshot_json(*configuration);
+  const auto                 budget     = centurion::runtime_policy::budget_snapshot_json(*configuration);
+  constexpr std::string_view request_id = "01990000-0000-7000-8000-0000000000a2";
+
+  const auto started = run_daemon(centurion::daemon::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .profile_configuration_    = profile,
+      .invocation_configuration_ = invocation,
+      .mode_                     = centurion::daemon::run_mode::once,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+      .start_run_                = true,
+      .start_request_id_         = std::string(request_id),
+  });
+  INFO((started.has_value() ? std::string_view{} : started.error()));
+  REQUIRE(started.has_value());
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository repository(database);
+  const auto                            durable = repository.run(ledger_run_id(workspace.database_path(), request_id));
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).policy_snapshot_json_ == policy);
+  CHECK((**durable).budget_snapshot_json_ == budget);
 }
 
 TEST_CASE("daemon startup durably resumes an eligible interrupted workflow", "[daemon][recovery][auto-resume]") {

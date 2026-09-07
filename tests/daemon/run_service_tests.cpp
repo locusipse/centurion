@@ -1067,6 +1067,55 @@ TEST_CASE("configured run admission persists the resolved policy and budget", "[
   CHECK((**durable).budget_snapshot_json_.find("\"input_bytes\":1024") != std::string::npos);
 }
 
+TEST_CASE("run admission rejects forged or incomplete frozen snapshots before persistence",
+          "[service][run][configuration][negative]") {
+  service_workspace workspace("configured-admission-rejection");
+  auto              connection = open_database(workspace.path() / "centurion.db");
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, {});
+  REQUIRE(configuration.has_value());
+  const auto policy = centurion::runtime_policy::policy_snapshot_json(*configuration);
+  const auto budget = centurion::runtime_policy::budget_snapshot_json(*configuration);
+
+  const auto count_runs = [&workspace] {
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open_v2((workspace.path() / "centurion.db").c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+    sqlite3_stmt* statement = nullptr;
+    REQUIRE(sqlite3_prepare_v2(raw, "SELECT count(*) FROM workflow_runs;", -1, &statement, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+    const auto count = sqlite3_column_int64(statement, 0);
+    REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+    REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+    return count;
+  };
+  const auto expect_rejected = [&](std::string policy_snapshot, std::string budget_snapshot, std::string request_id) {
+    const auto                      before = count_runs();
+    centurion::service::run_service service(repository, fixed_time, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {},
+                                            std::move(policy_snapshot), std::move(budget_snapshot));
+    const auto                      result = service.start_run(start_request(std::move(request_id)));
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code() == centurion::service::error_code::invalid_argument);
+    CHECK(count_runs() == before);
+  };
+
+  auto forged_fingerprint = policy;
+  forged_fingerprint.replace(forged_fingerprint.find("\"fingerprint\":\"") + 15U, 64U, std::string(64U, 'a'));
+  expect_rejected(std::move(forged_fingerprint), budget, "01980000-0000-7000-8000-000000001046");
+
+  auto mismatched_budget = budget;
+  mismatched_budget.replace(mismatched_budget.find("\"input_bytes\":") + 14U, 4U, "1024");
+  expect_rejected(policy, std::move(mismatched_budget), "01980000-0000-7000-8000-000000001047");
+
+  auto extra_provenance = policy;
+  extra_provenance.replace(extra_provenance.find("\"provenance\":{") + 14U, 0U, "\"forged\":\"profile\",");
+  expect_rejected(std::move(extra_provenance), budget, "01980000-0000-7000-8000-000000001048");
+  expect_rejected("{}", budget, "01980000-0000-7000-8000-000000001049");
+}
+
 TEST_CASE("start run retries are idempotent and semantic conflicts fail", "[service][run][idempotency]") {
   service_workspace workspace("idempotency");
   auto              connection = open_database(workspace.path() / "centurion.db");

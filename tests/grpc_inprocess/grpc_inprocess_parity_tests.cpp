@@ -44,10 +44,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.async;
+import centurion.runtime.policy;
 import centurion.store;
 
 #include "centurion/v1/run.grpc.pb.h"
 
+#include <array>
 #include <atomic>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/run.pb.h>
@@ -85,6 +87,16 @@ auto fixed_time() -> cstore::timestamp {
 
 auto message_equal(const ::google::protobuf::Message& lhs, const ::google::protobuf::Message& rhs) -> bool {
   return MessageDifferencer::Equals(lhs, rhs);
+}
+
+auto configured_snapshots() -> std::pair<std::string, std::string> {
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"},
+                           centurion::runtime_policy::configuration_entry{"run_deadline", "30s"}};
+  const std::array invocation{centurion::runtime_policy::configuration_entry{"input_bytes", "1024"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, invocation);
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
 }
 
 // A pass-through executor that counts admissions and forwards to a real inner
@@ -183,7 +195,8 @@ auto insert_definition(cstore::workflow_repository& repository) -> void {
 }
 
 auto create_run(cstore::workflow_repository& repository, std::string_view run_id, std::string_view event_id) -> void {
-  auto created = repository.create_run(cstore::new_workflow_run{
+  const auto [policy_snapshot, budget_snapshot] = configured_snapshots();
+  auto created                                  = repository.create_run(cstore::new_workflow_run{
       .id_                    = std::string(run_id),
       .definition_id_         = std::string(definition_id),
       .parent_run_id_         = std::nullopt,
@@ -192,14 +205,13 @@ auto create_run(cstore::workflow_repository& repository, std::string_view run_id
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-      .auto_resume_          = true,
-      .event_id_             = std::string(event_id),
-      .correlation_id_       = std::string(run_id),
-      .started_payload_json_ = "{}",
-      .created_at_           = fixed_time(),
+      .policy_snapshot_json_  = policy_snapshot,
+      .budget_snapshot_json_  = budget_snapshot,
+      .auto_resume_           = true,
+      .event_id_              = std::string(event_id),
+      .correlation_id_        = std::string(run_id),
+      .started_payload_json_  = "{}",
+      .created_at_            = fixed_time(),
   });
   INFO((created.has_value() ? std::string_view{} : created.error().message()));
   REQUIRE(created.has_value());
@@ -295,7 +307,7 @@ struct parity_harness {
   std::shared_ptr<grpc::Channel>                     channel;
   std::unique_ptr<::centurion::v1::RunService::Stub> stub;
 
-  parity_harness()
+  explicit parity_harness(std::string policy_snapshot = {}, std::string budget_snapshot = {})
       : directory(std::filesystem::temp_directory_path() /
                   std::format("centurion-grpc-inprocess-{}", static_cast<const void*>(this))),
         database_path(directory / "state.db") {
@@ -314,8 +326,12 @@ struct parity_harness {
                             "01990000-0000-7000-8000-0000000000f3");
       commit_completed(repository, stream_run_id, 3, "01990000-0000-7000-8000-0000000000f4");
     }
-    auto created = cdaemon::inprocess_server::create(
-        {.database_path_ = database_path, .io_executor_ = &io, .blocking_executor_ = &blocking, .writer_executor_ = &writer});
+    auto created = cdaemon::inprocess_server::create({.database_path_     = database_path,
+                                                      .policy_snapshot_   = std::move(policy_snapshot),
+                                                      .budget_snapshot_   = std::move(budget_snapshot),
+                                                      .io_executor_       = &io,
+                                                      .blocking_executor_ = &blocking,
+                                                      .writer_executor_   = &writer});
     INFO((created.has_value() ? std::string{} : created.error()));
     REQUIRE(created.has_value());
     server  = std::move(*created);
@@ -406,6 +422,25 @@ TEST_CASE("in-process gRPC StartRun mutation and request-ledger replay match the
     REQUIRE(replayed.has_value());
     CHECK(message_equal(grpc_created, *replayed));
   }
+}
+
+TEST_CASE("in-process StartRun persists the frozen configured admission snapshots", "[grpc][inprocess][configuration]") {
+  auto [policy, budget] = configured_snapshots();
+  parity_harness                    harness(policy, budget);
+  const auto                        request = make_start_request("01990000-0000-7000-8000-000000000a11");
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  const auto                        status = harness.stub->StartRun(&context, request, &response);
+  INFO(status.error_message());
+  REQUIRE(status.ok());
+  auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::workflow_repository repository(*database);
+  const auto                  durable = repository.run(response.run().id());
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).policy_snapshot_json_ == policy);
+  CHECK((**durable).budget_snapshot_json_ == budget);
 }
 
 TEST_CASE("in-process gRPC GetRun read matches the embedded adapter", "[grpc][inprocess][parity]") {

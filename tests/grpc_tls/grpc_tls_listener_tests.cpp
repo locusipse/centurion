@@ -48,9 +48,11 @@
 import centurion.async;
 import centurion.config;
 import centurion.crypto;
+import centurion.runtime.policy;
 import centurion.store;
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -84,6 +86,16 @@ namespace gtls    = grpc::experimental;
 
 constexpr std::string_view lineage_definition_id = "01992000-0000-7000-8000-000000000001";
 constexpr std::string_view lineage_run_id        = "01992000-0000-7000-8000-000000000002";
+
+auto configured_snapshots() -> std::pair<std::string, std::string> {
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"},
+                           centurion::runtime_policy::configuration_entry{"run_deadline", "30s"}};
+  const std::array invocation{centurion::runtime_policy::configuration_entry{"input_bytes", "1024"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, invocation);
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
 
 auto next_counter() -> unsigned {
   static unsigned counter = 0;
@@ -175,6 +187,7 @@ auto migrate(cstore::database& connection) -> void {
 }
 
 auto seed_foreign_console_run(const std::filesystem::path& database_path) -> void {
+  const auto [policy_snapshot, budget_snapshot] = configured_snapshots();
   auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = false});
   REQUIRE(database.has_value());
   cstore::workflow_repository workflows(*database);
@@ -202,14 +215,13 @@ auto seed_foreign_console_run(const std::filesystem::path& database_path) -> voi
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_ =
-          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576})json",
-      .auto_resume_          = true,
-      .event_id_             = "01992000-0000-7000-8000-000000000003",
-      .correlation_id_       = std::string(lineage_run_id),
-      .started_payload_json_ = "{}",
-      .created_at_           = cstore::timestamp(std::chrono::milliseconds(1'750'000'000'123)),
+      .policy_snapshot_json_  = policy_snapshot,
+      .budget_snapshot_json_  = budget_snapshot,
+      .auto_resume_           = true,
+      .event_id_              = "01992000-0000-7000-8000-000000000003",
+      .correlation_id_        = std::string(lineage_run_id),
+      .started_payload_json_  = "{}",
+      .created_at_            = cstore::timestamp(std::chrono::milliseconds(1'750'000'000'123)),
   });
   REQUIRE(created_run.has_value());
 
@@ -331,6 +343,8 @@ struct live_tls_harness {
   casync::blocking_executor                           blocking;
   casync::thread_executor                             writer;
   ccfg::service_plane_snapshot                        snapshot;
+  std::string                                         policy_snapshot_;
+  std::string                                         budget_snapshot_;
   std::unique_ptr<centurion::service::console_engine> consoles;
   std::unique_ptr<cdaemon::tls_listener>              listener;
 
@@ -338,8 +352,9 @@ struct live_tls_harness {
                             std::vector<std::string> scopes = {"run.start", "run.observe", "artifact.read", "artifact.write",
                                                                "transcript.read", "session.read"},
                             casync::blocking_executor_config blocking_config = {}, std::size_t subscriber_items = 128U,
-                            std::size_t subscriber_bytes = 8U * 1024U * 1024U)
-      : blocking(blocking_config) {
+                            std::size_t subscriber_bytes = 8U * 1024U * 1024U, std::string policy_snapshot = {},
+                            std::string budget_snapshot = {})
+      : blocking(blocking_config), policy_snapshot_(std::move(policy_snapshot)), budget_snapshot_(std::move(budget_snapshot)) {
     auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = true});
     REQUIRE(database.has_value());
     migrate(*database);
@@ -362,6 +377,8 @@ struct live_tls_harness {
     auto created = cdaemon::tls_listener::create({
         .snapshot_          = &snapshot,
         .database_path_     = database_path,
+        .policy_snapshot_   = policy_snapshot_,
+        .budget_snapshot_   = budget_snapshot_,
         .io_executor_       = &io,
         .blocking_executor_ = &blocking,
         .writer_executor_   = &writer,
@@ -385,6 +402,33 @@ struct live_tls_harness {
     return stub->GetRun(&context, request, &response);
   }
 };
+
+TEST_CASE("TLS StartRun persists the frozen configured admission snapshots", "[grpc][tls][configuration]") {
+  auto [policy, budget] = configured_snapshots();
+  live_tls_harness harness("tls-configured-client", {"run.start", "run.observe"}, {}, 128U, 8U * 1024U * 1024U, policy, budget);
+  grpc::ChannelArguments arguments;
+  arguments.SetSslTargetNameOverride("localhost");
+  auto channel = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", harness.listener->bound_port()),
+                                           tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
+  auto stub    = ::centurion::v1::RunService::NewStub(channel);
+  ::centurion::v1::StartRunRequest request;
+  request.set_request_id("01992000-0000-7000-8000-000000000009");
+  request.set_workflow_definition_id(std::string(lineage_definition_id));
+  request.set_auto_resume(true);
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  const auto                        status = stub->StartRun(&context, request, &response);
+  INFO(status.error_message());
+  REQUIRE(status.ok());
+  auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::workflow_repository repository(*database);
+  const auto                  durable = repository.run(response.run().id());
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).policy_snapshot_json_ == policy);
+  CHECK((**durable).budget_snapshot_json_ == budget);
+}
 
 auto publish_artifact(::centurion::v1::ArtifactService::Stub& artifacts, std::string_view content) -> std::string {
   ::centurion::v1::BeginArtifactUploadRequest begin;
