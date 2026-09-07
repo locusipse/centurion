@@ -89,13 +89,14 @@ auto create_running_run(
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = std::move(budget_snapshot),
-      .auto_resume_           = true,
-      .event_id_              = std::move(start_event_id),
-      .correlation_id_        = correlation_id,
-      .started_payload_json_  = "{}",
-      .created_at_            = activity_time(1),
+      .policy_snapshot_json_ =
+          R"json({"fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{},"startup_timeout_ms":30000,"version":1})json",
+      .budget_snapshot_json_ = std::move(budget_snapshot),
+      .auto_resume_          = true,
+      .event_id_             = std::move(start_event_id),
+      .correlation_id_       = correlation_id,
+      .started_payload_json_ = "{}",
+      .created_at_           = activity_time(1),
   });
   REQUIRE(created.has_value());
   auto runnable = repository.transition_run(centurion::store::run_transition{
@@ -463,7 +464,7 @@ TEST_CASE("dispatched cancellation retains and fences uncertain resource settlem
       .attempt_id_               = attempt_id,
       .input_bytes_used_         = (**uncertain).input_bytes_reserved_,
       .result_bytes_used_        = 0,
-      .evidence_bytes_used_      = 0,
+      .evidence_bytes_used_      = 2,
       .completion_evidence_json_ = "{}",
       .settled_at_               = activity_time(60),
   };
@@ -474,6 +475,13 @@ TEST_CASE("dispatched cancellation retains and fences uncertain resource settlem
   REQUIRE(budget->has_value());
   CHECK((**budget).settled_attempts_ == 1U);
   CHECK((**budget).input_bytes_used_ == reconciliation.input_bytes_used_);
+  CHECK((**budget).evidence_bytes_used_ == reconciliation.completion_evidence_json_.size());
+  auto equivalent_evidence                      = reconciliation;
+  equivalent_evidence.completion_evidence_json_ = R"json({ })json";
+  equivalent_evidence.evidence_bytes_used_      = equivalent_evidence.completion_evidence_json_.size();
+  auto noncanonical_reconciliation              = activities.reconcile_resource(equivalent_evidence);
+  REQUIRE_FALSE(noncanonical_reconciliation.has_value());
+  CHECK(noncanonical_reconciliation.error().code() == centurion::store::error_code::invalid_data);
   auto conflicting                      = reconciliation;
   conflicting.evidence_bytes_used_      = 1;
   conflicting.completion_evidence_json_ = R"json({"different":true})json";
@@ -586,6 +594,16 @@ TEST_CASE("completed activity reuses only its canonical result and evidence", "[
   REQUIRE(activities.complete(completion).has_value());
   REQUIRE(activities.complete(completion).has_value());
 
+  auto equivalent_evidence           = completion;
+  equivalent_evidence.evidence_json_ = R"json({ "receipt":"abc"})json";
+  auto noncanonical_evidence         = activities.complete(equivalent_evidence);
+  REQUIRE_FALSE(noncanonical_evidence.has_value());
+  CHECK(noncanonical_evidence.error().code() == error_code::invalid_data);
+  auto equivalent_result         = completion;
+  equivalent_result.result_json_ = R"json({"value": "done"})json";
+  auto noncanonical_result       = activities.complete(equivalent_result);
+  REQUIRE_FALSE(noncanonical_result.has_value());
+  CHECK(noncanonical_result.error().code() == error_code::invalid_data);
   auto changed_evidence           = completion;
   changed_evidence.evidence_json_ = R"json({"receipt":"changed"})json";
   auto evidence_conflict          = activities.complete(changed_evidence);
@@ -596,6 +614,70 @@ TEST_CASE("completed activity reuses only its canonical result and evidence", "[
   auto result_conflict        = activities.complete(changed_result);
   REQUIRE_FALSE(result_conflict.has_value());
   CHECK(result_conflict.error().code() == error_code::conflict);
+}
+
+TEST_CASE("resource claims reject zero fallback capacity and retain the activity before dispatch", "[store][activity][budget]") {
+  using centurion::store::error_code;
+
+  activity_workspace workspace("zero-resource-reservation");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(
+      workflows, "01990000-0000-7000-8000-000000000e40", "01990000-0000-7000-8000-000000000e41",
+      "01990000-0000-7000-8000-000000000e42", "01990000-0000-7000-8000-000000000e43", "01990000-0000-7000-8000-000000000e90",
+      R"json({"activity_concurrency":4,"attempt_ceiling":4,"evidence_bytes":1,"input_bytes":64,"result_bytes":1,"run_deadline_ms":1800000})json");
+  auto scheduled =
+      activities.schedule(schedule_request(run, "01990000-0000-7000-8000-000000000e44", "01990000-0000-7000-8000-000000000e45",
+                                           "zero-fallback", centurion::store::activity_effect::idempotent, 'e', 10));
+  REQUIRE(scheduled.has_value());
+
+  auto fallback = activities.claim_next({
+      .worker_id_        = "worker-zero-fallback",
+      .attempt_id_       = "01990000-0000-7000-8000-000000000e46",
+      .now_              = activity_time(20),
+      .lease_expires_at_ = activity_time(60),
+  });
+  REQUIRE_FALSE(fallback.has_value());
+  CHECK(fallback.error().code() == error_code::conflict);
+
+  auto explicit_zero = activities.claim_next({
+      .worker_id_                  = "worker-explicit-zero",
+      .attempt_id_                 = "01990000-0000-7000-8000-000000000e47",
+      .now_                        = activity_time(21),
+      .lease_expires_at_           = activity_time(60),
+      .result_bytes_reservation_   = 0U,
+      .evidence_bytes_reservation_ = 0U,
+  });
+  REQUIRE_FALSE(explicit_zero.has_value());
+  CHECK(explicit_zero.error().code() == error_code::conflict);
+  auto pending = activities.find(scheduled->id_);
+  REQUIRE(pending.has_value());
+  REQUIRE(pending->has_value());
+  CHECK((**pending).status_ == centurion::store::activity_status::pending);
+  auto attempts = activities.attempts(scheduled->id_);
+  REQUIRE(attempts.has_value());
+  CHECK(attempts->empty());
+
+  auto minimum = activities.claim_next({
+      .worker_id_                  = "worker-minimum",
+      .attempt_id_                 = "01990000-0000-7000-8000-000000000e48",
+      .now_                        = activity_time(22),
+      .lease_expires_at_           = activity_time(60),
+      .result_bytes_reservation_   = 1U,
+      .evidence_bytes_reservation_ = 1U,
+  });
+  REQUIRE(minimum.has_value());
+  REQUIRE(minimum->has_value());
+  REQUIRE((**minimum).reservation_.has_value());
+  CHECK((**minimum).reservation_->result_bytes_reserved_ == 1U);
+  CHECK((**minimum).reservation_->evidence_bytes_reserved_ == 1U);
+  auto completion           = complete_request(**minimum, "01990000-0000-7000-8000-000000000e49", 40);
+  completion.result_json_   = "0";
+  completion.evidence_json_ = "0";
+  REQUIRE(activities.complete(completion).has_value());
 }
 
 TEST_CASE("invalid completion event rolls back result and attempt", "[store][activity][transaction]") {

@@ -1285,6 +1285,8 @@ auto valid_bounded_json(sqlite3* connection, std::string_view value, std::size_t
     -> std::expected<void, error>;
 auto validate_canonical_json(sqlite3* connection, std::string_view value, std::size_t maximum_bytes,
                              std::string_view required_type, std::string_view field) -> std::expected<void, error>;
+auto validate_canonical_json_value(sqlite3* connection, std::string_view value, std::size_t maximum_bytes, std::string_view field)
+    -> std::expected<void, error>;
 auto validate_checkpoint(sqlite3* connection, const new_agent_turn_checkpoint& checkpoint) -> std::expected<void, error>;
 auto validate_checkpoint_authority(sqlite3* connection, std::string_view turn_id, const new_agent_turn_checkpoint& checkpoint)
     -> std::expected<void, error>;
@@ -4030,6 +4032,10 @@ auto activity_repository::schedule(const schedule_activity_request& request) -> 
     return std::unexpected(std::move(expected_sequence.error()));
   }
   auto* connection = _database->_impl->connection;
+  if (auto valid = validate_canonical_json_value(connection, request.input_json_, request.input_json_.size(), "activity input");
+      !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
   if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin activity scheduling"); !begun) {
     return std::unexpected(std::move(begun.error()));
   }
@@ -4407,6 +4413,8 @@ WHERE activity.id = ?2
     FROM activity_attempt_resource_reservations AS reservation
     WHERE reservation.run_id = run.root_run_id AND reservation.status <> 'settled'
   ), 0) + coalesce(?5, budget.evidence_bytes_ceiling / budget.activity_concurrency_ceiling) <= budget.evidence_bytes_ceiling
+  AND coalesce(?4, budget.result_bytes_ceiling / budget.activity_concurrency_ceiling) > 0
+  AND coalesce(?5, budget.evidence_bytes_ceiling / budget.activity_concurrency_ceiling) > 0
 )sql");
       !prepared) {
     rollback(connection);
@@ -4675,16 +4683,26 @@ WHERE id = ?2 AND activity_id = ?3 AND worker_id = ?4
 }
 
 auto activity_repository::complete(const complete_activity_request& request) -> std::expected<activity, error> {
-  const auto canonical_evidence =
-      request.evidence_json_.empty() ? std::string_view{"{}"} : std::string_view{request.evidence_json_};
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot complete an activity in a closed database"));
+  }
+  const auto canonical_evidence =
+      request.evidence_json_.empty() ? std::string_view{"{}"} : std::string_view{request.evidence_json_};
+  auto* connection = _database->_impl->connection;
+  if (auto valid =
+          validate_canonical_json_value(connection, request.result_json_, request.result_json_.size(), "activity result");
+      !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  if (auto valid = validate_canonical_json_value(connection, canonical_evidence, canonical_evidence.size(),
+                                                 "activity completion evidence");
+      !valid) {
+    return std::unexpected(std::move(valid.error()));
   }
   auto generation = sqlite_integer(request.lease_generation_, "activity completion generation");
   if (!generation) {
     return std::unexpected(std::move(generation.error()));
   }
-  auto* connection = _database->_impl->connection;
   if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin activity completion"); !begun) {
     return std::unexpected(std::move(begun.error()));
   }
@@ -5697,6 +5715,15 @@ auto activity_repository::reconcile_resource(const reconcile_activity_resource_r
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot reconcile resources in a closed database"));
   auto* connection = _database->_impl->connection;
+  if (auto valid = validate_canonical_json_value(connection, request.completion_evidence_json_,
+                                                 request.completion_evidence_json_.size(), "resource reconciliation evidence");
+      !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  if (request.evidence_bytes_used_ != request.completion_evidence_json_.size()) {
+    return std::unexpected(
+        error(error_code::invalid_data, "resource reconciliation evidence usage must equal its canonical byte length"));
+  }
   if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin resource reconciliation"); !begun)
     return std::unexpected(std::move(begun.error()));
   statement settle;
@@ -16383,6 +16410,25 @@ auto validate_canonical_json(sqlite3* connection, std::string_view value, std::s
     return std::unexpected(error(error_code::sqlite, "canonical JSON validation returned malformed data"));
   if (*canonical != value || *type != required_type)
     return std::unexpected(error(error_code::invalid_data, std::format("{} is not canonical {} JSON", field, required_type)));
+  return {};
+}
+
+auto validate_canonical_json_value(sqlite3* connection, std::string_view value, std::size_t maximum_bytes, std::string_view field)
+    -> std::expected<void, error> {
+  if (auto valid = valid_bounded_json(connection, value, maximum_bytes, field); !valid)
+    return valid;
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT json(?1)"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, value, "bind canonical JSON value validation"); !bound)
+    return bound;
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "validate canonical JSON value"));
+  auto canonical = required_text(query.get(), 0, "canonical JSON value");
+  if (!canonical)
+    return std::unexpected(error(error_code::sqlite, "canonical JSON value validation returned malformed data"));
+  if (*canonical != value)
+    return std::unexpected(error(error_code::invalid_data, std::format("{} is not canonical JSON", field)));
   return {};
 }
 
