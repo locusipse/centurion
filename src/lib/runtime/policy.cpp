@@ -198,6 +198,20 @@ auto resolve_configuration(std::span<const configuration_entry> profile, std::sp
   return result;
 }
 
+auto policy_snapshot_json(const effective_configuration& configuration) -> std::string {
+  return std::format(
+      R"json({{"fingerprint":"{}","force_stop_grace_ms":{},"graceful_shutdown_ms":{},"idle_grace_ms":{},"startup_timeout_ms":{},"version":1}})json",
+      configuration.fingerprint_, configuration.force_stop_grace_.count(), configuration.graceful_shutdown_.count(),
+      configuration.idle_grace_.count(), configuration.startup_timeout_.count());
+}
+
+auto budget_snapshot_json(const effective_configuration& configuration) -> std::string {
+  return std::format(
+      R"json({{"activity_concurrency":{},"attempt_ceiling":{},"evidence_bytes":{},"input_bytes":{},"result_bytes":{}}})json",
+      configuration.ceiling_.activity_concurrency_, configuration.ceiling_.attempt_ceiling_,
+      configuration.ceiling_.evidence_bytes_, configuration.ceiling_.input_bytes_, configuration.ceiling_.result_bytes_);
+}
+
 shared_budget::shared_budget(resource_ceiling ceiling) : _ceiling(std::move(ceiling)), _state(std::make_unique<state>()) {
 }
 

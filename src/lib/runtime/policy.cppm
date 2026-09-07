@@ -68,6 +68,12 @@ export struct effective_configuration {
 export auto resolve_configuration(std::span<const configuration_entry> profile, std::span<const configuration_entry> invocation)
     -> std::expected<effective_configuration, std::string>;
 
+/** @brief Serialize the validated non-secret policy for durable run admission. */
+export [[nodiscard]] auto policy_snapshot_json(const effective_configuration& configuration) -> std::string;
+
+/** @brief Serialize the frozen canonical resource ceilings accepted by the store. */
+export [[nodiscard]] auto budget_snapshot_json(const effective_configuration& configuration) -> std::string;
+
 /** @brief Resource request reserved atomically before one activity dispatches. */
 export struct resource_request {
   std::size_t                  input_bytes_{};    /**< Input bytes requested by the activity. */

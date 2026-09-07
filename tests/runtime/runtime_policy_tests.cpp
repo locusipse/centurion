@@ -32,6 +32,8 @@ TEST_CASE("effective configuration gives invocation precedence and redacts secre
   CHECK(configured->ceiling_.input_bytes_ == 2048U);
   CHECK(configured->fingerprint_.size() == 64U);
   CHECK(configured->fingerprint_.find("secret") == std::string::npos);
+  CHECK(centurion::runtime_policy::policy_snapshot_json(*configured).find("profile-secret") == std::string::npos);
+  CHECK(centurion::runtime_policy::budget_snapshot_json(*configured).find("\"input_bytes\":2048") != std::string::npos);
   CHECK(std::ranges::none_of(configured->provenance_,
                              [](const auto& item) { return item.key_ == "api_key" || item.key_ == "credential"; }));
   const auto startup =

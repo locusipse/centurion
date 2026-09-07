@@ -5044,6 +5044,58 @@ WHERE id = ?5 AND status = 'running' AND lease_owner = ?6
     return std::unexpected(error(error_code::conflict, "activity changed during failure"));
   }
 
+  // A classified worker failure establishes that the canonical input was
+  // consumed even when no result or evidence bytes were produced.
+  statement settle_failure_reservation;
+  if (auto prepared = settle_failure_reservation.prepare(connection, R"sql(
+UPDATE activity_attempt_resource_reservations
+SET status = 'settled', input_bytes_used = input_bytes_reserved,
+    result_bytes_used = 0, evidence_bytes_used = 0, settled_at = ?1
+WHERE attempt_id = ?2 AND status = 'reserved'
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_bind_int64(settle_failure_reservation.get(), 1, to_milliseconds(request.failed_at_)) != SQLITE_OK) {
+    rollback(connection);
+    return std::unexpected(sqlite_error(connection, "bind failed resource settlement time"));
+  }
+  if (auto bound =
+          bind_text(connection, settle_failure_reservation.get(), 2, request.attempt_id_, "bind failed resource attempt");
+      !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(settle_failure_reservation.get()) != SQLITE_DONE) {
+    rollback(connection);
+    return std::unexpected(sqlite_error(connection, "settle failed activity resource reservation"));
+  }
+  if (sqlite3_changes(connection) == 1) {
+    statement charge_failure_budget;
+    if (auto prepared = charge_failure_budget.prepare(connection, R"sql(
+UPDATE run_resource_budgets
+SET input_bytes_used = input_bytes_used + (
+      SELECT input_bytes_used FROM activity_attempt_resource_reservations WHERE attempt_id = ?1
+    ), settled_attempts = settled_attempts + 1
+WHERE run_id = (SELECT run_id FROM activity_attempt_resource_reservations WHERE attempt_id = ?1)
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound =
+            bind_text(connection, charge_failure_budget.get(), 1, request.attempt_id_, "bind failed charged resource attempt");
+        !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(charge_failure_budget.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+      rollback(connection);
+      return std::unexpected(error(error_code::sqlite, "failed resource settlement has no root budget"));
+    }
+  }
+
   if (target_status == activity_status::waiting_retry) {
     statement insert_timer;
     if (auto prepared = insert_timer.prepare(connection, R"sql(
