@@ -13,8 +13,10 @@ create table run_resource_budgets (
   evidence_bytes_used integer not null default 0 check (evidence_bytes_used >= 0),
   settled_attempts integer not null default 0 check (settled_attempts >= 0),
   check (
-    (legacy_unbounded = 1 and input_bytes_ceiling is null and result_bytes_ceiling is null
-     and evidence_bytes_ceiling is null and activity_concurrency_ceiling is null and attempt_ceiling is null)
+    (
+      legacy_unbounded = 1 and input_bytes_ceiling is null and result_bytes_ceiling is null
+      and evidence_bytes_ceiling is null and activity_concurrency_ceiling is null and attempt_ceiling is null
+    )
     or legacy_unbounded = 0
   )
 );
@@ -31,17 +33,24 @@ create table activity_attempt_resource_reservations (
   evidence_bytes_used integer check (evidence_bytes_used is null or evidence_bytes_used >= 0),
   settled_at integer,
   check (
-    (status = 'settled' and input_bytes_used is not null and result_bytes_used is not null
-     and evidence_bytes_used is not null and settled_at is not null)
-    or (status in ('reserved', 'uncertain') and input_bytes_used is null and result_bytes_used is null
-        and evidence_bytes_used is null and settled_at is null)
+    (
+      status = 'settled' and input_bytes_used is not null and result_bytes_used is not null
+      and evidence_bytes_used is not null and settled_at is not null
+    )
+    or (
+      status in ('reserved', 'uncertain') and input_bytes_used is null and result_bytes_used is null
+      and evidence_bytes_used is null and settled_at is null
+    )
   )
 );
 
 -- Rows present before ADR-0043 cannot be retroactively assigned today's
 -- defaults. Preserve that fact explicitly so replay never invents capacity.
 insert into run_resource_budgets (run_id, policy_fingerprint, legacy_unbounded)
-select id, 'legacy-unbounded', 1
+select
+  id,
+  'legacy-unbounded' as policy_fingerprint,
+  1 as legacy_unbounded
 from workflow_runs
 where id = root_run_id;
 
@@ -50,19 +59,21 @@ on activity_attempt_resource_reservations (run_id, status);
 
 create trigger activity_attempt_resource_reservations_same_root
 before insert on activity_attempt_resource_reservations
-when not exists (
-  select 1 from activity_attempts
-  inner join activities on activities.id = activity_attempts.activity_id
-  inner join workflow_runs on workflow_runs.id = activities.run_id
-  where activity_attempts.id = new.attempt_id and workflow_runs.root_run_id = new.run_id
-)
+when
+  not exists (
+    select 1 from activity_attempts
+    inner join activities on activity_attempts.activity_id = activities.id
+    inner join workflow_runs on activities.run_id = workflow_runs.id
+    where activity_attempts.id = new.attempt_id and workflow_runs.root_run_id = new.run_id
+  )
 begin
   select raise(abort, 'attempt resource reservation must use the activity root run');
 end;
 
 create trigger activity_attempt_resource_reservations_settlement_is_fenced
 before update on activity_attempt_resource_reservations
-when old.status = 'settled'
+when
+  old.status = 'settled'
   or old.attempt_id <> new.attempt_id
   or old.run_id <> new.run_id
   or old.input_bytes_reserved <> new.input_bytes_reserved
