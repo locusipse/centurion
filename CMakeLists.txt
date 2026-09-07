@@ -279,7 +279,7 @@ centurion_assert_target_architecture(
   CLI_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/cmd/cli"
   DAEMON_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/cmd/daemon"
   CLIENT_EXECUTION_TARGETS centurion::store centurion::workflow
-                           centurion::model centurion::activity)
+                           centurion::model centurion::activity centurion::extension)
 
 if(BUILD_TESTING)
   add_subdirectory(tests)

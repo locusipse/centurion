@@ -9,6 +9,7 @@ add_subdirectory(notify)
 add_subdirectory(http)
 add_subdirectory(model)
 add_subdirectory(activity)
+add_subdirectory(extension)
 add_subdirectory(workflow)
 add_subdirectory(lua)
 # Runtime composition is shared by the stock daemon and future integration
