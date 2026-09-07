@@ -13,6 +13,41 @@ file(COPY "${CENTURION_SOURCE_DIR}/CMakeLists.txt" "${CENTURION_SOURCE_DIR}/cmak
 # cheap with a link, then remove the whole staged Centurion source tree before
 # launching the consumer; the executable cannot use its compiled fallback.
 file(CREATE_LINK "${CENTURION_SOURCE_DIR}/vendor" "${staged_centurion_source}/vendor" SYMBOLIC)
+
+# A consumer that selects an older language mode must fail at Centurion's
+# public source-consumption boundary before it can configure dependencies.
+set(incompatible_consumer_binary_dir "${CONSUMER_BINARY_DIR}-cxx20")
+file(REMOVE_RECURSE "${incompatible_consumer_binary_dir}")
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -G "${GENERATOR}"
+          -S "${CONSUMER_SOURCE_DIR}/incompatible_cxx_standard"
+          -B "${incompatible_consumer_binary_dir}"
+          "-DCENTURION_SOURCE_DIR=${staged_centurion_source}"
+          "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+          "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+          "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
+          "-DCMAKE_EXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+          "-DCMAKE_CXX_STDLIB_MODULES_JSON=${CMAKE_CXX_STDLIB_MODULES_JSON}"
+          "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+  RESULT_VARIABLE incompatible_configure_result
+  OUTPUT_VARIABLE incompatible_configure_output
+  ERROR_VARIABLE incompatible_configure_error)
+if(incompatible_configure_result EQUAL 0)
+  message(FATAL_ERROR "Incompatible C++20 source consumer unexpectedly configured")
+endif()
+set(expected_incompatible_standard_diagnostic "Centurion requires C++23 or later (got C++20)")
+string(
+  FIND
+  "${incompatible_configure_output}${incompatible_configure_error}"
+  "${expected_incompatible_standard_diagnostic}"
+  incompatible_standard_diagnostic_offset)
+if(incompatible_standard_diagnostic_offset EQUAL -1)
+  message(
+    FATAL_ERROR
+      "Incompatible C++20 source consumer did not report '${expected_incompatible_standard_diagnostic}'.\n"
+      "${incompatible_configure_output}${incompatible_configure_error}")
+endif()
+
 execute_process(
   COMMAND "${CMAKE_COMMAND}" --install "${CENTURION_BUILD_DIR}" --prefix "${RESOURCE_PREFIX}"
   RESULT_VARIABLE install_result
