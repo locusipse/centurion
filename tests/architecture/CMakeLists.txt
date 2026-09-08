@@ -1,5 +1,7 @@
 foreach(case_name IN ITEMS shared-to-command cli-to-daemon cli-to-store
-                           cli-to-workflow cli-to-model cli-to-activity)
+                           cli-to-workflow cli-to-model cli-to-activity
+                           client-to-store client-to-workflow client-to-model
+                           client-to-activity)
   add_test(
     NAME "centurion.architecture.${case_name}"
     COMMAND

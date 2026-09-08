@@ -526,6 +526,50 @@ struct unix_listener::impl {
     co_await finish->wait(std::stop_token{});
   }
 
+  /**
+   * @brief Accept one CancelRun call, re-arm the acceptor, dispatch under the mapped principal, and answer.
+   *
+   * `CancelRun` keeps its existing selected-console-lineage semantics
+   * unchanged (transport exposure only, exactly like the console surface
+   * armed below): a bundle-admitted run with no console session is refused
+   * the same way it is on every other transport.
+   */
+  auto serve_cancel_run() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return; // admission closed: shutdown began
+    }
+    ::grpc::ServerContext                                      context;
+    cs::cancel_run_request                                     request;
+    ::grpc::ServerAsyncResponseWriter<cs::cancel_run_response> responder(&context);
+    service_->RequestCancelRun(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return; // server shutting down
+    }
+    adapter_->spawn_rpc(serve_cancel_run()); // preserve concurrency for the next call
+    cs::cancel_run_response response;
+    // CancelRun is a mutation: its durable commit runs on the daemon's
+    // serialized writer queue (ADR-0032), never on the multi-threaded blocking
+    // pool.
+    const gate_outcome outcome = co_await blocking_invoke(
+        cfg_.writer_executor_,
+        [this, &request, &response] {
+          auto result = local_cancel_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_, cs::audit_transport::unix);
+          if (!result) {
+            return failure_outcome(result.error());
+          }
+          response = std::move(*result);
+          return success_outcome();
+        },
+        writer_saturated_outcome());
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
   /** @brief Accept one ListConsoleSessions call, re-arm the acceptor, dispatch under the mapped principal, and answer (read, blocking pool). */
   auto serve_list_consoles() -> casync::task<void> {
     auto accept = adapter_->begin_operation();
@@ -1217,6 +1261,10 @@ auto unix_listener::create(config configuration) -> std::expected<std::unique_pt
   // until its deadline rather than answering Unimplemented.
   raw->adapter_->spawn_rpc(raw->serve_start_bundle_run());
   raw->adapter_->spawn_rpc(raw->serve_list_workflow_bundles());
+  // CancelRun keeps its existing selected-console-lineage semantics; arming it
+  // here is transport exposure only (task 6471), matching the console-surface
+  // methods armed below rather than any new authorization decision.
+  raw->adapter_->spawn_rpc(raw->serve_cancel_run());
 
   // Arm the console surface: reads on the bounded blocking pool, every mutation
   // on the serialized writer executor (ADR-0032; tech spec 565 "Mutations route

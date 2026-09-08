@@ -52,6 +52,12 @@ if(TARGET centurion_daemon_grpc_unix)
   add_subdirectory(grpc_unix)
 endif()
 
+# The protocol client (task 6471) harness drives centurion::client against a
+# real owner-only Unix gRPC listener, so it needs the same daemon targets.
+if(TARGET centurion_daemon_grpc_unix)
+  add_subdirectory(client)
+endif()
+
 # The optional remote TLS/TCP listener harness needs the daemon service + TLS
 # adapter targets, which exist only when the daemon is built.
 if(TARGET centurion_daemon_grpc_tls)

@@ -9,3 +9,5 @@ if(ARCHITECTURE_CASE STREQUAL "shared-to-command")
   target_link_libraries(shared_bridge INTERFACE "$<BUILD_INTERFACE:cli_private>")
   target_link_libraries(shared_root INTERFACE shared_bridge)
 endif()
+
+add_subdirectory(client)

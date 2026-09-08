@@ -28,7 +28,7 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 | Process-start attestation | Built | `extension::attest_process_start` supplies ADR-0045's deliberately unbuilt `start_token` from the kernel's own process start marker -- `/proc/<pid>/stat` field 22 paired with the boot identifier on Linux, `proc_pidinfo`'s BSD task info on macOS -- through platform interfaces already available to the process, adding no dependency. A host that cannot obtain a trustworthy marker records that fact: `evidence_publisher::publish_process_start` then commits a checkpoint carrying **no** typed identity and saying `"attested":false`, so `classify_process_ownership` reports `unknown` rather than comparing two substituted placeholders and concluding `owned`. `service::reclaim_evidence_staging` performs the reference-aware staging sweep, asking the store which confined objects nothing references and owning the deletion itself. |
 | Durable workflow execution | Built | `src/lib/workflow/`, `src/lib/lua/`, and existing workflow tests provide the execution authority that the runtime composes. |
 | Consumer-selected workflow admission | Built for admission; client extraction outstanding | Migration 0026 and [ADR-0047](adr/0047-host-installed-bundle-admission.md): immutable `workflow_bundles` rows are installed by the host process through `store::bundle_repository::install` — no RPC installs one — and `RunService.StartBundleRun` / `ListWorkflowBundles` admit and enumerate them behind the `centurion.workflow.bundles` capability key. A start names `name@version` rather than an opaque definition identifier; an unknown bundle and an unauthorized principal return the byte-identical non-leaking refusal; caller input is checked against the bundle's declared input contract and may not carry a reserved `centurion.`-prefixed or `console_session_id` key at any depth. `bundle_run_admissions` gives a non-console run an owner, so `GetRun`/`WatchRun`/`follow_run` project another principal's run as absent, and schema triggers make a bundle admission and a console link mutually exclusive in both directions. Every deterministic refusal commits a `failed` ledger row so a lost acknowledgement replays it, while a transient refusal commits nothing so a submission refused at the accepting-to-draining boundary stays retryable under the same identity. |
-| Reusable protocol client | Partial | Run stubs and client composition live under `src/cmd/cli/`; extract from presentation without importing daemon execution. |
+| Reusable protocol client | Built | `centurion::client` (`src/lib/client/`, task 6471) is a public library target exposing typed `resolve_endpoint`/`start_run`/`start_bundle_run`/`list_workflow_bundles`/`probe_bundle_capability`/`get_run`/`watch_run`/`cancel_run`/`answer_interaction` operations over the owner-only Unix gRPC transport, reusing `RunService`/`InteractionService`'s existing canonical semantics unchanged. It links no execution component (no `centurion::store`, `centurion::workflow`, `centurion::model`, `centurion::activity`, or `centurion::extension`); `cmake/architecture.cmake`'s `CLIENT_LIBRARY_DIRECTORY` rule enforces that structurally at every configure. `CancelRun` is now armed on the Unix listener (transport exposure only); `InteractionService` is not registered there, so `answer_interaction` reports that absence as a classified `unimplemented` rather than a hang or a guess. `src/cmd/cli/` retains its own gRPC ingress for the CLI's existing `run start`/`show`/`watch` commands; wiring the CLI onto this shared client is follow-up work, not required for the library-consumption boundary itself. |
 | Library-only runtime build | Built | `centurion::runtime` is source-consumable through `add_subdirectory()` with both stock command targets disabled; `tests/source_consumer/` configures, builds, starts, and drains that separate consumer. |
 | Dependency/resource packaging | Built for source consumption | `CENTURION_MIGRATIONS_PATH` selects an explicit resource directory; installed reversible migrations and the consumer fixture prove startup after the compiled fallback path is absent. FTXUI remains CLI-only, so library consumers do not compose terminal targets. A separately installed CMake package and prebuilt ABI remain deferred. |
 | Effective configuration and run budgets | Partial | `src/lib/runtime/policy.cppm` resolves closed profile/invocation precedence, exposes redacted provenance and a stable fingerprint, and `runtime_configuration` freezes the resulting canonical policy and resource ceiling on run and console admission. [ADR-0043](adr/0043-durable-run-resource-reservations.md) governs durable reservation settlement and recovery. |
@@ -109,6 +109,47 @@ external wake mechanism. Client disconnection is not workflow cancellation.
 Shutdown drains owned work under explicit limits; forced termination records no
 invented success and leaves uncertain effects for recovery.
 
+### Client and local transport
+
+`centurion::client` (`src/lib/client/`) is the public protocol client (task
+6471): typed operations reusing `RunService`/`InteractionService`'s existing
+canonical semantics over the owner-only Unix gRPC transport, with no daemon
+execution dependency. `resolve_endpoint`, `start_run`, `start_bundle_run`,
+`list_workflow_bundles`, `probe_bundle_capability`, `get_run`, `watch_run`,
+`cancel_run`, and `answer_interaction` are exported from `client.cppm`; the
+implementation lives behind `client_bridge.cpp`, a plain translation unit that
+reaches the generated gRPC stubs directly, exactly as the daemon's own
+Protobuf-facing adapters do (see "The invariant that shapes everything" in
+[transport.md](transport.md)).
+
+`watch_run` follows with a client-local durable cursor and reconnects on a
+transient transport failure (`unavailable`, `deadline_exceeded`,
+`resource_exhausted`), resuming strictly after the last accepted sequence; an
+empty history is a normal, valid stream. `probe_bundle_capability` negotiates
+`centurion.workflow.bundles` directly with a bounded `ListWorkflowBundles` call
+rather than through `Health.Check`, because the Unix listener routes no
+`Health.Check` at all — it matches the capability-refusal message precisely so
+"this deployment never armed the bundle surface" is never confused with an
+unrelated `unavailable`.
+
+The Unix listener's served surface grew to include `CancelRun` (task 6471):
+transport exposure only, reusing `CancelRun`'s existing selected-console-lineage
+semantics unchanged, the same class of change as arming the console surface
+before it. `InteractionService` is not registered on that listener at all, so
+`answer_interaction` receives gRPC's synthesized `UNIMPLEMENTED` immediately —
+never a hang, and never guessed from the proto declaration as supported.
+Because `CancelRun` and `AnswerInteraction` both still require a selected
+console session, a bundle-admitted (console-less) run cannot be cancelled or
+answered through any transport today; this is an unresolved consumer-facing gap
+this task surfaced but did not close (see the open questions below).
+
+`cmake/architecture.cmake`'s `CLIENT_LIBRARY_DIRECTORY` rule makes
+`centurion::client`'s freedom from execution dependencies a structural,
+configure-time property rather than an incidental one: it walks the target's
+own dependency graph (not only the CLI's), and `tests/architecture`'s
+`client-to-store`/`-workflow`/`-model`/`-activity` cases prove the rule actually
+fires on a synthetic violation.
+
 ### Source consumption
 
 Separate runtime/client targets from executable options. Audit unconditional
@@ -142,7 +183,10 @@ packaging options; first prove source consumption in an independent build.
 4. **Extract client and workflow admission.** Typed client, definition bundle
    registration, authenticated non-console start, inspect/follow/cancel/interact.
    Gate: no store/Lua/runtime dependency in client; authorized start and response
-   replay survive lost acknowledgement; mismatched input is refused.
+   replay survive lost acknowledgement; mismatched input is refused. Bundle
+   registration/admission and client extraction with start/get/watch/cancel
+   coverage are built (tasks 6470, 6471); interaction coverage for a
+   bundle-admitted run remains open (see below).
 5. **Add on-demand host policy.** Startup ownership, readiness/compatibility,
    admission/drain race, idle retirement and reconnect.
    Gate: racing callers start one host; submitting during retirement loses no
@@ -183,6 +227,15 @@ runs proceed.
   and process-tree reconciliation before allowing real agent effects.
 - Consumer startup, workflow conversion, and coordination policy belong to
   consumer-specific design work, outside this delivery.
+- Choose whether `CancelRun` and `AnswerInteraction`/`ListInteractions` gain an
+  alternative, bundle-admission-based authorization path (mirroring
+  `authorize_run_lineage`'s console-lineage-or-bundle-admission choice for the
+  read surface) so a non-console run can be cancelled or answered without a
+  console session. Today both remain console-lineage-only on every transport;
+  task 6471 armed `CancelRun` on the Unix listener under its existing semantics
+  rather than deciding this, because widening who may cancel or answer is a new
+  authorization boundary, not transport exposure, and belongs in its own
+  decision record if pursued.
 
 ## Invariants
 

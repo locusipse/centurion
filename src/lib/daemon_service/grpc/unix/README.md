@@ -59,5 +59,13 @@ owner.
 ## Scope
 
 Task 5292 serves `StartRun`, `GetRun`, and `WatchRun` (replay) — the same surface
-as the in-process adapter — over the owner-only socket. The listener harness is
-`tests/grpc_unix/` (scenario 1967).
+as the in-process adapter — over the owner-only socket. Task 6470 added the
+non-console host-installed bundle surface (`StartBundleRun`,
+`ListWorkflowBundles`). Task 6471 added `CancelRun`, the console surface's
+existing selected-console-lineage operation, and the `ConsoleService`
+registration above serves the rest of the console surface. `InteractionService`
+is not registered on this listener; a client that calls `AnswerInteraction`
+against this socket receives `UNIMPLEMENTED` rather than a hang, because no
+service belonging to that name is registered here at all (see the invariant
+this pattern relies on, documented at the arming site in `unix_listener.cpp`).
+The listener harness is `tests/grpc_unix/` (scenario 1967).

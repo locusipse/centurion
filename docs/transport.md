@@ -195,6 +195,33 @@ fence, so console lineage does not cover it. This listener therefore constructs 
 and a listener-composition test pins that, mirroring the existing console-axis
 guard.
 
+### The Unix listener's own surface (task 6471)
+
+The owner-only Unix gRPC listener (`src/lib/daemon_service/grpc/unix/`) is a
+separate `RunService` + partial `ConsoleService` server, not the loopback
+listener the roster above describes; its served surface is documented in
+[its own README](../src/lib/daemon_service/grpc/unix/README.md) rather than
+restated here. It now also arms `CancelRun` — transport exposure only, reusing
+`CancelRun`'s existing selected-console-lineage semantics unchanged, exactly the
+class of change the console-surface commit made for `ConsoleService`. It does
+**not** register `InteractionService` at all. gRPC synthesizes `UNIMPLEMENTED`
+immediately for a method belonging to no registered service, as opposed to the
+registered-but-unarmed case documented at the arming site in
+`unix_listener.cpp` (a call queues with no consumer and hangs until the client's
+deadline) — so a caller who tries `AnswerInteraction` against this listener gets
+a fast, clean, classified refusal rather than a hang, and rather than inferring
+support from the Protobuf declaration.
+
+`centurion::client` (`src/lib/client/`, [library-consumption.md](library-consumption.md))
+is the public protocol client built against this listener: typed
+`resolve_endpoint`/`start_run`/`start_bundle_run`/`list_workflow_bundles`/
+`probe_bundle_capability`/`get_run`/`watch_run`/`cancel_run`/`answer_interaction`
+operations reusing the canonical service semantics above unchanged, with no
+daemon execution dependency. Because `CancelRun` and `AnswerInteraction` both
+still require a selected console session, a bundle-admitted (console-less) run
+cannot be cancelled or answered through this client, or through any other
+transport, today.
+
 ### Authentication
 
 The payload's **64-character lowercase-hex bearer token** is validated by

@@ -4,6 +4,11 @@ add_subdirectory(crypto)
 add_subdirectory(protocol)
 add_subdirectory(config)
 add_subdirectory(identity)
+# The protocol client (ADR-0042, task 6471) has no execution dependency: it
+# links only protocol/config/crypto/identity, never store/workflow/model/
+# activity/extension. It is ordered here, before those execution targets even
+# exist as CMake targets, so it structurally cannot reach for one by accident.
+add_subdirectory(client)
 add_subdirectory(store)
 add_subdirectory(notify)
 add_subdirectory(http)

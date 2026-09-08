@@ -10,5 +10,6 @@ centurion_assert_target_architecture(
   SHARED_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/lib"
   CLI_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/cmd/cli"
   DAEMON_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/cmd/daemon"
+  CLIENT_LIBRARY_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/client"
   CLIENT_EXECUTION_TARGETS centurion_store centurion_workflow centurion_model
                            centurion_activity)

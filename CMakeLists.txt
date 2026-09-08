@@ -278,6 +278,7 @@ centurion_assert_target_architecture(
   SHARED_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/lib"
   CLI_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/cmd/cli"
   DAEMON_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/cmd/daemon"
+  CLIENT_LIBRARY_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/lib/client"
   CLIENT_EXECUTION_TARGETS centurion::store centurion::workflow
                            centurion::model centurion::activity centurion::extension)
 

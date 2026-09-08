@@ -144,6 +144,25 @@ namespace centurion::daemon {
     -> std::expected<service::list_workflow_bundles_response, service::error>;
 
 /**
+ * @brief Cancel a run through selected-console lineage via the local adapter over the one application authority.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical CancelRun request, which must name a valid selected console session.
+ * @param principal Explicit authenticated principal mapped from the local listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The validated CancelRun response, or the first canonical gate/service failure.
+ *
+ * `CancelRun` keeps its existing console-lineage semantics unchanged: this
+ * adapter only extends transport reach, exactly as the Unix listener's console
+ * surface does, and a bundle-admitted run without a console session cannot be
+ * cancelled through it any more than through any other transport.
+ */
+[[nodiscard]] auto local_cancel_run(const std::filesystem::path& database_path, const service::cancel_run_request& request,
+                                    std::string_view principal, std::span<const std::string> authorization_scopes,
+                                    service::audit_transport transport = service::audit_transport::unix)
+    -> std::expected<service::cancel_run_response, service::error>;
+
+/**
  * @brief Replay authorized console entries through the local authenticated service composition.
  * @param database_path Migrated SQLite database opened for this call.
  * @param request Canonical WatchConsole request.

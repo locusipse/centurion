@@ -143,7 +143,8 @@ endfunction()
 # Validate ADR-0010 target dependency boundaries against CMake's configured
 # target graph. Call this after src/lib and src/cmd have been added.
 function(centurion_assert_target_architecture)
-  set(one_value_arguments SHARED_DIRECTORY CLI_DIRECTORY DAEMON_DIRECTORY)
+  set(one_value_arguments SHARED_DIRECTORY CLI_DIRECTORY DAEMON_DIRECTORY
+                          CLIENT_LIBRARY_DIRECTORY)
   set(multi_value_arguments CLIENT_EXECUTION_TARGETS)
   cmake_parse_arguments(PARSE_ARGV 0 ARG "" "${one_value_arguments}"
                         "${multi_value_arguments}")
@@ -186,6 +187,26 @@ function(centurion_assert_target_architecture)
       "${target}" "CLI target depends on daemon execution component"
       "${execution_targets}" violations)
   endforeach()
+
+  # The protocol client (task 6471, ADR-0042) must be free of execution
+  # dependencies on its OWN terms, not merely because the one CLI target that
+  # happens to consume it today has no other path to them. The CLI check above
+  # already catches an execution dependency introduced transitively through
+  # this library -- `centurion::client` is itself a shared target reachable
+  # from `_centurion_target_dependencies`'s recursive walk -- but that
+  # coverage is incidental to the CLI being its only consumer. A future
+  # consumer (the independent-consumer fixture, a headless embedding host)
+  # that links this library directly, bypassing the CLI entirely, would not be
+  # checked at all without this rule naming the library's own directory.
+  if(ARG_CLIENT_LIBRARY_DIRECTORY)
+    _centurion_targets_below("${all_targets}" "${ARG_CLIENT_LIBRARY_DIRECTORY}"
+                             client_library_targets)
+    foreach(target IN LISTS client_library_targets)
+      _centurion_append_violation(
+        "${target}" "protocol-client target depends on daemon execution component"
+        "${execution_targets}" violations)
+    endforeach()
+  endif()
 
   if(violations)
     list(REMOVE_DUPLICATES violations)

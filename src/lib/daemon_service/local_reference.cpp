@@ -227,6 +227,35 @@ auto local_list_workflow_bundles(const std::filesystem::path& database_path, con
           principal, audit, authorization_scopes, transport, cs::bundle_capability_probe(bundles)));
 }
 
+auto local_cancel_run(const std::filesystem::path& database_path, const cs::cancel_run_request& request,
+                      std::string_view principal, std::span<const std::string> authorization_scopes,
+                      cs::audit_transport transport) -> std::expected<cs::cancel_run_response, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository    repository(*database);
+  store::console_repository     consoles(*database);
+  store::run_control_repository control_repository(*database);
+  store::rpc_audit_repository   audit_repository(*database);
+  cs::rpc_audit_recorder        audit(audit_repository);
+  // CancelRun's declared capability key (`centurion.console.run_control`) is
+  // resolved by `console_service::advertised_capability`, exactly as the
+  // console surface already armed on this listener resolves its own keys.
+  // This is transport exposure of an unmodified operation, not a new
+  // authorization decision: the service still requires selected-console
+  // lineage, so a bundle-admitted (non-console) run cannot be cancelled
+  // through this adapter any more than through any other one.
+  cs::console_engine  engine(database_path);
+  cs::console_service capability_source(engine);
+  cs::run_service     service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, &control_repository, {});
+  return cs::dispatch_cancel_run(
+      service, request,
+      local_gate<cs::rpc_operation::cancel_run, cs::capability_probe_source::console>(
+          principal, audit, authorization_scopes, transport,
+          [&capability_source](std::string_view key) { return capability_source.advertised_capability(key); }));
+}
+
 auto local_watch_console(const std::filesystem::path& database_path, const ::centurion::v1::WatchConsoleRequest& request,
                          std::string_view principal, std::span<const std::string> authorization_scopes,
                          const cs::console_service::watch_sink& sink, std::stop_token stop, cs::console_engine* shared_engine,

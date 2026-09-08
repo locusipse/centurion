@@ -217,4 +217,21 @@ auto dispatch_follow_run(run_service& service, const watch_run_request& request,
   return {.outcome_ = service.follow_run(request, sink, stop, gate.principal_), .admitted_ = true};
 }
 
+auto dispatch_cancel_run(run_service& service, const cancel_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<cancel_run_response, error> {
+  constexpr auto operation = rpc_operation::cancel_run;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return record_outcome(operation, gate, std::expected<cancel_run_response, error>(std::unexpected(gated.error())),
+                          gated.error().code() == error_code::permission_denied);
+  }
+  auto response = service.cancel_run(request, gate.principal_);
+  if (!response) {
+    return record_outcome(operation, gate, std::expected<cancel_run_response, error>(std::unexpected(response.error())));
+  }
+  if (auto valid = validate_rpc_response(operation, *response); !valid) {
+    return record_outcome(operation, gate, std::expected<cancel_run_response, error>(std::unexpected(valid.error())));
+  }
+  return record_outcome(operation, gate, std::move(response));
+}
+
 } // namespace centurion::service

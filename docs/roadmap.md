@@ -113,8 +113,30 @@ in-process, and TLS transports resolve its capability key to `nullopt` and refus
 it. Bundle *ownership* on the run read surface is separate and is enforced on
 every transport that serves `GetRun`, `WatchRun`, or `FollowRun`, including the
 ones that arm no bundle method — a transport that cannot create a bundle run can
-still read one out of the same database. Extracting the reusable protocol client and the bundle lifecycle remain the
-next items in this milestone.
+still read one out of the same database.
+
+The protocol client is now extracted (task 6471). `centurion::client`
+(`src/lib/client/`) is a public target with typed readiness/start/get/watch/
+cancel/interaction operations over the owner-only Unix gRPC transport, using
+`centurion.v1.RunService`/`InteractionService`'s existing canonical semantics
+unchanged. It links no daemon execution component, and
+`cmake/architecture.cmake`'s `CLIENT_LIBRARY_DIRECTORY` rule enforces that
+structurally at every configure — `tests/architecture`'s `client-to-store`/
+`-workflow`/`-model`/`-activity` cases prove the guard actually fires. Since the
+Unix listener served only `StartRun`/`GetRun`/`WatchRun` plus the bundle and
+console surfaces, `CancelRun` is now armed there too (transport exposure only,
+its existing selected-console-lineage semantics unchanged); `InteractionService`
+remains unregistered on that listener, so `answer_interaction` reports that
+absence as a fast, classified `unimplemented` rather than guessing from the
+proto declaration or hanging on an unarmed-but-registered method. `tests/client`
+drives all of this against a real listener, covering scenarios 2662-2665's
+non-console happy path, empty input, unknown/unauthorized-bundle and
+spoofed-authority refusals, and lost-acknowledgement replay/conflict identity
+through the client. Cancelling or answering an interaction for a bundle-admitted
+(console-less) run remains out of reach through any transport today — that gap
+is unchanged by this task and is called out as residual risk, not silently
+closed. The bundle lifecycle (upgrade, rollback, retention) is the next item in
+this milestone.
 
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
