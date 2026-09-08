@@ -155,6 +155,47 @@ message StartRunResponse {
   Run run = 1;
 }
 
+// WorkflowBundle is one immutable host-installed workflow admission contract.
+// Registration is a host-process capability, so no RPC installs one.
+message WorkflowBundle {
+  string id = 1;
+  string name = 2;
+  uint64 version = 3;
+  string qualified_name = 4;
+  string workflow_definition_id = 5;
+  string input_contract_sha256 = 6;
+  google.protobuf.Timestamp installed_at = 7;
+}
+
+// StartBundleRunRequest starts one host-installed bundle without a console
+// session. It is idempotent per request_id and principal.
+message StartBundleRunRequest {
+  string request_id = 1;
+  string bundle_name = 2;
+  uint64 bundle_version = 3;
+  google.protobuf.Struct input = 4;
+  optional bool auto_resume = 5;
+}
+
+// StartBundleRunResponse contains the newly admitted or replayed run together
+// with the frozen bundle that admitted it.
+message StartBundleRunResponse {
+  Run run = 1;
+  WorkflowBundle bundle = 2;
+}
+
+// ListWorkflowBundlesRequest selects a bounded page of the bundles the
+// authenticated principal is authorized to start.
+message ListWorkflowBundlesRequest {
+  PageRequest page = 1;
+}
+
+// ListWorkflowBundlesResponse contains one stable ordered authorized page.
+message ListWorkflowBundlesResponse {
+  repeated WorkflowBundle bundles = 1;
+  PageInfo page = 2;
+}
+
 // GetRunRequest selects a run by its UUIDv7 identifier.
 message GetRunRequest {
   string run_id = 1;
@@ -276,4 +317,7 @@ service RunService {
   rpc PauseRun(PauseRunRequest) returns (PauseRunResponse);
   rpc ResumeRun(ResumeRunRequest) returns (ResumeRunResponse);
   rpc CancelRun(CancelRunRequest) returns (CancelRunResponse);
+  // Appended, never reordered: the non-console host-installed bundle surface.
+  rpc StartBundleRun(StartBundleRunRequest) returns (StartBundleRunResponse);
+  rpc ListWorkflowBundles(ListWorkflowBundlesRequest) returns (ListWorkflowBundlesResponse);
 }

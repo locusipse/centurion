@@ -64,6 +64,7 @@ export class agent_turn_repository;
 export class rpc_request_repository;
 export class rpc_audit_repository;
 export class artifact_repository;
+export class bundle_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
 export class database {
@@ -85,6 +86,7 @@ export class database {
   friend class rpc_request_repository;
   friend class rpc_audit_repository;
   friend class artifact_repository;
+  friend class bundle_repository;
 
 public:
   /** @brief Destroy the connection, closing it when still open. */
@@ -444,6 +446,21 @@ public:
    * @return Entries ordered by `created_at` then `id`, or a classified error.
    */
   [[nodiscard]] auto entries() const -> std::expected<std::vector<rpc_audit_entry>, error>;
+};
+
+/** @brief Non-console bundle admission committed with the run and ledger row it authorizes. */
+export struct new_bundle_admission {
+  std::string bundle_id_; /**< Frozen host-installed bundle that admitted the run. */
+  std::string principal_; /**< Authenticated principal the admitting request was made under. */
+};
+
+/** @brief Durable record of one workflow run admitted through a host-installed bundle. */
+export struct bundle_run_admission {
+  std::string  run_id_;         /**< Admitted workflow run. */
+  std::string  bundle_id_;      /**< Frozen bundle that admitted the run. */
+  std::string  principal_;      /**< Authenticated admitting principal. */
+  std::int64_t rpc_request_id_; /**< Owning durable request-ledger row. */
+  timestamp    admitted_at_;    /**< Admission commit time. */
 };
 
 /** @brief Non-suspending builder for the first event payload of an RPC-created run. */
@@ -893,11 +910,15 @@ public:
    *                        definition validation while the transaction is held.
    * @param deterministic_failure Optional canonical validation failure to commit
    *                              instead of creating domain rows.
+   * @param bundle_admission Optional non-console bundle admission committed in the
+   *                         same transaction as the run and its ledger row; it
+   *                         requires an authenticated request identity.
    * @return Created projection or a classified store error.
    */
   auto create_run(const new_workflow_run& request, std::optional<rpc_request_identity> rpc_request = std::nullopt,
-                  started_payload_factory            payload_factory       = {},
-                  std::optional<rpc_failure_outcome> deterministic_failure = std::nullopt) -> std::expected<workflow_run, error>;
+                  started_payload_factory             payload_factory       = {},
+                  std::optional<rpc_failure_outcome>  deterministic_failure = std::nullopt,
+                  std::optional<new_bundle_admission> bundle_admission      = std::nullopt) -> std::expected<workflow_run, error>;
 
   /**
    * @brief Atomically transition a run and append the corresponding event.
@@ -949,6 +970,127 @@ public:
    * Intended for use during shutdown before quiescing the notifier.
    */
   auto clear_event_hook() noexcept -> void;
+};
+
+/**
+ * @brief Frozen identity and admission policy of one host-installed workflow bundle.
+ *
+ * The whole tuple is what a host installs and what a start is admitted against.
+ * `authorized_principals_` is canonicalized (sorted, de-duplicated) by the
+ * repository before it is frozen, so two hosts declaring the same set in a
+ * different order install the same bundle rather than colliding.
+ */
+export struct workflow_bundle_identity {
+  std::string              name_;                  /**< Host-chosen bundle name. */
+  std::uint64_t            version_{};             /**< Monotonic version within the name; greater than zero. */
+  std::string              input_contract_json_;   /**< Canonical bounded declared input contract as a JSON object. */
+  std::string              input_contract_sha256_; /**< Lowercase hexadecimal digest of `input_contract_json_`. */
+  std::vector<std::string> authorized_principals_; /**< Exactly the principals allowed to start this bundle. */
+
+  /** @brief Compare two frozen identities field by field. @param other Identity to compare against. @return True when every frozen field is equal. */
+  [[nodiscard]] auto operator==(const workflow_bundle_identity& other) const -> bool = default;
+};
+
+/** @brief One immutable installed bundle row. */
+export struct workflow_bundle {
+  std::string              id_;             /**< Stable bundle identity. */
+  workflow_bundle_identity identity_;       /**< Frozen name, version, input contract, and authorized principals. */
+  std::string              qualified_name_; /**< Canonical `name@version` selector. */
+  std::string              definition_id_;  /**< Frozen workflow definition this bundle starts. */
+  timestamp                installed_at_;   /**< First installation time. */
+};
+
+/** @brief Host request to install one bundle together with the definition it starts. */
+export struct install_workflow_bundle_request {
+  std::string              id_;           /**< Proposed bundle identity, used only when the bundle is new. */
+  workflow_bundle_identity identity_;     /**< Frozen bundle identity and admission policy. */
+  workflow_definition      definition_;   /**< Immutable definition installed with the bundle. */
+  timestamp                installed_at_; /**< Installation time recorded for a new bundle. */
+};
+
+/** @brief Outcome of one bundle installation. */
+export struct installed_workflow_bundle {
+  workflow_bundle bundle_;        /**< The durable bundle row, newly written or already present. */
+  bool            reinstalled_{}; /**< True when an identical bundle already existed. */
+};
+
+/**
+ * @brief Typed access to immutable host-installed bundles and their non-console run admissions.
+ *
+ * Installation is a host-process capability: nothing on the service plane writes
+ * these rows. Selection is by `name` and `version`, which must resolve to exactly
+ * one row, so reinstalling a changed bundle under an installed name and version
+ * is a refused redefinition rather than a second ambiguous row.
+ */
+export class bundle_repository {
+  database* _database;
+
+public:
+  /** @brief Attach the repository to an open database. @param target Database that must outlive this repository. */
+  explicit bundle_repository(database& target) noexcept;
+
+  /**
+   * @brief Install one bundle and its definition atomically, idempotently on the whole frozen tuple.
+   * @param request Proposed bundle identity, definition, and installation time.
+   * @return The installed or already-present bundle, or a classified store error.
+   *
+   * An identical reinstallation returns the existing row with `reinstalled_` set
+   * and writes nothing. A bundle whose name and version are installed but whose
+   * frozen tuple or definition differs is refused with `error_code::conflict`;
+   * changing anything about an installed bundle requires a new version.
+   */
+  auto install(const install_workflow_bundle_request& request) -> std::expected<installed_workflow_bundle, error>;
+
+  /**
+   * @brief Resolve one installed bundle by its selector.
+   * @param name Bundle name.
+   * @param version Bundle version.
+   * @return The matching bundle, empty when absent, or a classified store error.
+   */
+  [[nodiscard]] auto find(std::string_view name, std::uint64_t version) const
+      -> std::expected<std::optional<workflow_bundle>, error>;
+
+  /**
+   * @brief Resolve one installed bundle by its durable identity.
+   * @param id Bundle identifier.
+   * @return The matching bundle, empty when absent, or a classified store error.
+   */
+  [[nodiscard]] auto find_by_id(std::string_view id) const -> std::expected<std::optional<workflow_bundle>, error>;
+
+  /**
+   * @brief Read a bounded stable page of the bundles one principal may start.
+   * @param principal Authenticated caller principal.
+   * @param after_id Optional exclusive cursor identifying the prior page's final bundle.
+   * @param limit Maximum rows, from one through 101.
+   * @return Bundles ordered by name, version, and identifier, or a classified store error.
+   *
+   * A bundle the principal is not authorized for is absent from the page, so
+   * enumeration never discloses a bundle the caller could not start anyway.
+   */
+  [[nodiscard]] auto authorized_bundles(std::string_view principal, std::optional<std::string_view> after_id,
+                                        std::size_t limit) const -> std::expected<std::vector<workflow_bundle>, error>;
+
+  /**
+   * @brief Commit or replay one deterministic bundle-admission refusal through the request ledger.
+   * @param rpc_request Authenticated operation identity.
+   * @param failure Stable redacted refusal.
+   * @param completed_at Decision time.
+   * @return The durable refusal as an error, so a retry of the same identity replays it verbatim.
+   *
+   * Every deterministic refusal of a well-formed identified start commits here —
+   * an unknown bundle, an unauthorized principal, and an input the bundle does
+   * not accept alike — so a lost acknowledgement replays the same answer and a
+   * changed input under that identity conflicts instead of being re-decided.
+   */
+  auto fail_request(const rpc_request_identity& rpc_request, const rpc_failure_outcome& failure, timestamp completed_at)
+      -> std::expected<void, error>;
+
+  /**
+   * @brief Read the bundle admission that authorized one run, when it has one.
+   * @param run_id Workflow run identifier.
+   * @return The admission, empty when the run was not bundle-admitted, or a classified store error.
+   */
+  [[nodiscard]] auto admission(std::string_view run_id) const -> std::expected<std::optional<bundle_run_admission>, error>;
 };
 
 /** @brief Authority that owns registration visibility for a workspace root. */

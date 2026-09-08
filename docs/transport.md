@@ -169,6 +169,18 @@ The Agent loopback surface is currently `get_agent_turn` only; `ListAgentTurns`
 and `WatchAgentTurn` exist in `agent.proto` but are not yet wired to the
 loopback transport.
 
+`RunService` also defines the non-console host-installed bundle surface
+(`StartBundleRun`, `ListWorkflowBundles`,
+[ADR-0047](adr/0047-host-installed-bundle-admission.md)). It is deliberately
+absent from the roster above: it has no loopback method tag and is armed only on
+the owner-only Unix gRPC listener. Both operations declare the
+capability key `centurion.workflow.bundles`, resolved by a probe over the live
+bundle schema, so a transport that does not compose that probe — this loopback
+listener, the in-process adapter, and the remote TLS listener — resolves the key
+to `nullopt` and refuses the operation. A client therefore learns that support is
+absent from the advertised capability set rather than inferring it from the
+Protobuf declaration.
+
 ### Authentication
 
 The payload's **64-character lowercase-hex bearer token** is validated by

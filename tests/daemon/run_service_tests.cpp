@@ -70,7 +70,10 @@ constexpr auto fixed_time() -> centurion::store::timestamp {
 TEST_CASE("canonical RPC policies cover every shipped operation with bounded deadlines and messages",
           "[service][rpc][semantics][bounds]") {
   using centurion::service::rpc_operation;
-  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+  // Bounded by the last enumerator, which must be updated when the enum grows;
+  // the binding table below fails to compile if it is not, so the two cannot
+  // drift apart silently.
+  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::list_workflow_bundles); ++value) {
     const auto& policy = centurion::service::rpc_semantics(static_cast<rpc_operation>(value));
     CHECK_FALSE(policy.name_.empty());
     CHECK(policy.maximum_request_bytes_ > 0U);
@@ -91,7 +94,7 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
   // at different positions — silently giving every later operation the wrong limits,
   // deadline, and mutating flag. Every row is therefore bound to its enumerator by
   // name here, so a misordered insertion fails loudly instead of drifting.
-  constexpr std::array<std::pair<rpc_operation, std::string_view>, 37> bindings{{
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, 39> bindings{{
       {rpc_operation::start_run, "centurion.v1.RunService.StartRun"},
       {rpc_operation::get_run, "centurion.v1.RunService.GetRun"},
       {rpc_operation::watch_run, "centurion.v1.RunService.WatchRun"},
@@ -129,19 +132,23 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
       {rpc_operation::get_artifact_upload, "centurion.v1.ArtifactService.GetArtifactUpload"},
       {rpc_operation::commit_artifact_upload, "centurion.v1.ArtifactService.CommitArtifactUpload"},
       {rpc_operation::abort_artifact_upload, "centurion.v1.ArtifactService.AbortArtifactUpload"},
+      {rpc_operation::start_bundle_run, "centurion.v1.RunService.StartBundleRun"},
+      {rpc_operation::list_workflow_bundles, "centurion.v1.RunService.ListWorkflowBundles"},
   }};
-  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U,
+  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::list_workflow_bundles) + 1U,
                 "every enumerator must be bound to its canonical method name");
 
   // A size check alone is satisfied by a duplicated entry paired with an
-  // omission: the count stays 37 while one enumerator is bound twice and another
-  // never appears, silently leaving that row's canonical name unchecked below.
-  // This asserts, at compile time, that every enumerator in [start_run,
-  // abort_artifact_upload] appears in the binding list exactly once, so a
-  // duplicate-plus-omission fails to compile instead of passing vacuously.
+  // omission: the count stays correct while one enumerator is bound twice and
+  // another never appears, silently leaving that row's canonical name unchecked
+  // below. This asserts, at compile time, that every enumerator appears in the
+  // binding list exactly once, so a duplicate-plus-omission fails to compile
+  // instead of passing vacuously. The bound comes from the table, which the size
+  // assertion above already ties to the enum, so an appended enumerator cannot
+  // fall outside this proof while still compiling.
   static_assert(
       [](const auto& table) constexpr {
-        for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+        for (auto value = 0U; value < table.size(); ++value) {
           const auto  probed      = static_cast<rpc_operation>(value);
           std::size_t occurrences = 0U;
           for (const auto& entry : table) {

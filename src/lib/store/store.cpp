@@ -3239,11 +3239,20 @@ LIMIT ?1
 }
 
 auto workflow_repository::create_run(const new_workflow_run& request, std::optional<rpc_request_identity> rpc_request,
-                                     started_payload_factory            payload_factory,
-                                     std::optional<rpc_failure_outcome> deterministic_failure)
-    -> std::expected<workflow_run, error> {
+                                     started_payload_factory             payload_factory,
+                                     std::optional<rpc_failure_outcome>  deterministic_failure,
+                                     std::optional<new_bundle_admission> bundle_admission) -> std::expected<workflow_run, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot create a workflow run in a closed database"));
+  }
+  // A bundle admission is meaningless without the ledger row it is fenced to and
+  // the principal that row records, so refuse the combination before any write
+  // rather than committing a run whose admission could not be recorded.
+  if (bundle_admission && !rpc_request) {
+    return std::unexpected(error(error_code::invalid_data, "a bundle admission requires an authenticated request"));
+  }
+  if (bundle_admission && bundle_admission->principal_ != rpc_request->principal_) {
+    return std::unexpected(error(error_code::invalid_data, "a bundle admission must name its request principal"));
   }
   auto history_generation = sqlite_integer(request.history_generation_, "workflow history generation");
   if (!history_generation) {
@@ -3597,7 +3606,16 @@ INSERT INTO workflow_runs (
   if (rpc_request) {
     const auto& identity = *rpc_request;
     statement   ledger;
-    if (auto prepared = ledger.prepare(connection, R"sql(
+    // The response type names the semantic result a replay reconstructs, so a
+    // bundle admission records its own rather than borrowing StartRun's.
+    if (auto prepared = ledger.prepare(connection, bundle_admission ? R"sql(
+INSERT INTO rpc_requests (
+    request_id, principal, api_version, service, method, request_sha256,
+    status, response_type, response_ref, created_at, completed_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'completed',
+          'centurion.v1.StartBundleRunResponse', ?7, ?8, ?8)
+)sql"
+                                                                    : R"sql(
 INSERT INTO rpc_requests (
     request_id, principal, api_version, service, method, request_sha256,
     status, response_type, response_ref, created_at, completed_at
@@ -3628,6 +3646,42 @@ INSERT INTO rpc_requests (
       auto failure = constraint_error(connection, "insert durable RPC request outcome");
       rollback(connection);
       return std::unexpected(std::move(failure));
+    }
+    if (bundle_admission) {
+      // The admission is fenced to the ledger row just written: its schema
+      // trigger re-derives the principal from that row, so an admission can
+      // never claim an identity the authenticated request was not made under.
+      const auto ledger_row_id = sqlite3_last_insert_rowid(connection);
+      statement  admission;
+      if (auto prepared = admission.prepare(connection, R"sql(
+INSERT INTO bundle_run_admissions (run_id, bundle_id, principal, rpc_request_id, admitted_at)
+VALUES (?1, ?2, ?3, ?4, ?5)
+)sql");
+          !prepared) {
+        rollback(connection);
+        return std::unexpected(std::move(prepared.error()));
+      }
+      if (auto bound = bind_text(connection, admission.get(), 1, request.id_, "bind bundle admission run id"); !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+      if (auto bound = bind_text(connection, admission.get(), 2, bundle_admission->bundle_id_, "bind bundle admission bundle id");
+          !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+      if (auto bound = bind_text(connection, admission.get(), 3, bundle_admission->principal_, "bind bundle admission principal");
+          !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+      if (sqlite3_bind_int64(admission.get(), 4, ledger_row_id) != SQLITE_OK ||
+          sqlite3_bind_int64(admission.get(), 5, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+          sqlite3_step(admission.get()) != SQLITE_DONE) {
+        auto failure = constraint_error(connection, "insert bundle run admission");
+        rollback(connection);
+        return std::unexpected(std::move(failure));
+      }
     }
   }
   auto created = run(request.id_);
@@ -19926,6 +19980,582 @@ auto rpc_audit_repository::entries() const -> std::expected<std::vector<rpc_audi
     records.push_back(std::move(*record));
   }
   return records;
+}
+
+// ---------------------------------------------------------------------------
+// Immutable host-installed workflow bundles and non-console run admission
+// (ADR-0047, migration 0026).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::string_view bundle_columns =
+    "id, bundle_name, bundle_version, qualified_name, definition_id, "
+    "input_contract_json, input_contract_sha256, authorized_principals_json, installed_at";
+
+constexpr auto is_lowercase_sha256(std::string_view value) noexcept -> bool {
+  return value.size() == 64U && std::ranges::all_of(value, [](char character) {
+           return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+         });
+}
+
+/** Canonicalize an authorized-principal set into the sorted, de-duplicated JSON array frozen on the row. */
+auto canonical_principals_json(std::vector<std::string> principals) -> std::string {
+  std::ranges::sort(principals);
+  const auto duplicates = std::ranges::unique(principals);
+  principals.erase(duplicates.begin(), duplicates.end());
+  std::string canonical{"["};
+  for (std::size_t index = 0; index < principals.size(); ++index) {
+    if (index != 0) {
+      canonical.push_back(',');
+    }
+    canonical += tool_json_string(principals[index]);
+  }
+  canonical.push_back(']');
+  return canonical;
+}
+
+/** Read a frozen principal array back through SQLite's own JSON reader rather than a hand-rolled parser. */
+auto read_principals(sqlite3* connection, std::string_view canonical) -> std::expected<std::vector<std::string>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT value FROM json_each(?1) ORDER BY key"); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, canonical, "bind bundle principals"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<std::string> principals;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      break;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read bundle authorized principals"));
+    }
+    auto value = required_text(query.get(), 0, "workflow_bundles.authorized_principals_json");
+    if (!value) {
+      return std::unexpected(std::move(value.error()));
+    }
+    principals.push_back(std::move(*value));
+  }
+  return principals;
+}
+
+auto read_bundle_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<workflow_bundle, error> {
+  auto id             = required_text(row, 0, "workflow_bundles.id");
+  auto name           = required_text(row, 1, "workflow_bundles.bundle_name");
+  auto qualified_name = required_text(row, 3, "workflow_bundles.qualified_name");
+  auto definition_id  = required_text(row, 4, "workflow_bundles.definition_id");
+  auto contract       = required_text(row, 5, "workflow_bundles.input_contract_json");
+  auto digest         = required_text(row, 6, "workflow_bundles.input_contract_sha256");
+  auto principals     = required_text(row, 7, "workflow_bundles.authorized_principals_json");
+  if (!id || !name || !qualified_name || !definition_id || !contract || !digest || !principals) {
+    return std::unexpected(error(error_code::sqlite, "workflow bundle row is malformed"));
+  }
+  auto parsed_principals = read_principals(connection, *principals);
+  if (!parsed_principals) {
+    return std::unexpected(std::move(parsed_principals.error()));
+  }
+  return workflow_bundle{
+      .id_ = std::move(*id),
+      .identity_ =
+          workflow_bundle_identity{
+              .name_                  = std::move(*name),
+              .version_               = static_cast<std::uint64_t>(sqlite3_column_int64(row, 2)),
+              .input_contract_json_   = std::move(*contract),
+              .input_contract_sha256_ = std::move(*digest),
+              .authorized_principals_ = std::move(*parsed_principals),
+          },
+      .qualified_name_ = std::move(*qualified_name),
+      .definition_id_  = std::move(*definition_id),
+      .installed_at_   = from_milliseconds(sqlite3_column_int64(row, 8)),
+  };
+}
+
+/** Compare two definitions on everything frozen about them except their minted identity. */
+auto same_definition_content(const workflow_definition& left, const workflow_definition& right) -> bool {
+  return left.name_ == right.name_ && left.version_ == right.version_ && left.source_sha256_ == right.source_sha256_ &&
+         left.source_ == right.source_ && left.lua_version_ == right.lua_version_ &&
+         left.engine_version_ == right.engine_version_ && left.capabilities_json_ == right.capabilities_json_ &&
+         left.default_policy_json_ == right.default_policy_json_ && left.origin_ == right.origin_;
+}
+
+auto read_definition_by_id(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_definition>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, name, version, source, source_sha256, lua_version, engine_version,
+       capabilities_json, default_policy_json, origin, created_by_session_id, created_at
+FROM workflow_definitions
+WHERE id = ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind bundle definition id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workflow_definition>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read bundle workflow definition"));
+  }
+  auto record = read_definition_row(query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_definition>{std::move(*record)};
+}
+
+auto read_definition_by_name(sqlite3* connection, std::string_view name, std::int64_t version)
+    -> std::expected<std::optional<workflow_definition>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, name, version, source, source_sha256, lua_version, engine_version,
+       capabilities_json, default_policy_json, origin, created_by_session_id, created_at
+FROM workflow_definitions
+WHERE name = ?1 AND version = ?2
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, name, "bind bundle definition name"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, version) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind bundle definition version"));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workflow_definition>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read bundle workflow definition"));
+  }
+  auto record = read_definition_row(query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_definition>{std::move(*record)};
+}
+
+auto insert_bundle_definition(sqlite3* connection, const workflow_definition& definition, std::int64_t version)
+    -> std::expected<void, error> {
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO workflow_definitions (
+    id, name, version, source, source_sha256, lua_version, engine_version,
+    capabilities_json, default_policy_json, origin, created_by_session_id, created_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  const std::array bindings{
+      std::tuple{1, std::string_view(definition.id_), std::string_view("bind bundle definition id")},
+      std::tuple{2, std::string_view(definition.name_), std::string_view("bind bundle definition name")},
+      std::tuple{4, std::string_view(definition.source_), std::string_view("bind bundle definition source")},
+      std::tuple{5, std::string_view(definition.source_sha256_), std::string_view("bind bundle definition hash")},
+      std::tuple{6, std::string_view(definition.lua_version_), std::string_view("bind bundle definition Lua version")},
+      std::tuple{7, std::string_view(definition.engine_version_), std::string_view("bind bundle definition engine version")},
+      std::tuple{8, std::string_view(definition.capabilities_json_), std::string_view("bind bundle definition capabilities")},
+      std::tuple{9, std::string_view(definition.default_policy_json_), std::string_view("bind bundle definition policy")},
+      std::tuple{10, origin_name(definition.origin_), std::string_view("bind bundle definition origin")},
+  };
+  for (const auto& [index, text, context] : bindings) {
+    if (auto bound = bind_text(connection, insert.get(), index, text, context); !bound) {
+      return bound;
+    }
+  }
+  if (auto bound =
+          bind_optional_text(connection, insert.get(), 11, definition.created_by_session_id_, "bind bundle definition author");
+      !bound) {
+    return bound;
+  }
+  if (sqlite3_bind_int64(insert.get(), 3, version) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 12, to_milliseconds(definition.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "insert bundle workflow definition"));
+  }
+  return {};
+}
+
+} // namespace
+
+bundle_repository::bundle_repository(database& target) noexcept : _database(&target) {
+}
+
+auto bundle_repository::install(const install_workflow_bundle_request& request)
+    -> std::expected<installed_workflow_bundle, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot install a workflow bundle into a closed database"));
+  }
+  const auto& identity = request.identity_;
+  if (identity.name_.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "a workflow bundle requires a name"));
+  }
+  if (identity.version_ == 0U) {
+    return std::unexpected(error(error_code::invalid_data, "a workflow bundle version must be greater than zero"));
+  }
+  if (identity.input_contract_json_.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "a workflow bundle requires an input contract"));
+  }
+  if (!is_lowercase_sha256(identity.input_contract_sha256_)) {
+    return std::unexpected(error(error_code::invalid_data, "a workflow bundle input contract digest must be lowercase SHA-256"));
+  }
+  for (const auto& principal : identity.authorized_principals_) {
+    if (principal.empty()) {
+      return std::unexpected(error(error_code::invalid_data, "a workflow bundle cannot authorize an empty principal"));
+    }
+  }
+  if (!is_canonical_uuid_v7(request.id_)) {
+    return std::unexpected(error(error_code::invalid_data, "a workflow bundle identity must be a canonical UUIDv7"));
+  }
+  if (!is_canonical_uuid_v7(request.definition_.id_)) {
+    return std::unexpected(error(error_code::invalid_data, "a workflow bundle definition identity must be a canonical UUIDv7"));
+  }
+  auto version = sqlite_integer(identity.version_, "workflow bundle version");
+  if (!version) {
+    return std::unexpected(std::move(version.error()));
+  }
+  auto definition_version = sqlite_integer(request.definition_.version_, "workflow bundle definition version");
+  if (!definition_version) {
+    return std::unexpected(std::move(definition_version.error()));
+  }
+  const auto principals_json = canonical_principals_json(identity.authorized_principals_);
+  const auto qualified_name  = std::format("{}@{}", identity.name_, identity.version_);
+
+  auto* connection = _database->_impl->connection;
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin workflow bundle installation"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+
+  {
+    statement existing;
+    if (auto prepared = existing.prepare(
+            connection,
+            std::format("SELECT {} FROM workflow_bundles WHERE bundle_name = ?1 AND bundle_version = ?2", bundle_columns));
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, existing.get(), 1, identity.name_, "bind bundle name"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(existing.get(), 2, *version) != SQLITE_OK) {
+      rollback(connection);
+      return std::unexpected(sqlite_error(connection, "bind bundle version"));
+    }
+    const auto step = sqlite3_step(existing.get());
+    if (step == SQLITE_ROW) {
+      auto installed = read_bundle_row(connection, existing.get());
+      if (!installed) {
+        rollback(connection);
+        return std::unexpected(std::move(installed.error()));
+      }
+      // Identity is the whole frozen tuple plus the definition content. A host
+      // that restarts mints a fresh definition identifier for unchanged source,
+      // so content — not the minted identifier — decides whether this is the
+      // same bundle.
+      auto installed_definition = read_definition_by_id(connection, installed->definition_id_);
+      if (!installed_definition) {
+        rollback(connection);
+        return std::unexpected(std::move(installed_definition.error()));
+      }
+      if (!*installed_definition) {
+        rollback(connection);
+        return std::unexpected(error(error_code::sqlite, "installed workflow bundle references a missing definition"));
+      }
+      const auto unchanged = installed->identity_.input_contract_json_ == identity.input_contract_json_ &&
+                             installed->identity_.input_contract_sha256_ == identity.input_contract_sha256_ &&
+                             canonical_principals_json(installed->identity_.authorized_principals_) == principals_json &&
+                             same_definition_content(**installed_definition, request.definition_);
+      if (!unchanged) {
+        rollback(connection);
+        return std::unexpected(
+            error(error_code::conflict, "an installed workflow bundle cannot be redefined; install a new bundle version"));
+      }
+      if (auto committed = execute_sql(connection, "COMMIT", "commit workflow bundle reinstallation"); !committed) {
+        rollback(connection);
+        return std::unexpected(std::move(committed.error()));
+      }
+      return installed_workflow_bundle{.bundle_ = std::move(*installed), .reinstalled_ = true};
+    }
+    if (step != SQLITE_DONE) {
+      auto failure = sqlite_error(connection, "read installed workflow bundle");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+
+  // The definition is immutable and unique on (name, version): reuse an exact
+  // content match, and refuse a bundle that would silently start a different
+  // implementation under a name and version that already mean something.
+  auto existing_definition = read_definition_by_name(connection, request.definition_.name_, *definition_version);
+  if (!existing_definition) {
+    rollback(connection);
+    return std::unexpected(std::move(existing_definition.error()));
+  }
+  std::string definition_id = request.definition_.id_;
+  if (*existing_definition) {
+    if (!same_definition_content(**existing_definition, request.definition_)) {
+      rollback(connection);
+      return std::unexpected(
+          error(error_code::conflict, "a different workflow definition is already installed under that name and version"));
+    }
+    definition_id = (**existing_definition).id_;
+  } else if (auto inserted = insert_bundle_definition(connection, request.definition_, *definition_version); !inserted) {
+    auto failure = std::move(inserted.error());
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO workflow_bundles (
+    id, bundle_name, bundle_version, qualified_name, definition_id,
+    input_contract_json, input_contract_sha256, authorized_principals_json, installed_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const std::array bindings{
+      std::tuple{1, std::string_view(request.id_), std::string_view("bind bundle id")},
+      std::tuple{2, std::string_view(identity.name_), std::string_view("bind bundle name")},
+      std::tuple{4, std::string_view(qualified_name), std::string_view("bind bundle qualified name")},
+      std::tuple{5, std::string_view(definition_id), std::string_view("bind bundle definition id")},
+      std::tuple{6, std::string_view(identity.input_contract_json_), std::string_view("bind bundle input contract")},
+      std::tuple{7, std::string_view(identity.input_contract_sha256_), std::string_view("bind bundle input contract digest")},
+      std::tuple{8, std::string_view(principals_json), std::string_view("bind bundle authorized principals")},
+  };
+  for (const auto& [index, text, context] : bindings) {
+    if (auto bound = bind_text(connection, insert.get(), index, text, context); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (sqlite3_bind_int64(insert.get(), 3, *version) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 9, to_milliseconds(request.installed_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE) {
+    auto failure = constraint_error(connection, "insert workflow bundle");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+
+  auto installed = workflow_bundle{
+      .id_             = request.id_,
+      .identity_       = identity,
+      .qualified_name_ = qualified_name,
+      .definition_id_  = std::move(definition_id),
+      .installed_at_   = request.installed_at_,
+  };
+  // The returned identity reports what was frozen, not what the caller wrote:
+  // the row stores the canonical set, so an unsorted request must not read back
+  // as if its order had been preserved.
+  std::ranges::sort(installed.identity_.authorized_principals_);
+  const auto duplicates = std::ranges::unique(installed.identity_.authorized_principals_);
+  installed.identity_.authorized_principals_.erase(duplicates.begin(), duplicates.end());
+  if (auto committed = execute_sql(connection, "COMMIT", "commit workflow bundle installation"); !committed) {
+    rollback(connection);
+    return std::unexpected(std::move(committed.error()));
+  }
+  return installed_workflow_bundle{.bundle_ = std::move(installed), .reinstalled_ = false};
+}
+
+auto bundle_repository::find(std::string_view name, std::uint64_t version) const
+    -> std::expected<std::optional<workflow_bundle>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a workflow bundle from a closed database"));
+  }
+  auto bounded_version = sqlite_integer(version, "workflow bundle version");
+  if (!bounded_version) {
+    return std::unexpected(std::move(bounded_version.error()));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT {} FROM workflow_bundles WHERE bundle_name = ?1 AND bundle_version = ?2",
+                                                bundle_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, name, "bind bundle lookup name"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, *bounded_version) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind bundle lookup version"));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workflow_bundle>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read workflow bundle"));
+  }
+  auto record = read_bundle_row(connection, query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_bundle>{std::move(*record)};
+}
+
+auto bundle_repository::find_by_id(std::string_view id) const -> std::expected<std::optional<workflow_bundle>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a workflow bundle from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format("SELECT {} FROM workflow_bundles WHERE id = ?1", bundle_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind bundle lookup id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workflow_bundle>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read workflow bundle"));
+  }
+  auto record = read_bundle_row(connection, query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_bundle>{std::move(*record)};
+}
+
+auto bundle_repository::authorized_bundles(std::string_view principal, std::optional<std::string_view> after_id,
+                                           std::size_t limit) const -> std::expected<std::vector<workflow_bundle>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read workflow bundles from a closed database"));
+  }
+  if (principal.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "an authenticated principal is required"));
+  }
+  if (limit == 0U || limit > 101U) {
+    return std::unexpected(error(error_code::invalid_data, "workflow bundle page size must be between 1 and 101"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  // Authorization is part of the query, not a post-filter, so an unauthorized
+  // bundle is never read into memory and can never leak through a later change
+  // to how the page is projected.
+  const auto sql = std::format(R"sql(
+SELECT {}
+FROM workflow_bundles
+WHERE EXISTS (
+    SELECT 1 FROM json_each(workflow_bundles.authorized_principals_json)
+    WHERE json_each.value = ?1
+  )
+  AND (?2 IS NULL OR workflow_bundles.id > ?2)
+ORDER BY workflow_bundles.bundle_name ASC, workflow_bundles.bundle_version ASC, workflow_bundles.id ASC
+LIMIT ?3
+)sql",
+                               bundle_columns);
+  if (auto prepared = query.prepare(connection, sql); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind bundle page principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (after_id) {
+    if (auto bound = bind_text(connection, query.get(), 2, *after_id, "bind bundle page cursor"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+  } else if (sqlite3_bind_null(query.get(), 2) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind bundle page cursor"));
+  }
+  if (sqlite3_bind_int64(query.get(), 3, static_cast<std::int64_t>(limit)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind bundle page limit"));
+  }
+  std::vector<workflow_bundle> bundles;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      break;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read workflow bundle page"));
+    }
+    auto record = read_bundle_row(connection, query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    bundles.push_back(std::move(*record));
+  }
+  return bundles;
+}
+
+auto bundle_repository::fail_request(const rpc_request_identity& rpc_request, const rpc_failure_outcome& failure,
+                                     timestamp completed_at) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot record a bundle admission failure in a closed database"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin durable bundle admission failure"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto ledger = admit_ledger(connection, rpc_request, completed_at);
+  if (!ledger) {
+    return std::unexpected(std::move(ledger.error()));
+  }
+  if (ledger->replay_ref) {
+    return std::unexpected(error(error_code::conflict, "request_id already has a successful durable outcome"));
+  }
+  if (auto failed = fail_ledger(connection, ledger->row_id, failure, completed_at); !failed) {
+    return std::unexpected(std::move(failed.error()));
+  }
+  if (auto committed = transaction.commit("commit durable bundle admission failure"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return std::unexpected(error(error_code::invalid_state, std::format("{}\n{}", failure.error_code_, failure.error_message_)));
+}
+
+auto bundle_repository::admission(std::string_view run_id) const -> std::expected<std::optional<bundle_run_admission>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a bundle admission from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT run_id, bundle_id, principal, rpc_request_id, admitted_at
+FROM bundle_run_admissions
+WHERE run_id = ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind bundle admission run id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<bundle_run_admission>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read bundle run admission"));
+  }
+  auto id        = required_text(query.get(), 0, "bundle_run_admissions.run_id");
+  auto bundle_id = required_text(query.get(), 1, "bundle_run_admissions.bundle_id");
+  auto principal = required_text(query.get(), 2, "bundle_run_admissions.principal");
+  if (!id || !bundle_id || !principal) {
+    return std::unexpected(error(error_code::sqlite, "bundle run admission row is malformed"));
+  }
+  return std::optional<bundle_run_admission>{bundle_run_admission{
+      .run_id_         = std::move(*id),
+      .bundle_id_      = std::move(*bundle_id),
+      .principal_      = std::move(*principal),
+      .rpc_request_id_ = sqlite3_column_int64(query.get(), 3),
+      .admitted_at_    = from_milliseconds(sqlite3_column_int64(query.get(), 4)),
+  }};
 }
 
 } // namespace centurion::store

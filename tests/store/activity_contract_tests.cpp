@@ -333,19 +333,26 @@ TEST_CASE("populated legacy activity history survives a migration 0024 up, down,
   const auto result_before     = scalar_text(workspace.database_path(), "select result_json from activities");
   CHECK(scalar(workspace.database_path(), "select count(*) from activities where contract_id is null") == activities_before);
 
-  // Migration 0025 sits above 0024 and this database published no effect record, so it steps down
-  // cleanly and leaves 0024 as the migration under test.
+  // Migrations 0026 and 0025 sit above 0024 and this database installed no bundle and published no
+  // effect record, so both step down cleanly and leave 0024 as the migration under test. Steps are
+  // prepended rather than renumbered: renumbering would leave the ladder one short of 0024.
+  const auto reverted_workflow_bundles = migrations.revert(connection);
+  INFO((reverted_workflow_bundles.has_value() ? std::string_view{} : reverted_workflow_bundles.error().message()));
+  REQUIRE(reverted_workflow_bundles.has_value());
+  REQUIRE(reverted_workflow_bundles->has_value());
+  CHECK(**reverted_workflow_bundles == latest);
+
   const auto reverted_effect_records = migrations.revert(connection);
   INFO((reverted_effect_records.has_value() ? std::string_view{} : reverted_effect_records.error().message()));
   REQUIRE(reverted_effect_records.has_value());
   REQUIRE(reverted_effect_records->has_value());
-  CHECK(**reverted_effect_records == latest);
+  CHECK(**reverted_effect_records == latest - 1);
 
   const auto reverted = migrations.revert(connection);
   INFO((reverted.has_value() ? std::string_view{} : reverted.error().message()));
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
-  CHECK(**reverted == latest - 1);
+  CHECK(**reverted == latest - 2);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_table_info('activities') where name = 'contract_id'") ==
         0);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_master where name = 'activity_contracts'") == 0);
@@ -358,7 +365,7 @@ TEST_CASE("populated legacy activity history survives a migration 0024 up, down,
   const auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 2U);
+  CHECK(*reapplied == 3U);
   CHECK(scalar(workspace.database_path(), "select count(*) from activities") == activities_before);
   CHECK(scalar(workspace.database_path(), "select count(*) from activities where contract_id is null") == activities_before);
   CHECK(scalar_text(workspace.database_path(), "select result_json from activities") == result_before);
@@ -396,7 +403,12 @@ TEST_CASE("a downgrade refuses to discard persisted contract references", "[stor
                   .id_ = contract_uuid(0x10), .identity_ = shipping_contract(), .recorded_at_ = contract_time()})
               .has_value());
 
-  // Step past 0025, which this database can downgrade, so the refusal under test is 0024's own.
+  // Step past 0026 and 0025, which this database can downgrade, so the refusal under test is 0024's
+  // own. A step is prepended rather than the existing one reused: reusing it would stop one short.
+  const auto stepped_past_bundles = migrations.revert(connection);
+  REQUIRE(stepped_past_bundles.has_value());
+  REQUIRE(stepped_past_bundles->has_value());
+
   const auto stepped_down = migrations.revert(connection);
   REQUIRE(stepped_down.has_value());
   REQUIRE(stepped_down->has_value());

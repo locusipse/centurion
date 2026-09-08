@@ -1488,6 +1488,12 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
   REQUIRE(migrations.has_value());
+  // Prepended, not renumbered: incrementing the first step would silently shorten
+  // this ladder by one while still passing.
+  const auto reverted_workflow_bundles = migrations->revert(database);
+  REQUIRE(reverted_workflow_bundles.has_value());
+  REQUIRE(reverted_workflow_bundles->has_value());
+  CHECK(**reverted_workflow_bundles == 26);
   const auto reverted_effect_records = migrations->revert(database);
   REQUIRE(reverted_effect_records.has_value());
   REQUIRE(reverted_effect_records->has_value());
@@ -1509,7 +1515,7 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   const auto reapplied = migrations->run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 4U);
+  CHECK(*reapplied == 5U);
   auto admitted = turns.admit(request);
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());

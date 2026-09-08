@@ -77,6 +77,39 @@ status is obsolete for admission whatever the generations say, closing the direc
 authorized; and an attempt admits at most one operation, so a second operation's
 unaccounted effect cannot hide behind the first's terminal evidence.
 
+The library-consumption client milestone now opens with generic non-console
+workflow admission under migration 0026 and
+[ADR-0047](adr/0047-host-installed-bundle-admission.md). A host process installs
+immutable `workflow_bundles` rows through `store::bundle_repository::install` —
+registration is deliberately not a wire operation, so a transport credential
+cannot install Lua into the execution authority — and `RunService.StartBundleRun`
+admits a start by `name@version` behind the `centurion.workflow.bundles`
+capability key, with `ListWorkflowBundles` enumerating only what the calling
+principal may start. Reinstalling an identical bundle is idempotent on definition
+content rather than on a minted identifier, so a host restart converges; changing
+a bundle's contract, authorized principals, or implementation requires a new
+version rather than an edit.
+
+That slice also closes an ownership hole the prior non-console path carried. A
+run created without a console was claimed by no console and therefore had no
+owner, so any authenticated principal could read it; `bundle_run_admissions` now
+records the admitting principal and `authorize_run_lineage` projects another
+principal's non-console run as the same non-leaking not-found an absent run
+gives. Schema triggers make a bundle admission and a console link mutually
+exclusive in both directions, so admission without a console session is a durable
+property of the run rather than of the code path that created it, and caller
+input may not carry a reserved `centurion.`-prefixed or `console_session_id` key
+at any depth. An unknown bundle and an unauthorized principal produce the
+byte-identical refusal, so a start is never an existence oracle. Every
+deterministic refusal commits a `failed` ledger row and replays verbatim, while a
+transient refusal commits nothing — the rule the on-demand host's
+accepting-to-draining boundary depends on, since a durable refusal there would
+lose the submission instead of allowing it to be retried under the same identity.
+The surface is armed on the owner-only Unix listener; the loopback TCP,
+in-process, and TLS transports resolve its capability key to `nullopt` and refuse
+it. Extracting the reusable protocol client and the bundle lifecycle remain the
+next items in this milestone.
+
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
 [data-model.md](data-model.md). Milestones are ordered to prove the durability

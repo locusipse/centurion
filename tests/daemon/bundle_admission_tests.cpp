@@ -1,0 +1,527 @@
+/**
+ * @file
+ * @brief Verifies non-console admission of host-installed workflow bundles (ADR-0047).
+ *
+ * The suite covers the console-free happy path, empty input and a fresh event stream, the canonical refusals for an
+ * unknown bundle, an unauthorized principal, an undeclared input, and spoofed console authority, the lost-acknowledgement
+ * replay and conflicting-input refusal, and the accepting-to-draining boundary rule that only a deterministic refusal is
+ * durable.
+ */
+#include "bundle_readiness.hpp"
+#include "rpc_dispatch.hpp"
+#include "rpc_semantics.hpp"
+#include "run_service.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+import centurion.notify;
+import centurion.runtime.policy;
+import centurion.store;
+
+#include <chrono>
+#include <expected>
+#include <filesystem>
+#include <format>
+#include <optional>
+#include <sqlite3.h>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+namespace cs = centurion::service;
+
+constexpr std::string_view host_principal    = "centurion:host:a";
+constexpr std::string_view other_principal   = "centurion:host:b";
+constexpr std::string_view definition_id     = "019a0000-0000-7000-8000-000000000001";
+constexpr std::string_view strict_definition = "019a0000-0000-7000-8000-000000000002";
+
+class admission_workspace {
+  std::filesystem::path _path;
+
+public:
+  explicit admission_workspace(std::string_view name)
+      : _path(std::filesystem::temp_directory_path() / std::format("centurion-bundle-admission-{}-{}", name,
+                                                                   std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(_path);
+  }
+
+  ~admission_workspace() {
+    std::error_code ignored;
+    std::filesystem::remove_all(_path, ignored);
+  }
+
+  admission_workspace(const admission_workspace&)                    = delete;
+  auto operator=(const admission_workspace&) -> admission_workspace& = delete;
+
+  [[nodiscard]] auto database_path() const -> std::filesystem::path {
+    return _path / "centurion.db";
+  }
+};
+
+constexpr auto fixed_time() -> centurion::store::timestamp {
+  return centurion::store::timestamp(std::chrono::milliseconds(1'793'000'000'000));
+}
+
+auto request_uuid(std::uint64_t value) -> std::string {
+  return std::format("019a1000-0000-7000-8000-{:012x}", value);
+}
+
+auto open_database(const std::filesystem::path& path) -> centurion::store::database {
+  auto connection = centurion::store::database::open(centurion::store::options{.path_ = path});
+  INFO((connection.has_value() ? std::string_view{} : connection.error().message()));
+  REQUIRE(connection.has_value());
+  return std::move(*connection);
+}
+
+auto migrate(centurion::store::database& connection) -> void {
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  INFO((migrations.has_value() ? std::string_view{} : migrations.error().message()));
+  REQUIRE(migrations.has_value());
+  auto applied = migrations->run(connection);
+  INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
+  REQUIRE(applied.has_value());
+}
+
+auto scalar(const std::filesystem::path& path, std::string_view sql) -> std::int64_t {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query{};
+  REQUIRE(sqlite3_prepare_v2(connection, std::string(sql).c_str(), -1, &query, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  const auto value = sqlite3_column_int64(query, 0);
+  sqlite3_finalize(query);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return value;
+}
+
+auto definition_for(std::string id, std::string name, std::string source) -> centurion::store::workflow_definition {
+  return centurion::store::workflow_definition{
+      .id_                    = std::move(id),
+      .name_                  = std::move(name),
+      .version_               = 1,
+      .source_                = std::move(source),
+      .source_sha256_         = std::string(64, 'b'),
+      .lua_version_           = "5.5",
+      .engine_version_        = "1",
+      .capabilities_json_     = "{}",
+      .default_policy_json_   = "{}",
+      .origin_                = centurion::store::workflow_origin::file,
+      .created_by_session_id_ = std::nullopt,
+      .created_at_            = fixed_time(),
+  };
+}
+
+/** The permissive contract scenario 2663 needs: a bundle that accepts an empty object. */
+constexpr std::string_view open_contract = R"json({"schema_version":1,"required":{},"additional_properties":true})json";
+/** A contract that declares one required field and admits nothing else. */
+constexpr std::string_view strict_contract =
+    R"json({"schema_version":1,"required":{"target":"string"},"additional_properties":false})json";
+
+auto install_open_bundle(centurion::store::bundle_repository& bundles,
+                         std::vector<std::string>             principals = {std::string(host_principal)})
+    -> centurion::store::workflow_bundle {
+  auto installed = bundles.install(centurion::store::install_workflow_bundle_request{
+      .id_           = request_uuid(0x01),
+      .identity_     = centurion::store::workflow_bundle_identity{.name_                  = "acme.reindex",
+                                                                  .version_               = 1,
+                                                                  .input_contract_json_   = std::string(open_contract),
+                                                                  .input_contract_sha256_ = std::string(64, 'c'),
+                                                                  .authorized_principals_ = std::move(principals)},
+      .definition_   = definition_for(std::string(definition_id), "acme.reindex", "return true\n"),
+      .installed_at_ = fixed_time()});
+  INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
+  REQUIRE(installed.has_value());
+  return installed->bundle_;
+}
+
+auto install_strict_bundle(centurion::store::bundle_repository& bundles) -> centurion::store::workflow_bundle {
+  auto installed = bundles.install(centurion::store::install_workflow_bundle_request{
+      .id_           = request_uuid(0x02),
+      .identity_     = centurion::store::workflow_bundle_identity{.name_                  = "acme.strict",
+                                                                  .version_               = 1,
+                                                                  .input_contract_json_   = std::string(strict_contract),
+                                                                  .input_contract_sha256_ = std::string(64, 'd'),
+                                                                  .authorized_principals_ = {std::string(host_principal)}},
+      .definition_   = definition_for(std::string(strict_definition), "acme.strict", "return 1\n"),
+      .installed_at_ = fixed_time()});
+  INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
+  REQUIRE(installed.has_value());
+  return installed->bundle_;
+}
+
+auto start_request(std::string request_id, std::string_view name = "acme.reindex", std::uint64_t version = 1)
+    -> cs::start_bundle_run_request {
+  cs::start_bundle_run_request request;
+  request.set_request_id(std::move(request_id));
+  request.set_bundle_name(std::string(name));
+  request.set_bundle_version(version);
+  return request;
+}
+
+auto string_field(cs::start_bundle_run_request& request, std::string_view key, std::string_view value) -> void {
+  (*request.mutable_input()->mutable_fields())[std::string(key)].set_string_value(std::string(value));
+}
+
+} // namespace
+
+TEST_CASE("an authorized caller starts a host-installed bundle and follows it without a console session",
+          "[daemon][bundle][admission][SCN-2662]") {
+  admission_workspace workspace("happy");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  const auto                            bundle = install_open_bundle(bundles);
+  cs::run_service                       service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  auto request = start_request(request_uuid(0x10));
+  string_field(request, "target", "index-a");
+  auto started = service.start_bundle_run(request, host_principal);
+  INFO((started.has_value() ? std::string_view{} : started.error().message()));
+  REQUIRE(started.has_value());
+  CHECK(started->bundle().qualified_name() == "acme.reindex@1");
+  CHECK(started->run().workflow().id() == std::string(definition_id));
+  const auto run_id = started->run().id();
+
+  // The defining property of this path: admission created no console session and
+  // no console link, so no console authority exists to inherit.
+  CHECK(scalar(workspace.database_path(), "select count(*) from console_sessions") == 0);
+  CHECK(scalar(workspace.database_path(), "select count(*) from console_run_links") == 0);
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
+
+  // The admitting principal can follow the run it started.
+  cs::watch_run_request follow;
+  follow.set_run_id(run_id);
+  follow.set_replay_only(true);
+  auto replay = service.watch_run(follow, host_principal);
+  INFO((replay.has_value() ? std::string_view{} : replay.error().message()));
+  REQUIRE(replay.has_value());
+  REQUIRE(replay->size() == 1);
+  CHECK(replay->front().event().sequence() == 1);
+
+  // Its validated terminal result is visible through the same non-console
+  // inspection surface once the engine commits it.
+  const auto advance = [&](centurion::store::run_status from, centurion::store::run_status to, std::uint64_t sequence,
+                           std::string_view event_type, std::optional<std::string> result) {
+    auto moved = workflows.transition_run(centurion::store::run_transition{
+        .run_id_             = run_id,
+        .expected_status_    = from,
+        .expected_sequence_  = sequence,
+        .target_status_      = to,
+        .result_json_        = std::move(result),
+        .error_json_         = std::nullopt,
+        .event_id_           = request_uuid(0x10 + sequence),
+        .event_type_         = std::string(event_type),
+        .command_key_        = std::nullopt,
+        .activity_id_        = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = run_id,
+        .payload_json_       = std::string(R"json({"ok":true})json"),
+        .record_replay_      = false,
+        .created_at_         = fixed_time(),
+    });
+    INFO((moved.has_value() ? std::string_view{} : moved.error().message()));
+    REQUIRE(moved.has_value());
+  };
+  advance(centurion::store::run_status::pending, centurion::store::run_status::runnable, 1, "workflow.runnable", std::nullopt);
+  advance(centurion::store::run_status::runnable, centurion::store::run_status::running, 2, "workflow.running", std::nullopt);
+  advance(centurion::store::run_status::running, centurion::store::run_status::completed, 3, "workflow.completed",
+          std::string(R"json({"ok":true})json"));
+
+  cs::get_run_request read;
+  read.set_run_id(run_id);
+  auto projection = service.get_run(read, host_principal);
+  REQUIRE(projection.has_value());
+  CHECK(projection->run().status() == ::centurion::v1::RUN_STATUS_COMPLETED);
+}
+
+TEST_CASE("an empty input is accepted and a fresh cursor yields empty state rather than invented completion",
+          "[daemon][bundle][admission][SCN-2663]") {
+  admission_workspace workspace("empty");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles, {std::string(host_principal), std::string(other_principal)});
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  auto started = service.start_bundle_run(start_request(request_uuid(0x20)), host_principal);
+  INFO((started.has_value() ? std::string_view{} : started.error().message()));
+  REQUIRE(started.has_value());
+  const auto run_id = started->run().id();
+  CHECK(started->run().status() == ::centurion::v1::RUN_STATUS_PENDING);
+
+  // A cursor already at the durable head replays nothing and reports no terminal
+  // state, rather than inventing a completion the run never reached.
+  cs::watch_run_request at_head;
+  at_head.set_run_id(run_id);
+  at_head.set_after_sequence(1);
+  at_head.set_replay_only(true);
+  auto empty = service.watch_run(at_head, host_principal);
+  REQUIRE(empty.has_value());
+  CHECK(empty->empty());
+
+  // Another authorized principal of the same bundle still cannot read a run it
+  // did not admit: the admission, not the bundle, owns the history.
+  cs::get_run_request read;
+  read.set_run_id(run_id);
+  auto foreign = service.get_run(read, other_principal);
+  REQUIRE_FALSE(foreign.has_value());
+  CHECK(foreign.error().code() == cs::error_code::not_found);
+  CHECK(foreign.error().message() == "workflow run does not exist");
+
+  cs::watch_run_request foreign_watch;
+  foreign_watch.set_run_id(run_id);
+  foreign_watch.set_replay_only(true);
+  auto foreign_replay = service.watch_run(foreign_watch, other_principal);
+  REQUIRE_FALSE(foreign_replay.has_value());
+  CHECK(foreign_replay.error().code() == cs::error_code::not_found);
+
+  // follow_run is the third read path through authorize_run_lineage and the one
+  // easiest to leave uncovered, so it is asserted explicitly: the sink must
+  // never be invoked for a run the caller does not own.
+  auto delivered      = 0U;
+  auto sink           = cs::event_sink([&delivered](const cs::watch_run_response&) {
+    ++delivered;
+    return true;
+  });
+  auto foreign_follow = service.follow_run(foreign_watch, sink, std::stop_token{}, other_principal);
+  REQUIRE_FALSE(foreign_follow.has_value());
+  CHECK(foreign_follow.error().code() == cs::error_code::not_found);
+  CHECK(delivered == 0U);
+
+  // The refusal above is about identity, not a broken read path: the admitting
+  // principal reads the same run's committed prefix from the same cursor.
+  cs::watch_run_request owner_watch;
+  owner_watch.set_run_id(run_id);
+  owner_watch.set_replay_only(true);
+  auto owner_replay = service.watch_run(owner_watch, host_principal);
+  REQUIRE(owner_replay.has_value());
+  CHECK(owner_replay->size() == 1);
+
+  // And an authorized list still shows the bundle to both principals, because
+  // enumeration is about what may be started, not about who started what.
+  auto page = service.list_bundles(cs::list_workflow_bundles_request{}, other_principal);
+  REQUIRE(page.has_value());
+  CHECK(page->bundles_size() == 1);
+}
+
+TEST_CASE("unknown bundles, unauthorized principals, undeclared input, and spoofed console authority are refused before effects",
+          "[daemon][bundle][admission][SCN-2664]") {
+  admission_workspace workspace("refusals");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+  install_strict_bundle(bundles);
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  auto unknown = service.start_bundle_run(start_request(request_uuid(0x30), "acme.absent"), host_principal);
+  REQUIRE_FALSE(unknown.has_value());
+  CHECK(unknown.error().code() == cs::error_code::not_found);
+
+  // An unauthorized principal receives the byte-identical answer an absent
+  // bundle produces, so a start can never be used to discover what a host
+  // installed.
+  auto unauthorized = service.start_bundle_run(start_request(request_uuid(0x31)), other_principal);
+  REQUIRE_FALSE(unauthorized.has_value());
+  CHECK(unauthorized.error().code() == unknown.error().code());
+  CHECK(unauthorized.error().message() == unknown.error().message());
+
+  // A version the host never installed is equally invisible.
+  auto wrong_version = service.start_bundle_run(start_request(request_uuid(0x32), "acme.reindex", 2), host_principal);
+  REQUIRE_FALSE(wrong_version.has_value());
+  CHECK(wrong_version.error().code() == cs::error_code::not_found);
+
+  auto missing_field = service.start_bundle_run(start_request(request_uuid(0x33), "acme.strict"), host_principal);
+  REQUIRE_FALSE(missing_field.has_value());
+  CHECK(missing_field.error().code() == cs::error_code::invalid_argument);
+  CHECK(missing_field.error().message() == "input is missing required field target");
+
+  auto wrong_type = start_request(request_uuid(0x34), "acme.strict");
+  (*wrong_type.mutable_input()->mutable_fields())["target"].set_number_value(7);
+  auto rejected_type = service.start_bundle_run(wrong_type, host_principal);
+  REQUIRE_FALSE(rejected_type.has_value());
+  CHECK(rejected_type.error().code() == cs::error_code::invalid_argument);
+
+  auto undeclared = start_request(request_uuid(0x35), "acme.strict");
+  string_field(undeclared, "target", "index-a");
+  string_field(undeclared, "extra", "nope");
+  auto rejected_extra = service.start_bundle_run(undeclared, host_principal);
+  REQUIRE_FALSE(rejected_extra.has_value());
+  CHECK(rejected_extra.error().code() == cs::error_code::invalid_argument);
+
+  // Spoofed console authority: caller input may not carry a reserved key, at any
+  // depth, so a non-console start cannot smuggle console identity into the
+  // durable input a workflow later reads.
+  auto spoofed = start_request(request_uuid(0x36));
+  string_field(spoofed, "console_session_id", request_uuid(0xff));
+  auto refused_spoof = service.start_bundle_run(spoofed, host_principal);
+  REQUIRE_FALSE(refused_spoof.has_value());
+  CHECK(refused_spoof.error().code() == cs::error_code::invalid_argument);
+  CHECK(refused_spoof.error().message() == "input must not carry the reserved key console_session_id");
+
+  auto  nested = start_request(request_uuid(0x37));
+  auto& child  = *(*nested.mutable_input()->mutable_fields())["options"].mutable_struct_value();
+  (*child.mutable_fields())["centurion.authority"].set_bool_value(true);
+  auto refused_nested = service.start_bundle_run(nested, host_principal);
+  REQUIRE_FALSE(refused_nested.has_value());
+  CHECK(refused_nested.error().code() == cs::error_code::invalid_argument);
+  CHECK(refused_nested.error().message() == "input must not carry the reserved key centurion.authority");
+
+  // Every refusal above happened before any effect: no run, no event, and no
+  // admission exists.
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 0);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_events") == 0);
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 0);
+}
+
+TEST_CASE("missing adapter support is reported rather than guessed from the proto declaration",
+          "[daemon][bundle][admission][SCN-2664]") {
+  admission_workspace workspace("capability");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+  centurion::store::rpc_audit_repository audit_repository(connection);
+  cs::rpc_audit_recorder                 audit(audit_repository);
+
+  // A transport that composes no bundle probe cannot resolve the declared key,
+  // so dispatch refuses instead of serving a surface the deployment never wired.
+  const auto ungated = cs::rpc_gate_context{.principal_        = host_principal,
+                                            .capability_probe_ = [](std::string_view) { return std::nullopt; },
+                                            .audit_recorder_   = &audit};
+  auto       refused = cs::dispatch_start_bundle_run(service, start_request(request_uuid(0x40)), ungated);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == cs::error_code::unavailable);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 0);
+
+  // The composed probe resolves the key from live schema evidence and the same
+  // call is admitted.
+  const auto gated = cs::rpc_gate_context{
+      .principal_ = host_principal, .capability_probe_ = cs::bundle_capability_probe(bundles), .audit_recorder_ = &audit};
+  CHECK(cs::bundle_schema_ready(bundles));
+  auto admitted = cs::dispatch_start_bundle_run(service, start_request(request_uuid(0x41)), gated);
+  INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  CHECK(cs::rpc_semantics(cs::rpc_operation::start_bundle_run).capability_ == cs::workflow_bundle_capability);
+}
+
+TEST_CASE("a lost acknowledgement replays the same run and changed input under that identity is refused",
+          "[daemon][bundle][admission][SCN-2665]") {
+  admission_workspace workspace("replay");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  auto request = start_request(request_uuid(0x50));
+  string_field(request, "target", "index-a");
+  auto committed = service.start_bundle_run(request, host_principal);
+  REQUIRE(committed.has_value());
+  const auto run_id = committed->run().id();
+
+  // The acknowledgement is lost; the caller retries the identical identity and
+  // input and must receive the same run rather than starting a second one.
+  auto retried = service.start_bundle_run(request, host_principal);
+  INFO((retried.has_value() ? std::string_view{} : retried.error().message()));
+  REQUIRE(retried.has_value());
+  CHECK(retried->run().id() == run_id);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
+
+  // Changed input under an identity that already decided something is a
+  // conflict, never a second decision.
+  auto changed = start_request(request_uuid(0x50));
+  string_field(changed, "target", "index-b");
+  auto conflicted = service.start_bundle_run(changed, host_principal);
+  REQUIRE_FALSE(conflicted.has_value());
+  CHECK(conflicted.error().code() == cs::error_code::conflict);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+
+  // A different principal reusing the same client identifier is a separate
+  // namespace and must not collide with, or observe, the first principal's run.
+  install_open_bundle(bundles, {std::string(host_principal)});
+  auto foreign = service.start_bundle_run(request, other_principal);
+  REQUIRE_FALSE(foreign.has_value());
+  CHECK(foreign.error().code() == cs::error_code::not_found);
+
+  // A deterministic refusal is durable too, so retrying it replays the refusal
+  // rather than re-deciding it.
+  auto spoofed = start_request(request_uuid(0x51));
+  string_field(spoofed, "console_session_id", request_uuid(0xfe));
+  auto first_refusal = service.start_bundle_run(spoofed, host_principal);
+  REQUIRE_FALSE(first_refusal.has_value());
+  auto replayed_refusal = service.start_bundle_run(spoofed, host_principal);
+  REQUIRE_FALSE(replayed_refusal.has_value());
+  CHECK(replayed_refusal.error().code() == first_refusal.error().code());
+  CHECK(replayed_refusal.error().message() == first_refusal.error().message());
+
+  // Stream reconnect resumes from the last accepted durable cursor.
+  cs::watch_run_request resume;
+  resume.set_run_id(run_id);
+  resume.set_after_sequence(0);
+  resume.set_replay_only(true);
+  auto from_start = service.watch_run(resume, host_principal);
+  REQUIRE(from_start.has_value());
+  REQUIRE(from_start->size() == 1);
+  resume.set_after_sequence(from_start->back().event().sequence());
+  auto from_cursor = service.watch_run(resume, host_principal);
+  REQUIRE(from_cursor.has_value());
+  CHECK(from_cursor->empty());
+}
+
+TEST_CASE("a transient refusal at the admission boundary is not durable while a committed one is",
+          "[daemon][bundle][admission][SCN-2671]") {
+  admission_workspace workspace("boundary");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+
+  // A host that has stopped accepting refuses without a bundle authority. That
+  // refusal must leave no durable trace: a submission refused at the
+  // accepting-to-draining boundary has to be retryable under the same identity
+  // once a host accepts again, or acknowledged work would be lost.
+  cs::run_service draining(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, nullptr);
+  auto request = start_request(request_uuid(0x60));
+  string_field(request, "target", "index-a");
+  auto refused = draining.start_bundle_run(request, host_principal);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == cs::error_code::unavailable);
+  CHECK(scalar(workspace.database_path(), "select count(*) from rpc_requests") == 0);
+
+  // The same identity is retried against an accepting host and is admitted
+  // exactly once.
+  cs::run_service accepting(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+  auto admitted = accepting.start_bundle_run(request, host_principal);
+  INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+
+  // And once accepted, the submission cannot disappear or duplicate: the
+  // retry after a lost acknowledgement resolves to the same run.
+  auto again = accepting.start_bundle_run(request, host_principal);
+  REQUIRE(again.has_value());
+  CHECK(again->run().id() == admitted->run().id());
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from rpc_requests where status = 'completed' and response_type = "
+                                          "'centurion.v1.StartBundleRunResponse'") == 1);
+}

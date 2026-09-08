@@ -27,7 +27,7 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 | Extension recovery and reconciliation | Built | `recover_expired` now classifies an expiring attempt from its committed effect records rather than from `dispatch_state` and the frozen effect class alone: terminal evidence admitted under a live fence parks the activity for acceptance instead of repeating a proven effect, even when the contract says repetition is safe, and an admitted intent contradicts `not_dispatched` so it can no longer grant a retry. `activity_repository::accept_reconciled_outcome` accepts a proven outcome exactly once, fenced on `reconciliation_required` and on the owning run's cancellation generation, settling the attempt's retained `uncertain` reservation in the same transaction so proven capacity is charged once. `extension::reconcile_recovered_activities` drives that from `activities_requiring_reconciliation`, and the activity supervisor's `after_recovery_` seam runs it after every recovery scan without `centurion.activity` depending on `centurion.extension`. A worker that loses the right to commit its result documents the attempt's outcome before unwinding, claiming terminality only for a handler that actually reached success, and publishes the bare result so a drained host and a finished one commit the same durable result. A handler that admitted an effect and then failed parks the activity as unresolved only where repeating the effect is unsafe: `pure` and `idempotent` keep their frozen contract and are retried, exactly as `recover_expired` returns one to `pending` on the identical evidence, so an activity's fate no longer depends on whether its worker returned or its host died. `evidence_view::proven_outcome` presents proof scoped to a `resolved` attempt and prefers an `admitted` record over a `documentary` one, so an earlier documentary record cannot mask genuine proof published later and park the work permanently. Documentary proof is refused at the durable boundary, not only in the reconciler. |
 | Process-start attestation | Built | `extension::attest_process_start` supplies ADR-0045's deliberately unbuilt `start_token` from the kernel's own process start marker -- `/proc/<pid>/stat` field 22 paired with the boot identifier on Linux, `proc_pidinfo`'s BSD task info on macOS -- through platform interfaces already available to the process, adding no dependency. A host that cannot obtain a trustworthy marker records that fact: `evidence_publisher::publish_process_start` then commits a checkpoint carrying **no** typed identity and saying `"attested":false`, so `classify_process_ownership` reports `unknown` rather than comparing two substituted placeholders and concluding `owned`. `service::reclaim_evidence_staging` performs the reference-aware staging sweep, asking the store which confined objects nothing references and owning the deletion itself. |
 | Durable workflow execution | Built | `src/lib/workflow/`, `src/lib/lua/`, and existing workflow tests provide the execution authority that the runtime composes. |
-| Consumer-selected workflow admission | Partial | Versioned definitions exist; `WorkflowService` exposes get/list, not registration. Generic non-console admission remains a Centurion capability to design. |
+| Consumer-selected workflow admission | Built for admission; client extraction outstanding | Migration 0026 and [ADR-0047](adr/0047-host-installed-bundle-admission.md): immutable `workflow_bundles` rows are installed by the host process through `store::bundle_repository::install` — no RPC installs one — and `RunService.StartBundleRun` / `ListWorkflowBundles` admit and enumerate them behind the `centurion.workflow.bundles` capability key. A start names `name@version` rather than an opaque definition identifier; an unknown bundle and an unauthorized principal return the byte-identical non-leaking refusal; caller input is checked against the bundle's declared input contract and may not carry a reserved `centurion.`-prefixed or `console_session_id` key at any depth. `bundle_run_admissions` gives a non-console run an owner, so `GetRun`/`WatchRun`/`follow_run` project another principal's run as absent, and schema triggers make a bundle admission and a console link mutually exclusive in both directions. Every deterministic refusal commits a `failed` ledger row so a lost acknowledgement replays it, while a transient refusal commits nothing so a submission refused at the accepting-to-draining boundary stays retryable under the same identity. |
 | Reusable protocol client | Partial | Run stubs and client composition live under `src/cmd/cli/`; extract from presentation without importing daemon execution. |
 | Library-only runtime build | Built | `centurion::runtime` is source-consumable through `add_subdirectory()` with both stock command targets disabled; `tests/source_consumer/` configures, builds, starts, and drains that separate consumer. |
 | Dependency/resource packaging | Built for source consumption | `CENTURION_MIGRATIONS_PATH` selects an explicit resource directory; installed reversible migrations and the consumer fixture prove startup after the compiled fallback path is absent. FTXUI remains CLI-only, so library consumers do not compose terminal targets. A separately installed CMake package and prebuilt ABI remain deferred. |
@@ -94,7 +94,12 @@ Waiters join readiness with a bounded deadline and verify protocol, configuratio
 and extension compatibility. Readiness follows registration and required recovery.
 The lifecycle is starting -> accepting -> draining -> stopped. Admission and
 entry into draining share a serialized decision boundary. Rejected or uncertain
-submissions retry with the same durable request ID after reconnect.
+submissions retry with the same durable request ID after reconnect. A refusal at
+that boundary must therefore be transient: it commits no request-ledger row, so
+the same identity is still usable once a host accepts again. Only a deterministic
+decision about a request — an unknown or unauthorized bundle, or an input the
+bundle does not accept — is durable
+([ADR-0047](adr/0047-host-installed-bundle-admission.md)).
 
 An idle timer is configurable; 60 seconds is a proposed initial default.
 Runnable work, active effects, and unresolved reconciliation keep the host alive.
@@ -162,6 +167,15 @@ runs proceed.
 
 - Choose the minimum local transport and supported operations from implemented
   service coverage; prefer existing owner-only Unix transport where sufficient.
+  The bundle-admission surface follows that preference: it is armed on the
+  owner-only Unix listener only, and every other transport resolves
+  `centurion.workflow.bundles` to `nullopt` and refuses it.
+- Choose whether a bundle's declared input contract stays the bounded
+  field/type declaration ADR-0047 fixes or adopts a general schema language; the
+  contract carries an explicit `schema_version` so a richer language can
+  supersede it.
+- Choose bundle retirement and grant semantics. Bundle rows are immutable, so
+  softening either requires separate mutable state and its own decision.
 - Choose per-attempt handler factories versus shared concurrent instances and
   specify which executors may invoke execution/reconciliation.
 - Choose packaged migration directory versus embedded immutable migration assets.
@@ -180,6 +194,10 @@ runs proceed.
 6. An effect starts only after its durable intent commits, so a missing intent
    is the sole proof that no effect ran; every other silence is ambiguity.
 7. No client disconnect, daemon exit, or process exit code establishes task success.
+8. A workflow reachable without a console session is one a host installed as a
+   bundle, and the principal that admitted a run owns it.
+9. Caller input never carries Centurion's reserved namespace, so no field a
+   workflow reads under it can have been supplied by a caller.
 
 ## Cross-references
 

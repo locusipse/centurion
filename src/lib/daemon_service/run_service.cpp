@@ -140,6 +140,72 @@ auto canonical_start_run_request(const start_run_request& request, bool auto_res
   return canonical;
 }
 
+auto canonical_start_bundle_run_request(const start_bundle_run_request& request, bool auto_resume) -> std::string {
+  std::string canonical;
+  append_canonical_component(canonical, request.bundle_name());
+  std::format_to(std::back_inserter(canonical), "{}:", request.bundle_version());
+  canonical.push_back(auto_resume ? 't' : 'f');
+  append_canonical_struct(canonical, request.input());
+  return canonical;
+}
+
+/** The JSON type name one Struct value has, in the vocabulary a bundle input contract declares. */
+auto declared_type_name(const ::google::protobuf::Value& value) -> std::string_view {
+  switch (value.kind_case()) {
+  case ::google::protobuf::Value::KIND_NOT_SET:
+  case ::google::protobuf::Value::kNullValue:
+    return "null";
+  case ::google::protobuf::Value::kNumberValue:
+    return "number";
+  case ::google::protobuf::Value::kStringValue:
+    return "string";
+  case ::google::protobuf::Value::kBoolValue:
+    return "boolean";
+  case ::google::protobuf::Value::kStructValue:
+    return "object";
+  case ::google::protobuf::Value::kListValue:
+    return "array";
+  }
+  std::unreachable();
+}
+
+auto is_declarable_type(std::string_view name) noexcept -> bool {
+  return name == "null" || name == "number" || name == "string" || name == "boolean" || name == "object" || name == "array" ||
+         name == "any";
+}
+
+auto reserved_input_key(std::string_view key) noexcept -> bool {
+  // `centurion.` is the host-owned reserved namespace, and `console_session_id`
+  // is the concrete console-authority name a caller would spoof. Reserving both
+  // makes "a non-console start carries no console authority" a property of the
+  // admitted input rather than of whichever component happens to read it next.
+  return key.starts_with("centurion.") || key == "console_session_id";
+}
+
+auto find_reserved_key(const ::google::protobuf::Struct& input) -> std::optional<std::string>;
+
+auto find_reserved_key(const ::google::protobuf::Value& value) -> std::optional<std::string> {
+  if (value.kind_case() == ::google::protobuf::Value::kStructValue)
+    return find_reserved_key(value.struct_value());
+  if (value.kind_case() == ::google::protobuf::Value::kListValue) {
+    for (const auto& element : value.list_value().values()) {
+      if (auto found = find_reserved_key(element))
+        return found;
+    }
+  }
+  return std::nullopt;
+}
+
+auto find_reserved_key(const ::google::protobuf::Struct& input) -> std::optional<std::string> {
+  for (const auto& [key, value] : input.fields()) {
+    if (reserved_input_key(key))
+      return key;
+    if (auto found = find_reserved_key(value))
+      return found;
+  }
+  return std::nullopt;
+}
+
 constexpr std::array<std::string_view, 8> error_metadata_allowlist{"correlation_id", "limit",       "operation", "request_id",
                                                                    "resource_type",  "retry_scope", "stream",    "trace_id"};
 
@@ -802,6 +868,81 @@ auto protobuf_control_result(store::workflow_repository& repository, const store
   return response;
 }
 
+/**
+ * Translate a durable ledger outcome back into the canonical service error.
+ *
+ * A committed or replayed deterministic refusal reaches the caller as
+ * `invalid_state` carrying "code\nmessage", because the store deliberately keeps
+ * the canonical application code out of its own error vocabulary. Recovering the
+ * original classification here is what makes a replayed refusal indistinguishable
+ * from the first one; an idempotency conflict passes through unchanged.
+ */
+auto translate_durable_failure(store::error durable) -> error {
+  auto failure = service_error(std::move(durable));
+  if (failure.code() == error_code::conflict)
+    return failure;
+  if (failure.code() == error_code::failed_precondition) {
+    const auto message = failure.message();
+    if (const auto split = message.find('\n'); split != std::string_view::npos) {
+      return service_error(store::rpc_failure_outcome{.error_code_    = std::string(message.substr(0, split)),
+                                                      .error_message_ = std::string(message.substr(split + 1))});
+    }
+  }
+  return failure;
+}
+
+auto protobuf_bundle(const store::workflow_bundle& bundle) -> ::centurion::v1::WorkflowBundle {
+  ::centurion::v1::WorkflowBundle result;
+  result.set_id(bundle.id_);
+  result.set_name(bundle.identity_.name_);
+  result.set_version(bundle.identity_.version_);
+  result.set_qualified_name(bundle.qualified_name_);
+  result.set_workflow_definition_id(bundle.definition_id_);
+  result.set_input_contract_sha256(bundle.identity_.input_contract_sha256_);
+  *result.mutable_installed_at() = protobuf_timestamp(bundle.installed_at_);
+  return result;
+}
+
+/**
+ * Check one caller input against a bundle's declared input contract.
+ *
+ * The contract is deliberately a bounded declaration — required top-level fields
+ * with their JSON types plus whether further top-level fields are admitted — and
+ * not a general schema language. Returning the refusal rather than throwing keeps
+ * the decision deterministic, which is what lets it be committed to the ledger and
+ * replayed verbatim.
+ */
+auto check_bundle_input(const ::google::protobuf::Struct& contract, const ::google::protobuf::Struct& input)
+    -> std::optional<store::rpc_failure_outcome> {
+  const auto& fields   = contract.fields();
+  const auto  required = fields.find("required");
+  if (required != fields.end()) {
+    for (const auto& [name, declared] : required->second.struct_value().fields()) {
+      const auto supplied = input.fields().find(name);
+      if (supplied == input.fields().end()) {
+        return store::rpc_failure_outcome{.error_code_    = "invalid_argument",
+                                          .error_message_ = std::format("input is missing required field {}", name)};
+      }
+      const auto expected = declared.string_value();
+      if (expected != "any" && declared_type_name(supplied->second) != expected) {
+        return store::rpc_failure_outcome{.error_code_    = "invalid_argument",
+                                          .error_message_ = std::format("input field {} must be a {}", name, expected)};
+      }
+    }
+  }
+  const auto additional = fields.find("additional_properties");
+  if (additional != fields.end() && !additional->second.bool_value()) {
+    for (const auto& [name, ignored] : input.fields()) {
+      static_cast<void>(ignored);
+      if (required == fields.end() || !required->second.struct_value().fields().contains(name)) {
+        return store::rpc_failure_outcome{.error_code_    = "invalid_argument",
+                                          .error_message_ = std::format("input field {} is not declared by the bundle", name)};
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 auto loopback_token_principal(std::string_view validated_token) -> std::string {
@@ -861,10 +1002,11 @@ auto error::detail() const -> error_detail {
 run_service::run_service(store::workflow_repository& repository, clock_source clock, notify::run_notifier* notifier,
                          std::chrono::milliseconds poll_interval, store::console_repository* console_repository,
                          store::run_control_repository* control_repository, run_control_signal control_signal,
-                         std::string policy_snapshot, std::string budget_snapshot)
+                         std::string policy_snapshot, std::string budget_snapshot, store::bundle_repository* bundle_repository)
     : _repository(std::addressof(repository)), _console_repository(console_repository), _control_repository(control_repository),
-      _clock(std::move(clock)), _notifier(notifier), _poll_interval(poll_interval), _control_signal(std::move(control_signal)),
-      _policy_snapshot(std::move(policy_snapshot)), _budget_snapshot(std::move(budget_snapshot)) {
+      _bundle_repository(bundle_repository), _clock(std::move(clock)), _notifier(notifier), _poll_interval(poll_interval),
+      _control_signal(std::move(control_signal)), _policy_snapshot(std::move(policy_snapshot)),
+      _budget_snapshot(std::move(budget_snapshot)) {
   if (!_clock) {
     _clock = [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); };
   }
@@ -960,6 +1102,17 @@ auto run_service::authorize_run_watch(const watch_run_request& request, std::str
 }
 
 auto run_service::authorize_run_lineage(std::string_view run_id, std::string_view principal) const -> std::expected<void, error> {
+  if (_bundle_repository != nullptr) {
+    // A bundle-admitted run has no console link, so without this check it would
+    // fall through to the ungated baseline surface and every authenticated
+    // principal could read another principal's non-console history. The
+    // admission row is the run's owner.
+    auto admission = _bundle_repository->admission(run_id);
+    if (!admission)
+      return std::unexpected(service_error(std::move(admission.error())));
+    if (*admission && (**admission).principal_ != principal)
+      return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+  }
   if (_console_repository == nullptr) {
     // Embedded and test compositions attach no console repository, so no
     // console lineage exists to violate; the call stays on the baseline
@@ -1048,16 +1201,7 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
                                  .error_code_ = "invalid_argument", .error_message_ = "input numbers must be finite"}}
                            : std::nullopt);
   if (!created) {
-    auto failure = service_error(std::move(created.error()));
-    if (failure.code() == error_code::conflict)
-      return std::unexpected(std::move(failure));
-    if (failure.code() == error_code::failed_precondition && failure.message().find('\n') != std::string_view::npos) {
-      const auto split = failure.message().find('\n');
-      return std::unexpected(
-          service_error(store::rpc_failure_outcome{.error_code_    = std::string(failure.message().substr(0, split)),
-                                                   .error_message_ = std::string(failure.message().substr(split + 1))}));
-    }
-    return std::unexpected(std::move(failure));
+    return std::unexpected(translate_durable_failure(std::move(created.error())));
   }
 
   auto run = protobuf_run(*_repository, *created);
@@ -1066,6 +1210,189 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
   }
   start_run_response response;
   *response.mutable_run() = std::move(*run);
+  return response;
+}
+
+auto validate_bundle_input_contract(std::string_view contract_json) -> std::optional<std::string> {
+  ::google::protobuf::Struct contract;
+  if (auto parsed = parse_json(contract_json, contract, "parse bundle input contract"); !parsed)
+    return "input contract is not valid JSON";
+  const auto& fields  = contract.fields();
+  const auto  version = fields.find("schema_version");
+  if (version == fields.end() || version->second.kind_case() != ::google::protobuf::Value::kNumberValue ||
+      version->second.number_value() != 1.0)
+    return "input contract requires schema_version 1";
+  if (const auto additional = fields.find("additional_properties");
+      additional == fields.end() || additional->second.kind_case() != ::google::protobuf::Value::kBoolValue)
+    return "input contract requires a boolean additional_properties";
+  const auto required = fields.find("required");
+  if (required == fields.end() || required->second.kind_case() != ::google::protobuf::Value::kStructValue)
+    return "input contract requires a required object";
+  for (const auto& [name, declared] : required->second.struct_value().fields()) {
+    if (declared.kind_case() != ::google::protobuf::Value::kStringValue || !is_declarable_type(declared.string_value()))
+      return std::format("input contract declares an unknown type for field {}", name);
+    if (reserved_input_key(name))
+      return std::format("input contract declares the reserved field {}", name);
+  }
+  return std::nullopt;
+}
+
+auto run_service::start_bundle_run(const start_bundle_run_request& request, std::string_view principal)
+    -> std::expected<start_bundle_run_response, error> {
+  // Authentication and availability are properties of the caller and the
+  // composition, not deterministic decisions about a request, so they are
+  // refused before the ledger is touched.
+  if (principal.empty())
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
+  if (_bundle_repository == nullptr)
+    return std::unexpected(error(error_code::unavailable, "host-installed workflow bundle admission is not available"));
+  if (request.request_id().empty())
+    return std::unexpected(error(error_code::invalid_argument, "request_id is required"));
+
+  if (_policy_snapshot.empty() != _budget_snapshot.empty())
+    return std::unexpected(error(error_code::invalid_argument, "run admission configuration is incomplete"));
+  std::string policy_snapshot = _policy_snapshot;
+  std::string budget_snapshot = _budget_snapshot;
+  if (_policy_snapshot.empty()) {
+    const auto configuration = runtime_policy::resolve_configuration({}, {});
+    if (!configuration)
+      return std::unexpected(error(error_code::invalid_argument, configuration.error()));
+    policy_snapshot = runtime_policy::policy_snapshot_json(*configuration);
+    budget_snapshot = runtime_policy::budget_snapshot_json(*configuration);
+  }
+
+  const auto auto_resume      = request.has_auto_resume() ? request.auto_resume() : true;
+  const auto semantic_request = canonical_start_bundle_run_request(request, auto_resume);
+  const auto identity         = store::rpc_request_identity{.principal_      = std::string(principal),
+                                                            .request_id_     = request.request_id(),
+                                                            .api_version_    = "centurion.v1",
+                                                            .service_        = "centurion.v1.RunService",
+                                                            .method_         = "StartBundleRun",
+                                                            .request_sha256_ = crypto::sha256_hex(semantic_request)};
+
+  // Every deterministic refusal below commits a durable failure under this
+  // identity, so retrying the same identity and input replays exactly this
+  // answer while a changed input under it conflicts.
+  const auto refuse = [&](std::string_view code, std::string message) -> std::expected<start_bundle_run_response, error> {
+    auto refused = _bundle_repository->fail_request(
+        identity, store::rpc_failure_outcome{.error_code_ = std::string(code), .error_message_ = std::move(message)}, _clock());
+    if (refused)
+      return std::unexpected(error(error_code::internal, "durable bundle refusal did not report an outcome"));
+    return std::unexpected(translate_durable_failure(std::move(refused.error())));
+  };
+
+  if (request.bundle_name().empty())
+    return refuse("invalid_argument", "bundle_name is required");
+  if (request.bundle_version() == 0U)
+    return refuse("invalid_argument", "bundle_version must be greater than zero");
+
+  auto resolved = _bundle_repository->find(request.bundle_name(), request.bundle_version());
+  if (!resolved)
+    return std::unexpected(service_error(std::move(resolved.error())));
+  // An unknown bundle and one the caller may not start are the same answer, so a
+  // start can never be used to discover which bundles a host installed. This is
+  // the same rule authorize_run_lineage applies to a run identifier.
+  const auto authorized =
+      *resolved && std::ranges::contains((**resolved).identity_.authorized_principals_, std::string(principal));
+  if (!authorized)
+    return refuse("not_found", "host-installed workflow bundle does not exist");
+  const auto& bundle = **resolved;
+
+  if (auto malformed = validate_bundle_input_contract(bundle.identity_.input_contract_json_)) {
+    // The contract is host-installed, so a malformed one is a host defect rather
+    // than a caller error: it is reported, never guessed past, and it commits no
+    // durable refusal a later correct installation would be unable to shake off.
+    return std::unexpected(
+        error(error_code::internal, std::format("host-installed bundle contract is unusable: {}", *malformed)));
+  }
+  if (auto spoofed = find_reserved_key(request.input()))
+    return refuse("invalid_argument", std::format("input must not carry the reserved key {}", *spoofed));
+  if (contains_non_finite(request.input()))
+    return refuse("invalid_argument", "input numbers must be finite");
+  {
+    ::google::protobuf::Struct contract;
+    if (auto parsed = parse_json(bundle.identity_.input_contract_json_, contract, "parse bundle input contract"); !parsed)
+      return std::unexpected(std::move(parsed.error()));
+    if (auto rejected = check_bundle_input(contract, request.input()))
+      return refuse(rejected->error_code_, rejected->error_message_);
+  }
+
+  auto input_json = message_json(request.input());
+  if (!input_json)
+    return std::unexpected(std::move(input_json.error()));
+
+  static crypto::uuid_v7_source identifiers;
+  const auto                    run_id     = identifiers();
+  const auto                    event_id   = identifiers();
+  const auto                    created_at = _clock();
+  auto                          created    = _repository->create_run(
+      store::new_workflow_run{
+          .id_                    = run_id,
+          .definition_id_         = bundle.definition_id_,
+          .parent_run_id_         = std::nullopt,
+          .root_run_id_           = std::nullopt,
+          .continued_from_run_id_ = std::nullopt,
+          .history_generation_    = 0,
+          .parent_command_key_    = std::nullopt,
+          .input_json_            = std::move(*input_json),
+          .policy_snapshot_json_  = std::move(policy_snapshot),
+          .budget_snapshot_json_  = std::move(budget_snapshot),
+          .auto_resume_           = auto_resume,
+          .event_id_              = event_id,
+          .correlation_id_        = run_id,
+          .started_payload_json_  = {},
+          .created_at_            = created_at,
+      },
+      identity,
+      [&request](const store::workflow_definition& definition) -> std::expected<std::string, store::error> {
+        ::centurion::v1::RunStartedEvent started;
+        *started.mutable_workflow() = protobuf_definition(definition);
+        *started.mutable_input()    = request.input();
+        auto started_json           = message_json(started);
+        if (!started_json)
+          return std::unexpected(store::error(store::error_code::invalid_data, std::string(started_json.error().message())));
+        return std::move(*started_json);
+      },
+      std::nullopt, store::new_bundle_admission{.bundle_id_ = bundle.id_, .principal_ = std::string(principal)});
+  if (!created)
+    return std::unexpected(translate_durable_failure(std::move(created.error())));
+
+  auto run = protobuf_run(*_repository, *created);
+  if (!run)
+    return std::unexpected(std::move(run.error()));
+  start_bundle_run_response response;
+  *response.mutable_run()    = std::move(*run);
+  *response.mutable_bundle() = protobuf_bundle(bundle);
+  return response;
+}
+
+auto run_service::list_bundles(const list_workflow_bundles_request& request, std::string_view principal) const
+    -> std::expected<list_workflow_bundles_response, error> {
+  if (principal.empty())
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
+  if (_bundle_repository == nullptr)
+    return std::unexpected(error(error_code::unavailable, "host-installed workflow bundle admission is not available"));
+  constexpr std::uint32_t default_page_size = 50U;
+  constexpr std::uint32_t maximum_page_size = 100U;
+  auto page_size = request.has_page() && request.page().page_size() != 0U ? request.page().page_size() : default_page_size;
+  if (page_size > maximum_page_size)
+    page_size = maximum_page_size;
+  const auto cursor = request.has_page() && !request.page().page_token().empty()
+                          ? std::optional<std::string_view>{request.page().page_token()}
+                          : std::nullopt;
+  // One row beyond the page proves whether a continuation exists without a
+  // second query and without disclosing a count.
+  auto bundles = _bundle_repository->authorized_bundles(principal, cursor, page_size + 1U);
+  if (!bundles)
+    return std::unexpected(service_error(std::move(bundles.error())));
+  list_workflow_bundles_response response;
+  const auto                     has_more = bundles->size() > page_size;
+  if (has_more)
+    bundles->resize(page_size);
+  for (const auto& bundle : *bundles)
+    *response.add_bundles() = protobuf_bundle(bundle);
+  if (has_more && !bundles->empty())
+    response.mutable_page()->set_next_page_token(bundles->back().id_);
   return response;
 }
 

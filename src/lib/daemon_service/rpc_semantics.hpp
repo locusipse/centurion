@@ -65,6 +65,8 @@ enum class rpc_operation {
   get_artifact_upload,
   commit_artifact_upload,
   abort_artifact_upload,
+  start_bundle_run,
+  list_workflow_bundles,
 };
 
 /**
@@ -128,6 +130,7 @@ enum class capability_probe_source : unsigned {
   console   = 1U, /**< Resolved by `console_service::advertised_capability` itself. */
   workspace = 2U, /**< Resolved only behind `workspace_capability_probe`. */
   artifact  = 4U, /**< Resolved only behind `artifact_capability_probe`. */
+  bundle    = 8U, /**< Resolved only behind `bundle_capability_probe`. */
 };
 
 /** @brief Combine probe sources into the mask a gate composition supplies. */
@@ -186,6 +189,9 @@ enum class capability_probe_source : unsigned {
   case rpc_operation::commit_artifact_upload:
   case rpc_operation::abort_artifact_upload:
     return capability_probe_source::artifact;
+  case rpc_operation::start_bundle_run:
+  case rpc_operation::list_workflow_bundles:
+    return capability_probe_source::bundle;
   }
   return capability_probe_source::none;
 }

@@ -231,8 +231,11 @@ TEST_CASE("run-control migration is reversible and preserves prior rows", "[stor
   control_workspace workspace("migration");
   auto              database = open_database(workspace.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 25U);
+  REQUIRE(migrator.run(database).value() == 26U);
 
+  // Prepended, not renumbered: incrementing the first step would silently shorten
+  // this ladder by one while still passing.
+  REQUIRE(**migrator.revert(database) == 26);
   REQUIRE(**migrator.revert(database) == 25);
   REQUIRE(**migrator.revert(database) == 24);
   REQUIRE(**migrator.revert(database) == 23);
@@ -330,7 +333,10 @@ insert into activities (
    'completed-activity', 'legacy.activity', 'pure', '{}', '{}', 'completed', '{}',
    'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', '{}', '{}', 60, 61);
 )sql");
-  REQUIRE(migrator.run(database).value() == 17U);
+  REQUIRE(migrator.run(database).value() == 18U);
+  // Prepended, not renumbered: incrementing the first step would silently shorten
+  // this ladder by one while still passing.
+  REQUIRE(**migrator.revert(database) == 26);
   REQUIRE(**migrator.revert(database) == 25);
   REQUIRE(**migrator.revert(database) == 24);
   REQUIRE(**migrator.revert(database) == 23);
@@ -412,7 +418,7 @@ insert into activities (
   REQUIRE(second_revert.has_value());
   REQUIRE(second_revert->has_value());
   CHECK(**second_revert == 9);
-  REQUIRE(migrator.run(database).value() == 17U);
+  REQUIRE(migrator.run(database).value() == 18U);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from workflow_runs where control_generation = 1 and control_origin_run_id = id") == 2);
   CHECK(scalar(workspace.database_path(), "select cancellation_generation from activities where id = "

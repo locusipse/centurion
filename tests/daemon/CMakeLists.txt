@@ -110,6 +110,23 @@ catch_discover_tests(
   TEST_PREFIX "centurion.daemon.service."
   PROPERTIES LABELS "daemon;service;unit")
 
+add_executable(centurion_bundle_admission_tests bundle_admission_tests.cpp)
+
+target_compile_definitions(
+  centurion_bundle_admission_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_bundle_admission_tests
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::notify centurion::runtime_policy centurion::store
+          centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
+          centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_bundle_admission_tests
+  TEST_PREFIX "centurion.daemon.bundle."
+  PROPERTIES LABELS "daemon;bundle;service;unit")
+
 add_executable(centurion_bounded_stream_tests bounded_stream_tests.cpp)
 
 set_target_properties(centurion_bounded_stream_tests PROPERTIES CXX_MODULE_STD ON)

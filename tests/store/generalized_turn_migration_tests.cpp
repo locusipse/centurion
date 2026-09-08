@@ -255,7 +255,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto applied = migrations.run(database);
   INFO((applied ? std::string{} : std::string(applied.error().message())));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 25U);
+  CHECK(*applied == 26U);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_schema where type = 'table' and name in "
@@ -277,8 +277,14 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   database            = open_database(workspace.database_path());
   const auto verified = migrations.status(database);
   REQUIRE(verified.has_value());
-  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 25);
+  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 26);
 
+  // Prepended, not renumbered: incrementing the first step would silently shorten
+  // this ladder by one while still passing.
+  const auto reverted_workflow_bundles = migrations.revert(database);
+  REQUIRE(reverted_workflow_bundles.has_value());
+  REQUIRE(reverted_workflow_bundles->has_value());
+  CHECK(**reverted_workflow_bundles == 26);
   const auto reverted_effect_records = migrations.revert(database);
   REQUIRE(reverted_effect_records.has_value());
   REQUIRE(reverted_effect_records->has_value());
@@ -343,7 +349,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto reapplied = migrations.run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 10U);
+  CHECK(*reapplied == 11U);
   CHECK(scalar(workspace.database_path(), "select count(*) from _sqlx_migrations where version = 16") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 1);
@@ -374,6 +380,12 @@ TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 through 00
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
+  // Prepended, not renumbered: incrementing the first step would silently shorten
+  // this ladder by one while still passing.
+  const auto reverted_workflow_bundles = migrations.revert(database);
+  REQUIRE(reverted_workflow_bundles.has_value());
+  REQUIRE(reverted_workflow_bundles->has_value());
+  CHECK(**reverted_workflow_bundles == 26);
   const auto reverted_effect_records = migrations.revert(database);
   REQUIRE(reverted_effect_records.has_value());
   REQUIRE(reverted_effect_records->has_value());
@@ -447,13 +459,19 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
 
   const auto upgraded = migrations.run(database);
   REQUIRE(upgraded.has_value());
-  CHECK(*upgraded == 10);
+  CHECK(*upgraded == 11);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from model_attempts where turn_id is null and input_checkpoint_id is null and "
                "adapter_snapshot_id is null") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
+  // Prepended, not renumbered: incrementing the first step would silently shorten
+  // this ladder by one while still passing.
+  const auto reverted_workflow_bundles_again = migrations.revert(database);
+  REQUIRE(reverted_workflow_bundles_again.has_value());
+  REQUIRE(reverted_workflow_bundles_again->has_value());
+  CHECK(**reverted_workflow_bundles_again == 26);
   const auto reverted_effect_records_again = migrations.revert(database);
   REQUIRE(reverted_effect_records_again.has_value());
   REQUIRE(reverted_effect_records_again->has_value());
@@ -477,7 +495,7 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
   const auto reapplied = migrations.run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 8);
+  CHECK(*reapplied == 9);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
@@ -504,6 +522,9 @@ VALUES ('019f2000-0000-7000-8000-00000000000a','019f2000-0000-7000-8000-00000000
 COMMIT;
 )sql");
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
+  // One step per migration above 0016; prepended, never renumbered, because a
+  // ladder one step short stops reaching the migration whose refusal is asserted.
+  REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
@@ -529,6 +550,12 @@ TEST_CASE("migration 0016 downgrade failure preserves generalized rows, schema, 
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
 
+  // Prepended, not renumbered: incrementing the first step would silently shorten
+  // this ladder by one while still passing.
+  const auto reverted_workflow_bundles = migrations.revert(database);
+  REQUIRE(reverted_workflow_bundles.has_value());
+  REQUIRE(reverted_workflow_bundles->has_value());
+  CHECK(**reverted_workflow_bundles == 26);
   const auto reverted_effect_records = migrations.revert(database);
   REQUIRE(reverted_effect_records.has_value());
   REQUIRE(reverted_effect_records->has_value());

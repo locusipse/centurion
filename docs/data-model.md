@@ -276,6 +276,62 @@ Constraints:
 - `source_sha256` must match the stored source before execution.
 - A run references a definition version, never merely a mutable name.
 
+#### `workflow_bundles` (migration 0026 schema)
+
+Migration 0026 implements [ADR-0047](adr/0047-host-installed-bundle-admission.md).
+`workflow_bundles` holds one immutable row per host-installed workflow admission
+contract: bundle name, bundle version, the `name@version` qualified selector, the
+frozen definition it starts, its bounded declared input contract and that
+contract's SHA-256, the canonical sorted JSON array of principals authorized to
+start it, and the installation time. Update and delete triggers make an installed
+row immutable.
+
+Installation is a host-process capability: `store::bundle_repository::install` is
+the only writer, and no `centurion.v1` operation installs, edits, or removes a
+bundle. A caller selects a bundle by name and version, so unlike migration 0024's
+contract rows the identity is `(bundle_name, bundle_version)` rather than the whole
+frozen tuple — selection has to be unambiguous. Reinstalling an identical bundle
+returns the existing row and writes nothing; reinstalling one whose contract,
+authorized principals, or definition *content* differs is refused as a
+redefinition, so changing anything about a bundle means installing a new version.
+Identity uses definition content rather than the definition's minted identifier
+because a host that restarts mints a fresh identifier for unchanged source.
+
+An empty `authorized_principals_json` array is not a wildcard — there is no
+wildcard. A bundle installed without principals is inert.
+
+#### `bundle_run_admissions` (migration 0026 schema)
+
+| Column | Meaning |
+|---|---|
+| `run_id` | Admitted workflow run, and the row's primary key |
+| `bundle_id` | Frozen bundle that admitted the run |
+| `principal` | Authenticated principal the start was made under |
+| `rpc_request_id` | Owning durable request-ledger row |
+| `admitted_at` | Admission commit time |
+
+Constraints:
+
+- The row is written in the same transaction as the run, its first
+  `workflow.started` event, and the `rpc_requests` row, so an acknowledged
+  non-console start is never visible without its admission.
+- An insert trigger re-derives `principal` from the referenced ledger row, so an
+  admission can never claim an identity the authenticated request was not made
+  under.
+- A bundle admission is refused on a run that already carries a console link, and
+  a console link is refused on a bundle-admitted run. The two admission paths are
+  mutually exclusive at the schema in both directions, so "admitted without a
+  console session" is a durable property of the run rather than a property of the
+  code path that created it.
+- Rows are immutable and are never deleted: the admission is the authorization
+  target for every later read of that run. `run_service::authorize_run_lineage`
+  projects a run whose admission names another principal as the same non-leaking
+  not-found an absent run gives.
+- Migration 0026's downgrade aborts while any bundle or admission row exists,
+  because a run admitted by a named principal cannot be re-expressed as an unowned
+  baseline run without widening who may inspect it. A database that never
+  installed a bundle downgrades, reapplies, and keeps every identity it had.
+
 ### Workflow runs
 
 #### `workflow_runs`

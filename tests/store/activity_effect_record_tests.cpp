@@ -523,7 +523,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   REQUIRE(migrations.has_value());
   auto applied = migrations->run(connection);
   REQUIRE(applied.has_value());
-  CHECK(*applied == 25U);
+  CHECK(*applied == 26U);
   centurion::store::workflow_repository workflows(connection);
   centurion::store::activity_repository activities(connection);
   auto                                  run = prepare_running_workflow(workflows, evidence_uuid(0x20));
@@ -533,6 +533,10 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
               .publish_effect_record(publication(0x70, claimed, "spawn:build", centurion::store::effect_record_kind::intent,
                                                  R"json({"argv":["build"]})json", 20))
               .has_value());
+
+  // Step past 0026 first, which this database installed no bundle for, so the refusal under test is
+  // 0025's own. Prepended rather than renumbered: renumbering would test the wrong migration.
+  REQUIRE(migrations->revert(connection).has_value());
 
   // A reversible pair that discards recorded meaning is not reversible: an attempt whose effect was
   // durably recorded cannot be re-expressed as one that recorded nothing.
@@ -550,6 +554,13 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   schedule_effect(legacy_activities, legacy_run, 0x40, centurion::store::activity_effect::at_most_once, 0x50);
   const auto activities_before = scalar(legacy_workspace.database_path(), "select count(*) from activities");
 
+  // Prepended, not renumbered: incrementing the first step would silently shorten
+  // this ladder by one while still passing.
+  auto reverted_bundles = migrations->revert(legacy);
+  INFO((reverted_bundles.has_value() ? std::string_view{} : reverted_bundles.error().message()));
+  REQUIRE(reverted_bundles.has_value());
+  REQUIRE(reverted_bundles->has_value());
+  CHECK(**reverted_bundles == 26);
   auto reverted = migrations->revert(legacy);
   INFO((reverted.has_value() ? std::string_view{} : reverted.error().message()));
   REQUIRE(reverted.has_value());
@@ -557,7 +568,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   CHECK(**reverted == 25);
   auto reapplied = migrations->run(legacy);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 1U);
+  CHECK(*reapplied == 2U);
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activities") == activities_before);
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activity_effect_records") == 0);
 }

@@ -111,6 +111,39 @@ namespace centurion::daemon {
     -> std::expected<void, service::error>;
 
 /**
+ * @brief Start one host-installed bundle through the local adapter over the one application authority.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical StartBundleRun request carrying the request-ledger admission identity.
+ * @param principal Explicit authenticated principal mapped from the local listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @param policy_snapshot Frozen effective policy admitted with the run.
+ * @param budget_snapshot Frozen effective budgets admitted with the run.
+ * @return The admitted or replayed run with its bundle, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_start_bundle_run(const std::filesystem::path&             database_path,
+                                          const service::start_bundle_run_request& request, std::string_view principal,
+                                          std::span<const std::string> authorization_scopes,
+                                          service::audit_transport     transport = service::audit_transport::unix,
+                                          std::string policy_snapshot = {}, std::string budget_snapshot = {})
+    -> std::expected<service::start_bundle_run_response, service::error>;
+
+/**
+ * @brief List the bundles one authenticated principal may start through the local adapter.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical ListWorkflowBundles request.
+ * @param principal Explicit authenticated principal mapped from the local listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return The authorized bundle page, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_list_workflow_bundles(const std::filesystem::path&                  database_path,
+                                               const service::list_workflow_bundles_request& request, std::string_view principal,
+                                               std::span<const std::string> authorization_scopes,
+                                               service::audit_transport     transport = service::audit_transport::unix)
+    -> std::expected<service::list_workflow_bundles_response, service::error>;
+
+/**
  * @brief Replay authorized console entries through the local authenticated service composition.
  * @param database_path Migrated SQLite database opened for this call.
  * @param request Canonical WatchConsole request.
