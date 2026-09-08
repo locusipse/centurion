@@ -585,11 +585,36 @@ auto evidence_view::process_claims(std::string_view attempt_id) const -> std::ve
 }
 
 auto evidence_view::proven_outcome() const -> std::optional<store::activity_effect_record> {
-  const auto match = std::ranges::find_if(_records, [](const auto& record) { return record.terminal_; });
-  if (match == _records.end()) {
-    return std::nullopt;
+  // Two things narrow the search, and both are load-bearing.
+  //
+  // The record must belong to an attempt this view classifies as `resolved`. A terminal record in an
+  // attempt that is not resolved does not prove that attempt's admitted operation, and the durable
+  // acceptance path is attempt-scoped: it re-queries proof for the attempt named on the request.
+  //
+  // Among those, an `admitted` record wins over a `documentary` one wherever both exist. Both
+  // durable consumers require admitted proof -- `recover_expired` reads
+  // `terminal = 1 AND disposition = 'admitted'`, and `accept_reconciled_outcome` refuses anything
+  // else -- so returning an earlier documentary record would mask genuine proof published later and
+  // park an activity forever that in fact holds an accepted outcome. Records are already ordered by
+  // publication time then identifier, so the first admitted match is the earliest genuine proof.
+  std::optional<store::activity_effect_record> documented;
+  for (const auto& attempt : attempts()) {
+    if (disposition(attempt) != effect_disposition::resolved) {
+      continue;
+    }
+    for (const auto& record : _records) {
+      if (record.attempt_id_ != attempt || !record.terminal_) {
+        continue;
+      }
+      if (record.disposition_ == store::effect_record_disposition::admitted) {
+        return record;
+      }
+      if (!documented) {
+        documented = record;
+      }
+    }
   }
-  return *match;
+  return documented;
 }
 
 auto evidence_view::staged_object_keys() const -> std::vector<std::string> {

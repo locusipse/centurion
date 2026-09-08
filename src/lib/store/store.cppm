@@ -3181,6 +3181,12 @@ export struct fail_activity_request {
    * surviving effect, so the caller sets this when the classified failure is real but the effect's
    * outcome is not. The classified failure stays durably inspectable either way; only the terminal
    * assertion and any automatic retry are withheld.
+   *
+   * The store honours this only where repeating the effect is unsafe (ADR-0046). A `pure` or
+   * `idempotent` activity keeps its frozen contract that repetition is safe and is routed by the
+   * ordinary retry rules, exactly as `recover_expired` returns one to `pending` on the same durable
+   * shape; parking it here would make identical evidence resolve differently depending on whether
+   * the worker returned or its host died.
    */
   bool unresolved_{};
 };
@@ -3731,6 +3737,15 @@ public:
    * new effect, and a checkpoint would assert ownership the publisher no longer holds — but records
    * `evidence` as `documentary`, which documents a prior effect without creating eligibility. This
    * call never completes, fails, or cancels an activity; terminal acceptance stays separately fenced.
+   *
+   * A terminal activity status refuses an `intent` or `checkpoint` on the same grounds (ADR-0046).
+   * `cancel` moves neither generation, so without this a handler that outlived a direct cancel
+   * would be told a brand-new effect is authorized on an activity nobody will accept a result for.
+   * Evidence is still recorded, because a cancelled effect that really ran must stay visible.
+   *
+   * An attempt admits at most one operation: a second `intent` under a different operation key is
+   * refused with `conflict`, which is what keeps the per-attempt effect disposition able to report
+   * an unaccounted operation instead of masking it behind a sibling operation that resolved.
    *
    * @param request Record identity, canonical content, staging reference, and expected generations.
    * @return The committed record and whether it was an exact repeat, or a classified error.

@@ -1,7 +1,17 @@
 # 0045 — Fenced durable extension evidence
 
-- Status: accepted
+- Status: superseded by 0046
 - Date: 2026-09-07
+
+> Superseded by
+> [ADR-0046](0046-effect-evidence-admission-and-outcome-identity.md), which
+> carries this decision's core forward — the intent rule as the only source of
+> negative knowledge, the admit/document asymmetry, structured process identity,
+> reference-aware staging reclamation, attempt-scoped operation keys — and
+> corrects what this decision left underspecified: what a terminal record's
+> content is, when an unadmitted outcome parks, which record counts as proof,
+> what makes a fence obsolete, and what an attempt's disposition is a
+> disposition of.
 
 ## Context
 

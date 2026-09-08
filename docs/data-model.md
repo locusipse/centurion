@@ -727,7 +727,8 @@ effect.
 
 #### `activity_effect_records` (migration 0025 schema)
 
-Migration 0025 implements [ADR-0045](adr/0045-fenced-durable-extension-evidence.md).
+Migration 0025 implements [ADR-0045](adr/0045-fenced-durable-extension-evidence.md),
+as superseded by [ADR-0046](adr/0046-effect-evidence-admission-and-outcome-identity.md).
 `activity_effect_records` holds one immutable row per published effect
 operation.
 
@@ -755,6 +756,15 @@ different field is a conflict. Keys are attempt-scoped rather than
 activity-scoped so a retry reusing the same logical key never inherits an
 earlier attempt's intent.
 
+**An attempt admits at most one operation.** A second admitted `intent` under a
+different operation key in the same attempt is a conflict. Per-attempt
+classification folds an admitted intent, any checkpoint, and any terminal row
+across that attempt's rows, which describes a single operation only while this
+rule holds; without it, one operation's terminal evidence would classify the
+attempt `resolved` while another operation's effect stayed unaccounted for. A
+handler needing two effects uses two attempts, or admits one composite
+operation and describes its parts in `content_json`.
+
 **No effect may start before its intent record commits.** That ordering rule is
 what gives recovery negative knowledge: with no admitted `intent` for an
 attempt, the effect provably never started. Every other durable signal here is
@@ -773,6 +783,24 @@ would make an executed effect look retryable. A `documentary` row changes no
 activity status and creates no eligibility. Terminal acceptance stays separately
 fenced on `lease_generation` in the completion transaction.
 
+A terminal activity status — `completed`, `failed`, `cancelled`, or
+`abandoned` — is obsolete for admission whatever the generations say, and
+refuses an `intent` or `checkpoint` on the same grounds. `cancel` moves neither
+generation, so without this a handler that outlived a direct activity cancel
+would be told a brand-new effect is authorized on an activity nobody will accept
+a result for. `evidence` still commits, because an effect that ran before the
+cancel must stay visible. Row `disposition` remains derived from the generations
+alone: it records whether the publisher still held the fence it believed it
+held, while whether a row can change anything is decided by the acceptance path,
+which admits only `reconciliation_required`.
+
+**A `terminal` row's `content_json` is the activity result, bare.**
+`accept_reconciled_outcome` stores it verbatim as `activities.result_json`, so a
+workflow resuming from a reconciled acceptance observes exactly what a live
+`complete` would have committed. A producer of terminal evidence never wraps the
+result in an envelope; non-terminal evidence proves nothing about the effect and
+is never read as a result.
+
 `terminal` and the process columns are typed and constrained rather than
 conventions inside `content_json`, because recovery must answer "is this outcome
 proven?" and "is that process ours?" without interpreting caller-defined
@@ -787,7 +815,19 @@ Recovery classifies each attempt as `no_effect_admitted` (retry is safe),
 never absence), `unresolved` (checkpointed, outcome unproven), or `resolved`
 (terminal evidence). An activity takes its most blocking attempt's
 classification. Reconciliation reads these rows to discover an outcome and never
-reruns the original effect to find one.
+reruns the original effect to find one. The row it presents as proof is scoped
+to an attempt classified `resolved` and prefers an `admitted` row over a
+`documentary` one, matching what the durable acceptance path will accept: an
+earlier documentary row must not mask genuine proof published later.
+
+An unresolved failure — a real classified failure whose effect's outcome nobody
+observed — parks the activity in `reconciliation_required` only where repeating
+the effect is unsafe. `pure` and `idempotent` keep their frozen contract that
+repetition is safe and are routed by the ordinary retry rules, exactly as
+`recover_expired` returns one to `pending` on the identical durable shape; the
+store re-derives the class from the activity row rather than trusting the
+caller's flag. `not_dispatched` does not qualify as safe here, because an
+admitted intent contradicts it.
 
 Staging reclamation is reference-aware, not age-based:
 `activity_repository::reclaimable_staged_objects` returns only candidates that

@@ -398,6 +398,12 @@ public:
 
   /**
    * @brief Classify what one attempt's records prove about its effect.
+   *
+   * The classification folds an admitted intent, any checkpoint, and any terminal record across the
+   * attempt's records. That is sound only because the store admits at most one operation per
+   * attempt (ADR-0046); were a second operation admitted, one operation's terminal evidence could
+   * classify the attempt `resolved` while another's effect stayed unaccounted for.
+   *
    * @param attempt_id Attempt to classify.
    * @return Effect disposition for that attempt.
    */
@@ -421,7 +427,18 @@ public:
   [[nodiscard]] auto process_claims(std::string_view attempt_id) const -> std::vector<process_claim>;
 
   /**
-   * @brief Earliest record proving a terminal outcome, across every attempt.
+   * @brief Record whose terminal evidence the durable acceptance path may act on.
+   *
+   * The search runs over attempts this view classifies as `resolved`, and prefers an `admitted`
+   * record over a `documentary` one. Both durable consumers require admitted proof, so returning an
+   * earlier documentary record would mask genuine proof published later and park an activity that
+   * in fact holds an acceptable outcome. A documentary record is returned only when no admitted one
+   * exists, which is what lets a reconciler report the effect without reviving eligibility.
+   *
+   * The content of the returned record *is* the activity result: `accept_reconciled_outcome` stores
+   * it verbatim, so anything that publishes terminal evidence publishes the bare result and never
+   * an envelope around it.
+   *
    * @return Proving record, empty when no outcome is proven.
    */
   [[nodiscard]] auto proven_outcome() const -> std::optional<store::activity_effect_record>;
@@ -559,6 +576,11 @@ public:
    * A handler must await this successfully before it starts the effect. That ordering is what
    * makes a missing intent a proof that nothing happened, and it is the only negative knowledge
    * recovery has.
+   *
+   * An attempt admits at most one operation (ADR-0046): a second intent under a different key is
+   * refused with `conflict`, because the per-attempt disposition could not otherwise keep a second
+   * operation's ambiguity visible. Republishing the same key with identical content is an exact
+   * repeat and returns the committed record.
    *
    * @param operation_key Stable key identifying this operation within the attempt.
    * @param content_json Canonical non-secret description of the intended effect.

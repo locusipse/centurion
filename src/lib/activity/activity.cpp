@@ -162,11 +162,16 @@ auto document_late_outcome(store::activity_repository& repository, const store::
     return;
   }
   const auto succeeded = result.status_ == execution_status::succeeded && result.result_json_.has_value();
-  const auto content =
-      succeeded
-          ? std::format(R"json({{"schema_version":1,"outcome":"succeeded","result":{}}})json", *result.result_json_)
-          : std::format(R"json({{"schema_version":1,"outcome":"interrupted","error_class":"{}"}})json",
-                        result.error_class_.empty() ? std::string_view("cancelled") : std::string_view(result.error_class_));
+  // ADR-0046: terminal evidence content *is* the activity result. `accept_reconciled_outcome` stores
+  // this content verbatim as `activities.result_json`, so a workflow resuming from a reconciled
+  // acceptance must observe exactly what it would have observed from a live `complete`. Wrapping the
+  // result in an envelope here would make the durable result depend on whether the host was drained
+  // or allowed to finish, which is a replay-determinism break. The non-terminal branch proves
+  // nothing about the effect and is diagnostic, so it keeps its self-describing shape.
+  const auto content = succeeded ? *result.result_json_
+                                 : std::format(R"json({{"schema_version":1,"outcome":"interrupted","error_class":"{}"}})json",
+                                               result.error_class_.empty() ? std::string_view("cancelled")
+                                                                           : std::string_view(result.error_class_));
   static_cast<void>(repository.publish_effect_record(store::publish_effect_record_request{
       .id_                               = std::move(record_id),
       .activity_id_                      = claim.activity_.id_,
@@ -438,8 +443,17 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   const auto knowledge =
       state->registration_ ? read_attempt_effects(*_repository, state->claim_.attempt_.id_) : attempt_effect_knowledge{};
   const auto unresolved = knowledge.admitted_effect_ && !knowledge.proven_outcome_;
+  // ADR-0046: an unadmitted outcome parks the activity only where repeating the effect is unsafe.
+  // `pure` and `idempotent` carry a frozen contract that repetition is safe, and `recover_expired`
+  // already hands an expired attempt of those classes straight back to a worker on this same durable
+  // shape. Withholding the retry timer here purely because the worker returned instead of dying
+  // would make the fate of identical evidence depend on how the host stopped. The store re-derives
+  // this from the activity row and is authoritative; this only decides whether a timer is offered.
+  const auto repetition_is_safe = state->claim_.activity_.effect_ == store::activity_effect::pure ||
+                                  state->claim_.activity_.effect_ == store::activity_effect::idempotent;
+  const auto parked             = unresolved && !repetition_is_safe;
   const auto retry_at =
-      !unresolved && result.retry_after_ ? std::optional<store::timestamp>(finished_at + *result.retry_after_) : std::nullopt;
+      !parked && result.retry_after_ ? std::optional<store::timestamp>(finished_at + *result.retry_after_) : std::nullopt;
   auto failed = _repository->fail(store::fail_activity_request{
       .activity_id_        = state->claim_.activity_.id_,
       .attempt_id_         = state->claim_.attempt_.id_,

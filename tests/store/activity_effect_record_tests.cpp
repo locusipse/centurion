@@ -561,3 +561,218 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activities") == activities_before);
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activity_effect_records") == 0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// ADR-0046 -- an unadmitted outcome parks by effect class, not by how the host stopped.
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+/** @brief Fail a claimed attempt the way the worker does once its handler admitted an effect. */
+auto fail_with_unadmitted_outcome(centurion::store::activity_repository&  activities,
+                                  const centurion::store::activity_claim& claimed, std::uint64_t event_id,
+                                  std::optional<std::uint64_t> timer_id, std::optional<std::int64_t> retry_at)
+    -> std::expected<centurion::store::activity, centurion::store::error> {
+  return activities.fail(centurion::store::fail_activity_request{
+      .activity_id_        = claimed.activity_.id_,
+      .attempt_id_         = claimed.attempt_.id_,
+      .worker_id_          = claimed.attempt_.worker_id_,
+      .lease_generation_   = claimed.activity_.lease_generation_,
+      .error_class_        = "unavailable",
+      .error_message_      = "the spawned build reported a transient failure",
+      .error_json_         = R"json({"code":"unavailable","retryable":true})json",
+      .timer_id_           = timer_id ? std::optional{evidence_uuid(*timer_id)} : std::nullopt,
+      .retry_at_           = retry_at ? std::optional{evidence_time(*retry_at)} : std::nullopt,
+      .event_id_           = evidence_uuid(event_id),
+      .correlation_id_     = claimed.activity_.run_id_,
+      .event_payload_json_ = R"json({"schema_version":1,"error":{"code":"unavailable"}})json",
+      .failed_at_          = evidence_time(200),
+      .unresolved_         = true,
+  });
+}
+
+} // namespace
+
+TEST_CASE("an idempotent activity whose admitted effect failed retryably is retried, not parked forever",
+          "[store][evidence][SCN-2682]") {
+  evidence_workspace workspace("unresolved-idempotent");
+  auto               connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  auto                                  run = prepare_running_workflow(workflows, evidence_uuid(0x20));
+  schedule_effect(activities, run, 0x40, centurion::store::activity_effect::idempotent, 0x50);
+
+  auto claimed = claim(activities, "spawner", 0x60, 10, 10'000);
+  REQUIRE(activities
+              .publish_effect_record(publication(0x70, claimed, "spawn:build", centurion::store::effect_record_kind::intent,
+                                                 R"json({"argv":["build"]})json", 20))
+              .has_value());
+
+  // The handler admitted its effect and then failed retryably. Nothing proved the effect's outcome,
+  // so the worker reports the failure as unresolved -- the same durable shape a lease expiry leaves.
+  auto failed = fail_with_unadmitted_outcome(activities, claimed, 0x80, 0x81, 300);
+  INFO((failed.has_value() ? std::string_view{} : failed.error().message()));
+  REQUIRE(failed.has_value());
+
+  // `idempotent` froze the contract that repetition is safe, so the unadmitted outcome does not
+  // strand the activity: it waits for its retry exactly as `recover_expired` would return it.
+  CHECK(failed->status_ == centurion::store::activity_status::waiting_retry);
+  auto timers = activities.timers(claimed.activity_.id_);
+  REQUIRE(timers.has_value());
+  REQUIRE(timers->size() == 1);
+  CHECK(timers->front().fire_at_ == evidence_time(300));
+  CHECK(timers->front().status_ == centurion::store::timer_status::pending);
+
+  // The same evidence read by the crash path agrees, which is the whole point: the fate of an
+  // activity cannot depend on whether its worker returned or its host died.
+  auto events = workflows.events(run.id_);
+  REQUIRE(events.has_value());
+  CHECK(events->back().event_type_ == "activity.retry_scheduled");
+}
+
+TEST_CASE("an at-most-once activity whose admitted effect failed is parked for reconciliation", "[store][evidence][SCN-2682]") {
+  evidence_workspace workspace("unresolved-at-most-once");
+  auto               connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  auto                                  run = prepare_running_workflow(workflows, evidence_uuid(0x20));
+  schedule_effect(activities, run, 0x40, centurion::store::activity_effect::at_most_once, 0x50);
+
+  auto claimed = claim(activities, "spawner", 0x60, 10, 10'000);
+  REQUIRE(activities
+              .publish_effect_record(publication(0x70, claimed, "spawn:build", centurion::store::effect_record_kind::intent,
+                                                 R"json({"argv":["build"]})json", 20))
+              .has_value());
+
+  auto failed = fail_with_unadmitted_outcome(activities, claimed, 0x80, 0x81, 300);
+  INFO((failed.has_value() ? std::string_view{} : failed.error().message()));
+  REQUIRE(failed.has_value());
+
+  // Repeating an at-most-once effect whose outcome nobody observed is exactly what ADR-0045 forbids,
+  // so this one parks and arms no timer, whatever the caller asked for.
+  CHECK(failed->status_ == centurion::store::activity_status::reconciliation_required);
+  auto timers = activities.timers(claimed.activity_.id_);
+  REQUIRE(timers.has_value());
+  CHECK(timers->empty());
+}
+
+namespace {
+
+/** @brief Cancel a claimed activity and assert that doing so moved neither generation. */
+auto cancel_claimed(centurion::store::activity_repository& activities, const centurion::store::workflow_run& run,
+                    const centurion::store::activity_claim& claimed, std::uint64_t event_id, std::int64_t at_offset) -> void {
+  auto cancelled = activities.cancel(centurion::store::cancel_activity_request{
+      .activity_id_        = claimed.activity_.id_,
+      .reason_             = "operator cancelled the build",
+      .event_id_           = evidence_uuid(event_id),
+      .correlation_id_     = run.id_,
+      .event_payload_json_ = R"json({"schema_version":1,"reason":"operator"})json",
+      .cancelled_at_       = evidence_time(at_offset),
+  });
+  INFO((cancelled.has_value() ? std::string_view{} : cancelled.error().message()));
+  REQUIRE(cancelled.has_value());
+  // Cancellation moves neither generation, so the handler still holds what looks like a live fence
+  // and a generation comparison alone cannot refuse anything it publishes next.
+  CHECK(cancelled->lease_generation_ == claimed.activity_.lease_generation_);
+  CHECK(cancelled->cancellation_generation_ == claimed.activity_.cancellation_generation_);
+}
+
+} // namespace
+
+TEST_CASE("a cancelled activity admits no first effect even though cancellation moves no generation",
+          "[store][evidence][SCN-2683]") {
+  evidence_workspace workspace("cancel-fence-intent");
+  auto               connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  auto                                  run = prepare_running_workflow(workflows, evidence_uuid(0x20));
+  schedule_effect(activities, run, 0x40, centurion::store::activity_effect::at_most_once, 0x50);
+
+  // The handler had admitted nothing when the cancel landed, so the activity's own status is the
+  // only thing that can refuse its first intent. Admitting one would be the store telling a handler
+  // that a brand-new effect is authorized on an activity nobody will ever accept a result for.
+  auto unstarted = claim(activities, "spawner", 0x60, 10, 10'000);
+  cancel_claimed(activities, run, unstarted, 0x80, 100);
+
+  auto first_intent = activities.publish_effect_record(publication(
+      0x81, unstarted, "spawn:build", centurion::store::effect_record_kind::intent, R"json({"argv":["build"]})json", 110));
+  REQUIRE_FALSE(first_intent.has_value());
+  CHECK(first_intent.error().code() == centurion::store::error_code::conflict);
+
+  auto records = activities.effect_records(unstarted.activity_.id_);
+  REQUIRE(records.has_value());
+  CHECK(records->empty());
+}
+
+TEST_CASE("a cancelled activity takes no checkpoint but still records the evidence of what already ran",
+          "[store][evidence][SCN-2683]") {
+  evidence_workspace workspace("cancel-fence-checkpoint");
+  auto               connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  auto                                  run = prepare_running_workflow(workflows, evidence_uuid(0x20));
+  schedule_effect(activities, run, 0x40, centurion::store::activity_effect::at_most_once, 0x50);
+
+  auto started = claim(activities, "spawner", 0x60, 10, 10'000);
+  REQUIRE(activities
+              .publish_effect_record(publication(0x70, started, "spawn:build", centurion::store::effect_record_kind::intent,
+                                                 R"json({"argv":["build"]})json", 20))
+              .has_value());
+  cancel_claimed(activities, run, started, 0x80, 100);
+
+  // A checkpoint asserts live ownership of an activity nobody will ever accept a result for.
+  auto late_checkpoint = activities.publish_effect_record(publication(0x81, started, "spawn:build/started",
+                                                                      centurion::store::effect_record_kind::checkpoint,
+                                                                      R"json({"phase":"started"})json", 110));
+  REQUIRE_FALSE(late_checkpoint.has_value());
+  CHECK(late_checkpoint.error().code() == centurion::store::error_code::conflict);
+
+  // Evidence keeps crossing the fence: an effect that really ran before the cancel must stay
+  // visible, and recording it changes no status.
+  auto late_evidence = activities.publish_effect_record(publication(
+      0x82, started, "spawn:build/exit", centurion::store::effect_record_kind::evidence, R"json({"exit_code":0})json", 120));
+  INFO((late_evidence.has_value() ? std::string_view{} : late_evidence.error().message()));
+  REQUIRE(late_evidence.has_value());
+  auto still_cancelled = activities.find(started.activity_.id_);
+  REQUIRE(still_cancelled.has_value());
+  REQUIRE(still_cancelled->has_value());
+  CHECK((**still_cancelled).status_ == centurion::store::activity_status::cancelled);
+}
+
+TEST_CASE("an attempt admits at most one operation, so a second operation cannot hide behind the first",
+          "[store][evidence][SCN-2684]") {
+  evidence_workspace workspace("one-operation");
+  auto               connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  auto                                  run = prepare_running_workflow(workflows, evidence_uuid(0x20));
+  schedule_effect(activities, run, 0x40, centurion::store::activity_effect::at_most_once, 0x50);
+
+  auto claimed = claim(activities, "spawner", 0x60, 10, 10'000);
+  REQUIRE(activities
+              .publish_effect_record(publication(0x70, claimed, "spawn:build", centurion::store::effect_record_kind::intent,
+                                                 R"json({"argv":["build"]})json", 20))
+              .has_value());
+
+  // Operation B under a live fence is refused. Admitting it would let operation A's terminal
+  // evidence classify the whole attempt `resolved` while B's effect stayed unaccounted for.
+  auto second = activities.publish_effect_record(publication(
+      0x71, claimed, "spawn:deploy", centurion::store::effect_record_kind::intent, R"json({"argv":["deploy"]})json", 30));
+  REQUIRE_FALSE(second.has_value());
+  CHECK(second.error().code() == centurion::store::error_code::conflict);
+
+  // The one admitted operation still replays and still resolves normally.
+  auto repeat = activities.publish_effect_record(publication(
+      0x70, claimed, "spawn:build", centurion::store::effect_record_kind::intent, R"json({"argv":["build"]})json", 20));
+  REQUIRE(repeat.has_value());
+  CHECK(repeat->replayed_);
+
+  auto records = activities.effect_records(claimed.activity_.id_);
+  REQUIRE(records.has_value());
+  CHECK(records->size() == 1);
+}

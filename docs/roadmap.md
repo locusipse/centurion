@@ -62,6 +62,21 @@ weaker token, so ownership stays `unknown` instead of being falsely proven.
 Evidence staging is swept by reference at startup, with the store answering the
 reference question and the service owning the deletion.
 
+Review of that slice found four rules ADR-0045 had left underspecified, and
+[ADR-0046](adr/0046-effect-evidence-admission-and-outcome-identity.md) now
+supersedes it while carrying its core forward. A terminal record's content *is*
+the activity result, bare, so a drained host and a host allowed to finish commit
+the same durable result instead of differing by an envelope. An unadmitted
+outcome parks by effect class rather than by how the host stopped, so a `pure` or
+`idempotent` activity whose handler failed retryably is retried exactly as an
+expired lease would have retried it, instead of parking forever. Presented proof
+is scoped to a `resolved` attempt and prefers an `admitted` record, so an earlier
+documentary report cannot mask genuine proof published later. A terminal activity
+status is obsolete for admission whatever the generations say, closing the direct
+`cancel` path where a late handler could still be told a brand-new effect was
+authorized; and an attempt admits at most one operation, so a second operation's
+unaccounted effect cannot hide behind the first's terminal evidence.
+
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
 [data-model.md](data-model.md). Milestones are ordered to prove the durability

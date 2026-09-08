@@ -5367,12 +5367,21 @@ WHERE id = ?1 AND activity_id = ?2 AND worker_id = ?3
   }
   sqlite3_reset(dispatch_query.get());
 
-  const auto retry_safe = *dispatch == dispatch_state::not_dispatched || (**current).effect_ == activity_effect::pure ||
-                          (**current).effect_ == activity_effect::idempotent;
+  const auto repetition_is_safe =
+      (**current).effect_ == activity_effect::pure || (**current).effect_ == activity_effect::idempotent;
+  const auto retry_safe = *dispatch == dispatch_state::not_dispatched || repetition_is_safe;
   // An unresolved failure is one where the classification is real but the effect's outcome is not
   // known. Asserting `failed` there would claim proof the runtime does not have, so the activity is
   // parked for reconciliation and no retry timer is armed, whatever the caller requested.
-  const auto target_status = request.unresolved_ ? activity_status::reconciliation_required
+  //
+  // ADR-0046: that parking is decided by the effect class, not by the mere fact that an outcome is
+  // unadmitted. `recover_expired` reads the identical durable shape -- an admitted intent with no
+  // admitted terminal evidence -- and returns a `pure` or `idempotent` activity to `pending`,
+  // because their frozen contract says repetition is safe. Parking one here would make the same
+  // evidence resolve differently depending on whether the worker returned or its host died.
+  // `not_dispatched` deliberately does not qualify: an admitted intent contradicts it, and it is
+  // exactly the shape whose absence of proof must not be read as absence of effect.
+  const auto target_status = request.unresolved_ && !repetition_is_safe ? activity_status::reconciliation_required
                              : request.retry_at_
                                  ? (retry_safe ? activity_status::waiting_retry : activity_status::reconciliation_required)
                                  : activity_status::failed;
@@ -6373,7 +6382,7 @@ auto activity_repository::publish_effect_record(const publish_effect_record_requ
 
   statement fence;
   if (auto prepared = fence.prepare(connection, R"sql(
-SELECT lease_generation, cancellation_generation FROM activities WHERE id = ?1
+SELECT lease_generation, cancellation_generation, status FROM activities WHERE id = ?1
 )sql");
       !prepared) {
     rollback(connection);
@@ -6395,16 +6404,68 @@ SELECT lease_generation, cancellation_generation FROM activities WHERE id = ?1
   }
   const auto live_lease        = static_cast<std::uint64_t>(sqlite3_column_int64(fence.get(), 0));
   const auto live_cancellation = static_cast<std::uint64_t>(sqlite3_column_int64(fence.get(), 1));
+  auto       live_status_text  = required_text(fence.get(), 2, "activities.status");
+  if (!live_status_text) {
+    rollback(connection);
+    return std::unexpected(std::move(live_status_text.error()));
+  }
+  auto live_status = parse_activity_status(*live_status_text);
+  if (!live_status) {
+    rollback(connection);
+    return std::unexpected(std::move(live_status.error()));
+  }
   const auto current =
       live_lease == request.expected_lease_generation_ && live_cancellation == request.expected_cancellation_generation_;
+  // ADR-0046: an activity that has reached a terminal status is obsolete for admission whatever its
+  // generations say. `cancel` moves neither generation, so a generation comparison alone would let a
+  // handler that outlived a direct cancel publish an admitted `intent` -- the store telling it a
+  // brand-new effect is authorized on an activity nobody will ever accept a result for -- or a
+  // `checkpoint`, which asserts live ownership it no longer holds. The fence for *admitting an
+  // effect* is therefore the generations together with the activity's own status.
+  const auto terminated = *live_status == activity_status::completed || *live_status == activity_status::failed ||
+                          *live_status == activity_status::cancelled || *live_status == activity_status::abandoned;
   // An obsolete generation may document a prior effect but may never admit a new one, and a
   // checkpoint under a dead fence would assert live ownership the publisher no longer holds.
-  if (!current && request.kind_ != effect_record_kind::evidence) {
+  if ((!current || terminated) && request.kind_ != effect_record_kind::evidence) {
     rollback(connection);
-    return std::unexpected(
-        error(error_code::conflict, "an obsolete generation cannot admit a new effect or assert process ownership"));
+    return std::unexpected(error(error_code::conflict, "an obsolete generation or terminal activity cannot admit a new effect "
+                                                       "or assert process ownership"));
   }
   const auto disposition = current ? effect_record_disposition::admitted : effect_record_disposition::documentary;
+
+  // ADR-0046: an attempt admits at most one operation. The per-attempt effect disposition is folded
+  // by ORing an admitted intent, any checkpoint and any terminal record across the attempt's
+  // records, which is only sound while those records describe a single operation. A second admitted
+  // operation would let one operation's terminal evidence classify the attempt `resolved` while
+  // another operation's effect is still unaccounted for -- exactly the masking the activity-level
+  // "most blocking attempt wins" rule exists to prevent, reappearing one level down. Publishing an
+  // identical intent under the same key already returned above, so this refuses only a genuinely
+  // second operation. A handler needing two effects uses two attempts or one composite operation.
+  if (request.kind_ == effect_record_kind::intent && disposition == effect_record_disposition::admitted) {
+    statement admitted;
+    if (auto prepared = admitted.prepare(connection, R"sql(
+SELECT count(*) FROM activity_effect_records
+WHERE attempt_id = ?1 AND record_kind = 'intent' AND disposition = 'admitted'
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, admitted.get(), 1, request.attempt_id_, "bind admitted intent attempt"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(admitted.get()) != SQLITE_ROW) {
+      auto failure = sqlite_error(connection, "count admitted attempt intents");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    if (sqlite3_column_int64(admitted.get(), 0) != 0) {
+      rollback(connection);
+      return std::unexpected(error(error_code::conflict, "an attempt may admit at most one operation, so a second intent "
+                                                         "under a different operation key cannot be admitted"));
+    }
+  }
 
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(

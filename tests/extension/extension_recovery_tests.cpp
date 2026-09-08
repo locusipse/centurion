@@ -207,6 +207,7 @@ enum class handler_behavior {
   admit_then_lose_caller, /**< Publish an intent and block; nothing is ever heard about the effect. */
   admit_then_prove_late,  /**< Publish an intent, wait for a fence change, then prove the outcome. */
   succeed_immediately,    /**< Publish an intent and terminal evidence, then return success at once. */
+  succeed_without_proof,  /**< Publish an intent, perform the effect, and report success proving nothing. */
 };
 
 constexpr std::string_view proven_result = R"json({"exit_code":0})json";
@@ -267,7 +268,9 @@ auto spawn_handler(handler_state& shared, act::activity_context context) -> cent
     REQUIRE(late.has_value());
   }
 
-  if (waited == centurion::async::wait_status::cancelled) {
+  // A drained handler that finished its work reports success; the worker is the one that has lost
+  // the right to commit it, and what it durably records on the way out is what recovery will read.
+  if (waited == centurion::async::wait_status::cancelled && shared.behavior_ != handler_behavior::succeed_without_proof) {
     co_return act::execution_result{
         .status_        = act::execution_status::failed,
         .result_json_   = std::nullopt,
@@ -1127,4 +1130,72 @@ TEST_CASE("acceptance refuses proof that arrived under an obsolete fence even wh
   REQUIRE(unchanged.has_value());
   CHECK((**unchanged).status_ == st::activity_status::reconciliation_required);
   CHECK_FALSE((**unchanged).result_json_.has_value());
+}
+
+// ---------------------------------------------------------------------------------------------
+// ADR-0046 -- a durable activity result may not depend on how the host stopped.
+// ---------------------------------------------------------------------------------------------
+
+TEST_CASE("a drained handler's late outcome is accepted as the same result a live completion would have committed",
+          "[extension][recovery][SCN-2686]") {
+  recovery_workspace      workspace("drained");
+  auto                    connection = open_migrated(workspace.database_path());
+  st::workflow_repository workflows(connection);
+  st::activity_repository activities(connection);
+  const auto              run_id    = prepare_run(workflows, true);
+  const auto              scheduled = schedule_effectful(activities, run_id, st::activity_effect::at_most_once);
+
+  act::activity_registry registry;
+  // The reachable shape: the handler admits its effect, performs it, and reports success without
+  // publishing its own terminal evidence, while the worker's scope is stopped under a live fence.
+  handler_state shared{.repository_ = &activities, .behavior_ = handler_behavior::succeed_without_proof};
+  register_spawn(registry, shared, st::activity_effect::at_most_once);
+  centurion::async::manual_executor executor;
+  deterministic_ids                 ids(0x100);
+  auto                              worker = make_worker(activities, registry, executor, ids, 4096U);
+
+  run_until_host_lost(worker, executor);
+
+  auto after_loss = activities.find(scheduled.id_);
+  REQUIRE(after_loss.has_value());
+  REQUIRE(after_loss->has_value());
+  CHECK((**after_loss).status_ == st::activity_status::running);
+  CHECK_FALSE((**after_loss).result_json_.has_value());
+
+  // What the worker recorded on its way out is the contract under test: terminal evidence content
+  // *is* the activity result, because acceptance stores that content verbatim. An envelope here
+  // would make the durable result differ from the one `complete` commits on the undrained path.
+  auto published = activities.effect_records(scheduled.id_);
+  REQUIRE(published.has_value());
+  const auto outcome =
+      std::ranges::find(*published, "centurion.activity/attempt-outcome", &st::activity_effect_record::operation_key_);
+  REQUIRE(outcome != published->end());
+  CHECK(outcome->terminal_);
+  CHECK(outcome->disposition_ == st::effect_record_disposition::admitted);
+  CHECK(outcome->content_json_ == std::string(proven_result));
+
+  auto recovered = activities.recover_expired(at(10'000));
+  INFO((recovered.has_value() ? std::string_view{} : recovered.error().message()));
+  REQUIRE(recovered.has_value());
+  CHECK(recovered->proven_ == 1U);
+  CHECK(recovered->retryable_ == 0U);
+
+  deterministic_ids reconciler_ids(0x200);
+  auto settled = ext::reconcile_recovered_activities(activities, [&reconciler_ids] { return reconciler_ids(); }, at(11'000), 16U);
+  INFO((settled.has_value() ? std::string_view{} : settled.error().message()));
+  REQUIRE(settled.has_value());
+  CHECK(settled->accepted_ == 1U);
+
+  // The workflow resumes with the value the handler returned, not with a description of it. A
+  // Lua workflow that observed `{"schema_version":1,...}` here would replay differently from one
+  // whose activity happened to finish before its host was drained.
+  auto accepted = activities.find(scheduled.id_);
+  REQUIRE(accepted.has_value());
+  REQUIRE(accepted->has_value());
+  CHECK((**accepted).status_ == st::activity_status::completed);
+  CHECK((**accepted).result_json_ == std::string(proven_result));
+
+  // The effect ran once and reconciliation only read.
+  CHECK(shared.invocations_ == 1U);
+  CHECK(shared.effects_performed_ == 1U);
 }

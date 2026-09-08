@@ -433,3 +433,72 @@ TEST_CASE("a handler publishes through the fenced publisher and a reconciler acc
   CHECK(ext::reconcile(*second_view).action_ == ext::reconciliation_action::accept_completion);
   CHECK_FALSE(accept(0x71).has_value());
 }
+
+// ---------------------------------------------------------------------------------------------
+// ADR-0046 -- a documentary record must not mask the admitted proof that follows it.
+// ---------------------------------------------------------------------------------------------
+
+TEST_CASE("admitted proof published after a documentary record is the outcome reconciliation acts on",
+          "[extension][evidence][SCN-2685]") {
+  // The reachable shape for an idempotent activity: attempt one's lease expires and it is retried,
+  // attempt one's survivor reports late (documentary), and attempt two proves the outcome under a
+  // live fence before its own host dies. Records arrive in publication order, so the documentary
+  // record is the first terminal one in the view.
+  const ext::evidence_view view{record_uuid(0x10),
+                                {
+                                    admitted_intent(0x20, record_uuid(0x30), 10),
+                                    admitted_intent(0x21, record_uuid(0x31), 20),
+                                    committed(0x22, record_uuid(0x30), "spawn:build/exit", st::effect_record_kind::evidence, true,
+                                              st::effect_record_disposition::documentary, 30),
+                                    committed(0x23, record_uuid(0x31), "spawn:build/exit", st::effect_record_kind::evidence, true,
+                                              st::effect_record_disposition::admitted, 40),
+                                }};
+  CHECK(view.disposition() == ext::effect_disposition::resolved);
+
+  const auto decision = ext::reconcile(view);
+  CHECK(decision.action_ == ext::reconciliation_action::accept_completion);
+  REQUIRE(decision.proven_outcome_.has_value());
+
+  // Choosing the earlier documentary record would set `documentary_only_`, make the reconciler skip
+  // acceptance, and park an activity that durably holds proof the store would have accepted.
+  CHECK(decision.proven_outcome_->id_ == record_uuid(0x23));
+  CHECK(decision.proven_outcome_->attempt_id_ == record_uuid(0x31));
+  CHECK(decision.proven_outcome_->disposition_ == st::effect_record_disposition::admitted);
+  CHECK_FALSE(decision.documentary_only_);
+}
+
+TEST_CASE("a terminal record belonging to an unresolved attempt never becomes the accepted outcome",
+          "[extension][evidence][SCN-2685]") {
+  // Only an attempt this view classifies `resolved` can supply the proof, because the durable
+  // acceptance path re-queries proof scoped to the attempt named on the request.
+  const ext::evidence_view view{record_uuid(0x10),
+                                {
+                                    committed(0x20, record_uuid(0x30), "spawn:build", st::effect_record_kind::intent, false,
+                                              st::effect_record_disposition::documentary, 10),
+                                    committed(0x21, record_uuid(0x30), "spawn:build/exit", st::effect_record_kind::evidence, true,
+                                              st::effect_record_disposition::admitted, 20),
+                                    admitted_intent(0x22, record_uuid(0x31), 30),
+                                }};
+  // Attempt 0x30 never admitted its intent, so nothing it published proves an admitted effect, and
+  // attempt 0x31 admitted one and is still unaccounted for.
+  CHECK(view.disposition(record_uuid(0x30)) == ext::effect_disposition::no_effect_admitted);
+  CHECK(view.disposition() == ext::effect_disposition::ambiguous_start);
+  CHECK_FALSE(view.proven_outcome().has_value());
+
+  const auto decision = ext::reconcile(view);
+  CHECK(decision.action_ == ext::reconciliation_action::await_resolution);
+  CHECK_FALSE(decision.proven_outcome_.has_value());
+}
+
+TEST_CASE("documentary proof is still reported when no admitted record exists", "[extension][evidence][SCN-2685]") {
+  const ext::evidence_view view{record_uuid(0x10),
+                                {
+                                    admitted_intent(0x20, record_uuid(0x30), 10),
+                                    committed(0x21, record_uuid(0x30), "spawn:build/exit", st::effect_record_kind::evidence, true,
+                                              st::effect_record_disposition::documentary, 20),
+                                }};
+  const auto               decision = ext::reconcile(view);
+  REQUIRE(decision.proven_outcome_.has_value());
+  CHECK(decision.proven_outcome_->id_ == record_uuid(0x21));
+  CHECK(decision.documentary_only_);
+}
