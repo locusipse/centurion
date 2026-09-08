@@ -3208,6 +3208,105 @@ export struct activity_recovery {
   std::size_t reconciliation_required_; /**< Ambiguous effects stopped for reconciliation. */
 };
 
+/**
+ * @brief Classification of one published durable effect record (ADR-0045).
+ *
+ * An `intent` commits before its effect starts, which is what makes the absence of one a proof
+ * that the effect never started. A `checkpoint` records live progress or process identity for an
+ * already-admitted effect, and `evidence` records what that effect actually did.
+ */
+export enum class effect_record_kind {
+  intent,     /**< Declares an effect that is about to start; commits before the effect. */
+  checkpoint, /**< Records live progress or process identity for an admitted effect. */
+  evidence,   /**< Records the observed outcome of an admitted effect. */
+};
+
+/** @brief Whether a published record admitted an effect or only documents a prior one. */
+export enum class effect_record_disposition {
+  admitted,    /**< Published under a current fence; may admit an effect. */
+  documentary, /**< Published under an obsolete fence; documents a prior effect without reviving eligibility. */
+};
+
+/**
+ * @brief Durable typed identity of a process started for one effect operation.
+ *
+ * A pid alone is never ownership. The start token separates a reused pid from the original
+ * process, the group establishes process-tree ownership, and the record's operation key names the
+ * operation the process was started for; ownership requires all of them to agree.
+ */
+export struct effect_process_identity {
+  std::int64_t pid_{};         /**< Operating-system process identifier. */
+  std::string  start_token_;   /**< Host-supplied token distinguishing a reused pid. */
+  std::string  process_group_; /**< Process-tree ownership evidence. */
+
+  /**
+   * @brief Compare every identity component for exact equality.
+   * @param other Identity compared against this one.
+   * @return `true` when every component matches.
+   */
+  [[nodiscard]] auto operator==(const effect_process_identity& other) const -> bool = default;
+};
+
+/**
+ * @brief Immutable durable record of one fenced extension effect operation.
+ *
+ * Identity is the owning attempt plus the caller-chosen operation key. Keys are attempt-scoped
+ * rather than activity-scoped so a retry reusing the same logical key never inherits the previous
+ * attempt's intent; cross-attempt reasoning belongs to the reconciler's activity-scoped read.
+ */
+export struct activity_effect_record {
+  std::string                            id_;             /**< Effect record identifier. */
+  std::string                            activity_id_;    /**< Owning logical activity. */
+  std::string                            attempt_id_;     /**< Concrete publishing attempt. */
+  std::string                            operation_key_;  /**< Caller-chosen key, unique within the attempt. */
+  effect_record_kind                     kind_;           /**< Intent, checkpoint, or evidence. */
+  std::string                            content_json_;   /**< Canonical non-secret record content as JSON. */
+  std::string                            content_sha256_; /**< Lowercase hexadecimal digest of the canonical content. */
+  std::uint64_t                          cancellation_generation_{}; /**< Run cancellation fence observed at publication. */
+  std::uint64_t                          lease_generation_{};        /**< Ownership fence observed at publication. */
+  effect_record_disposition              disposition_{};             /**< Whether the publication admitted an effect. */
+  bool                                   terminal_{};        /**< Whether this evidence proves the effect's final outcome. */
+  std::optional<effect_process_identity> process_identity_;  /**< Process identity, on a process-start checkpoint. */
+  std::optional<std::string>             staged_object_key_; /**< Runtime-owned staging this record references. */
+  timestamp                              published_at_{};    /**< Durable commit time. */
+
+  /**
+   * @brief Compare every published field for exact equality.
+   * @param other Record compared against this one.
+   * @return `true` when every field matches.
+   */
+  [[nodiscard]] auto operator==(const activity_effect_record& other) const -> bool = default;
+};
+
+/**
+ * @brief Fenced request to publish one durable effect record.
+ *
+ * The two expected generations are compared against the owning activity. A current fence admits
+ * the record; an obsolete fence refuses an `intent` or `checkpoint` and records `evidence` as
+ * documentary, so late knowledge of a real effect is never discarded to keep the fence tidy.
+ */
+export struct publish_effect_record_request {
+  std::string        id_;                                      /**< Identifier used only when this key is new. */
+  std::string        activity_id_;                             /**< Owning logical activity. */
+  std::string        attempt_id_;                              /**< Publishing attempt, which must belong to the activity. */
+  std::string        operation_key_;                           /**< Caller-chosen key, unique within the attempt. */
+  effect_record_kind kind_{};                                  /**< Intent, checkpoint, or evidence. */
+  std::string        content_json_;                            /**< Canonical non-secret content as JSON. */
+  std::string        content_sha256_;                          /**< Digest that must equal the canonical content's. */
+  std::uint64_t      expected_cancellation_generation_{};      /**< Run cancellation fence the caller believes it holds. */
+  std::uint64_t      expected_lease_generation_{};             /**< Ownership fence the caller believes it holds. */
+  bool               terminal_{};                              /**< Only an `evidence` record may prove a final outcome. */
+  std::optional<effect_process_identity> process_identity_{};  /**< Only a `checkpoint` may carry process identity. */
+  std::optional<std::string>             staged_object_key_{}; /**< Runtime-owned staging this record references. */
+  timestamp                              published_at_{};      /**< Publication time used only on first record. */
+};
+
+/** @brief Committed effect record plus whether the publication was an exact repeat. */
+export struct published_effect_record {
+  activity_effect_record record_;     /**< The durably committed record. */
+  bool                   replayed_{}; /**< `true` when an identical record was already committed. */
+};
+
 /** @brief Immutable published-artifact classification (mirrors the schema `kind` check). */
 export enum class artifact_kind {
   text,       /**< UTF-8 textual artifact. */
@@ -3562,6 +3661,58 @@ public:
 
   /** @brief Settle one uncertain reservation exactly once from authoritative usage evidence. */
   auto reconcile_resource(const reconcile_activity_resource_request& request) -> std::expected<void, error>;
+
+  /**
+   * @brief Publish one immutable durable effect record under the caller's generation fence.
+   *
+   * Publication is idempotent on identity and content: republishing an operation key with the same
+   * kind, canonical content, and staging reference returns the committed row with `replayed_` set,
+   * regardless of the fence, because returning an already-committed record admits nothing new.
+   * Republishing that key with any different field is refused as a conflict.
+   *
+   * An obsolete generation refuses an `intent` or `checkpoint` — an expired fence must not admit a
+   * new effect, and a checkpoint would assert ownership the publisher no longer holds — but records
+   * `evidence` as `documentary`, which documents a prior effect without creating eligibility. This
+   * call never completes, fails, or cancels an activity; terminal acceptance stays separately fenced.
+   *
+   * @param request Record identity, canonical content, staging reference, and expected generations.
+   * @return The committed record and whether it was an exact repeat, or a classified error.
+   */
+  auto publish_effect_record(const publish_effect_record_request& request) -> std::expected<published_effect_record, error>;
+
+  /**
+   * @brief Read every effect record published for one logical activity, across all its attempts.
+   *
+   * This is the recovery read: it is what lets a reconciler distinguish an attempt that never
+   * admitted an intent from one that admitted an intent and then went silent.
+   *
+   * @param activity_id Owning activity identifier.
+   * @return Records ordered by publication time then identifier, or a classified error.
+   */
+  [[nodiscard]] auto effect_records(std::string_view activity_id) const
+      -> std::expected<std::vector<activity_effect_record>, error>;
+
+  /**
+   * @brief Read every effect record published by one concrete attempt.
+   * @param attempt_id Publishing attempt identifier.
+   * @return Records ordered by publication time then identifier, or a classified error.
+   */
+  [[nodiscard]] auto attempt_effect_records(std::string_view attempt_id) const
+      -> std::expected<std::vector<activity_effect_record>, error>;
+
+  /**
+   * @brief Report which candidate staged objects no effect record references.
+   *
+   * Reclamation is reference-aware rather than age-based: staging named by any record is retained,
+   * because evidence proving a completed effect must stay readable long after its attempt ended.
+   * This is a pure read that deletes nothing; the caller owns the filesystem removal, exactly as
+   * ADR-0032 keeps the atomic rename outside the store transaction.
+   *
+   * @param candidates Staged object keys the caller is considering reclaiming.
+   * @return The unreferenced subset in ascending key order, or a classified error.
+   */
+  [[nodiscard]] auto reclaimable_staged_objects(const std::vector<std::string>& candidates) const
+      -> std::expected<std::vector<std::string>, error>;
 
   /** @brief Read the frozen resource budget for a root run. */
   [[nodiscard]] auto resource_budget(std::string_view root_run_id) const

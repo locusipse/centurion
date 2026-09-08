@@ -931,6 +931,10 @@ TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generali
     auto reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
     REQUIRE(reverted->has_value());
+    REQUIRE(**reverted == 25);
+    reverted = migrations->revert(*database);
+    REQUIRE(reverted.has_value());
+    REQUIRE(reverted->has_value());
     REQUIRE(**reverted == 24);
     reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());

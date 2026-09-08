@@ -333,11 +333,19 @@ TEST_CASE("populated legacy activity history survives a migration 0024 up, down,
   const auto result_before     = scalar_text(workspace.database_path(), "select result_json from activities");
   CHECK(scalar(workspace.database_path(), "select count(*) from activities where contract_id is null") == activities_before);
 
+  // Migration 0025 sits above 0024 and this database published no effect record, so it steps down
+  // cleanly and leaves 0024 as the migration under test.
+  const auto reverted_effect_records = migrations.revert(connection);
+  INFO((reverted_effect_records.has_value() ? std::string_view{} : reverted_effect_records.error().message()));
+  REQUIRE(reverted_effect_records.has_value());
+  REQUIRE(reverted_effect_records->has_value());
+  CHECK(**reverted_effect_records == latest);
+
   const auto reverted = migrations.revert(connection);
   INFO((reverted.has_value() ? std::string_view{} : reverted.error().message()));
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
-  CHECK(**reverted == latest);
+  CHECK(**reverted == latest - 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_table_info('activities') where name = 'contract_id'") ==
         0);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_master where name = 'activity_contracts'") == 0);
@@ -350,7 +358,7 @@ TEST_CASE("populated legacy activity history survives a migration 0024 up, down,
   const auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 1U);
+  CHECK(*reapplied == 2U);
   CHECK(scalar(workspace.database_path(), "select count(*) from activities") == activities_before);
   CHECK(scalar(workspace.database_path(), "select count(*) from activities where contract_id is null") == activities_before);
   CHECK(scalar_text(workspace.database_path(), "select result_json from activities") == result_before);
@@ -387,6 +395,11 @@ TEST_CASE("a downgrade refuses to discard persisted contract references", "[stor
               .record_contract(centurion::store::record_activity_contract_request{
                   .id_ = contract_uuid(0x10), .identity_ = shipping_contract(), .recorded_at_ = contract_time()})
               .has_value());
+
+  // Step past 0025, which this database can downgrade, so the refusal under test is 0024's own.
+  const auto stepped_down = migrations.revert(connection);
+  REQUIRE(stepped_down.has_value());
+  REQUIRE(stepped_down->has_value());
 
   const auto refused = migrations.revert(connection);
   CHECK_FALSE(refused.has_value());

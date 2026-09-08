@@ -23,6 +23,7 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 | Embeddable lifecycle | Built | `src/lib/runtime/engine.cppm`: initialize/running/shutdown and caller stop token; the stock daemon remains a thin process host. |
 | Registered activities | Partial | `src/lib/extension/extension.cppm`: public `centurion.extension` module exports an abstract per-attempt `activity_handler` interface, an immutable `activity_descriptor` (namespaced identity, contract version, schema digests, effect class, required capabilities, concurrency ceiling), and a `registry` that adapts a registered/authorized factory into `centurion::activity::activity_registration`. Registration and authorization are separate steps; every adapted dispatch re-checks authorization, the frozen effect class, and requested-capability containment, and bounds live handler instances per descriptor. Lua effect admission (the compatible non-`pure` extension path through the workflow host) is a separate follow-on. |
 | Persisted contract identity | Built | Migration 0024 and [ADR-0044](adr/0044-persisted-activity-contract-references.md): immutable `activity_contracts` rows plus a nullable `activities.contract_id` whose null value is the legacy builtin contract. Recording is idempotent on the whole frozen tuple; a worker claims only pinned activities whose contract it resolves exactly, so a missing implementation is never claimed, leased, dispatched, or failed; `extension::missing_contracts` classifies blocked contracts as unregistered, incompatible, or unauthorized without dispatch. `workflow::activity_command` carries the pinned reference; the Lua binding still emits none, so its activities stay legacy. |
+| Durable extension evidence | Built | Migration 0025 and [ADR-0045](adr/0045-fenced-durable-extension-evidence.md): immutable `activity_effect_records` keyed by `(attempt_id, operation_key)`. `activity_repository::publish_effect_record` is idempotent on identity and content and refuses changed content; an obsolete generation refuses an intent or checkpoint but records evidence as `documentary`, which documents a prior effect without reviving eligibility. Because no effect may start before its intent commits, a missing intent is the only proof of absence; a crash in the process-start window classifies as `ambiguous_start`, never as absence. Process identity is typed (`pid`, `start_token`, `process_group`, operation key), so `extension::classify_process_ownership` reports `reused` on a bare pid match and `unknown` when nothing was recorded or observed. `extension::load_evidence` hands a reconciler a value-typed `evidence_view` with no database handle, and `extension::reconcile` is a pure decision. `reclaimable_staged_objects` reclaims by reference, not by age. |
 | Durable workflow execution | Built | `src/lib/workflow/`, `src/lib/lua/`, and existing workflow tests provide the execution authority that the runtime composes. |
 | Consumer-selected workflow admission | Partial | Versioned definitions exist; `WorkflowService` exposes get/list, not registration. Generic non-console admission remains a Centurion capability to design. |
 | Reusable protocol client | Partial | Run stubs and client composition live under `src/cmd/cli/`; extract from presentation without importing daemon execution. |
@@ -59,6 +60,15 @@ and closes before effectful recovery/admission. Capability checks and descriptor
 validation precede execution; results are validated before durable acceptance.
 Recovery distinguishes proven completion, safe retry, and unknown outcome.
 No generic retry may repeat an ambiguous workspace mutation or agent attempt.
+
+A handler publishes durable evidence through `extension::evidence_publisher`,
+which is fenced by the claim that authorized its attempt. It must commit an
+intent before it starts an effect: that ordering is what makes a missing intent
+a proof that nothing happened, and it is the only negative knowledge recovery
+has. Failure between creating a process and recording its identity is explicitly
+ambiguous, and recovery reports that rather than inferring absence. Reconcilers
+receive committed evidence as values; no repository or database handle crosses
+the interface. See [ADR-0045](adr/0045-fenced-durable-extension-evidence.md).
 
 Persist exact contract identity with commands. Establish a migration and legacy
 mapping if existing activity rows cannot represent that identity. Frozen builtin
@@ -156,7 +166,9 @@ runs proceed.
 3. Module boundaries are not process boundaries or native-code sandboxes.
 4. Durable identity survives host restart; native objects do not.
 5. Replay never silently adopts a different activity contract.
-6. No client disconnect, daemon exit, or process exit code establishes task success.
+6. An effect starts only after its durable intent commits, so a missing intent
+   is the sole proof that no effect ran; every other silence is ambiguity.
+7. No client disconnect, daemon exit, or process exit code establishes task success.
 
 ## Cross-references
 

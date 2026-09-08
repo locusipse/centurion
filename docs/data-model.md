@@ -725,6 +725,80 @@ re-expressed as a legacy builtin row. A database whose activity history is
 entirely legacy downgrades, reapplies, and retains every identity, reference, and
 effect.
 
+#### `activity_effect_records` (migration 0025 schema)
+
+Migration 0025 implements [ADR-0045](adr/0045-fenced-durable-extension-evidence.md).
+`activity_effect_records` holds one immutable row per published effect
+operation.
+
+| Column | Meaning |
+|---|---|
+| `id` | Effect record identifier |
+| `activity_id` | Owning logical activity |
+| `attempt_id` | Concrete publishing attempt |
+| `operation_key` | Caller-chosen key, unique within the attempt |
+| `record_kind` | `intent`, `checkpoint`, or `evidence` |
+| `content_json` | Canonical non-secret record content |
+| `content_sha256` | Digest of the canonical content |
+| `cancellation_generation` | Run cancellation fence observed at publication |
+| `lease_generation` | Ownership fence observed at publication |
+| `disposition` | `admitted`, or `documentary` for evidence on an obsolete fence |
+| `terminal` | Whether this evidence proves the effect's final outcome |
+| `process_pid`, `process_start_token`, `process_group` | Typed process identity, on a process-start checkpoint |
+| `staged_object_key` | Runtime-owned staging this record references and retains |
+| `published_at` | Durable commit time |
+
+Identity is unique on `(attempt_id, operation_key)`. Publication is idempotent
+on identity *and* content: republishing a key with the same kind, content, and
+staging reference returns the committed row, and republishing it with any
+different field is a conflict. Keys are attempt-scoped rather than
+activity-scoped so a retry reusing the same logical key never inherits an
+earlier attempt's intent.
+
+**No effect may start before its intent record commits.** That ordering rule is
+what gives recovery negative knowledge: with no admitted `intent` for an
+attempt, the effect provably never started. Every other durable signal here is
+one-sided, so the intent record is the only construct that lets the runtime say
+"nothing happened" and be right. The store enforces its observable half — a
+`checkpoint` or `evidence` row is refused unless an admitted `intent` already
+exists for that attempt.
+
+The generation fence admits effects without suppressing evidence. A current
+fence commits the row as `admitted`. An obsolete fence refuses an `intent` or
+`checkpoint`, because an expired generation must not admit a new effect and a
+checkpoint would assert ownership the publisher no longer holds. An obsolete
+fence still commits `evidence`, as `documentary`: a worker whose lease expired
+may hold the only knowledge of an effect that really ran, and discarding it
+would make an executed effect look retryable. A `documentary` row changes no
+activity status and creates no eligibility. Terminal acceptance stays separately
+fenced on `lease_generation` in the completion transaction.
+
+`terminal` and the process columns are typed and constrained rather than
+conventions inside `content_json`, because recovery must answer "is this outcome
+proven?" and "is that process ours?" without interpreting caller-defined
+content. `terminal` is valid only on `evidence`; the three process columns are
+valid only on a `checkpoint` and are wholly present or wholly absent. Ownership
+compares the pid, start token, process group, and operation key together: a bare
+pid match is a reused identifier, and observing nothing at the recorded pid is
+unknown rather than absent.
+
+Recovery classifies each attempt as `no_effect_admitted` (retry is safe),
+`ambiguous_start` (an intent committed and nothing followed — report ambiguity,
+never absence), `unresolved` (checkpointed, outcome unproven), or `resolved`
+(terminal evidence). An activity takes its most blocking attempt's
+classification. Reconciliation reads these rows to discover an outcome and never
+reruns the original effect to find one.
+
+Staging reclamation is reference-aware, not age-based:
+`activity_repository::reclaimable_staged_objects` returns only candidates that
+no record references, so output backing committed evidence stays readable long
+after its attempt ended. Rows are immutable and are not deleted.
+
+The migration-0025 downgrade aborts while any effect record exists, because an
+attempt whose effect was durably recorded cannot be re-expressed as one that
+recorded nothing. A database that never published a record downgrades,
+reapplies, and keeps every row it had.
+
 #### `durable_timers`
 
 | Column | Meaning |
@@ -1890,6 +1964,9 @@ In one transaction, close the reconciliation attempt and apply exactly one
 verdict. `effect_confirmed` commits the discovered result and wakes the run;
 `effect_absent` moves the activity to retry-ready with a new lease generation;
 `still_unknown` preserves `reconciliation_required` and records the evidence.
+`effect_absent` is only reachable when `activity_effect_records` holds no
+admitted intent for the attempt, or an authority proves absence independently; a
+missing process-identity record is `still_unknown`, never `effect_absent`.
 A late worker result is compared with the current generation and policy before
 it can alter state.
 

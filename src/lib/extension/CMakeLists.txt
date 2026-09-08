@@ -13,4 +13,4 @@ set_target_properties(centurion_extension PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_extension
   PUBLIC centurion::activity centurion::async centurion::store etc::error
-  PRIVATE etc::json centurion::options centurion::warnings)
+  PRIVATE centurion::crypto etc::json centurion::options centurion::warnings)

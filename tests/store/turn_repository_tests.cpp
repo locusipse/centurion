@@ -1488,6 +1488,10 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
   REQUIRE(migrations.has_value());
+  const auto reverted_effect_records = migrations->revert(database);
+  REQUIRE(reverted_effect_records.has_value());
+  REQUIRE(reverted_effect_records->has_value());
+  CHECK(**reverted_effect_records == 25);
   const auto reverted_contract_references = migrations->revert(database);
   REQUIRE(reverted_contract_references.has_value());
   REQUIRE(reverted_contract_references->has_value());
@@ -1505,7 +1509,7 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   const auto reapplied = migrations->run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 3U);
+  CHECK(*reapplied == 4U);
   auto admitted = turns.admit(request);
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());

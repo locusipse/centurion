@@ -6156,6 +6156,437 @@ FROM activity_attempt_resource_reservations WHERE attempt_id = ?1
   }};
 }
 
+namespace {
+
+constexpr std::string_view effect_record_columns = R"sql(
+SELECT id, activity_id, attempt_id, operation_key, record_kind, content_json,
+       content_sha256, cancellation_generation, lease_generation, disposition,
+       staged_object_key, published_at, terminal, process_pid,
+       process_start_token, process_group
+FROM activity_effect_records
+)sql";
+
+auto effect_record_kind_name(effect_record_kind kind) noexcept -> std::string_view {
+  switch (kind) {
+  case effect_record_kind::intent:
+    return "intent";
+  case effect_record_kind::checkpoint:
+    return "checkpoint";
+  case effect_record_kind::evidence:
+    return "evidence";
+  }
+  return "evidence";
+}
+
+auto parse_effect_record_kind(std::string_view value) -> std::expected<effect_record_kind, error> {
+  if (value == "intent") {
+    return effect_record_kind::intent;
+  }
+  if (value == "checkpoint") {
+    return effect_record_kind::checkpoint;
+  }
+  if (value == "evidence") {
+    return effect_record_kind::evidence;
+  }
+  return std::unexpected(error(error_code::sqlite, "unknown effect record kind"));
+}
+
+auto effect_record_disposition_name(effect_record_disposition disposition) noexcept -> std::string_view {
+  return disposition == effect_record_disposition::admitted ? "admitted" : "documentary";
+}
+
+auto parse_effect_record_disposition(std::string_view value) -> std::expected<effect_record_disposition, error> {
+  if (value == "admitted") {
+    return effect_record_disposition::admitted;
+  }
+  if (value == "documentary") {
+    return effect_record_disposition::documentary;
+  }
+  return std::unexpected(error(error_code::sqlite, "unknown effect record disposition"));
+}
+
+auto read_effect_record_row(sqlite3_stmt* row) -> std::expected<activity_effect_record, error> {
+  auto id            = required_text(row, 0, "activity_effect_records.id");
+  auto activity_id   = required_text(row, 1, "activity_effect_records.activity_id");
+  auto attempt_id    = required_text(row, 2, "activity_effect_records.attempt_id");
+  auto operation_key = required_text(row, 3, "activity_effect_records.operation_key");
+  auto kind_text     = required_text(row, 4, "activity_effect_records.record_kind");
+  auto content       = required_text(row, 5, "activity_effect_records.content_json");
+  auto digest        = required_text(row, 6, "activity_effect_records.content_sha256");
+  auto disposition   = required_text(row, 9, "activity_effect_records.disposition");
+  if (!id || !activity_id || !attempt_id || !operation_key || !kind_text || !content || !digest || !disposition) {
+    return std::unexpected(error(error_code::sqlite, "activity effect record row is malformed"));
+  }
+  auto kind = parse_effect_record_kind(*kind_text);
+  if (!kind) {
+    return std::unexpected(std::move(kind.error()));
+  }
+  auto parsed_disposition = parse_effect_record_disposition(*disposition);
+  if (!parsed_disposition) {
+    return std::unexpected(std::move(parsed_disposition.error()));
+  }
+  // The schema keeps the three process columns null together or non-null together, so one
+  // non-null component is enough to conclude a complete identity was recorded.
+  std::optional<effect_process_identity> process_identity;
+  if (sqlite3_column_type(row, 13) != SQLITE_NULL) {
+    auto start_token = required_text(row, 14, "activity_effect_records.process_start_token");
+    auto group       = required_text(row, 15, "activity_effect_records.process_group");
+    if (!start_token || !group) {
+      return std::unexpected(error(error_code::sqlite, "activity effect record process identity is incomplete"));
+    }
+    process_identity = effect_process_identity{
+        .pid_           = sqlite3_column_int64(row, 13),
+        .start_token_   = std::move(*start_token),
+        .process_group_ = std::move(*group),
+    };
+  }
+  return activity_effect_record{
+      .id_                      = std::move(*id),
+      .activity_id_             = std::move(*activity_id),
+      .attempt_id_              = std::move(*attempt_id),
+      .operation_key_           = std::move(*operation_key),
+      .kind_                    = *kind,
+      .content_json_            = std::move(*content),
+      .content_sha256_          = std::move(*digest),
+      .cancellation_generation_ = static_cast<std::uint64_t>(sqlite3_column_int64(row, 7)),
+      .lease_generation_        = static_cast<std::uint64_t>(sqlite3_column_int64(row, 8)),
+      .disposition_             = *parsed_disposition,
+      .terminal_                = sqlite3_column_int64(row, 12) != 0,
+      .process_identity_        = process_identity,
+      .staged_object_key_       = optional_text(row, 10),
+      .published_at_            = from_milliseconds(sqlite3_column_int64(row, 11)),
+  };
+}
+
+auto read_effect_records(sqlite3* connection, sqlite3_stmt* query, std::string_view context)
+    -> std::expected<std::vector<activity_effect_record>, error> {
+  std::vector<activity_effect_record> records;
+  while (true) {
+    const auto stepped = sqlite3_step(query);
+    if (stepped == SQLITE_DONE) {
+      break;
+    }
+    if (stepped != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, context));
+    }
+    auto record = read_effect_record_row(query);
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    records.push_back(std::move(*record));
+  }
+  return records;
+}
+
+auto validate_effect_record(const publish_effect_record_request& request) -> std::expected<void, error> {
+  if (request.id_.empty() || request.activity_id_.empty() || request.attempt_id_.empty() || request.operation_key_.empty() ||
+      request.content_json_.empty()) {
+    return std::unexpected(error(error_code::invalid_data,
+                                 "an effect record requires an identifier, activity, attempt, operation key, and content"));
+  }
+  if (request.staged_object_key_ && request.staged_object_key_->empty()) {
+    return std::unexpected(error(error_code::invalid_data, "an effect record staging reference cannot be empty"));
+  }
+  if (request.content_sha256_ != crypto::sha256_hex(request.content_json_)) {
+    return std::unexpected(error(error_code::invalid_data, "an effect record digest must match its canonical content"));
+  }
+  if (request.terminal_ && request.kind_ != effect_record_kind::evidence) {
+    return std::unexpected(error(error_code::invalid_data, "only an evidence record can prove a final outcome"));
+  }
+  if (request.process_identity_) {
+    if (request.kind_ != effect_record_kind::checkpoint) {
+      return std::unexpected(error(error_code::invalid_data, "only a checkpoint record can carry process identity"));
+    }
+    if (request.process_identity_->pid_ <= 0 || request.process_identity_->start_token_.empty() ||
+        request.process_identity_->process_group_.empty()) {
+      return std::unexpected(error(error_code::invalid_data,
+                                   "process identity requires a positive pid, a start token, and a process group, because "
+                                   "a pid alone cannot distinguish a reused identifier from the original process"));
+    }
+  }
+  return {};
+}
+
+} // namespace
+
+auto activity_repository::publish_effect_record(const publish_effect_record_request& request)
+    -> std::expected<published_effect_record, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot publish an effect record in a closed database"));
+  }
+  if (auto valid = validate_effect_record(request); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto* connection = _database->_impl->connection;
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin effect record publication"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+
+  // An exact repeat is answered before the fence is read: returning a record that is already
+  // durably committed admits nothing new, so idempotency must not depend on still owning the lease.
+  statement existing;
+  if (auto prepared =
+          existing.prepare(connection, std::format("{}WHERE attempt_id = ?1 AND operation_key = ?2\n", effect_record_columns));
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const std::array existing_texts{
+      std::tuple{1, std::string_view(request.attempt_id_), std::string_view("bind effect record attempt")},
+      std::tuple{2, std::string_view(request.operation_key_), std::string_view("bind effect record operation key")},
+  };
+  for (const auto& [index, text, context] : existing_texts) {
+    if (auto bound = bind_text(connection, existing.get(), index, text, context); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  const auto found = sqlite3_step(existing.get());
+  if (found == SQLITE_ROW) {
+    auto committed = read_effect_record_row(existing.get());
+    if (!committed) {
+      rollback(connection);
+      return std::unexpected(std::move(committed.error()));
+    }
+    if (committed->kind_ != request.kind_ || committed->content_json_ != request.content_json_ ||
+        committed->content_sha256_ != request.content_sha256_ || committed->staged_object_key_ != request.staged_object_key_ ||
+        committed->terminal_ != request.terminal_ || committed->process_identity_ != request.process_identity_) {
+      rollback(connection);
+      return std::unexpected(
+          error(error_code::conflict, "an effect record operation key cannot be republished with different content"));
+    }
+    if (auto done = execute_sql(connection, "COMMIT", "commit effect record replay"); !done) {
+      rollback(connection);
+      return std::unexpected(std::move(done.error()));
+    }
+    return published_effect_record{.record_ = std::move(*committed), .replayed_ = true};
+  }
+  if (found != SQLITE_DONE) {
+    auto failure = sqlite_error(connection, "select existing effect record");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+
+  statement fence;
+  if (auto prepared = fence.prepare(connection, R"sql(
+SELECT lease_generation, cancellation_generation FROM activities WHERE id = ?1
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, fence.get(), 1, request.activity_id_, "bind effect record activity"); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto fenced = sqlite3_step(fence.get());
+  if (fenced == SQLITE_DONE) {
+    rollback(connection);
+    return std::unexpected(error(error_code::not_found, "cannot publish an effect record for an unknown activity"));
+  }
+  if (fenced != SQLITE_ROW) {
+    auto failure = sqlite_error(connection, "read effect record activity fence");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  const auto live_lease        = static_cast<std::uint64_t>(sqlite3_column_int64(fence.get(), 0));
+  const auto live_cancellation = static_cast<std::uint64_t>(sqlite3_column_int64(fence.get(), 1));
+  const auto current =
+      live_lease == request.expected_lease_generation_ && live_cancellation == request.expected_cancellation_generation_;
+  // An obsolete generation may document a prior effect but may never admit a new one, and a
+  // checkpoint under a dead fence would assert live ownership the publisher no longer holds.
+  if (!current && request.kind_ != effect_record_kind::evidence) {
+    rollback(connection);
+    return std::unexpected(
+        error(error_code::conflict, "an obsolete generation cannot admit a new effect or assert process ownership"));
+  }
+  const auto disposition = current ? effect_record_disposition::admitted : effect_record_disposition::documentary;
+
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO activity_effect_records (
+    id, activity_id, attempt_id, operation_key, record_kind, content_json,
+    content_sha256, cancellation_generation, lease_generation, disposition,
+    staged_object_key, published_at, terminal, process_pid,
+    process_start_token, process_group
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const std::array insert_texts{
+      std::tuple{1, std::string_view(request.id_), std::string_view("bind effect record id")},
+      std::tuple{2, std::string_view(request.activity_id_), std::string_view("bind effect record activity")},
+      std::tuple{3, std::string_view(request.attempt_id_), std::string_view("bind effect record attempt")},
+      std::tuple{4, std::string_view(request.operation_key_), std::string_view("bind effect record operation key")},
+      std::tuple{5, effect_record_kind_name(request.kind_), std::string_view("bind effect record kind")},
+      std::tuple{6, std::string_view(request.content_json_), std::string_view("bind effect record content")},
+      std::tuple{7, std::string_view(request.content_sha256_), std::string_view("bind effect record digest")},
+      std::tuple{10, effect_record_disposition_name(disposition), std::string_view("bind effect record disposition")},
+  };
+  for (const auto& [index, text, context] : insert_texts) {
+    if (auto bound = bind_text(connection, insert.get(), index, text, context); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (request.staged_object_key_) {
+    if (auto bound = bind_text(connection, insert.get(), 11, *request.staged_object_key_, "bind effect record staging reference");
+        !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+  } else if (sqlite3_bind_null(insert.get(), 11) != SQLITE_OK) {
+    rollback(connection);
+    return std::unexpected(sqlite_error(connection, "bind absent effect record staging reference"));
+  }
+  if (request.process_identity_) {
+    const std::array identity_texts{
+        std::tuple{15, std::string_view(request.process_identity_->start_token_),
+                   std::string_view("bind effect record process start token")},
+        std::tuple{16, std::string_view(request.process_identity_->process_group_),
+                   std::string_view("bind effect record process group")},
+    };
+    for (const auto& [index, text, context] : identity_texts) {
+      if (auto bound = bind_text(connection, insert.get(), index, text, context); !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+    }
+    if (sqlite3_bind_int64(insert.get(), 14, request.process_identity_->pid_) != SQLITE_OK) {
+      rollback(connection);
+      return std::unexpected(sqlite_error(connection, "bind effect record process identifier"));
+    }
+  } else if (sqlite3_bind_null(insert.get(), 14) != SQLITE_OK || sqlite3_bind_null(insert.get(), 15) != SQLITE_OK ||
+             sqlite3_bind_null(insert.get(), 16) != SQLITE_OK) {
+    rollback(connection);
+    return std::unexpected(sqlite_error(connection, "bind absent effect record process identity"));
+  }
+  auto cancellation = sqlite_integer(request.expected_cancellation_generation_, "effect record cancellation generation");
+  if (!cancellation) {
+    rollback(connection);
+    return std::unexpected(std::move(cancellation.error()));
+  }
+  auto lease = sqlite_integer(request.expected_lease_generation_, "effect record lease generation");
+  if (!lease) {
+    rollback(connection);
+    return std::unexpected(std::move(lease.error()));
+  }
+  if (sqlite3_bind_int64(insert.get(), 8, *cancellation) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 9, *lease) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 12, to_milliseconds(request.published_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 13, request.terminal_ ? 1 : 0) != SQLITE_OK || sqlite3_step(insert.get()) != SQLITE_DONE) {
+    auto failure = constraint_error(connection, "insert activity effect record");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  if (auto done = execute_sql(connection, "COMMIT", "commit effect record publication"); !done) {
+    rollback(connection);
+    return std::unexpected(std::move(done.error()));
+  }
+  return published_effect_record{
+      .record_ =
+          activity_effect_record{
+              .id_                      = request.id_,
+              .activity_id_             = request.activity_id_,
+              .attempt_id_              = request.attempt_id_,
+              .operation_key_           = request.operation_key_,
+              .kind_                    = request.kind_,
+              .content_json_            = request.content_json_,
+              .content_sha256_          = request.content_sha256_,
+              .cancellation_generation_ = request.expected_cancellation_generation_,
+              .lease_generation_        = request.expected_lease_generation_,
+              .disposition_             = disposition,
+              .terminal_                = request.terminal_,
+              .process_identity_        = request.process_identity_,
+              .staged_object_key_       = request.staged_object_key_,
+              .published_at_            = request.published_at_,
+          },
+      .replayed_ = false,
+  };
+}
+
+auto activity_repository::effect_records(std::string_view activity_id) const
+    -> std::expected<std::vector<activity_effect_record>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read effect records from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("{}WHERE activity_id = ?1\nORDER BY published_at, id\n", effect_record_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, activity_id, "bind effect record activity"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  return read_effect_records(connection, query.get(), "select activity effect records");
+}
+
+auto activity_repository::attempt_effect_records(std::string_view attempt_id) const
+    -> std::expected<std::vector<activity_effect_record>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read effect records from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("{}WHERE attempt_id = ?1\nORDER BY published_at, id\n", effect_record_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, attempt_id, "bind effect record attempt"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  return read_effect_records(connection, query.get(), "select attempt effect records");
+}
+
+auto activity_repository::reclaimable_staged_objects(const std::vector<std::string>& candidates) const
+    -> std::expected<std::vector<std::string>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot inspect staged objects in a closed database"));
+  }
+  if (candidates.empty()) {
+    return std::vector<std::string>{};
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT DISTINCT candidate.value
+FROM json_each(?1) AS candidate
+WHERE NOT EXISTS (
+    SELECT 1 FROM activity_effect_records
+    WHERE activity_effect_records.staged_object_key = candidate.value
+)
+ORDER BY candidate.value
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const auto encoded = contract_id_array(candidates);
+  if (auto bound = bind_text(connection, query.get(), 1, encoded, "bind staged object candidates"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<std::string> reclaimable;
+  while (true) {
+    const auto stepped = sqlite3_step(query.get());
+    if (stepped == SQLITE_DONE) {
+      break;
+    }
+    if (stepped != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "select reclaimable staged objects"));
+    }
+    auto key = required_text(query.get(), 0, "reclaimable staged object key");
+    if (!key) {
+      return std::unexpected(error(error_code::sqlite, "reclaimable staged object row is malformed"));
+    }
+    reclaimable.push_back(std::move(*key));
+  }
+  return reclaimable;
+}
+
 auto activity_repository::recover_expired(timestamp now) -> std::expected<activity_recovery, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot recover activities in a closed database"));

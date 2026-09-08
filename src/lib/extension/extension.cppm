@@ -239,6 +239,262 @@ public:
 };
 
 /**
+ * @brief What the durable record proves about one attempt's external effect (ADR-0045).
+ *
+ * Only `no_effect_admitted` permits repeating the effect, and it is trustworthy for exactly one
+ * reason: no effect may start before its intent record commits, so the absence of an admitted
+ * intent is a proof of absence rather than an absence of proof.
+ */
+export enum class effect_disposition {
+  no_effect_admitted, /**< No admitted intent; the effect provably never started. */
+  ambiguous_start,    /**< An intent committed and nothing was heard again; the outcome is unknown. */
+  unresolved,         /**< Progress was checkpointed but no outcome is proven. */
+  resolved,           /**< Terminal evidence proves what the effect did. */
+};
+
+/** @brief A recorded or observed process together with the operation it was started for. */
+export struct process_claim {
+  store::effect_process_identity identity_;      /**< Pid, start token, and process-tree ownership. */
+  std::string                    operation_key_; /**< Operation the process was started for. */
+
+  /**
+   * @brief Compare identity and intended operation for exact equality.
+   * @param other Claim compared against this one.
+   * @return `true` when every component matches.
+   */
+  [[nodiscard]] auto operator==(const process_claim& other) const -> bool = default;
+};
+
+/** @brief Whether an observed process is the one an attempt started. */
+export enum class process_ownership {
+  owned,   /**< Every identity component and the intended operation agree. */
+  reused,  /**< The pid matches but the start token does not; this is a different process. */
+  foreign, /**< The observation describes a different process, tree, or operation. */
+  unknown, /**< Nothing was recorded, or nothing was observed; neither proves absence. */
+};
+
+/**
+ * @brief Decide whether an observed process is the one a recorded claim describes.
+ *
+ * A missing record and a missing observation both classify as `unknown`, never as absence: a
+ * process that already exited is indistinguishable from one that never ran, and a host that died
+ * before recording identity leaves the same silence as one that never spawned anything. A pid
+ * match alone classifies as `reused` unless the start token also agrees.
+ *
+ * @param recorded Durably recorded claim, empty when identity was never published.
+ * @param observed Live observation at the recorded pid, empty when nothing is there.
+ * @return Ownership classification.
+ */
+export [[nodiscard]] auto classify_process_ownership(const std::optional<process_claim>& recorded,
+                                                     const std::optional<process_claim>& observed) -> process_ownership;
+
+/**
+ * @brief Value-typed read-only projection of one activity's committed effect evidence.
+ *
+ * The view owns its records and holds no repository, connection, or database handle, so a
+ * reconciler receives durable knowledge without receiving execution-state access, and
+ * reconciliation logic can be tested against constructed evidence with no database at all.
+ * Records are kept ordered by publication time then identifier.
+ */
+export class evidence_view {
+  std::string                                _activity_id;
+  std::vector<store::activity_effect_record> _records;
+
+public:
+  /** @brief Construct an empty view. */
+  evidence_view() = default;
+
+  /**
+   * @brief Construct a view over one activity's committed records.
+   * @param activity_id Activity the records belong to.
+   * @param records Committed records, in any order; retained sorted by publication time then id.
+   */
+  evidence_view(std::string activity_id, std::vector<store::activity_effect_record> records);
+
+  /** @brief Activity these records belong to. @return Activity identifier. */
+  [[nodiscard]] auto activity_id() const -> std::string_view;
+
+  /** @brief All committed records. @return Records ordered by publication time then identifier. */
+  [[nodiscard]] auto records() const -> std::span<const store::activity_effect_record>;
+
+  /** @brief Whether any record was published. @return `true` when the view holds no records. */
+  [[nodiscard]] auto empty() const -> bool;
+
+  /** @brief Distinct attempts that published a record. @return Attempt identifiers in first-publication order. */
+  [[nodiscard]] auto attempts() const -> std::vector<std::string>;
+
+  /**
+   * @brief Records published by one attempt.
+   * @param attempt_id Publishing attempt identifier.
+   * @return Ordered records, empty when that attempt published nothing.
+   */
+  [[nodiscard]] auto attempt_records(std::string_view attempt_id) const -> std::vector<store::activity_effect_record>;
+
+  /**
+   * @brief Look up one record by its durable identity.
+   * @param attempt_id Publishing attempt identifier.
+   * @param operation_key Operation key unique within that attempt.
+   * @return Matching record, empty when absent.
+   */
+  [[nodiscard]] auto find(std::string_view attempt_id, std::string_view operation_key) const
+      -> std::optional<store::activity_effect_record>;
+
+  /**
+   * @brief Classify what one attempt's records prove about its effect.
+   * @param attempt_id Attempt to classify.
+   * @return Effect disposition for that attempt.
+   */
+  [[nodiscard]] auto disposition(std::string_view attempt_id) const -> effect_disposition;
+
+  /**
+   * @brief Classify the activity by its most blocking attempt.
+   *
+   * Ambiguity dominates: an attempt whose outcome is unknown is not masked by a sibling attempt
+   * that resolved, because the unknown effect is still unaccounted for.
+   *
+   * @return Effect disposition for the activity as a whole.
+   */
+  [[nodiscard]] auto disposition() const -> effect_disposition;
+
+  /**
+   * @brief Process claims one attempt durably recorded.
+   * @param attempt_id Attempt whose checkpoints are read.
+   * @return Ordered claims, empty when identity was never published.
+   */
+  [[nodiscard]] auto process_claims(std::string_view attempt_id) const -> std::vector<process_claim>;
+
+  /**
+   * @brief Earliest record proving a terminal outcome, across every attempt.
+   * @return Proving record, empty when no outcome is proven.
+   */
+  [[nodiscard]] auto proven_outcome() const -> std::optional<store::activity_effect_record>;
+
+  /**
+   * @brief Runtime-owned staging these records reference and therefore retain.
+   * @return Distinct staged object keys in ascending order.
+   */
+  [[nodiscard]] auto staged_object_keys() const -> std::vector<std::string>;
+};
+
+/** @brief What a reconciler may do given committed evidence. */
+export enum class reconciliation_action {
+  retry,             /**< No effect was admitted; starting it now is safe. */
+  accept_completion, /**< A terminal outcome is proven; accept it once without repeating the effect. */
+  await_resolution,  /**< The outcome is unknown; do not repeat the effect. */
+};
+
+/** @brief Pure reconciliation finding derived from committed evidence alone. */
+export struct reconciliation_decision {
+  reconciliation_action                        action_{};           /**< What the evidence permits. */
+  effect_disposition                           disposition_{};      /**< Why it permits that. */
+  std::optional<store::activity_effect_record> proven_outcome_;     /**< Record proving the outcome, when one exists. */
+  bool                                         documentary_only_{}; /**< The proof arrived under an obsolete fence. */
+  std::string                                  detail_;             /**< Redacted operator-facing explanation. */
+};
+
+/**
+ * @brief Decide what committed evidence permits, without performing any effect.
+ *
+ * This is a pure function of a value: it reads no database, starts nothing, and never reruns the
+ * original effect to discover its outcome. A `documentary_only_` finding means the proof arrived
+ * under an obsolete generation — it documents that the effect happened, and it does not make the
+ * run eligible again; terminal acceptance stays separately fenced.
+ *
+ * @param evidence Committed records for one activity.
+ * @return The permitted action and the reasoning behind it.
+ */
+export [[nodiscard]] auto reconcile(const evidence_view& evidence) -> reconciliation_decision;
+
+/**
+ * @brief Read one activity's committed evidence into a value-typed view.
+ * @param repository Durable activity repository owning effect records.
+ * @param activity_id Activity whose evidence is read.
+ * @return A view holding no database handle, or a classified store error.
+ */
+export auto load_evidence(const store::activity_repository& repository, std::string_view activity_id)
+    -> std::expected<evidence_view, store::error>;
+
+/**
+ * @brief Fenced intent, checkpoint, and evidence publication for one executing attempt.
+ *
+ * The publisher captures the activity, attempt, and both generations from the claim that
+ * authorized the attempt, so a handler cannot publish under a fence it never held. Every call
+ * returns only after a durable commit, which is what lets a handler treat a successful
+ * `publish_intent` as permission to start its effect.
+ */
+export class evidence_publisher {
+  store::activity_repository*  _repository;
+  std::string                  _activity_id;
+  std::string                  _attempt_id;
+  std::uint64_t                _cancellation_generation{};
+  std::uint64_t                _lease_generation{};
+  std::function<std::string()> _identifiers;
+
+public:
+  /**
+   * @brief Bind a publisher to the claim that authorized one attempt.
+   * @param repository Durable activity repository that must outlive this publisher.
+   * @param context Claimed activity and fenced attempt handed to the handler.
+   * @param identifiers UUIDv7 source used for each newly published record.
+   */
+  evidence_publisher(store::activity_repository& repository, const activity::activity_context& context,
+                     std::function<std::string()> identifiers);
+
+  /**
+   * @brief Commit the intent to perform one effect, before the effect starts.
+   *
+   * A handler must await this successfully before it starts the effect. That ordering is what
+   * makes a missing intent a proof that nothing happened, and it is the only negative knowledge
+   * recovery has.
+   *
+   * @param operation_key Stable key identifying this operation within the attempt.
+   * @param content_json Canonical non-secret description of the intended effect.
+   * @param published_at Publication time.
+   * @return The committed record and whether it was an exact repeat, or a classified error.
+   */
+  auto publish_intent(std::string operation_key, std::string content_json, store::timestamp published_at)
+      -> std::expected<store::published_effect_record, store::error>;
+
+  /**
+   * @brief Record the identity of a process started for an admitted operation.
+   * @param operation_key Stable key identifying this checkpoint within the attempt.
+   * @param identity Pid, start token, and process-tree ownership evidence.
+   * @param content_json Canonical non-secret checkpoint content.
+   * @param published_at Publication time.
+   * @return The committed record and whether it was an exact repeat, or a classified error.
+   */
+  auto publish_process_identity(std::string operation_key, store::effect_process_identity identity, std::string content_json,
+                                store::timestamp published_at) -> std::expected<store::published_effect_record, store::error>;
+
+  /**
+   * @brief Record progress for an admitted operation without asserting an outcome.
+   * @param operation_key Stable key identifying this checkpoint within the attempt.
+   * @param content_json Canonical non-secret checkpoint content.
+   * @param published_at Publication time.
+   * @return The committed record and whether it was an exact repeat, or a classified error.
+   */
+  auto publish_checkpoint(std::string operation_key, std::string content_json, store::timestamp published_at)
+      -> std::expected<store::published_effect_record, store::error>;
+
+  /**
+   * @brief Record what an admitted effect did.
+   *
+   * A terminal record is what lets recovery accept an outcome instead of waiting. Published under
+   * an obsolete generation this still commits, as documentary evidence of a prior effect.
+   *
+   * @param operation_key Stable key identifying this record within the attempt.
+   * @param content_json Canonical non-secret evidence content.
+   * @param terminal Whether this record proves the effect's final outcome.
+   * @param staged_object_key Runtime-owned staging this evidence references and retains.
+   * @param published_at Publication time.
+   * @return The committed record and whether it was an exact repeat, or a classified error.
+   */
+  auto publish_evidence(std::string operation_key, std::string content_json, bool terminal,
+                        std::optional<std::string> staged_object_key, store::timestamp published_at)
+      -> std::expected<store::published_effect_record, store::error>;
+};
+
+/**
  * @brief Record every authorized contract durably and return the rows this host can resolve.
  *
  * Recording is idempotent on the frozen tuple, so restarting a host with unchanged descriptors recovers

@@ -191,11 +191,12 @@ RUN set -eu; \
       0021_artifact_upload_commit_object_key \
       0022_checkpoint_history_authority \
       0023_run_resource_reservations \
-      0024_activity_contract_references; do \
+      0024_activity_contract_references \
+      0025_durable_extension_evidence; do \
       test -f "$migration_dir/${migration}.up.sql"; \
       test -f "$migration_dir/${migration}.down.sql"; \
     done; \
-    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 48; \
+    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 50; \
     set +e; \
     /opt/centurion-smoke/bin/centurion --help >/tmp/centurion-cli-probe.out 2>&1; \
     cli_status=$?; \
@@ -218,7 +219,7 @@ connection = sqlite3.connect("file:/tmp/centurion-smoke.db?mode=ro", uri=True)
 rows = connection.execute(
     "SELECT version, success FROM _sqlx_migrations ORDER BY version"
 ).fetchall()
-expected = [(version, 1) for version in range(1, 25)]
+expected = [(version, 1) for version in range(1, 26)]
 if rows != expected:
     raise SystemExit(f"unexpected installed migration history: {rows!r}")
 failed = connection.execute(

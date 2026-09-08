@@ -20,6 +20,16 @@ while unrelated compatible runs proceed, and blocked contracts are inspectable
 without dispatch. Activity rows written before this migration carry no reference
 and keep their legacy builtin meaning. Compatible Lua effect admission remains
 open work.
+That slice now also publishes fenced durable effect evidence under migration
+0025 and [ADR-0045](adr/0045-fenced-durable-extension-evidence.md). A handler
+commits an intent before it starts an effect, checkpoints typed process
+identity, and records terminal evidence; publication is idempotent on identity
+and content and refuses changed content. An obsolete generation cannot admit an
+intent, a checkpoint, or terminal success, while late evidence is still recorded
+as documentary and does not revive eligibility. Because a missing intent is the
+only proof of absence, a crash in the process-start window reports ambiguity
+rather than absence, and staged output is reclaimed by reference rather than by
+age. Reconcilers read a value-typed evidence view with no database handle.
 
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and

@@ -12,6 +12,7 @@ module centurion.extension;
 
 import centurion.activity;
 import centurion.async;
+import centurion.crypto;
 import centurion.store;
 import etc.error;
 import etc.json;
@@ -420,6 +421,323 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
       .handler_       = std::move(handler),
       .contract_      = std::move(frozen_contract),
   };
+}
+
+auto classify_process_ownership(const std::optional<process_claim>& recorded, const std::optional<process_claim>& observed)
+    -> process_ownership {
+  // Neither silence proves absence: a host that died before recording identity leaves the same
+  // empty record as one that never spawned anything, and a process that already exited leaves the
+  // same empty observation as one that never existed.
+  if (!recorded || !observed) {
+    return process_ownership::unknown;
+  }
+  if (recorded->identity_.pid_ != observed->identity_.pid_) {
+    return process_ownership::foreign;
+  }
+  // A matching pid is not ownership; pids are reused.
+  if (recorded->identity_.start_token_ != observed->identity_.start_token_) {
+    return process_ownership::reused;
+  }
+  if (recorded->identity_.process_group_ != observed->identity_.process_group_ ||
+      recorded->operation_key_ != observed->operation_key_) {
+    return process_ownership::foreign;
+  }
+  return process_ownership::owned;
+}
+
+evidence_view::evidence_view(std::string activity_id, std::vector<store::activity_effect_record> records)
+    : _activity_id(std::move(activity_id)), _records(std::move(records)) {
+  std::ranges::sort(_records, [](const auto& left, const auto& right) {
+    return std::tie(left.published_at_, left.id_) < std::tie(right.published_at_, right.id_);
+  });
+}
+
+auto evidence_view::activity_id() const -> std::string_view {
+  return _activity_id;
+}
+
+auto evidence_view::records() const -> std::span<const store::activity_effect_record> {
+  return _records;
+}
+
+auto evidence_view::empty() const -> bool {
+  return _records.empty();
+}
+
+auto evidence_view::attempts() const -> std::vector<std::string> {
+  std::vector<std::string> ordered;
+  for (const auto& record : _records) {
+    if (std::ranges::find(ordered, record.attempt_id_) == ordered.end()) {
+      ordered.push_back(record.attempt_id_);
+    }
+  }
+  return ordered;
+}
+
+auto evidence_view::attempt_records(std::string_view attempt_id) const -> std::vector<store::activity_effect_record> {
+  std::vector<store::activity_effect_record> selected;
+  for (const auto& record : _records) {
+    if (record.attempt_id_ == attempt_id) {
+      selected.push_back(record);
+    }
+  }
+  return selected;
+}
+
+auto evidence_view::find(std::string_view attempt_id, std::string_view operation_key) const
+    -> std::optional<store::activity_effect_record> {
+  const auto match = std::ranges::find_if(
+      _records, [&](const auto& record) { return record.attempt_id_ == attempt_id && record.operation_key_ == operation_key; });
+  if (match == _records.end()) {
+    return std::nullopt;
+  }
+  return *match;
+}
+
+auto evidence_view::disposition(std::string_view attempt_id) const -> effect_disposition {
+  auto admitted_intent = false;
+  auto checkpointed    = false;
+  auto proven          = false;
+  for (const auto& record : _records) {
+    if (record.attempt_id_ != attempt_id) {
+      continue;
+    }
+    if (record.kind_ == store::effect_record_kind::intent && record.disposition_ == store::effect_record_disposition::admitted) {
+      admitted_intent = true;
+    }
+    if (record.kind_ == store::effect_record_kind::checkpoint) {
+      checkpointed = true;
+    }
+    if (record.terminal_) {
+      proven = true;
+    }
+  }
+  if (!admitted_intent) {
+    return effect_disposition::no_effect_admitted;
+  }
+  if (proven) {
+    return effect_disposition::resolved;
+  }
+  return checkpointed ? effect_disposition::unresolved : effect_disposition::ambiguous_start;
+}
+
+auto evidence_view::disposition() const -> effect_disposition {
+  // Most blocking wins, so one attempt whose outcome is unknown is never masked by a sibling that
+  // resolved: the unaccounted effect still forbids repeating anything.
+  const auto severity = [](effect_disposition value) {
+    switch (value) {
+    case effect_disposition::ambiguous_start:
+      return 3;
+    case effect_disposition::unresolved:
+      return 2;
+    case effect_disposition::resolved:
+      return 1;
+    case effect_disposition::no_effect_admitted:
+      return 0;
+    }
+    return 0;
+  };
+  auto worst = effect_disposition::no_effect_admitted;
+  for (const auto& attempt : attempts()) {
+    const auto candidate = disposition(attempt);
+    if (severity(candidate) > severity(worst)) {
+      worst = candidate;
+    }
+  }
+  return worst;
+}
+
+auto evidence_view::process_claims(std::string_view attempt_id) const -> std::vector<process_claim> {
+  std::vector<process_claim> claims;
+  for (const auto& record : _records) {
+    if (record.attempt_id_ == attempt_id && record.process_identity_) {
+      claims.push_back(process_claim{.identity_ = *record.process_identity_, .operation_key_ = record.operation_key_});
+    }
+  }
+  return claims;
+}
+
+auto evidence_view::proven_outcome() const -> std::optional<store::activity_effect_record> {
+  const auto match = std::ranges::find_if(_records, [](const auto& record) { return record.terminal_; });
+  if (match == _records.end()) {
+    return std::nullopt;
+  }
+  return *match;
+}
+
+auto evidence_view::staged_object_keys() const -> std::vector<std::string> {
+  std::vector<std::string> keys;
+  for (const auto& record : _records) {
+    if (record.staged_object_key_) {
+      keys.push_back(*record.staged_object_key_);
+    }
+  }
+  std::ranges::sort(keys);
+  const auto duplicates = std::ranges::unique(keys);
+  keys.erase(duplicates.begin(), duplicates.end());
+  return keys;
+}
+
+auto reconcile(const evidence_view& evidence) -> reconciliation_decision {
+  const auto disposition = evidence.disposition();
+  switch (disposition) {
+  case effect_disposition::no_effect_admitted:
+    return reconciliation_decision{
+        .action_           = reconciliation_action::retry,
+        .disposition_      = disposition,
+        .proven_outcome_   = std::nullopt,
+        .documentary_only_ = false,
+        .detail_           = "no intent was admitted, so no effect can have started",
+    };
+  case effect_disposition::resolved: {
+    auto       outcome     = evidence.proven_outcome();
+    const auto documentary = outcome.has_value() && outcome->disposition_ == store::effect_record_disposition::documentary;
+    return reconciliation_decision{
+        .action_           = reconciliation_action::accept_completion,
+        .disposition_      = disposition,
+        .proven_outcome_   = std::move(outcome),
+        .documentary_only_ = documentary,
+        .detail_           = documentary ? "a prior effect is documented by evidence published under an obsolete "
+                                           "generation; accepting it does not restore run eligibility"
+                                         : "committed evidence proves the effect's outcome",
+    };
+  }
+  case effect_disposition::ambiguous_start:
+    return reconciliation_decision{
+        .action_           = reconciliation_action::await_resolution,
+        .disposition_      = disposition,
+        .proven_outcome_   = std::nullopt,
+        .documentary_only_ = false,
+        .detail_           = "an intent committed and no further record followed, so the effect may or may not have run",
+    };
+  case effect_disposition::unresolved:
+    return reconciliation_decision{
+        .action_           = reconciliation_action::await_resolution,
+        .disposition_      = disposition,
+        .proven_outcome_   = std::nullopt,
+        .documentary_only_ = false,
+        .detail_           = "the effect was checkpointed but no evidence proves its outcome",
+    };
+  }
+  return reconciliation_decision{
+      .action_           = reconciliation_action::await_resolution,
+      .disposition_      = disposition,
+      .proven_outcome_   = std::nullopt,
+      .documentary_only_ = false,
+      .detail_           = "the durable record cannot be classified",
+  };
+}
+
+auto load_evidence(const store::activity_repository& repository, std::string_view activity_id)
+    -> std::expected<evidence_view, store::error> {
+  auto records = repository.effect_records(activity_id);
+  if (!records) {
+    return std::unexpected(std::move(records.error()));
+  }
+  return evidence_view{std::string(activity_id), std::move(*records)};
+}
+
+evidence_publisher::evidence_publisher(store::activity_repository& repository, const activity::activity_context& context,
+                                       std::function<std::string()> identifiers)
+    : _repository(&repository), _activity_id(context.claim_.activity_.id_), _attempt_id(context.claim_.attempt_.id_),
+      _cancellation_generation(context.claim_.activity_.cancellation_generation_),
+      _lease_generation(context.claim_.attempt_.lease_generation_), _identifiers(std::move(identifiers)) {
+}
+
+namespace {
+
+auto publish(store::activity_repository& repository, const std::function<std::string()>& identifiers,
+             store::publish_effect_record_request request) -> std::expected<store::published_effect_record, store::error> {
+  if (!identifiers) {
+    return std::unexpected(store::error(store::error_code::invalid_data, "publishing an effect record requires an id source"));
+  }
+  request.id_             = identifiers();
+  request.content_sha256_ = crypto::sha256_hex(request.content_json_);
+  return repository.publish_effect_record(request);
+}
+
+} // namespace
+
+auto evidence_publisher::publish_intent(std::string operation_key, std::string content_json, store::timestamp published_at)
+    -> std::expected<store::published_effect_record, store::error> {
+  return publish(*_repository, _identifiers,
+                 store::publish_effect_record_request{
+                     .id_                               = {},
+                     .activity_id_                      = _activity_id,
+                     .attempt_id_                       = _attempt_id,
+                     .operation_key_                    = std::move(operation_key),
+                     .kind_                             = store::effect_record_kind::intent,
+                     .content_json_                     = std::move(content_json),
+                     .content_sha256_                   = {},
+                     .expected_cancellation_generation_ = _cancellation_generation,
+                     .expected_lease_generation_        = _lease_generation,
+                     .terminal_                         = false,
+                     .process_identity_                 = std::nullopt,
+                     .staged_object_key_                = std::nullopt,
+                     .published_at_                     = published_at,
+                 });
+}
+
+auto evidence_publisher::publish_process_identity(std::string operation_key, store::effect_process_identity identity,
+                                                  std::string content_json, store::timestamp published_at)
+    -> std::expected<store::published_effect_record, store::error> {
+  return publish(*_repository, _identifiers,
+                 store::publish_effect_record_request{
+                     .id_                               = {},
+                     .activity_id_                      = _activity_id,
+                     .attempt_id_                       = _attempt_id,
+                     .operation_key_                    = std::move(operation_key),
+                     .kind_                             = store::effect_record_kind::checkpoint,
+                     .content_json_                     = std::move(content_json),
+                     .content_sha256_                   = {},
+                     .expected_cancellation_generation_ = _cancellation_generation,
+                     .expected_lease_generation_        = _lease_generation,
+                     .terminal_                         = false,
+                     .process_identity_                 = std::move(identity),
+                     .staged_object_key_                = std::nullopt,
+                     .published_at_                     = published_at,
+                 });
+}
+
+auto evidence_publisher::publish_checkpoint(std::string operation_key, std::string content_json, store::timestamp published_at)
+    -> std::expected<store::published_effect_record, store::error> {
+  return publish(*_repository, _identifiers,
+                 store::publish_effect_record_request{
+                     .id_                               = {},
+                     .activity_id_                      = _activity_id,
+                     .attempt_id_                       = _attempt_id,
+                     .operation_key_                    = std::move(operation_key),
+                     .kind_                             = store::effect_record_kind::checkpoint,
+                     .content_json_                     = std::move(content_json),
+                     .content_sha256_                   = {},
+                     .expected_cancellation_generation_ = _cancellation_generation,
+                     .expected_lease_generation_        = _lease_generation,
+                     .terminal_                         = false,
+                     .process_identity_                 = std::nullopt,
+                     .staged_object_key_                = std::nullopt,
+                     .published_at_                     = published_at,
+                 });
+}
+
+auto evidence_publisher::publish_evidence(std::string operation_key, std::string content_json, bool terminal,
+                                          std::optional<std::string> staged_object_key, store::timestamp published_at)
+    -> std::expected<store::published_effect_record, store::error> {
+  return publish(*_repository, _identifiers,
+                 store::publish_effect_record_request{
+                     .id_                               = {},
+                     .activity_id_                      = _activity_id,
+                     .attempt_id_                       = _attempt_id,
+                     .operation_key_                    = std::move(operation_key),
+                     .kind_                             = store::effect_record_kind::evidence,
+                     .content_json_                     = std::move(content_json),
+                     .content_sha256_                   = {},
+                     .expected_cancellation_generation_ = _cancellation_generation,
+                     .expected_lease_generation_        = _lease_generation,
+                     .terminal_                         = terminal,
+                     .process_identity_                 = std::nullopt,
+                     .staged_object_key_                = std::move(staged_object_key),
+                     .published_at_                     = published_at,
+                 });
 }
 
 } // namespace centurion::extension
