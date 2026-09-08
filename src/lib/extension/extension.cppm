@@ -98,6 +98,34 @@ public:
 export using activity_factory = std::function<std::unique_ptr<activity_handler>()>;
 
 /**
+ * @brief Derive the durable frozen-contract tuple persisted for one descriptor.
+ *
+ * The capability set is canonicalized to a sorted, de-duplicated JSON array so two spellings of the
+ * same grant produce one contract identity rather than two.
+ * @param descriptor Registered descriptor whose contract is being persisted or compared.
+ * @return Storable contract identity.
+ */
+export [[nodiscard]] auto contract_identity(const activity_descriptor& descriptor) -> store::activity_contract_identity;
+
+/** @brief Why a persisted contract cannot currently be dispatched. */
+export enum class contract_availability {
+  available,    /**< A registered, authorized implementation matches the recorded contract exactly. */
+  unregistered, /**< No implementation is registered under the recorded qualified name. */
+  incompatible, /**< An implementation is registered under that name but froze a different contract. */
+  unauthorized, /**< A matching implementation is registered but has no recorded capability grant. */
+};
+
+/** @brief Inspectable finding for one persisted contract that currently blocks work. */
+export struct contract_diagnostic {
+  std::string           contract_id_;          /**< Persisted contract row identifier. */
+  std::string           qualified_name_;       /**< Recorded `namespace.name@version`. */
+  contract_availability availability_;         /**< Why the contract cannot be dispatched. */
+  std::string           detail_;               /**< Redacted operator-facing explanation. */
+  std::size_t           blocked_activities_{}; /**< Non-terminal activities pinned to this contract. */
+  std::size_t           blocked_runs_{};       /**< Distinct runs those activities belong to. */
+};
+
+/**
  * @brief Registers extension descriptors and factories, and adapts them into the existing activity registry.
  *
  * Registration and authorization are deliberately separate steps: a registered factory proves an
@@ -173,6 +201,30 @@ public:
   [[nodiscard]] auto active_instances(std::string_view qualified_name) const -> std::size_t;
 
   /**
+   * @brief Read the durable frozen-contract tuple for one registered descriptor.
+   * @param qualified_name Identity returned by `activity_descriptor::qualified_name`.
+   * @return Contract identity, empty when unregistered.
+   */
+  [[nodiscard]] auto contract(std::string_view qualified_name) const -> std::optional<store::activity_contract_identity>;
+
+  /**
+   * @brief Read the frozen contract of every registered contract that also has an authorized grant.
+   * @return Contract identities this host may currently invoke.
+   */
+  [[nodiscard]] auto authorized_contracts() const -> std::vector<store::activity_contract_identity>;
+
+  /**
+   * @brief Classify one persisted contract against live registration and authorization.
+   *
+   * This is a pure comparison against the recorded tuple; it never registers, authorizes, claims, or
+   * dispatches anything, so inspecting an unavailable contract produces no effect.
+   *
+   * @param recorded Contract row read back from the durable store.
+   * @return Availability classification and a redacted explanation.
+   */
+  [[nodiscard]] auto diagnose(const store::activity_contract& recorded) const -> contract_diagnostic;
+
+  /**
    * @brief Adapt a registered, authorized contract into an activity registration for the existing worker.
    *
    * The returned registration's handler re-checks authorization, effect equality, requested-capability
@@ -185,5 +237,37 @@ public:
    */
   [[nodiscard]] auto adapt(std::string qualified_name) const -> std::expected<activity::activity_registration, error>;
 };
+
+/**
+ * @brief Record every authorized contract durably and return the rows this host can resolve.
+ *
+ * Recording is idempotent on the frozen tuple, so restarting a host with unchanged descriptors recovers
+ * the same contract rows instead of creating new ones. The returned identifiers are what a worker's
+ * claim filter and a diagnostic query both consume.
+ *
+ * @param source Registry whose authorized descriptors are being persisted.
+ * @param repository Durable activity repository owning contract rows.
+ * @param identifiers UUIDv7 source used only when a contract is recorded for the first time.
+ * @param recorded_at Admission time used only on first record.
+ * @return Durable contract row identifiers, or a classified store error.
+ */
+export auto record_contracts(const registry& source, store::activity_repository& repository,
+                             const std::function<std::string()>& identifiers, store::timestamp recorded_at)
+    -> std::expected<std::vector<std::string>, store::error>;
+
+/**
+ * @brief Report every persisted contract that blocks non-terminal work on this host.
+ *
+ * The report is produced entirely from durable rows and live registrations; no activity is claimed,
+ * leased, dispatched, or failed to produce it.
+ *
+ * @param source Registry describing what this host implements.
+ * @param repository Durable activity repository owning contract and activity rows.
+ * @param resolvable_contract_ids Contract rows this host can resolve, from `record_contracts`.
+ * @return Classified diagnostics ordered by contract name, or a classified store error.
+ */
+export auto missing_contracts(const registry& source, const store::activity_repository& repository,
+                              const std::vector<std::string>& resolvable_contract_ids)
+    -> std::expected<std::vector<contract_diagnostic>, store::error>;
 
 } // namespace centurion::extension

@@ -59,7 +59,9 @@ set(expected_migrations
     0022_checkpoint_history_authority.down.sql
     0022_checkpoint_history_authority.up.sql
     0023_run_resource_reservations.down.sql
-    0023_run_resource_reservations.up.sql)
+    0023_run_resource_reservations.up.sql
+    0024_activity_contract_references.down.sql
+    0024_activity_contract_references.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -93,4 +95,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 23 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 24 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

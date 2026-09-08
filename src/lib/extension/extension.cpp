@@ -101,7 +101,44 @@ auto run_handler_execution(activity_handler& handler_instance, async::task_scope
   }
 }
 
+auto capability_array(std::vector<std::string> capabilities) -> std::string {
+  std::ranges::sort(capabilities);
+  const auto duplicates = std::ranges::unique(capabilities);
+  capabilities.erase(duplicates.begin(), duplicates.end());
+  std::string encoded("[");
+  for (const auto& capability : capabilities) {
+    if (encoded.size() > 1U) {
+      encoded.push_back(',');
+    }
+    encoded.push_back('"');
+    for (const auto character : capability) {
+      if (character == '"' || character == '\\') {
+        encoded.push_back('\\');
+      }
+      encoded.push_back(character);
+    }
+    encoded.push_back('"');
+  }
+  encoded.push_back(']');
+  return encoded;
+}
+
 } // namespace
+
+auto contract_identity(const activity_descriptor& descriptor) -> store::activity_contract_identity {
+  return store::activity_contract_identity{
+      .namespace_                  = descriptor.namespace_,
+      .name_                       = descriptor.name_,
+      .version_                    = descriptor.contract_version_,
+      .qualified_name_             = descriptor.qualified_name(),
+      .input_schema_digest_        = descriptor.input_schema_digest_,
+      .result_schema_digest_       = descriptor.result_schema_digest_,
+      .result_nullable_            = descriptor.result_nullable_,
+      .effect_                     = descriptor.effect_,
+      .required_capabilities_json_ = capability_array(descriptor.required_capabilities_),
+      .max_concurrent_attempts_    = descriptor.max_concurrent_attempts_,
+  };
+}
 
 auto activity_descriptor::qualified_name() const -> std::string {
   return std::format("{}.{}@{}", namespace_, name_, contract_version_);
@@ -191,8 +228,93 @@ auto registry::active_instances(std::string_view qualified_name) const -> std::s
   return found->second.live_instances_->load(std::memory_order_acquire);
 }
 
+auto registry::contract(std::string_view qualified_name) const -> std::optional<store::activity_contract_identity> {
+  std::shared_lock lock(_mutex);
+  const auto       found = _entries.find(std::string(qualified_name));
+  if (found == _entries.end()) {
+    return std::nullopt;
+  }
+  return contract_identity(found->second.descriptor_);
+}
+
+auto registry::authorized_contracts() const -> std::vector<store::activity_contract_identity> {
+  std::vector<store::activity_contract_identity> contracts;
+  std::shared_lock                               lock(_mutex);
+  for (const auto& [name, registered] : _entries) {
+    if (registered.authorized_capabilities_) {
+      contracts.push_back(contract_identity(registered.descriptor_));
+    }
+  }
+  return contracts;
+}
+
+auto registry::diagnose(const store::activity_contract& recorded) const -> contract_diagnostic {
+  contract_diagnostic finding{
+      .contract_id_    = recorded.id_,
+      .qualified_name_ = recorded.identity_.qualified_name_,
+      .availability_   = contract_availability::available,
+      .detail_         = {},
+  };
+  std::shared_lock lock(_mutex);
+  const auto       found = _entries.find(recorded.identity_.qualified_name_);
+  if (found == _entries.end()) {
+    finding.availability_ = contract_availability::unregistered;
+    finding.detail_       = std::format("no implementation is registered as {}", recorded.identity_.qualified_name_);
+    return finding;
+  }
+  if (contract_identity(found->second.descriptor_) != recorded.identity_) {
+    finding.availability_ = contract_availability::incompatible;
+    finding.detail_       = std::format("registered {} froze a different schema, effect, capability, or concurrency contract",
+                                        recorded.identity_.qualified_name_);
+    return finding;
+  }
+  if (!found->second.authorized_capabilities_) {
+    finding.availability_ = contract_availability::unauthorized;
+    finding.detail_ = std::format("{} is registered but has no recorded capability grant", recorded.identity_.qualified_name_);
+    return finding;
+  }
+  finding.detail_ =
+      std::format("{} is registered, authorized, and matches the recorded contract", recorded.identity_.qualified_name_);
+  return finding;
+}
+
+auto record_contracts(const registry& source, store::activity_repository& repository,
+                      const std::function<std::string()>& identifiers, store::timestamp recorded_at)
+    -> std::expected<std::vector<std::string>, store::error> {
+  std::vector<std::string> recorded;
+  for (auto& identity : source.authorized_contracts()) {
+    auto row = repository.record_contract(store::record_activity_contract_request{
+        .id_ = identifiers(), .identity_ = std::move(identity), .recorded_at_ = recorded_at});
+    if (!row) {
+      return std::unexpected(std::move(row.error()));
+    }
+    recorded.push_back(std::move(row->id_));
+  }
+  std::ranges::sort(recorded);
+  return recorded;
+}
+
+auto missing_contracts(const registry& source, const store::activity_repository& repository,
+                       const std::vector<std::string>& resolvable_contract_ids)
+    -> std::expected<std::vector<contract_diagnostic>, store::error> {
+  auto blocked = repository.unavailable_contracts(resolvable_contract_ids);
+  if (!blocked) {
+    return std::unexpected(std::move(blocked.error()));
+  }
+  std::vector<contract_diagnostic> findings;
+  findings.reserve(blocked->size());
+  for (const auto& entry : *blocked) {
+    auto finding                = source.diagnose(entry.contract_);
+    finding.blocked_activities_ = entry.blocked_activities_;
+    finding.blocked_runs_       = entry.blocked_runs_;
+    findings.push_back(std::move(finding));
+  }
+  return findings;
+}
+
 auto registry::adapt(std::string qualified_name) const -> std::expected<activity::activity_registration, error> {
-  store::activity_effect frozen_effect{};
+  store::activity_effect            frozen_effect{};
+  store::activity_contract_identity frozen_contract;
   {
     std::shared_lock lock(_mutex);
     const auto       found = _entries.find(qualified_name);
@@ -200,7 +322,8 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
       return std::unexpected(
           error(error_code::unknown_extension, std::format("no extension is registered as {}", qualified_name)));
     }
-    frozen_effect = found->second.descriptor_.effect_;
+    frozen_effect   = found->second.descriptor_.effect_;
+    frozen_contract = contract_identity(found->second.descriptor_);
   }
 
   const registry*            self = this;
@@ -295,6 +418,7 @@ auto registry::adapt(std::string qualified_name) const -> std::expected<activity
       .activity_type_ = std::move(qualified_name),
       .effect_        = frozen_effect,
       .handler_       = std::move(handler),
+      .contract_      = std::move(frozen_contract),
   };
 }
 

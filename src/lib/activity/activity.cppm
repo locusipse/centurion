@@ -53,11 +53,20 @@ export struct activity_context {
 /** @brief Coroutine handler for one registered activity type. */
 export using activity_handler = std::function<async::task<execution_result>(activity_context)>;
 
-/** @brief Registry entry defining one executable activity type. */
+/**
+ * @brief Registry entry defining one executable activity type.
+ *
+ * `contract_` is the frozen implementation contract this handler implements. A registration that
+ * carries one may only execute activities pinned to exactly that contract, and a registration
+ * without one may only execute activities that pinned no contract, so an extension implementation
+ * can never take over a legacy activity's meaning and a legacy handler can never take over an
+ * extension contract's.
+ */
 export struct activity_registration {
-  std::string            activity_type_; /**< Stable activity type name. */
-  store::activity_effect effect_;        /**< Effect contract required by the handler. */
-  activity_handler       handler_;       /**< Coroutine implementation. */
+  std::string                                      activity_type_; /**< Stable activity type name. */
+  store::activity_effect                           effect_;        /**< Effect contract required by the handler. */
+  activity_handler                                 handler_;       /**< Coroutine implementation. */
+  std::optional<store::activity_contract_identity> contract_{};    /**< Frozen contract this handler implements. */
 };
 
 /** @brief In-process registry of typed activity coroutine implementations. */
@@ -97,6 +106,8 @@ export struct worker_config {
   std::chrono::milliseconds  heartbeat_interval_;           /**< Delay between lease renewals. */
   std::optional<std::size_t> result_bytes_reservation_{};   /**< Bounded result capacity requested for each attempt. */
   std::optional<std::size_t> evidence_bytes_reservation_{}; /**< Bounded evidence capacity requested for each attempt. */
+  std::function<std::vector<std::string>()>
+      resolvable_contracts_{}; /**< Contract rows this host can resolve; unset claims every contract. */
 };
 
 /** @brief UTC wall-clock source used only for durable timestamps. */
@@ -120,6 +131,8 @@ export class activity_worker {
   activity_worker(store::activity_repository& repository, activity_registry& registry, worker_config configuration,
                   clock_source clock, identifier_source identifiers);
 
+  auto resolve_contract(const activity_registration& registration, const store::activity& claimed) const
+      -> std::expected<std::string, error>;
   auto execute(std::shared_ptr<execution_state> state) -> async::task<void>;
   auto heartbeat(std::shared_ptr<execution_state> state) -> async::task<void>;
 

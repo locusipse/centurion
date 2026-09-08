@@ -106,6 +106,7 @@ auto completed_activity(std::string result_json = R"json({"echoed":true})json") 
       .created_at_                 = {},
       .started_at_                 = std::nullopt,
       .completed_at_               = std::nullopt,
+      .contract_id_                = std::nullopt,
   };
 }
 

@@ -1,4 +1,4 @@
-add_executable(centurion_activity_tests activity_worker_tests.cpp)
+add_executable(centurion_activity_tests activity_contract_dispatch_tests.cpp activity_worker_tests.cpp)
 
 set_target_properties(centurion_activity_tests PROPERTIES CXX_MODULE_STD ON)
 

@@ -468,6 +468,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .correlation_id_             = state->run_.root_run_id_,
         .event_payload_json_         = std::format(R"json({{"activity_id":"{}","schema_version":1}})json", activity_id),
         .created_at_                 = _clock(),
+        .contract_id_                = result.activity_->contract_id_,
     });
     if (!scheduled) {
       if (expected_control_race(scheduled.error()))

@@ -1193,7 +1193,69 @@ auto read_activity_row(sqlite3_stmt* row) -> std::expected<activity, error> {
       .created_at_                 = from_milliseconds(sqlite3_column_int64(row, 22)),
       .started_at_                 = column_timestamp(row, 23),
       .completed_at_               = column_timestamp(row, 24),
+      .contract_id_                = optional_text(row, 25),
   };
+}
+
+auto read_contract_row(sqlite3_stmt* row) -> std::expected<activity_contract, error> {
+  auto id                         = required_text(row, 0, "activity_contracts.id");
+  auto contract_namespace         = required_text(row, 1, "activity_contracts.contract_namespace");
+  auto contract_name              = required_text(row, 2, "activity_contracts.contract_name");
+  auto qualified_name             = required_text(row, 4, "activity_contracts.qualified_name");
+  auto input_schema_digest        = required_text(row, 5, "activity_contracts.input_schema_digest");
+  auto result_schema_digest       = required_text(row, 6, "activity_contracts.result_schema_digest");
+  auto effect                     = required_text(row, 8, "activity_contracts.effect_class");
+  auto required_capabilities_json = required_text(row, 9, "activity_contracts.required_capabilities_json");
+  if (!id || !contract_namespace || !contract_name || !qualified_name || !input_schema_digest || !result_schema_digest ||
+      !effect || !required_capabilities_json) {
+    return std::unexpected(error(error_code::sqlite, "activity contract row is malformed"));
+  }
+  auto parsed_effect = parse_effect(*effect);
+  if (!parsed_effect) {
+    return std::unexpected(std::move(parsed_effect.error()));
+  }
+  return activity_contract{
+      .id_ = std::move(*id),
+      .identity_ =
+          activity_contract_identity{
+              .namespace_                  = std::move(*contract_namespace),
+              .name_                       = std::move(*contract_name),
+              .version_                    = static_cast<std::uint32_t>(sqlite3_column_int64(row, 3)),
+              .qualified_name_             = std::move(*qualified_name),
+              .input_schema_digest_        = std::move(*input_schema_digest),
+              .result_schema_digest_       = std::move(*result_schema_digest),
+              .result_nullable_            = sqlite3_column_int64(row, 7) != 0,
+              .effect_                     = *parsed_effect,
+              .required_capabilities_json_ = std::move(*required_capabilities_json),
+              .max_concurrent_attempts_    = static_cast<std::size_t>(sqlite3_column_int64(row, 10)),
+          },
+      .recorded_at_ = from_milliseconds(sqlite3_column_int64(row, 11)),
+  };
+}
+
+// Contract identifiers are bound as one JSON array so a variable-length
+// admission filter never becomes concatenated SQL.
+auto contract_id_array(const std::vector<std::string>& identifiers) -> std::string {
+  std::string encoded("[");
+  for (const auto& identifier : identifiers) {
+    if (encoded.size() > 1U) {
+      encoded.push_back(',');
+    }
+    encoded.push_back('"');
+    for (const auto character : identifier) {
+      if (character == '"' || character == '\\') {
+        encoded.push_back('\\');
+        encoded.push_back(character);
+      } else if (static_cast<unsigned char>(character) < 0x20U) {
+        encoded += std::format("\\u{:04x}", static_cast<unsigned>(static_cast<unsigned char>(character)));
+      } else {
+        encoded.push_back(character);
+      }
+    }
+    encoded.push_back('"');
+  }
+  encoded.push_back(']');
+  return encoded;
 }
 
 auto read_attempt_row(sqlite3_stmt* row) -> std::expected<activity_attempt, error> {
@@ -3932,7 +3994,7 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
        lease_generation, cancellation_generation, attempt_count, created_at,
-       started_at, completed_at
+       started_at, completed_at, contract_id
 FROM activities
 WHERE id = ?1
 )sql");
@@ -4057,7 +4119,7 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
        lease_generation, cancellation_generation, attempt_count, created_at,
-       started_at, completed_at
+       started_at, completed_at, contract_id
 FROM activities
 WHERE run_id = ?1 AND command_key = ?2
 )sql");
@@ -4122,8 +4184,8 @@ INSERT INTO activities (
     id, run_id, command_key, activity_type, effect_class, idempotency_key,
     reconciliation_policy_json, late_result_policy_json, status, input_json,
     input_sha256, retry_policy_json, timeout_at, cancellation_generation,
-    created_at
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11, ?12, ?13, ?14)
+    created_at, contract_id
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11, ?12, ?13, ?14, ?15)
 )sql");
       !prepared) {
     rollback(connection);
@@ -4163,6 +4225,10 @@ INSERT INTO activities (
   if (!cancellation_generation) {
     rollback(connection);
     return std::unexpected(std::move(cancellation_generation.error()));
+  }
+  if (auto bound = bind_optional_text(connection, value, 15, request.contract_id_, "bind activity contract reference"); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
   }
   if (sqlite3_bind_int64(value, 13, *cancellation_generation) != SQLITE_OK ||
       sqlite3_bind_int64(value, 14, to_milliseconds(request.created_at_)) != SQLITE_OK || sqlite3_step(value) != SQLITE_DONE) {
@@ -4237,6 +4303,221 @@ WHERE id = ?2 AND status = 'running' AND last_event_sequence = ?3
   return std::move(**scheduled);
 }
 
+namespace {
+
+constexpr std::string_view contract_columns = R"sql(
+SELECT id, contract_namespace, contract_name, contract_version, qualified_name,
+       input_schema_digest, result_schema_digest, result_nullable, effect_class,
+       required_capabilities_json, max_concurrent_attempts, recorded_at
+FROM activity_contracts
+)sql";
+
+auto validate_contract(const activity_contract_identity& identity) -> std::expected<void, error> {
+  if (identity.namespace_.empty() || identity.name_.empty() || identity.version_ == 0U || identity.input_schema_digest_.empty() ||
+      identity.result_schema_digest_.empty() || identity.required_capabilities_json_.empty() ||
+      identity.max_concurrent_attempts_ == 0U) {
+    return std::unexpected(error(error_code::invalid_data,
+                                 "an activity contract requires a namespace, name, version, schema digests, "
+                                 "capabilities, and a positive concurrency ceiling"));
+  }
+  if (identity.qualified_name_ != std::format("{}.{}@{}", identity.namespace_, identity.name_, identity.version_)) {
+    return std::unexpected(error(error_code::invalid_data, "an activity contract qualified name must be namespace.name@version"));
+  }
+  return {};
+}
+
+} // namespace
+
+auto activity_repository::record_contract(const record_activity_contract_request& request)
+    -> std::expected<activity_contract, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot record an activity contract in a closed database"));
+  }
+  if (auto valid = validate_contract(request.identity_); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto* connection = _database->_impl->connection;
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin activity contract record"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+
+  const auto bind_identity = [&](sqlite3_stmt* target, int first) -> std::expected<void, error> {
+    const std::array texts{
+        std::tuple{first, std::string_view(request.identity_.qualified_name_), std::string_view("bind contract name")},
+        std::tuple{first + 1, std::string_view(request.identity_.input_schema_digest_),
+                   std::string_view("bind contract input digest")},
+        std::tuple{first + 2, std::string_view(request.identity_.result_schema_digest_),
+                   std::string_view("bind contract result digest")},
+        std::tuple{first + 4, effect_name(request.identity_.effect_), std::string_view("bind contract effect class")},
+        std::tuple{first + 5, std::string_view(request.identity_.required_capabilities_json_),
+                   std::string_view("bind contract capabilities")},
+    };
+    for (const auto& [index, text, context] : texts) {
+      if (auto bound = bind_text(connection, target, index, text, context); !bound) {
+        return std::unexpected(std::move(bound.error()));
+      }
+    }
+    auto ceiling = sqlite_integer(request.identity_.max_concurrent_attempts_, "contract concurrency ceiling");
+    if (!ceiling) {
+      return std::unexpected(std::move(ceiling.error()));
+    }
+    if (sqlite3_bind_int64(target, first + 3, request.identity_.result_nullable_ ? 1 : 0) != SQLITE_OK ||
+        sqlite3_bind_int64(target, first + 6, *ceiling) != SQLITE_OK) {
+      return std::unexpected(sqlite_error(connection, "bind activity contract identity"));
+    }
+    return {};
+  };
+
+  statement existing;
+  if (auto prepared = existing.prepare(connection, std::format(R"sql({}
+WHERE qualified_name = ?1 AND input_schema_digest = ?2 AND result_schema_digest = ?3
+  AND result_nullable = ?4 AND effect_class = ?5 AND required_capabilities_json = ?6
+  AND max_concurrent_attempts = ?7
+)sql",
+                                                               contract_columns));
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_identity(existing.get(), 1); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto found = sqlite3_step(existing.get());
+  if (found == SQLITE_ROW) {
+    auto recorded = read_contract_row(existing.get());
+    if (!recorded) {
+      rollback(connection);
+      return std::unexpected(std::move(recorded.error()));
+    }
+    if (auto committed = execute_sql(connection, "COMMIT", "commit activity contract lookup"); !committed) {
+      rollback(connection);
+      return std::unexpected(std::move(committed.error()));
+    }
+    return std::move(*recorded);
+  }
+  if (found != SQLITE_DONE) {
+    auto failure = sqlite_error(connection, "select existing activity contract");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO activity_contracts (
+    id, contract_namespace, contract_name, contract_version, qualified_name,
+    input_schema_digest, result_schema_digest, result_nullable, effect_class,
+    required_capabilities_json, max_concurrent_attempts, recorded_at
+) VALUES (?8, ?9, ?10, ?11, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?12)
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_identity(insert.get(), 1); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  const std::array identity_texts{
+      std::tuple{8, std::string_view(request.id_), std::string_view("bind contract id")},
+      std::tuple{9, std::string_view(request.identity_.namespace_), std::string_view("bind contract namespace")},
+      std::tuple{10, std::string_view(request.identity_.name_), std::string_view("bind contract activity name")},
+  };
+  for (const auto& [index, text, context] : identity_texts) {
+    if (auto bound = bind_text(connection, insert.get(), index, text, context); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (sqlite3_bind_int64(insert.get(), 11, static_cast<std::int64_t>(request.identity_.version_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 12, to_milliseconds(request.recorded_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE) {
+    auto failure = constraint_error(connection, "insert activity contract");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  if (auto committed = execute_sql(connection, "COMMIT", "commit activity contract record"); !committed) {
+    rollback(connection);
+    return std::unexpected(std::move(committed.error()));
+  }
+  return activity_contract{.id_ = request.id_, .identity_ = request.identity_, .recorded_at_ = request.recorded_at_};
+}
+
+auto activity_repository::find_contract(std::string_view id) const -> std::expected<std::optional<activity_contract>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read an activity contract from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format("{}WHERE id = ?1\n", contract_columns)); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind activity contract id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto result = sqlite3_step(query.get());
+  if (result == SQLITE_DONE) {
+    return std::optional<activity_contract>{};
+  }
+  if (result != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "select activity contract"));
+  }
+  auto recorded = read_contract_row(query.get());
+  if (!recorded) {
+    return std::unexpected(std::move(recorded.error()));
+  }
+  return std::optional{std::move(*recorded)};
+}
+
+auto activity_repository::unavailable_contracts(const std::vector<std::string>& resolvable_contract_ids) const
+    -> std::expected<std::vector<unavailable_activity_contract>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot inspect activity contracts in a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT contract.id, contract.contract_namespace, contract.contract_name, contract.contract_version,
+       contract.qualified_name, contract.input_schema_digest, contract.result_schema_digest,
+       contract.result_nullable, contract.effect_class, contract.required_capabilities_json,
+       contract.max_concurrent_attempts, contract.recorded_at,
+       COUNT(blocked.id), COUNT(DISTINCT blocked.run_id)
+FROM activity_contracts AS contract
+INNER JOIN activities AS blocked ON blocked.contract_id = contract.id
+WHERE blocked.status IN ('pending', 'running', 'waiting_retry', 'waiting_user', 'reconciliation_required')
+  AND contract.id NOT IN (SELECT value FROM json_each(?1))
+GROUP BY contract.id
+ORDER BY contract.qualified_name, contract.recorded_at, contract.id
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const auto resolvable = contract_id_array(resolvable_contract_ids);
+  if (auto bound = bind_text(connection, query.get(), 1, resolvable, "bind resolvable activity contracts"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<unavailable_activity_contract> blocked;
+  while (true) {
+    const auto stepped = sqlite3_step(query.get());
+    if (stepped == SQLITE_DONE) {
+      break;
+    }
+    if (stepped != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "select unavailable activity contracts"));
+    }
+    auto contract = read_contract_row(query.get());
+    if (!contract) {
+      return std::unexpected(std::move(contract.error()));
+    }
+    blocked.push_back(unavailable_activity_contract{
+        .contract_           = std::move(*contract),
+        .blocked_activities_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 12)),
+        .blocked_runs_       = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 13)),
+    });
+  }
+  return blocked;
+}
+
 auto activity_repository::claim_next(const claim_activity_request& request)
     -> std::expected<std::optional<activity_claim>, error> {
   if (!_database->is_open()) {
@@ -4257,10 +4538,17 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
        lease_generation, cancellation_generation, attempt_count, created_at,
-       started_at, completed_at
+       started_at, completed_at, contract_id
 FROM activities
 WHERE status = 'pending'
 AND (timeout_at IS NULL OR timeout_at > ?1)
+-- A pinned contract is claimable only by a worker that can resolve it exactly.
+-- Anything else stays untouched and undispatched instead of failing an old run.
+AND (
+  contract_id IS NULL
+  OR ?2 IS NULL
+  OR contract_id IN (SELECT value FROM json_each(?2))
+)
 AND EXISTS (
   SELECT 1 FROM workflow_runs
   WHERE workflow_runs.id = activities.run_id
@@ -4277,6 +4565,13 @@ LIMIT 1
   if (sqlite3_bind_int64(select.get(), 1, to_milliseconds(request.now_)) != SQLITE_OK) {
     rollback(connection);
     return std::unexpected(sqlite_error(connection, "bind activity claim time"));
+  }
+  const auto resolvable_filter =
+      request.resolvable_contracts_ ? std::optional{contract_id_array(*request.resolvable_contracts_)} : std::nullopt;
+  if (auto bound = bind_optional_text(connection, select.get(), 2, resolvable_filter, "bind resolvable activity contracts");
+      !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
   }
   const auto selected = sqlite3_step(select.get());
   if (selected == SQLITE_DONE) {
@@ -5876,7 +6171,7 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
        lease_generation, cancellation_generation, attempt_count, created_at,
-       started_at, completed_at
+       started_at, completed_at, contract_id
 FROM activities
 WHERE status = 'running' AND lease_expires_at <= ?1
 ORDER BY lease_expires_at, id
@@ -15185,7 +15480,7 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
        lease_generation, cancellation_generation, attempt_count, created_at,
-       started_at, completed_at
+       started_at, completed_at, contract_id
 FROM activities
 WHERE run_id = ?1 AND command_key = 'interactive.chat.turn.agent' AND activity_type = 'agent.run'
 )sql");

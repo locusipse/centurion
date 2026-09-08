@@ -50,6 +50,7 @@ export struct activity_command {
   std::string                     input_sha256_;               /**< Lowercase canonical-input SHA-256. */
   std::string                     retry_policy_json_;          /**< Frozen retry policy JSON. */
   std::optional<store::timestamp> timeout_at_;                 /**< Optional overall activity deadline. */
+  std::optional<std::string>      contract_id_{};              /**< Pinned implementation contract; empty stays legacy. */
 };
 
 /** @brief New normalized durable interaction emitted by deterministic evaluation. */

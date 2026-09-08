@@ -10,6 +10,16 @@ and loopback TCP) and console-originated workflow admission. Store admission
 rejects incomplete, forged, or unbound policy/budget snapshots before it can
 create a resource budget.
 Durable reservation settlement and recovery remain tracked by ADR-0043.
+The library-consumption extension slice now persists an activity's frozen
+implementation contract as an immutable `activity_contracts` row referenced by a
+nullable `activities.contract_id`, under migration 0024 and
+[ADR-0044](adr/0044-persisted-activity-contract-references.md). A worker claims
+only pinned activities whose contract it resolves exactly, so a missing
+implementation blocks its own work without being claimed, dispatched, or failed
+while unrelated compatible runs proceed, and blocked contracts are inspectable
+without dispatch. Activity rows written before this migration carry no reference
+and keep their legacy builtin meaning. Compatible Lua effect admission remains
+open work.
 
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and

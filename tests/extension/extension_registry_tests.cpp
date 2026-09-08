@@ -51,6 +51,7 @@ auto make_claim(std::string activity_type, centurion::store::activity_effect eff
       .created_at_                 = test_time(),
       .started_at_                 = test_time(),
       .completed_at_               = std::nullopt,
+      .contract_id_                = std::nullopt,
   };
   centurion::store::activity_attempt attempt{
       .id_               = "019b0000-0000-7000-8000-000000000003",

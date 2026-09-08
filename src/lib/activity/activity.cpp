@@ -125,9 +125,42 @@ auto expected_control_fence(store::activity_repository& repository, const store:
 
 } // namespace
 
+// Returns an empty string when the claimed activity and the registration describe the same frozen
+// contract, and otherwise the redacted reason the two cannot be the same implementation. Nothing is
+// dispatched on a mismatch, so an old run is never resolved against a contract it did not record.
+auto activity_worker::resolve_contract(const activity_registration& registration, const store::activity& claimed) const
+    -> std::expected<std::string, error> {
+  if (!claimed.contract_id_ && !registration.contract_) {
+    return std::string{};
+  }
+  if (!claimed.contract_id_) {
+    return std::format("activity {} recorded no implementation contract and cannot adopt registered contract {}",
+                       claimed.activity_type_, registration.contract_->qualified_name_);
+  }
+  if (!registration.contract_) {
+    return std::format("activity {} recorded implementation contract {} but its registration declares none",
+                       claimed.activity_type_, *claimed.contract_id_);
+  }
+  auto recorded = _repository->find_contract(*claimed.contract_id_);
+  if (!recorded) {
+    return std::unexpected(error(error_code::store, std::string(recorded.error().message())));
+  }
+  if (!*recorded) {
+    return std::format("activity {} references contract {}, which is absent from this database", claimed.activity_type_,
+                       *claimed.contract_id_);
+  }
+  if ((**recorded).identity_ != *registration.contract_) {
+    return std::format("activity {} recorded contract {} does not match the registered implementation contract",
+                       claimed.activity_type_, (**recorded).identity_.qualified_name_);
+  }
+  return std::string{};
+}
+
 struct activity_worker::execution_state {
   store::activity_claim                claim_;
   std::optional<activity_registration> registration_;
+  std::string                          refusal_class_;
+  std::string                          refusal_message_;
   std::stop_source                     heartbeat_stop_;
   std::stop_source                     control_stop_;
   std::shared_ptr<std::atomic_size_t>  active_;
@@ -191,6 +224,8 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       .lease_expires_at_           = now + _configuration.lease_duration_,
       .result_bytes_reservation_   = _configuration.result_bytes_reservation_,
       .evidence_bytes_reservation_ = _configuration.evidence_bytes_reservation_,
+      .resolvable_contracts_ =
+          _configuration.resolvable_contracts_ ? std::optional{_configuration.resolvable_contracts_()} : std::nullopt,
   });
   if (!claimed) {
     return std::unexpected(error(error_code::store, std::string(claimed.error().message())));
@@ -203,12 +238,27 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
   if (registration && registration->effect_ != (**claimed).activity_.effect_) {
     registration.reset();
   }
+  std::string refusal_class;
+  std::string refusal_message;
+  if (registration) {
+    auto resolved = resolve_contract(*registration, (**claimed).activity_);
+    if (!resolved) {
+      return std::unexpected(std::move(resolved.error()));
+    }
+    if (!resolved->empty()) {
+      registration.reset();
+      refusal_class   = "unavailable_contract";
+      refusal_message = std::move(*resolved);
+    }
+  }
   auto state = std::make_shared<execution_state>(execution_state{
-      .claim_          = std::move(**claimed),
-      .registration_   = std::move(registration),
-      .heartbeat_stop_ = {},
-      .control_stop_   = {},
-      .active_         = _runtime->active_,
+      .claim_           = std::move(**claimed),
+      .registration_    = std::move(registration),
+      .refusal_class_   = std::move(refusal_class),
+      .refusal_message_ = std::move(refusal_message),
+      .heartbeat_stop_  = {},
+      .control_stop_    = {},
+      .active_          = _runtime->active_,
   });
   {
     std::scoped_lock lock(_runtime->mutex_);
@@ -249,7 +299,9 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   std::stop_callback   linked_stop(cancellation, [state] { state->control_stop_.request_stop(); });
   execution_result     result;
   if (!state->registration_) {
-    result = internal_failure("unregistered_activity", "activity type is not registered with its durable effect contract");
+    result = state->refusal_class_.empty()
+                 ? internal_failure("unregistered_activity", "activity type is not registered with its durable effect contract")
+                 : internal_failure(state->refusal_class_, state->refusal_message_);
   } else {
     const auto dispatch_time = _clock();
     auto       dispatched    = _repository->record_dispatch(store::activity_dispatch{

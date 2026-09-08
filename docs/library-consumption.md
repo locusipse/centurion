@@ -22,6 +22,7 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 |---|---|---|
 | Embeddable lifecycle | Built | `src/lib/runtime/engine.cppm`: initialize/running/shutdown and caller stop token; the stock daemon remains a thin process host. |
 | Registered activities | Partial | `src/lib/extension/extension.cppm`: public `centurion.extension` module exports an abstract per-attempt `activity_handler` interface, an immutable `activity_descriptor` (namespaced identity, contract version, schema digests, effect class, required capabilities, concurrency ceiling), and a `registry` that adapts a registered/authorized factory into `centurion::activity::activity_registration`. Registration and authorization are separate steps; every adapted dispatch re-checks authorization, the frozen effect class, and requested-capability containment, and bounds live handler instances per descriptor. Lua effect admission (the compatible non-`pure` extension path through the workflow host) is a separate follow-on. |
+| Persisted contract identity | Built | Migration 0024 and [ADR-0044](adr/0044-persisted-activity-contract-references.md): immutable `activity_contracts` rows plus a nullable `activities.contract_id` whose null value is the legacy builtin contract. Recording is idempotent on the whole frozen tuple; a worker claims only pinned activities whose contract it resolves exactly, so a missing implementation is never claimed, leased, dispatched, or failed; `extension::missing_contracts` classifies blocked contracts as unregistered, incompatible, or unauthorized without dispatch. `workflow::activity_command` carries the pinned reference; the Lua binding still emits none, so its activities stay legacy. |
 | Durable workflow execution | Built | `src/lib/workflow/`, `src/lib/lua/`, and existing workflow tests provide the execution authority that the runtime composes. |
 | Consumer-selected workflow admission | Partial | Versioned definitions exist; `WorkflowService` exposes get/list, not registration. Generic non-console admission remains a Centurion capability to design. |
 | Reusable protocol client | Partial | Run stubs and client composition live under `src/cmd/cli/`; extract from presentation without importing daemon execution. |
@@ -131,10 +132,15 @@ remaining generic Centurion contracts; consumer integration is separate work.
 
 ## Open design choices
 
+Descriptor version representation and the treatment of missing extensions during
+recovery are settled by
+[ADR-0044](adr/0044-persisted-activity-contract-references.md): the version is
+part of a frozen contract tuple persisted as an immutable row, a missing
+implementation blocks only its own pinned activities, and unrelated compatible
+runs proceed.
+
 - Choose the minimum local transport and supported operations from implemented
   service coverage; prefer existing owner-only Unix transport where sufficient.
-- Choose a descriptor version representation and treatment of missing extensions
-  during recovery, including whether unrelated compatible runs may proceed.
 - Choose per-attempt handler factories versus shared concurrent instances and
   specify which executors may invoke execution/reconciliation.
 - Choose packaged migration directory versus embedded immutable migration assets.

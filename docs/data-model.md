@@ -631,6 +631,7 @@ state is ephemeral by design.
 | `cancellation_generation` | Owning run cancellation fence captured at schedule time |
 | `attempt_count` | Attempts started |
 | `created_at`, `started_at`, `completed_at` | Lifecycle timestamps |
+| `contract_id` | Pinned immutable implementation contract; null is the legacy builtin contract |
 
 Constraints:
 
@@ -642,7 +643,9 @@ Constraints:
 - Claim, completion, retry, timer, and late-result mutations must match both
   the activity lease generation and the owning run cancellation generation.
 
-The activity cancellation-generation column is implemented by migration 0009.
+The activity contract-reference column is implemented by migration 0024 and is
+described with `activity_contracts` below. The activity cancellation-generation
+column is implemented by migration 0009.
 Existing lease generation continues to identify worker ownership; an activity
 late-result policy cannot override a run cancellation-generation mismatch.
 
@@ -684,6 +687,43 @@ Migration 0023 implements [ADR-0043](adr/0043-durable-run-resource-reservations.
 `activity_attempt_resource_reservations` is keyed by concrete `attempt_id` and records that attempt's root-run ID, reserved input/result/evidence bytes, status, actual usage, canonical completion evidence, and settlement time. `reserved` moves once to `settled` on fenced completion or classified safe failure; `uncertain` is retained after cancellation, lease loss, or ambiguous dispatch and only a reconciler may settle it. A settled row, its requested vector, and its evidence are immutable. The same-root trigger prevents an attempt from charging a different root.
 
 The activity repository owns atomic claim-plus-reservation, fenced completion, failure settlement, uncertainty retention, and reconciliation. Activity input, result, and completion evidence must each be exact SQLite `json(...)` minified JSON before their UTF-8 BLOB lengths are charged; alternate whitespace spellings are refused rather than creating a different durable byte charge or idempotency identity. SQLite's canonicalization contract preserves object member order and numeric spellings, so callers must supply those bytes consistently. It keeps `used + reserved + uncertain + request` within every frozen ceiling and rejects a claim whose explicit or fallback result/evidence reservation is zero, so no effect is dispatched with capacity that cannot represent canonical terminal evidence. It reconstructs the aggregate from durable rows after restart. Extensions receive only the resulting projection and cannot widen it.
+
+#### `activity_contracts` (migration 0024 schema)
+
+Migration 0024 implements [ADR-0044](adr/0044-persisted-activity-contract-references.md).
+`activity_contracts` holds one immutable row per distinct frozen implementation
+contract: owning namespace, activity name, contract version, the
+`namespace.name@version` qualified name, input and result schema digests, result
+nullability, effect class, the canonical sorted JSON array of required
+capabilities, the live-instance ceiling, and the first admission time. The whole
+tuple is unique, so recording an unchanged descriptor is idempotent and a
+descriptor that changed any field becomes a separate contract row instead of
+redefining the one an already-scheduled activity resolved. An update trigger
+makes a recorded row immutable.
+
+`activities.contract_id` references that table and is nullable by construction.
+Null is the legacy builtin contract, which is exactly what every row written
+before migration 0024 means; it is never a missing or unknown value. Insert
+triggers require a pinned activity's `activity_type` to equal its contract's
+qualified name and its `effect_class` to equal the contract's, and an update
+trigger makes the reference itself immutable, so replay cannot silently adopt a
+different contract.
+
+Resolution is admission, not failure. A worker declares the contract rows it can
+resolve exactly and the claim query skips every pinned activity outside that set,
+so an activity whose implementation is absent is never claimed, leased,
+dispatched, or failed — it waits for a host that has the implementation while
+unrelated compatible runs proceed. `activity_repository::unavailable_contracts`
+reports blocked contracts with their activity and run counts as a pure read.
+Dispatch re-checks the recorded tuple after the claim and refuses before any
+dispatch record or handler instance exists when it differs, when the contract row
+is absent, or when a contract-bearing registration faces a legacy row.
+
+The migration-0024 downgrade aborts while any contract row or pinned activity
+exists, because an activity that resolved an extension contract cannot be
+re-expressed as a legacy builtin row. A database whose activity history is
+entirely legacy downgrades, reapplies, and retains every identity, reference, and
+effect.
 
 #### `durable_timers`
 

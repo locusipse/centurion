@@ -2950,6 +2950,54 @@ export enum class attempt_status {
   abandoned, /**< Attempt lease expired or its worker disappeared. */
 };
 
+/**
+ * @brief Frozen implementation-contract tuple an activity was admitted under.
+ *
+ * Every field participates in identity: two tuples that differ anywhere describe two different
+ * contracts, so installing a redefined implementation can never be mistaken for the contract an
+ * already-persisted activity resolved.
+ */
+export struct activity_contract_identity {
+  std::string     namespace_;                       /**< Owning integration namespace. */
+  std::string     name_;                            /**< Activity name, unique within the namespace. */
+  std::uint32_t   version_{1};                      /**< Monotonic contract version. */
+  std::string     qualified_name_;                  /**< `namespace.name@version`, equal to the activity type. */
+  std::string     input_schema_digest_;             /**< Lowercase hexadecimal accepted-input schema digest. */
+  std::string     result_schema_digest_;            /**< Lowercase hexadecimal produced-result schema digest. */
+  bool            result_nullable_{};               /**< Whether a null successful result is schema-valid. */
+  activity_effect effect_{activity_effect::unsafe}; /**< Frozen external-effect safety class. */
+  std::string     required_capabilities_json_;      /**< Canonical sorted JSON array of required capabilities. */
+  std::size_t     max_concurrent_attempts_{1};      /**< Live handler-instance ceiling frozen at admission. */
+
+  /**
+   * @brief Compare every frozen contract field for exact equality.
+   * @param other Contract identity compared against this one.
+   * @return `true` when every field matches.
+   */
+  [[nodiscard]] auto operator==(const activity_contract_identity& other) const -> bool = default;
+};
+
+/** @brief Durable immutable contract row referenced by scheduled activities. */
+export struct activity_contract {
+  std::string                id_;            /**< Contract row identifier. */
+  activity_contract_identity identity_;      /**< Frozen contract tuple. */
+  timestamp                  recorded_at_{}; /**< First admission time of this exact tuple. */
+};
+
+/** @brief Request to record, or recover, one immutable activity contract row. */
+export struct record_activity_contract_request {
+  std::string                id_;            /**< Identifier used only when this exact tuple is new. */
+  activity_contract_identity identity_;      /**< Frozen contract tuple. */
+  timestamp                  recorded_at_{}; /**< Admission time used only on first record. */
+};
+
+/** @brief One persisted contract that no live implementation can currently resolve. */
+export struct unavailable_activity_contract {
+  activity_contract contract_;             /**< Persisted contract nothing currently implements. */
+  std::size_t       blocked_activities_{}; /**< Non-terminal activities pinned to this contract. */
+  std::size_t       blocked_runs_{};       /**< Distinct runs those activities belong to. */
+};
+
 /** @brief Current durable projection of one logical activity. */
 export struct activity {
   std::string                id_;                         /**< Activity identifier. */
@@ -2977,6 +3025,7 @@ export struct activity {
   timestamp                  created_at_;                 /**< Durable intent creation time. */
   std::optional<timestamp>   started_at_;                 /**< First claim time. */
   std::optional<timestamp>   completed_at_;               /**< Terminal completion time. */
+  std::optional<std::string> contract_id_;                /**< Pinned contract row; empty for legacy builtin activities. */
 };
 
 /** @brief Durable record of one concrete activity execution attempt. */
@@ -3016,6 +3065,7 @@ export struct schedule_activity_request {
   std::string                correlation_id_;             /**< Cross-run correlation identifier. */
   std::string                event_payload_json_;         /**< Versioned scheduled-event payload as JSON. */
   timestamp                  created_at_;                 /**< Shared activity and event creation time. */
+  std::optional<std::string> contract_id_{};              /**< Pinned contract row; empty schedules a legacy builtin activity. */
 };
 
 /** @brief Worker request to claim the next eligible durable activity. */
@@ -3026,6 +3076,8 @@ export struct claim_activity_request {
   timestamp                  lease_expires_at_;             /**< Exclusive lease deadline. */
   std::optional<std::size_t> result_bytes_reservation_{};   /**< Bounded canonical result capacity for this attempt. */
   std::optional<std::size_t> evidence_bytes_reservation_{}; /**< Bounded canonical evidence capacity for this attempt. */
+  std::optional<std::vector<std::string>>
+      resolvable_contracts_{}; /**< Contract rows this worker can resolve; empty filter claims any contract. */
 };
 
 /** @brief Frozen or legacy-unbounded budget projection for one root workflow run. */
@@ -3420,6 +3472,37 @@ public:
    * @return Scheduled activity, existing replay-equivalent activity, or a classified error.
    */
   auto schedule(const schedule_activity_request& request) -> std::expected<activity, error>;
+
+  /**
+   * @brief Record one immutable contract tuple, or recover the row that already froze it.
+   *
+   * Recording is idempotent on the whole frozen tuple: an identical resubmission returns the existing
+   * row and its original identifier, while any differing field becomes a separate contract row rather
+   * than redefining what an already-scheduled activity resolved.
+   *
+   * @param request Contract tuple plus the identifier and time used only on first record.
+   * @return The durable contract row or a classified error.
+   */
+  auto record_contract(const record_activity_contract_request& request) -> std::expected<activity_contract, error>;
+
+  /**
+   * @brief Read one persisted contract row.
+   * @param id Contract row identifier.
+   * @return Matching contract, empty when absent, or a classified error.
+   */
+  [[nodiscard]] auto find_contract(std::string_view id) const -> std::expected<std::optional<activity_contract>, error>;
+
+  /**
+   * @brief Report persisted contracts that block non-terminal work because nothing can resolve them.
+   *
+   * This is a pure read: it reports what a host cannot currently dispatch without claiming, leasing,
+   * or failing any activity, so inspection never produces an effect.
+   *
+   * @param resolvable_contract_ids Contract rows the caller's live registrations can resolve exactly.
+   * @return Blocked contracts with their activity and run counts, or a classified error.
+   */
+  [[nodiscard]] auto unavailable_contracts(const std::vector<std::string>& resolvable_contract_ids) const
+      -> std::expected<std::vector<unavailable_activity_contract>, error>;
 
   /**
    * @brief Atomically claim the oldest eligible activity and create its attempt.
