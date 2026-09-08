@@ -156,7 +156,7 @@ RUN --network=none cmake --build build/linux-container-cli --target centurion-cl
 # applications and every test under the pinned container toolchain, runs CTest,
 # installs to an isolated prefix, verifies the exact reversible migration set,
 # and runs only the installed daemon against only those installed migrations.
-# The final SQLite assertion requires twenty-two ordered successful migration
+# The final SQLite assertion requires twenty-three ordered successful migration
 # records. The set is pinned in four places on purpose -- the name list, the
 # file count, this note, and the SQLite range -- so adding a migration cannot
 # land without deliberately widening the gate. Update all four together.
@@ -189,11 +189,14 @@ RUN set -eu; \
       0019_adapter_response_schema_snapshot \
       0020_reconstructable_adapter_authority \
       0021_artifact_upload_commit_object_key \
-      0022_checkpoint_history_authority; do \
+      0022_checkpoint_history_authority \
+      0023_run_resource_reservations \
+      0024_activity_contract_references \
+      0025_durable_extension_evidence; do \
       test -f "$migration_dir/${migration}.up.sql"; \
       test -f "$migration_dir/${migration}.down.sql"; \
     done; \
-    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 44; \
+    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 50; \
     set +e; \
     /opt/centurion-smoke/bin/centurion --help >/tmp/centurion-cli-probe.out 2>&1; \
     cli_status=$?; \
@@ -216,7 +219,7 @@ connection = sqlite3.connect("file:/tmp/centurion-smoke.db?mode=ro", uri=True)
 rows = connection.execute(
     "SELECT version, success FROM _sqlx_migrations ORDER BY version"
 ).fetchall()
-expected = [(version, 1) for version in range(1, 23)]
+expected = [(version, 1) for version in range(1, 26)]
 if rows != expected:
     raise SystemExit(f"unexpected installed migration history: {rows!r}")
 failed = connection.execute(

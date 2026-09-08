@@ -143,13 +143,15 @@ auto run(std::string id, std::string event_id, std::string correlation_id, std::
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"json({"input":"hello"})json",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = true,
-      .event_id_              = std::move(event_id),
-      .correlation_id_        = std::move(correlation_id),
-      .started_payload_json_  = R"json({"schema_version":1})json",
-      .created_at_            = at(offset),
+      .policy_snapshot_json_ =
+          R"json({"fingerprint":"d24089224555ab949ed213a246b50c55b29d3ebbd1a08bd7d70a84049abf5496","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json",
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json",
+      .auto_resume_          = true,
+      .event_id_             = std::move(event_id),
+      .correlation_id_       = std::move(correlation_id),
+      .started_payload_json_ = R"json({"schema_version":1})json",
+      .created_at_           = at(offset),
   };
 }
 

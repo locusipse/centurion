@@ -19,6 +19,7 @@ module centurion.lua;
 
 import centurion.async;
 import centurion.crypto;
+import centurion.extension;
 import centurion.store;
 import centurion.workflow;
 import etc.json;
@@ -52,11 +53,13 @@ struct evaluation_state {
   std::size_t                                  interaction_ordinal_{};
   std::optional<std::string>                   result_json_;
   std::optional<std::string>                   error_json_;
+  const contract_resolver*                     contract_resolver_{};
 };
 
 int activity_boundary_sentinel;
 int activity_failure_sentinel;
 int invalid_history_sentinel;
+int contract_refused_sentinel;
 int interaction_boundary_sentinel;
 int interaction_pending_sentinel;
 int interaction_failure_sentinel;
@@ -113,7 +116,7 @@ auto parse_interaction_command(std::string_view command_key, std::string_view in
   auto obj_result = doc.root().get_object();
   if (!obj_result)
     return std::unexpected("interaction specification must be a JSON object");
-  auto& object = *obj_result;
+  auto&                      object = *obj_result;
   std::set<std::string_view> keys;
   for (const auto mem : object) {
     if (!keys.insert(mem.key_).second ||
@@ -303,11 +306,35 @@ auto run_activity(lua_State* state) -> int {
   }
   const auto ordinal = evaluation.activity_ordinal_++;
   if (ordinal >= evaluation.activities_.size()) {
+    // A genuinely new scheduling decision: resolve effect and contract from the live registry. Neither the
+    // workflow source nor caller input ever supplies these fields, so a script cannot downgrade an unsafe
+    // contract to `pure` or invent a contract row for an unauthorized extension.
+    if (evaluation.contract_resolver_) {
+      auto lookup = (*evaluation.contract_resolver_)(command.activity_type_);
+      if (!lookup.registered_) {
+        evaluation.error_json_ =
+            R"json({"code":"unknown_contract","message":"No extension is registered for this contract","retryable":false})json";
+        return stop_evaluation(state, contract_refused_sentinel);
+      }
+      if (!lookup.authorized_ || !lookup.contract_id_) {
+        evaluation.error_json_ =
+            R"json({"code":"unauthorized_contract","message":"Extension is registered but not authorized to invoke","retryable":false})json";
+        return stop_evaluation(state, contract_refused_sentinel);
+      }
+      command.effect_      = lookup.effect_;
+      command.contract_id_ = lookup.contract_id_;
+    }
     evaluation.activity_ = std::move(command);
     return stop_evaluation(state, activity_boundary_sentinel);
   }
 
   const auto& recorded = evaluation.activities_[ordinal];
+  if (evaluation.contract_resolver_) {
+    // Replay trusts the recorded row rather than re-resolving: an extension uninstalled or redefined since
+    // this run was first scheduled must never change what that already-committed decision meant.
+    command.effect_      = recorded.effect_;
+    command.contract_id_ = recorded.contract_id_;
+  }
   evaluation.command_order_.push_back({.kind_ = workflow::command_kind::activity, .command_key_ = command.command_key_});
   evaluation.replayed_commands_.push_back(std::move(command));
   if (recorded.status_ == store::activity_status::completed && recorded.result_json_) {
@@ -393,7 +420,8 @@ auto failure_result(std::string_view code, std::vector<workflow::activity_comman
   };
 }
 
-auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits limits) -> workflow::evaluation_result {
+auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits limits, const contract_resolver* resolver)
+    -> workflow::evaluation_result {
   allocator_state allocation{.limit_ = limits.memory_bytes_};
   auto*           state = lua_newstate(limited_allocate, std::addressof(allocation), workflow_hash_seed);
   if (!state) {
@@ -416,6 +444,7 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
       .interaction_ordinal_    = 0,
       .result_json_            = std::nullopt,
       .error_json_             = std::nullopt,
+      .contract_resolver_      = resolver,
   };
   *static_cast<evaluation_state**>(lua_getextraspace(state)) = std::addressof(execution);
   lua_sethook(state, instruction_hook, LUA_MASKCOUNT, static_cast<int>(hook_granularity));
@@ -431,7 +460,7 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
     lua_pushlightuserdata(state, std::addressof(execution));
     lua_pushcclosure(state, run_activity, 1);
     lua_setfield(state, -2, "activity");
-    if (api == host_api::durable_v2) {
+    if (api == host_api::durable_v2 || api == host_api::durable_v3) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, run_interaction, 1);
       lua_setfield(state, -2, "interact");
@@ -492,6 +521,10 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
         return failure_result("activity_failed", std::move(execution.replayed_commands_), std::move(execution.error_json_),
                               std::move(execution.replayed_interactions_), std::move(execution.command_order_));
       }
+      if (sentinel == std::addressof(contract_refused_sentinel)) {
+        return failure_result("contract_refused", std::move(execution.replayed_commands_), std::move(execution.error_json_),
+                              std::move(execution.replayed_interactions_), std::move(execution.command_order_));
+      }
     }
     return failure_result(runtime_status == LUA_ERRMEM ? "lua_memory_limit" : "lua_runtime_error",
                           std::move(execution.replayed_commands_), std::nullopt, std::move(execution.replayed_interactions_),
@@ -531,6 +564,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v1";
   case host_api::durable_v2:
     return "lua-5.5-v2";
+  case host_api::durable_v3:
+    return "lua-5.5-v3";
   }
   std::unreachable();
 }
@@ -540,13 +575,52 @@ auto make_evaluator(sandbox_limits limits) -> std::expected<workflow::evaluator,
 }
 
 auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workflow::evaluator, std::string> {
+  if (api == host_api::durable_v3) {
+    return std::unexpected("the durable_v3 host surface requires a contract resolver");
+  }
   if (limits.memory_bytes_ < 64U * 1024U || limits.instructions_ < hook_granularity) {
     return std::unexpected("Lua sandbox requires at least 64 KiB and at least 1000 instructions");
   }
   return workflow::evaluator([api, limits](workflow::evaluation_context context) -> async::task<workflow::evaluation_result> {
     co_await async::reschedule();
-    co_return evaluate(std::move(context), api, limits);
+    co_return evaluate(std::move(context), api, limits, nullptr);
   });
+}
+
+auto make_evaluator(host_api api, contract_resolver resolver, sandbox_limits limits)
+    -> std::expected<workflow::evaluator, std::string> {
+  if (api != host_api::durable_v3) {
+    return std::unexpected("a contract resolver is accepted only for the durable_v3 host surface");
+  }
+  if (!resolver) {
+    return std::unexpected("the durable_v3 host surface requires a non-empty contract resolver");
+  }
+  if (limits.memory_bytes_ < 64U * 1024U || limits.instructions_ < hook_granularity) {
+    return std::unexpected("Lua sandbox requires at least 64 KiB and at least 1000 instructions");
+  }
+  return workflow::evaluator([api, resolver = std::move(resolver),
+                              limits](workflow::evaluation_context context) -> async::task<workflow::evaluation_result> {
+    co_await async::reschedule();
+    co_return evaluate(std::move(context), api, limits, std::addressof(resolver));
+  });
+}
+
+auto make_contract_resolver(const extension::registry& source, std::unordered_map<std::string, std::string> contract_ids)
+    -> contract_resolver {
+  return [&source, contract_ids = std::move(contract_ids)](std::string_view qualified_name) -> contract_lookup {
+    auto descriptor = source.find_descriptor(qualified_name);
+    if (!descriptor) {
+      return contract_lookup{.registered_ = false, .authorized_ = false};
+    }
+    const auto authorized = source.is_authorized(qualified_name);
+    const auto found      = contract_ids.find(std::string(qualified_name));
+    return contract_lookup{
+        .registered_  = true,
+        .authorized_  = authorized,
+        .effect_      = descriptor->effect_,
+        .contract_id_ = (authorized && found != contract_ids.end()) ? std::optional{found->second} : std::nullopt,
+    };
+  };
 }
 
 } // namespace centurion::lua

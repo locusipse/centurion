@@ -9,4 +9,4 @@ set_target_properties(centurion_activity PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_activity
   PUBLIC centurion::async etc::error centurion::store
-  PRIVATE centurion::options centurion::warnings)
+  PRIVATE centurion::crypto centurion::options centurion::warnings)

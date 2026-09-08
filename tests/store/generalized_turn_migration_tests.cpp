@@ -255,7 +255,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto applied = migrations.run(database);
   INFO((applied ? std::string{} : std::string(applied.error().message())));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 22U);
+  CHECK(*applied == 25U);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_schema where type = 'table' and name in "
@@ -277,17 +277,32 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   database            = open_database(workspace.database_path());
   const auto verified = migrations.status(database);
   REQUIRE(verified.has_value());
-  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 22);
+  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 25);
+
+  const auto reverted_effect_records = migrations.revert(database);
+  REQUIRE(reverted_effect_records.has_value());
+  REQUIRE(reverted_effect_records->has_value());
+  CHECK(**reverted_effect_records == 25);
+
+  const auto reverted_contract_references = migrations.revert(database);
+  REQUIRE(reverted_contract_references.has_value());
+  REQUIRE(reverted_contract_references->has_value());
+  CHECK(**reverted_contract_references == 24);
 
   const auto reverted_checkpoint_history = migrations.revert(database);
   REQUIRE(reverted_checkpoint_history.has_value());
   REQUIRE(reverted_checkpoint_history->has_value());
-  CHECK(**reverted_checkpoint_history == 22);
+  CHECK(**reverted_checkpoint_history == 23);
 
   const auto reverted_commit_object_key = migrations.revert(database);
   REQUIRE(reverted_commit_object_key.has_value());
   REQUIRE(reverted_commit_object_key->has_value());
-  CHECK(**reverted_commit_object_key == 21);
+  CHECK(**reverted_commit_object_key == 22);
+
+  const auto reverted_checkpoint_history_before_legacy = migrations.revert(database);
+  REQUIRE(reverted_checkpoint_history_before_legacy.has_value());
+  REQUIRE(reverted_checkpoint_history_before_legacy->has_value());
+  CHECK(**reverted_checkpoint_history_before_legacy == 21);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 0);
 
@@ -328,7 +343,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto reapplied = migrations.run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 7U);
+  CHECK(*reapplied == 10U);
   CHECK(scalar(workspace.database_path(), "select count(*) from _sqlx_migrations where version = 16") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 1);
@@ -359,10 +374,21 @@ TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 through 00
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
+  const auto reverted_effect_records = migrations.revert(database);
+  REQUIRE(reverted_effect_records.has_value());
+  REQUIRE(reverted_effect_records->has_value());
+  CHECK(**reverted_effect_records == 25);
+
+  const auto reverted_contract_references = migrations.revert(database);
+  REQUIRE(reverted_contract_references.has_value());
+  REQUIRE(reverted_contract_references->has_value());
+  CHECK(**reverted_contract_references == 24);
+
   const auto reverted_checkpoint_history = migrations.revert(database);
   REQUIRE(reverted_checkpoint_history.has_value());
   REQUIRE(reverted_checkpoint_history->has_value());
-  CHECK(**reverted_checkpoint_history == 22);
+  CHECK(**reverted_checkpoint_history == 23);
+  REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
@@ -421,17 +447,27 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
 
   const auto upgraded = migrations.run(database);
   REQUIRE(upgraded.has_value());
-  CHECK(*upgraded == 7);
+  CHECK(*upgraded == 10);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from model_attempts where turn_id is null and input_checkpoint_id is null and "
                "adapter_snapshot_id is null") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
+  const auto reverted_effect_records_again = migrations.revert(database);
+  REQUIRE(reverted_effect_records_again.has_value());
+  REQUIRE(reverted_effect_records_again->has_value());
+  CHECK(**reverted_effect_records_again == 25);
+
+  const auto reverted_contract_references_again = migrations.revert(database);
+  REQUIRE(reverted_contract_references_again.has_value());
+  REQUIRE(reverted_contract_references_again->has_value());
+  CHECK(**reverted_contract_references_again == 24);
+
   const auto reverted_checkpoint_history_again = migrations.revert(database);
   REQUIRE(reverted_checkpoint_history_again.has_value());
   REQUIRE(reverted_checkpoint_history_again->has_value());
-  CHECK(**reverted_checkpoint_history_again == 22);
+  CHECK(**reverted_checkpoint_history_again == 23);
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
@@ -441,7 +477,7 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
   const auto reapplied = migrations.run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 6);
+  CHECK(*reapplied == 8);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
@@ -474,6 +510,9 @@ COMMIT;
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
   const auto refused = migrations.revert(database);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().code() == centurion::store::error_code::sqlite);
@@ -490,35 +529,50 @@ TEST_CASE("migration 0016 downgrade failure preserves generalized rows, schema, 
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
 
+  const auto reverted_effect_records = migrations.revert(database);
+  REQUIRE(reverted_effect_records.has_value());
+  REQUIRE(reverted_effect_records->has_value());
+  CHECK(**reverted_effect_records == 25);
+
+  const auto reverted_contract_references = migrations.revert(database);
+  REQUIRE(reverted_contract_references.has_value());
+  REQUIRE(reverted_contract_references->has_value());
+  CHECK(**reverted_contract_references == 24);
+
   const auto reverted_checkpoint_history = migrations.revert(database);
   REQUIRE(reverted_checkpoint_history.has_value());
   REQUIRE(reverted_checkpoint_history->has_value());
-  CHECK(**reverted_checkpoint_history == 22);
+  CHECK(**reverted_checkpoint_history == 23);
 
   const auto reverted_commit_object_key = migrations.revert(database);
   REQUIRE(reverted_commit_object_key.has_value());
   REQUIRE(reverted_commit_object_key->has_value());
-  CHECK(**reverted_commit_object_key == 21);
+  CHECK(**reverted_commit_object_key == 22);
 
   const auto reverted_adapter = migrations.revert(database);
   REQUIRE(reverted_adapter.has_value());
   REQUIRE(reverted_adapter->has_value());
-  CHECK(**reverted_adapter == 20);
+  CHECK(**reverted_adapter == 21);
 
   const auto reverted_schema = migrations.revert(database);
   REQUIRE(reverted_schema.has_value());
   REQUIRE(reverted_schema->has_value());
-  CHECK(**reverted_schema == 19);
+  CHECK(**reverted_schema == 20);
 
   const auto reverted_lineage = migrations.revert(database);
   REQUIRE(reverted_lineage.has_value());
   REQUIRE(reverted_lineage->has_value());
-  CHECK(**reverted_lineage == 18);
+  CHECK(**reverted_lineage == 19);
 
   const auto reverted_admission = migrations.revert(database);
   REQUIRE(reverted_admission.has_value());
   REQUIRE(reverted_admission->has_value());
-  CHECK(**reverted_admission == 17);
+  CHECK(**reverted_admission == 18);
+
+  const auto reverted_generalized = migrations.revert(database);
+  REQUIRE(reverted_generalized.has_value());
+  REQUIRE(reverted_generalized->has_value());
+  CHECK(**reverted_generalized == 17);
 
   execute_raw(workspace.database_path(), R"sql(
     pragma foreign_keys = off;

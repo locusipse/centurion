@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 import centurion.store;
+import centurion.runtime.policy;
 import centurion.daemon.healthcheck;
 import centurion.test.ephemeral_port;
 import centurion.test.process_warmup;
@@ -31,6 +32,13 @@ extern "C" char** environ;
 namespace {
 
 constexpr std::string_view bearer_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
 
 // Rooted at a short, fixed directory rather than
 // std::filesystem::temp_directory_path(): the spawned daemon resolves its
@@ -136,8 +144,8 @@ public:
       }
       if (waited < 0) {
         const int failure = errno;
-        UNSCOPED_INFO("child_process::wait: waitpid(" << _pid << ") failed after " << elapsed() << "ms of a "
-                                                      << timeout.count() << "ms budget: errno " << failure << " ("
+        UNSCOPED_INFO("child_process::wait: waitpid(" << _pid << ") failed after " << elapsed() << "ms of a " << timeout.count()
+                                                      << "ms budget: errno " << failure << " ("
                                                       << std::generic_category().message(failure) << ")");
         return std::nullopt;
       }
@@ -449,8 +457,8 @@ auto seed_pending_run(const std::filesystem::path& database_path) -> std::string
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"({"goal":"recover after signal"})",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = default_admission_snapshots().first,
+      .budget_snapshot_json_  = default_admission_snapshots().second,
       .auto_resume_           = true,
       .event_id_              = "019d0000-0000-7000-8000-000000000002",
       .correlation_id_        = std::string(run_id),
@@ -493,8 +501,8 @@ auto seed_failed_console_turn(const std::filesystem::path& database_path) -> std
                                             .history_generation_    = 0,
                                             .parent_command_key_    = std::nullopt,
                                             .input_json_            = "{}",
-                                            .policy_snapshot_json_  = "{}",
-                                            .budget_snapshot_json_  = "{}",
+                                            .policy_snapshot_json_  = default_admission_snapshots().first,
+                                            .budget_snapshot_json_  = default_admission_snapshots().second,
                                             .auto_resume_           = false,
                                             .event_id_              = "019d0000-0000-7000-8000-000000000024",
                                             .correlation_id_        = "019d0000-0000-7000-8000-000000000023",

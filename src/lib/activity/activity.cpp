@@ -10,6 +10,7 @@
 module centurion.activity;
 
 import centurion.async;
+import centurion.crypto;
 import centurion.store;
 import std;
 
@@ -112,6 +113,82 @@ public:
   }
 };
 
+/** @brief What an attempt's own published records prove about its external effect (ADR-0045). */
+struct attempt_effect_knowledge {
+  bool admitted_effect_{}; /**< An intent committed, so an effect was admitted and may have run. */
+  bool proven_outcome_{};  /**< Terminal evidence already proves what the effect did. */
+};
+
+/**
+ * Read what this attempt durably published about its own effect. A read failure yields the empty
+ * knowledge, which keeps the worker on its pre-existing behavior rather than inventing a claim.
+ */
+auto read_attempt_effects(store::activity_repository& repository, std::string_view attempt_id) -> attempt_effect_knowledge {
+  auto records = repository.attempt_effect_records(attempt_id);
+  if (!records) {
+    return {};
+  }
+  attempt_effect_knowledge knowledge{};
+  for (const auto& record : *records) {
+    if (record.kind_ == store::effect_record_kind::intent && record.disposition_ == store::effect_record_disposition::admitted) {
+      knowledge.admitted_effect_ = true;
+    }
+    if (record.terminal_) {
+      knowledge.proven_outcome_ = true;
+    }
+  }
+  return knowledge;
+}
+
+/**
+ * Document how an attempt ended when the worker is losing the right to commit its result.
+ *
+ * This is the half of ADR-0045's asymmetry the worker owns. A worker whose fence moved under it may
+ * still be holding the only knowledge of an effect that really happened, so it reports that before
+ * unwinding. The store decides the record's disposition: under a live fence the report is admitted
+ * and lets recovery accept a proven outcome, and under an obsolete one it commits as documentary,
+ * which documents the effect without reviving the run's eligibility.
+ *
+ * Terminality is claimed only for a handler that actually reached success. A handler that was
+ * interrupted mid-effect proves nothing about that effect, and recording its interruption as a
+ * terminal outcome would manufacture exactly the false proof the evidence model exists to prevent.
+ */
+auto document_late_outcome(store::activity_repository& repository, const store::activity_claim& claim,
+                           const execution_result& result, std::string record_id, store::timestamp observed_at) -> void {
+  const auto knowledge = read_attempt_effects(repository, claim.attempt_.id_);
+  // Nothing was admitted, so there is no effect to document, and the store would refuse the record
+  // anyway: evidence cannot document an effect that was never admitted.
+  if (!knowledge.admitted_effect_ || knowledge.proven_outcome_) {
+    return;
+  }
+  const auto succeeded = result.status_ == execution_status::succeeded && result.result_json_.has_value();
+  // ADR-0046: terminal evidence content *is* the activity result. `accept_reconciled_outcome` stores
+  // this content verbatim as `activities.result_json`, so a workflow resuming from a reconciled
+  // acceptance must observe exactly what it would have observed from a live `complete`. Wrapping the
+  // result in an envelope here would make the durable result depend on whether the host was drained
+  // or allowed to finish, which is a replay-determinism break. The non-terminal branch proves
+  // nothing about the effect and is diagnostic, so it keeps its self-describing shape.
+  const auto content = succeeded ? *result.result_json_
+                                 : std::format(R"json({{"schema_version":1,"outcome":"interrupted","error_class":"{}"}})json",
+                                               result.error_class_.empty() ? std::string_view("cancelled")
+                                                                           : std::string_view(result.error_class_));
+  static_cast<void>(repository.publish_effect_record(store::publish_effect_record_request{
+      .id_                               = std::move(record_id),
+      .activity_id_                      = claim.activity_.id_,
+      .attempt_id_                       = claim.attempt_.id_,
+      .operation_key_                    = "centurion.activity/attempt-outcome",
+      .kind_                             = store::effect_record_kind::evidence,
+      .content_json_                     = content,
+      .content_sha256_                   = crypto::sha256_hex(content),
+      .expected_cancellation_generation_ = claim.activity_.cancellation_generation_,
+      .expected_lease_generation_        = claim.activity_.lease_generation_,
+      .terminal_                         = succeeded,
+      .process_identity_                 = std::nullopt,
+      .staged_object_key_                = std::nullopt,
+      .published_at_                     = observed_at,
+  }));
+}
+
 auto expected_control_fence(store::activity_repository& repository, const store::activity_claim& claim,
                             const store::error& failure) -> bool {
   if (failure.code() != store::error_code::conflict)
@@ -125,9 +202,42 @@ auto expected_control_fence(store::activity_repository& repository, const store:
 
 } // namespace
 
+// Returns an empty string when the claimed activity and the registration describe the same frozen
+// contract, and otherwise the redacted reason the two cannot be the same implementation. Nothing is
+// dispatched on a mismatch, so an old run is never resolved against a contract it did not record.
+auto activity_worker::resolve_contract(const activity_registration& registration, const store::activity& claimed) const
+    -> std::expected<std::string, error> {
+  if (!claimed.contract_id_ && !registration.contract_) {
+    return std::string{};
+  }
+  if (!claimed.contract_id_) {
+    return std::format("activity {} recorded no implementation contract and cannot adopt registered contract {}",
+                       claimed.activity_type_, registration.contract_->qualified_name_);
+  }
+  if (!registration.contract_) {
+    return std::format("activity {} recorded implementation contract {} but its registration declares none",
+                       claimed.activity_type_, *claimed.contract_id_);
+  }
+  auto recorded = _repository->find_contract(*claimed.contract_id_);
+  if (!recorded) {
+    return std::unexpected(error(error_code::store, std::string(recorded.error().message())));
+  }
+  if (!*recorded) {
+    return std::format("activity {} references contract {}, which is absent from this database", claimed.activity_type_,
+                       *claimed.contract_id_);
+  }
+  if ((**recorded).identity_ != *registration.contract_) {
+    return std::format("activity {} recorded contract {} does not match the registered implementation contract",
+                       claimed.activity_type_, (**recorded).identity_.qualified_name_);
+  }
+  return std::string{};
+}
+
 struct activity_worker::execution_state {
   store::activity_claim                claim_;
   std::optional<activity_registration> registration_;
+  std::string                          refusal_class_;
+  std::string                          refusal_message_;
   std::stop_source                     heartbeat_stop_;
   std::stop_source                     control_stop_;
   std::shared_ptr<std::atomic_size_t>  active_;
@@ -185,10 +295,14 @@ auto activity_worker::create(store::activity_repository& repository, activity_re
 auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bool, error> {
   const auto now     = _clock();
   auto       claimed = _repository->claim_next(store::claim_activity_request{
-      .worker_id_        = _configuration.worker_id_,
-      .attempt_id_       = _identifiers(),
-      .now_              = now,
-      .lease_expires_at_ = now + _configuration.lease_duration_,
+      .worker_id_                  = _configuration.worker_id_,
+      .attempt_id_                 = _identifiers(),
+      .now_                        = now,
+      .lease_expires_at_           = now + _configuration.lease_duration_,
+      .result_bytes_reservation_   = _configuration.result_bytes_reservation_,
+      .evidence_bytes_reservation_ = _configuration.evidence_bytes_reservation_,
+      .resolvable_contracts_ =
+          _configuration.resolvable_contracts_ ? std::optional{_configuration.resolvable_contracts_()} : std::nullopt,
   });
   if (!claimed) {
     return std::unexpected(error(error_code::store, std::string(claimed.error().message())));
@@ -201,12 +315,27 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
   if (registration && registration->effect_ != (**claimed).activity_.effect_) {
     registration.reset();
   }
+  std::string refusal_class;
+  std::string refusal_message;
+  if (registration) {
+    auto resolved = resolve_contract(*registration, (**claimed).activity_);
+    if (!resolved) {
+      return std::unexpected(std::move(resolved.error()));
+    }
+    if (!resolved->empty()) {
+      registration.reset();
+      refusal_class   = "unavailable_contract";
+      refusal_message = std::move(*resolved);
+    }
+  }
   auto state = std::make_shared<execution_state>(execution_state{
-      .claim_          = std::move(**claimed),
-      .registration_   = std::move(registration),
-      .heartbeat_stop_ = {},
-      .control_stop_   = {},
-      .active_         = _runtime->active_,
+      .claim_           = std::move(**claimed),
+      .registration_    = std::move(registration),
+      .refusal_class_   = std::move(refusal_class),
+      .refusal_message_ = std::move(refusal_message),
+      .heartbeat_stop_  = {},
+      .control_stop_    = {},
+      .active_          = _runtime->active_,
   });
   {
     std::scoped_lock lock(_runtime->mutex_);
@@ -247,7 +376,9 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   std::stop_callback   linked_stop(cancellation, [state] { state->control_stop_.request_stop(); });
   execution_result     result;
   if (!state->registration_) {
-    result = internal_failure("unregistered_activity", "activity type is not registered with its durable effect contract");
+    result = state->refusal_class_.empty()
+                 ? internal_failure("unregistered_activity", "activity type is not registered with its durable effect contract")
+                 : internal_failure(state->refusal_class_, state->refusal_message_);
   } else {
     const auto dispatch_time = _clock();
     auto       dispatched    = _repository->record_dispatch(store::activity_dispatch{
@@ -275,6 +406,12 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   }
 
   if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
+    // The worker is losing the right to commit this result, but it may hold the only knowledge of
+    // an effect that really ran. Record that before unwinding so an uncertain surviving effect
+    // stays visible to reconciliation instead of vanishing with the process.
+    if (state->registration_) {
+      document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
+    }
     co_return;
   }
 
@@ -286,6 +423,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .worker_id_          = state->claim_.attempt_.worker_id_,
         .lease_generation_   = state->claim_.activity_.lease_generation_,
         .result_json_        = *result.result_json_,
+        .evidence_json_      = "0",
         .event_id_           = _identifiers(),
         .correlation_id_     = state->claim_.activity_.run_id_,
         .event_payload_json_ = completed_payload(state->claim_, *result.result_json_),
@@ -299,8 +437,24 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     co_return;
   }
 
-  const auto retry_at = result.retry_after_ ? std::optional<store::timestamp>(finished_at + *result.retry_after_) : std::nullopt;
-  auto       failed   = _repository->fail(store::fail_activity_request{
+  // A handler that already admitted an effect and then failed leaves an outcome nobody observed.
+  // Recording that as a terminal failure would assert proof the runtime does not have and would
+  // hide a surviving effect, so the classified failure is kept and the activity is parked instead.
+  const auto knowledge =
+      state->registration_ ? read_attempt_effects(*_repository, state->claim_.attempt_.id_) : attempt_effect_knowledge{};
+  const auto unresolved = knowledge.admitted_effect_ && !knowledge.proven_outcome_;
+  // ADR-0046: an unadmitted outcome parks the activity only where repeating the effect is unsafe.
+  // `pure` and `idempotent` carry a frozen contract that repetition is safe, and `recover_expired`
+  // already hands an expired attempt of those classes straight back to a worker on this same durable
+  // shape. Withholding the retry timer here purely because the worker returned instead of dying
+  // would make the fate of identical evidence depend on how the host stopped. The store re-derives
+  // this from the activity row and is authoritative; this only decides whether a timer is offered.
+  const auto repetition_is_safe = state->claim_.activity_.effect_ == store::activity_effect::pure ||
+                                  state->claim_.activity_.effect_ == store::activity_effect::idempotent;
+  const auto parked             = unresolved && !repetition_is_safe;
+  const auto retry_at =
+      !parked && result.retry_after_ ? std::optional<store::timestamp>(finished_at + *result.retry_after_) : std::nullopt;
+  auto failed = _repository->fail(store::fail_activity_request{
       .activity_id_        = state->claim_.activity_.id_,
       .attempt_id_         = state->claim_.attempt_.id_,
       .worker_id_          = state->claim_.attempt_.worker_id_,
@@ -314,6 +468,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
       .correlation_id_     = state->claim_.activity_.run_id_,
       .event_payload_json_ = failed_payload(state->claim_, result, retry_at),
       .failed_at_          = finished_at,
+      .unresolved_         = unresolved,
   });
   if (!failed) {
     if (expected_control_fence(*_repository, state->claim_, failed.error()))
@@ -385,6 +540,9 @@ auto activity_supervisor::run() -> async::task<std::expected<void, error>> {
     if (!recovered) {
       co_await stop_children();
       co_return std::unexpected(error(error_code::store, std::string(recovered.error().message())));
+    }
+    if (_configuration.after_recovery_) {
+      _configuration.after_recovery_(*recovered);
     }
     auto fired = _repository->fire_due_timers(now);
     if (!fired) {

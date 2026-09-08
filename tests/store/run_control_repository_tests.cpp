@@ -103,21 +103,24 @@ auto definition() -> centurion::store::workflow_definition {
 auto new_run(std::string id, std::string event_id, std::optional<std::string> parent = std::nullopt)
     -> centurion::store::new_workflow_run {
   const auto root = parent ? std::optional<std::string>{"019a0000-0000-7000-8000-000000000010"} : std::nullopt;
-  return {.id_                    = std::move(id),
-          .definition_id_         = "019a0000-0000-7000-8000-000000000001",
-          .parent_run_id_         = std::move(parent),
-          .root_run_id_           = root,
-          .continued_from_run_id_ = std::nullopt,
-          .history_generation_    = 0,
-          .parent_command_key_    = root ? std::optional<std::string>{"child-one"} : std::nullopt,
-          .input_json_            = "{}",
-          .policy_snapshot_json_  = "{}",
-          .budget_snapshot_json_  = "{}",
-          .auto_resume_           = true,
-          .event_id_              = std::move(event_id),
-          .correlation_id_        = "019a0000-0000-7000-8000-000000000090",
-          .started_payload_json_  = "{}",
-          .created_at_            = at(1)};
+  return {
+      .id_                    = std::move(id),
+      .definition_id_         = "019a0000-0000-7000-8000-000000000001",
+      .parent_run_id_         = std::move(parent),
+      .root_run_id_           = root,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = root ? std::optional<std::string>{"child-one"} : std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_ =
+          R"json({"fingerprint":"d24089224555ab949ed213a246b50c55b29d3ebbd1a08bd7d70a84049abf5496","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json",
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json",
+      .auto_resume_          = true,
+      .event_id_             = std::move(event_id),
+      .correlation_id_       = "019a0000-0000-7000-8000-000000000090",
+      .started_payload_json_ = "{}",
+      .created_at_           = at(1)};
 }
 
 auto link_console(const std::filesystem::path& path, std::string_view run_id) -> void {
@@ -228,8 +231,11 @@ TEST_CASE("run-control migration is reversible and preserves prior rows", "[stor
   control_workspace workspace("migration");
   auto              database = open_database(workspace.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 25U);
 
+  REQUIRE(**migrator.revert(database) == 25);
+  REQUIRE(**migrator.revert(database) == 24);
+  REQUIRE(**migrator.revert(database) == 23);
   REQUIRE(**migrator.revert(database) == 22);
   REQUIRE(**migrator.revert(database) == 21);
   REQUIRE(**migrator.revert(database) == 20);
@@ -324,7 +330,10 @@ insert into activities (
    'completed-activity', 'legacy.activity', 'pure', '{}', '{}', 'completed', '{}',
    'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', '{}', '{}', 60, 61);
 )sql");
-  REQUIRE(migrator.run(database).value() == 14U);
+  REQUIRE(migrator.run(database).value() == 17U);
+  REQUIRE(**migrator.revert(database) == 25);
+  REQUIRE(**migrator.revert(database) == 24);
+  REQUIRE(**migrator.revert(database) == 23);
   REQUIRE(**migrator.revert(database) == 22);
   REQUIRE(**migrator.revert(database) == 21);
   REQUIRE(**migrator.revert(database) == 20);
@@ -403,7 +412,7 @@ insert into activities (
   REQUIRE(second_revert.has_value());
   REQUIRE(second_revert->has_value());
   CHECK(**second_revert == 9);
-  REQUIRE(migrator.run(database).value() == 14U);
+  REQUIRE(migrator.run(database).value() == 17U);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from workflow_runs where control_generation = 1 and control_origin_run_id = id") == 2);
   CHECK(scalar(workspace.database_path(), "select cancellation_generation from activities where id = "

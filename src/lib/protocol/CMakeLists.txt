@@ -6,7 +6,7 @@
 # errors. The hand-authored module exposes no generated headers.
 # ------------------------------------------------------------------------------
 
-set(_centurion_proto_root "${PROJECT_SOURCE_DIR}/protos")
+set(_centurion_proto_root "${CENTURION_SOURCE_ROOT}/protos")
 set(_centurion_proto_generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(_centurion_proto_files
     "${_centurion_proto_root}/centurion/v1/common.proto"

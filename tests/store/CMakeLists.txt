@@ -1,4 +1,4 @@
-add_executable(centurion_store_tests activity_repository_tests.cpp generalized_turn_migration_tests.cpp
+add_executable(centurion_store_tests activity_contract_tests.cpp activity_effect_record_tests.cpp activity_repository_tests.cpp generalized_turn_migration_tests.cpp
                                      console_repository_tests.cpp interaction_repository_tests.cpp
                                      console_schema_tests.cpp model_registry_repository_tests.cpp run_control_repository_tests.cpp store_tests.cpp
                                      turn_repository_tests.cpp workflow_repository_tests.cpp workspace_repository_tests.cpp)
@@ -12,7 +12,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_store_tests
-  PRIVATE centurion::store centurion::options centurion::warnings SQLite::SQLite3
+  PRIVATE centurion::crypto centurion::store centurion::options centurion::warnings SQLite::SQLite3
           Catch2::Catch2 centurion_catch2_compat)
 
 catch_discover_tests(

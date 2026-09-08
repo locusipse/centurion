@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.store;
+import centurion.crypto;
 import std;
 
 namespace {
@@ -83,13 +84,34 @@ auto sample_run(std::string id = "01980000-0000-7000-8000-000000000010") -> cent
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = R"json({"goal":"prove durability"})json",
-      .policy_snapshot_json_  = R"json({"auto_resume":true})json",
-      .budget_snapshot_json_  = R"json({"max_events":100})json",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
       .auto_resume_           = true,
       .event_id_              = "01980000-0000-7000-8000-000000000011",
       .correlation_id_        = "01980000-0000-7000-8000-000000000012",
       .started_payload_json_  = R"json({"schema_version":1})json",
       .created_at_            = test_time(1),
+  };
+}
+
+auto admission_snapshots(std::uint64_t input_bytes = 1'048'576U, std::uint64_t result_bytes = 1'048'576U,
+                         std::uint64_t evidence_bytes = 1'048'576U, std::uint64_t activity_concurrency = 4U,
+                         std::uint64_t attempt_ceiling = 16U, std::uint64_t run_deadline_ms = 1'800'000U,
+                         std::uint64_t startup_timeout_ms = 30'000U, std::uint64_t idle_grace_ms = 60'000U,
+                         std::uint64_t graceful_shutdown_ms = 30'000U, std::uint64_t force_stop_grace_ms = 5'000U)
+    -> std::pair<std::string, std::string> {
+  const auto canonical =
+      std::format("startup_timeout={};idle_grace={};graceful_shutdown={};force_stop_grace={};input_bytes={};result_bytes={};"
+                  "evidence_bytes={};activity_concurrency={};attempt_ceiling={};run_deadline={};token_limit=none;",
+                  startup_timeout_ms, idle_grace_ms, graceful_shutdown_ms, force_stop_grace_ms, input_bytes, result_bytes,
+                  evidence_bytes, activity_concurrency, attempt_ceiling, run_deadline_ms);
+  return {
+      std::format(
+          R"json({{"fingerprint":"{}","force_stop_grace_ms":{},"graceful_shutdown_ms":{},"idle_grace_ms":{},"provenance":{{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"}},"startup_timeout_ms":{},"version":1}})json",
+          centurion::crypto::sha256_hex(canonical), force_stop_grace_ms, graceful_shutdown_ms, idle_grace_ms, startup_timeout_ms),
+      std::format(
+          R"json({{"activity_concurrency":{},"attempt_ceiling":{},"evidence_bytes":{},"input_bytes":{},"result_bytes":{},"run_deadline_ms":{}}})json",
+          activity_concurrency, attempt_ceiling, evidence_bytes, input_bytes, result_bytes, run_deadline_ms),
   };
 }
 
@@ -128,26 +150,41 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 22U);
+  CHECK(*applied == 25U);
 
   auto repeated = migrations->run(connection);
   REQUIRE(repeated.has_value());
   CHECK(*repeated == 0U);
 
+  auto reverted_effect_records = migrations->revert(connection);
+  REQUIRE(reverted_effect_records.has_value());
+  REQUIRE(reverted_effect_records->has_value());
+  CHECK(**reverted_effect_records == 25);
+
+  auto reverted_contract_references = migrations->revert(connection);
+  REQUIRE(reverted_contract_references.has_value());
+  REQUIRE(reverted_contract_references->has_value());
+  CHECK(**reverted_contract_references == 24);
+
   auto reverted_twenty_two = migrations->revert(connection);
   REQUIRE(reverted_twenty_two.has_value());
   REQUIRE(reverted_twenty_two->has_value());
-  CHECK(**reverted_twenty_two == 22);
+  CHECK(**reverted_twenty_two == 23);
 
   auto reverted_twenty_one = migrations->revert(connection);
   REQUIRE(reverted_twenty_one.has_value());
   REQUIRE(reverted_twenty_one->has_value());
-  CHECK(**reverted_twenty_one == 21);
+  CHECK(**reverted_twenty_one == 22);
 
   auto reverted_twenty = migrations->revert(connection);
   REQUIRE(reverted_twenty.has_value());
   REQUIRE(reverted_twenty->has_value());
-  CHECK(**reverted_twenty == 20);
+  CHECK(**reverted_twenty == 21);
+
+  auto reverted_resource_projection = migrations->revert(connection);
+  REQUIRE(reverted_resource_projection.has_value());
+  REQUIRE(reverted_resource_projection->has_value());
+  CHECK(**reverted_resource_projection == 20);
 
   auto reverted_nineteen = migrations->revert(connection);
   REQUIRE(reverted_nineteen.has_value());
@@ -262,7 +299,7 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto reapplied = migrations->run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 22U);
+  CHECK(*reapplied == 25U);
 }
 
 TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][workflow]") {
@@ -625,8 +662,11 @@ TEST_CASE("child and continuation runs inherit their durable root", "[store][wor
   child.event_id_           = "01980000-0000-7000-8000-000000000101";
   child.correlation_id_     = "01980000-0000-7000-8000-000000000102";
   auto created_child        = repository.create_run(child);
+  INFO((created_child.has_value() ? std::string_view{} : created_child.error().message()));
   REQUIRE(created_child.has_value());
   CHECK(created_child->root_run_id_ == root->id_);
+  CHECK(created_child->policy_snapshot_json_ == root->policy_snapshot_json_);
+  CHECK(created_child->budget_snapshot_json_ == root->budget_snapshot_json_);
 
   auto continuation                   = sample_run("01980000-0000-7000-8000-000000000110");
   continuation.continued_from_run_id_ = root->id_;
@@ -636,6 +676,30 @@ TEST_CASE("child and continuation runs inherit their durable root", "[store][wor
   auto created_continuation           = repository.create_run(continuation);
   REQUIRE(created_continuation.has_value());
   CHECK(created_continuation->root_run_id_ == root->id_);
+  CHECK(created_continuation->policy_snapshot_json_ == root->policy_snapshot_json_);
+  CHECK(created_continuation->budget_snapshot_json_ == root->budget_snapshot_json_);
+
+  auto forged_child                  = sample_run("01980000-0000-7000-8000-000000000130");
+  forged_child.parent_run_id_        = root->id_;
+  forged_child.parent_command_key_   = "child-forged";
+  forged_child.policy_snapshot_json_ = "forged-policy";
+  forged_child.budget_snapshot_json_ = "forged-budget";
+  forged_child.event_id_             = "01980000-0000-7000-8000-000000000131";
+  forged_child.correlation_id_       = "01980000-0000-7000-8000-000000000132";
+  auto rejected_child                = repository.create_run(forged_child);
+  REQUIRE_FALSE(rejected_child.has_value());
+  CHECK(rejected_child.error().code() == error_code::invalid_data);
+
+  auto forged_continuation                   = sample_run("01980000-0000-7000-8000-000000000140");
+  forged_continuation.continued_from_run_id_ = root->id_;
+  forged_continuation.history_generation_    = 1;
+  forged_continuation.policy_snapshot_json_  = "forged-policy";
+  forged_continuation.budget_snapshot_json_  = "forged-budget";
+  forged_continuation.event_id_              = "01980000-0000-7000-8000-000000000141";
+  forged_continuation.correlation_id_        = "01980000-0000-7000-8000-000000000142";
+  auto rejected_continuation                 = repository.create_run(forged_continuation);
+  REQUIRE_FALSE(rejected_continuation.has_value());
+  CHECK(rejected_continuation.error().code() == error_code::invalid_data);
 
   auto invalid_continuation                   = sample_run("01980000-0000-7000-8000-000000000120");
   invalid_continuation.continued_from_run_id_ = root->id_;
@@ -644,6 +708,33 @@ TEST_CASE("child and continuation runs inherit their durable root", "[store][wor
   auto rejected                               = repository.create_run(invalid_continuation);
   REQUIRE_FALSE(rejected.has_value());
   CHECK(rejected.error().code() == error_code::invalid_data);
+}
+
+TEST_CASE("run admission rejects correctly fingerprinted policy values beyond resolver ceilings", "[store][workflow][budget]") {
+  using centurion::store::error_code;
+
+  const std::array requests{
+      admission_snapshots(1'073'741'825U),
+      admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 65'537U),
+      admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 4U, 65'537U),
+      admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 4U, 16U, 86'400'001U),
+      admission_snapshots(1'048'576U, 1'048'576U, 1'048'576U, 4U, 16U, 1'800'000U, 86'400'001U),
+  };
+  for (std::size_t index = 0; index < requests.size(); ++index) {
+    repository_workspace workspace(std::format("workflow-admission-ceiling-{}", index));
+    auto                 connection = open_database(workspace.path() / "centurion.db");
+    migrate_database(connection);
+    centurion::store::workflow_repository repository(connection);
+    REQUIRE(repository.insert_definition(sample_definition()).has_value());
+    auto request                  = sample_run(std::format("01980000-0000-7000-8000-{:012x}", 0x900U + index));
+    request.policy_snapshot_json_ = requests[index].first;
+    request.budget_snapshot_json_ = requests[index].second;
+    request.event_id_             = std::format("01980000-0000-7000-8000-{:012x}", 0xa00U + index);
+    request.correlation_id_       = std::format("01980000-0000-7000-8000-{:012x}", 0xb00U + index);
+    auto rejected                 = repository.create_run(request);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == error_code::invalid_data);
+  }
 }
 
 TEST_CASE("run projection and event append commit atomically", "[store][workflow][transaction]") {

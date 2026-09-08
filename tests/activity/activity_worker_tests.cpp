@@ -70,7 +70,8 @@ auto execute_sql(const std::filesystem::path& path, std::string_view sql) -> voi
 }
 
 auto prepare_running_workflow(centurion::store::workflow_repository& workflows, std::string run_id, std::uint64_t event_base = 2,
-                              bool insert_definition = true) -> centurion::store::workflow_run {
+                              bool insert_definition = true, std::string budget_snapshot = "{}",
+                              std::string policy_snapshot = "{}") -> centurion::store::workflow_run {
   if (insert_definition) {
     REQUIRE(workflows
                 .insert_definition(centurion::store::workflow_definition{
@@ -98,8 +99,8 @@ auto prepare_running_workflow(centurion::store::workflow_repository& workflows, 
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = std::move(policy_snapshot),
+      .budget_snapshot_json_  = std::move(budget_snapshot),
       .auto_resume_           = true,
       .event_id_              = worker_id(event_base),
       .correlation_id_        = run_id,
@@ -167,6 +168,7 @@ auto schedule_activity(centurion::store::activity_repository& activities, const 
       .event_payload_json_         = R"json({"schema_version":1})json",
       .created_at_                 = worker_time(4),
   });
+  INFO((scheduled.has_value() ? std::string_view{} : scheduled.error().message()));
   REQUIRE(scheduled.has_value());
   return std::move(*scheduled);
 }
@@ -229,6 +231,44 @@ auto make_worker(centurion::store::activity_repository& activities, centurion::a
   INFO((worker.has_value() ? std::string_view{} : worker.error().message()));
   REQUIRE(worker.has_value());
   return std::move(*worker);
+}
+
+TEST_CASE("worker default completion evidence fits a one-byte frozen budget", "[activity][worker][budget]") {
+  worker_workspace                      workspace;
+  auto                                  connection = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  auto                                  run = prepare_running_workflow(
+      workflows, "019b0000-0000-7000-8000-0000000000d0", 0xd1U, true,
+      R"json({"activity_concurrency":1,"attempt_ceiling":16,"evidence_bytes":1,"input_bytes":1048576,"result_bytes":1,"run_deadline_ms":1800000})json",
+      R"json({"fingerprint":"06affa5ba27d0fcc2a7b6380d2b952b7105dd5d503c1062da989a0ca49981b8d","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json");
+  auto scheduled = schedule_activity(activities, run, "019b0000-0000-7000-8000-0000000000d1", "one-byte-success",
+                                     centurion::store::activity_effect::pure, "019b0000-0000-7000-8000-0000000000d6");
+  centurion::activity::activity_registry registry;
+  register_fake(registry, "one-byte-success", centurion::store::activity_effect::pure, std::chrono::milliseconds(0),
+                centurion::activity::execution_result{
+                    .status_        = centurion::activity::execution_status::succeeded,
+                    .result_json_   = "0",
+                    .error_class_   = {},
+                    .error_message_ = {},
+                    .error_json_    = std::nullopt,
+                    .retry_after_   = std::nullopt,
+                });
+  centurion::async::manual_executor executor;
+  deterministic_ids                 ids(0xd7U);
+  auto                              worker = make_worker(activities, registry, executor, ids);
+  centurion::async::task_scope      scope(executor);
+
+  REQUIRE(worker.dispatch_one(scope).value());
+  REQUIRE(executor.run_until_idle() > 0U);
+  auto completed = activities.find(scheduled.id_);
+  REQUIRE(completed.has_value());
+  REQUIRE(completed->has_value());
+  CHECK((**completed).status_ == centurion::store::activity_status::completed);
+  auto budget = activities.resource_budget(run.root_run_id_);
+  REQUIRE(budget.has_value());
+  REQUIRE(budget->has_value());
+  CHECK((**budget).evidence_bytes_used_ == 1U);
 }
 
 auto make_supervisor(centurion::store::activity_repository& activities, centurion::activity::activity_worker& worker,

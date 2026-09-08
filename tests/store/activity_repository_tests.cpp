@@ -74,8 +74,13 @@ auto insert_activity_definition(centurion::store::workflow_repository& repositor
   REQUIRE(inserted.has_value());
 }
 
-auto create_running_run(centurion::store::workflow_repository& repository, std::string run_id, std::string start_event_id,
-                        std::string runnable_event_id, std::string running_event_id, std::string correlation_id)
+auto create_running_run(
+    centurion::store::workflow_repository& repository, std::string run_id, std::string start_event_id,
+    std::string runnable_event_id, std::string running_event_id, std::string correlation_id,
+    std::string budget_snapshot =
+        R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json",
+    std::string policy_snapshot =
+        R"json({"fingerprint":"d24089224555ab949ed213a246b50c55b29d3ebbd1a08bd7d70a84049abf5496","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json")
     -> centurion::store::workflow_run {
   auto created = repository.create_run(centurion::store::new_workflow_run{
       .id_                    = std::move(run_id),
@@ -86,8 +91,8 @@ auto create_running_run(centurion::store::workflow_repository& repository, std::
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = std::move(policy_snapshot),
+      .budget_snapshot_json_  = std::move(budget_snapshot),
       .auto_resume_           = true,
       .event_id_              = std::move(start_event_id),
       .correlation_id_        = correlation_id,
@@ -132,6 +137,65 @@ auto create_running_run(centurion::store::workflow_repository& repository, std::
   return std::move(*running);
 }
 
+auto create_running_child_run(centurion::store::workflow_repository& repository, const centurion::store::workflow_run& parent,
+                              std::string run_id, std::string command_key, std::string start_event_id,
+                              std::string runnable_event_id, std::string running_event_id, std::string correlation_id)
+    -> centurion::store::workflow_run {
+  auto created = repository.create_run(centurion::store::new_workflow_run{
+      .id_                    = std::move(run_id),
+      .definition_id_         = "01990000-0000-7000-8000-000000000001",
+      .parent_run_id_         = parent.id_,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::move(command_key),
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = true,
+      .event_id_              = std::move(start_event_id),
+      .correlation_id_        = correlation_id,
+      .started_payload_json_  = "{}",
+      .created_at_            = activity_time(4),
+  });
+  REQUIRE(created.has_value());
+  auto runnable = repository.transition_run(centurion::store::run_transition{
+      .run_id_             = created->id_,
+      .expected_status_    = centurion::store::run_status::pending,
+      .expected_sequence_  = 1,
+      .target_status_      = centurion::store::run_status::runnable,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = std::move(runnable_event_id),
+      .event_type_         = "workflow.status_changed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = correlation_id,
+      .payload_json_       = "{}",
+      .created_at_         = activity_time(5),
+  });
+  REQUIRE(runnable.has_value());
+  auto running = repository.transition_run(centurion::store::run_transition{
+      .run_id_             = created->id_,
+      .expected_status_    = centurion::store::run_status::runnable,
+      .expected_sequence_  = 2,
+      .target_status_      = centurion::store::run_status::running,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = std::move(running_event_id),
+      .event_type_         = "workflow.status_changed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = std::move(correlation_id),
+      .payload_json_       = "{}",
+      .created_at_         = activity_time(6),
+  });
+  REQUIRE(running.has_value());
+  return std::move(*running);
+}
+
 auto schedule_request(const centurion::store::workflow_run& run, std::string activity_id, std::string event_id,
                       std::string command_key, centurion::store::activity_effect effect, char hash_character, std::int64_t offset)
     -> centurion::store::schedule_activity_request {
@@ -160,10 +224,12 @@ auto schedule_request(const centurion::store::workflow_run& run, std::string act
 auto claim_request(std::string attempt_id, std::string worker_id, std::int64_t now, std::int64_t expires)
     -> centurion::store::claim_activity_request {
   return centurion::store::claim_activity_request{
-      .worker_id_        = std::move(worker_id),
-      .attempt_id_       = std::move(attempt_id),
-      .now_              = activity_time(now),
-      .lease_expires_at_ = activity_time(expires),
+      .worker_id_                  = std::move(worker_id),
+      .attempt_id_                 = std::move(attempt_id),
+      .now_                        = activity_time(now),
+      .lease_expires_at_           = activity_time(expires),
+      .result_bytes_reservation_   = 64U,
+      .evidence_bytes_reservation_ = 64U,
   };
 }
 
@@ -319,6 +385,303 @@ TEST_CASE("heartbeat and completion require the current lease generation", "[sto
   auto stale_completion = activities.complete(complete_request(**claimed, "01990000-0000-7000-8000-000000000124", 51));
   REQUIRE_FALSE(stale_completion.has_value());
   CHECK(stale_completion.error().code() == error_code::conflict);
+}
+
+TEST_CASE("dispatched cancellation retains and fences uncertain resource settlement", "[store][activity][budget]") {
+  activity_workspace workspace("resource-budget");
+  const auto         database_path = workspace.path() / "centurion.db";
+  const auto         run_id        = std::string("01990000-0000-7000-8000-000000000d10");
+  const auto         attempt_id    = std::string("01990000-0000-7000-8000-000000000d22");
+
+  {
+    auto connection = open_activity_database(database_path);
+    migrate_activity_database(connection);
+    centurion::store::workflow_repository workflows(connection);
+    centurion::store::activity_repository activities(connection);
+    insert_activity_definition(workflows);
+    auto run = create_running_run(
+        workflows, run_id, "01990000-0000-7000-8000-000000000d11", "01990000-0000-7000-8000-000000000d12",
+        "01990000-0000-7000-8000-000000000d13", "01990000-0000-7000-8000-000000000d90",
+        R"json({"activity_concurrency":1,"attempt_ceiling":2,"evidence_bytes":64,"input_bytes":64,"result_bytes":64,"run_deadline_ms":1800000})json",
+        R"json({"fingerprint":"d81d52b0ecdf5bc14b2d397e5079a01788bcf171987750c62ddc1f4a9d70cd6f","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json");
+    REQUIRE(activities
+                .schedule(schedule_request(run, "01990000-0000-7000-8000-000000000d20", "01990000-0000-7000-8000-000000000d21",
+                                           "budget-one", centurion::store::activity_effect::idempotent, 'd', 10))
+                .has_value());
+    auto claimed = activities.claim_next(claim_request(attempt_id, "worker-budget", 20, 40));
+    REQUIRE(claimed.has_value());
+    REQUIRE(claimed->has_value());
+    REQUIRE(activities
+                .record_dispatch({
+                    .activity_id_      = (**claimed).activity_.id_,
+                    .attempt_id_       = (**claimed).attempt_.id_,
+                    .worker_id_        = (**claimed).attempt_.worker_id_,
+                    .lease_generation_ = (**claimed).activity_.lease_generation_,
+                    .state_            = centurion::store::dispatch_state::dispatched,
+                    .observed_at_      = activity_time(30),
+                })
+                .has_value());
+    REQUIRE(activities.cancel(cancel_request((**claimed).activity_.id_, "01990000-0000-7000-8000-000000000d23", 35)).has_value());
+    auto uncertain = activities.resource_reservation(attempt_id);
+    REQUIRE(uncertain.has_value());
+    REQUIRE(uncertain->has_value());
+    CHECK((**uncertain).status_ == "uncertain");
+    REQUIRE(connection.close().has_value());
+  }
+
+  auto                                  connection = open_activity_database(database_path, false);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  auto                                  uncertain = activities.resource_reservation(attempt_id);
+  REQUIRE(uncertain.has_value());
+  REQUIRE(uncertain->has_value());
+  CHECK((**uncertain).status_ == "uncertain");
+
+  auto resumed = workflows.transition_run({
+      .run_id_             = run_id,
+      .expected_status_    = centurion::store::run_status::runnable,
+      .expected_sequence_  = 5,
+      .target_status_      = centurion::store::run_status::running,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = "01990000-0000-7000-8000-000000000d24",
+      .event_type_         = "workflow.status_changed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = "01990000-0000-7000-8000-000000000d90",
+      .payload_json_       = "{}",
+      .created_at_         = activity_time(40),
+  });
+  REQUIRE(resumed.has_value());
+  REQUIRE(activities
+              .schedule(schedule_request(*resumed, "01990000-0000-7000-8000-000000000d25", "01990000-0000-7000-8000-000000000d26",
+                                         "budget-two", centurion::store::activity_effect::idempotent, 'e', 41))
+              .has_value());
+  auto blocked = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000d27", "worker-blocked", 42, 60));
+  REQUIRE_FALSE(blocked.has_value());
+  CHECK(blocked.error().code() == centurion::store::error_code::conflict);
+
+  const auto reconciliation = centurion::store::reconcile_activity_resource_request{
+      .attempt_id_               = attempt_id,
+      .input_bytes_used_         = (**uncertain).input_bytes_reserved_,
+      .result_bytes_used_        = 0,
+      .evidence_bytes_used_      = 2,
+      .completion_evidence_json_ = "{}",
+      .settled_at_               = activity_time(60),
+  };
+  REQUIRE(activities.reconcile_resource(reconciliation).has_value());
+  REQUIRE(activities.reconcile_resource(reconciliation).has_value());
+  auto budget = activities.resource_budget(run_id);
+  REQUIRE(budget.has_value());
+  REQUIRE(budget->has_value());
+  CHECK((**budget).settled_attempts_ == 1U);
+  CHECK((**budget).input_bytes_used_ == reconciliation.input_bytes_used_);
+  CHECK((**budget).evidence_bytes_used_ == reconciliation.completion_evidence_json_.size());
+  auto equivalent_evidence                      = reconciliation;
+  equivalent_evidence.completion_evidence_json_ = R"json({ })json";
+  equivalent_evidence.evidence_bytes_used_      = equivalent_evidence.completion_evidence_json_.size();
+  auto noncanonical_reconciliation              = activities.reconcile_resource(equivalent_evidence);
+  REQUIRE_FALSE(noncanonical_reconciliation.has_value());
+  CHECK(noncanonical_reconciliation.error().code() == centurion::store::error_code::invalid_data);
+  auto conflicting                      = reconciliation;
+  conflicting.evidence_bytes_used_      = 1;
+  conflicting.completion_evidence_json_ = R"json({"different":true})json";
+  CHECK_FALSE(activities.reconcile_resource(conflicting).has_value());
+  auto stale        = reconciliation;
+  stale.attempt_id_ = "01990000-0000-7000-8000-000000000d28";
+  CHECK_FALSE(activities.reconcile_resource(stale).has_value());
+}
+
+TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", "[store][activity][budget][utf8]") {
+  using centurion::store::error_code;
+
+  activity_workspace workspace("aggregate-resource-budget");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  const auto root = create_running_run(
+      workflows, "01990000-0000-7000-8000-000000000f10", "01990000-0000-7000-8000-000000000f11",
+      "01990000-0000-7000-8000-000000000f12", "01990000-0000-7000-8000-000000000f13", "01990000-0000-7000-8000-000000000f90",
+      R"json({"activity_concurrency":2,"attempt_ceiling":3,"evidence_bytes":64,"input_bytes":128,"result_bytes":64,"run_deadline_ms":1800000})json",
+      R"json({"fingerprint":"08baa244773893a79586cb66da47152daaf9327ff6a49f71d6fa7ae466f0fb2c","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json");
+  const auto first  = create_running_child_run(workflows, root, "01990000-0000-7000-8000-000000000f20", "child-one",
+                                               "01990000-0000-7000-8000-000000000f21", "01990000-0000-7000-8000-000000000f22",
+                                               "01990000-0000-7000-8000-000000000f23", "01990000-0000-7000-8000-000000000f90");
+  const auto second = create_running_child_run(workflows, root, "01990000-0000-7000-8000-000000000f30", "child-two",
+                                               "01990000-0000-7000-8000-000000000f31", "01990000-0000-7000-8000-000000000f32",
+                                               "01990000-0000-7000-8000-000000000f33", "01990000-0000-7000-8000-000000000f90");
+
+  auto first_request = schedule_request(first, "01990000-0000-7000-8000-000000000f24", "01990000-0000-7000-8000-000000000f25",
+                                        "aggregate-one", centurion::store::activity_effect::idempotent, 'f', 10);
+  first_request.input_json_ = R"json({"text":"ééééééééééééééééééé"})json";
+  auto second_request = schedule_request(second, "01990000-0000-7000-8000-000000000f34", "01990000-0000-7000-8000-000000000f35",
+                                         "aggregate-two", centurion::store::activity_effect::idempotent, 'a', 11);
+  second_request.input_json_ = R"json({"text":"ééééééééééééééééééé"})json";
+  REQUIRE(activities.schedule(first_request).has_value());
+  REQUIRE(activities.schedule(second_request).has_value());
+
+  auto first_claim = activities.claim_next(centurion::store::claim_activity_request{
+      .worker_id_                  = "worker-aggregate-one",
+      .attempt_id_                 = "01990000-0000-7000-8000-000000000f26",
+      .now_                        = activity_time(20),
+      .lease_expires_at_           = activity_time(60),
+      .result_bytes_reservation_   = 40U,
+      .evidence_bytes_reservation_ = 40U,
+  });
+  REQUIRE(first_claim.has_value());
+  REQUIRE(first_claim->has_value());
+  REQUIRE((**first_claim).reservation_.has_value());
+  CHECK((**first_claim).reservation_->input_bytes_reserved_ == first_request.input_json_.size());
+  CHECK((**first_claim).reservation_->input_bytes_reserved_ > 40U);
+
+  auto aggregate_blocked = activities.claim_next(centurion::store::claim_activity_request{
+      .worker_id_                  = "worker-aggregate-two",
+      .attempt_id_                 = "01990000-0000-7000-8000-000000000f36",
+      .now_                        = activity_time(21),
+      .lease_expires_at_           = activity_time(60),
+      .result_bytes_reservation_   = 40U,
+      .evidence_bytes_reservation_ = 40U,
+  });
+  REQUIRE_FALSE(aggregate_blocked.has_value());
+  CHECK(aggregate_blocked.error().code() == error_code::conflict);
+
+  auto completion           = complete_request(**first_claim, "01990000-0000-7000-8000-000000000f27", 40);
+  completion.evidence_json_ = "{}";
+  REQUIRE(activities.complete(completion).has_value());
+  REQUIRE(activities.complete(completion).has_value());
+  auto budget = activities.resource_budget(root.id_);
+  REQUIRE(budget.has_value());
+  REQUIRE(budget->has_value());
+  CHECK((**budget).result_bytes_used_ == completion.result_json_.size());
+  CHECK((**budget).evidence_bytes_used_ == completion.evidence_json_.size());
+  CHECK((**budget).settled_attempts_ == 1U);
+
+  auto second_claim = activities.claim_next(centurion::store::claim_activity_request{
+      .worker_id_                  = "worker-aggregate-two",
+      .attempt_id_                 = "01990000-0000-7000-8000-000000000f36",
+      .now_                        = activity_time(41),
+      .lease_expires_at_           = activity_time(70),
+      .result_bytes_reservation_   = 40U,
+      .evidence_bytes_reservation_ = 40U,
+  });
+  REQUIRE(second_claim.has_value());
+  REQUIRE(second_claim->has_value());
+  REQUIRE((**second_claim).reservation_.has_value());
+  CHECK((**second_claim).reservation_->run_id_ == root.id_);
+}
+
+TEST_CASE("completed activity reuses only its canonical result and evidence", "[store][activity][budget]") {
+  using centurion::store::error_code;
+
+  activity_workspace workspace("completion-canonical");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "01990000-0000-7000-8000-000000000e10", "01990000-0000-7000-8000-000000000e11",
+                                "01990000-0000-7000-8000-000000000e12", "01990000-0000-7000-8000-000000000e13",
+                                "01990000-0000-7000-8000-000000000e90");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "01990000-0000-7000-8000-000000000e20", "01990000-0000-7000-8000-000000000e21",
+                                         "canonical-result", centurion::store::activity_effect::idempotent, 'e', 10))
+              .has_value());
+  auto claimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000e22", "worker-canonical", 20, 60));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  auto completion           = complete_request(**claimed, "01990000-0000-7000-8000-000000000e23", 40);
+  completion.evidence_json_ = R"json({"receipt":"abc"})json";
+  REQUIRE(activities.complete(completion).has_value());
+  REQUIRE(activities.complete(completion).has_value());
+
+  auto equivalent_evidence           = completion;
+  equivalent_evidence.evidence_json_ = R"json({ "receipt":"abc"})json";
+  auto noncanonical_evidence         = activities.complete(equivalent_evidence);
+  REQUIRE_FALSE(noncanonical_evidence.has_value());
+  CHECK(noncanonical_evidence.error().code() == error_code::invalid_data);
+  auto equivalent_result         = completion;
+  equivalent_result.result_json_ = R"json({"value": "done"})json";
+  auto noncanonical_result       = activities.complete(equivalent_result);
+  REQUIRE_FALSE(noncanonical_result.has_value());
+  CHECK(noncanonical_result.error().code() == error_code::invalid_data);
+  auto changed_evidence           = completion;
+  changed_evidence.evidence_json_ = R"json({"receipt":"changed"})json";
+  auto evidence_conflict          = activities.complete(changed_evidence);
+  REQUIRE_FALSE(evidence_conflict.has_value());
+  CHECK(evidence_conflict.error().code() == error_code::conflict);
+  auto changed_result         = completion;
+  changed_result.result_json_ = R"json({"value":"changed"})json";
+  auto result_conflict        = activities.complete(changed_result);
+  REQUIRE_FALSE(result_conflict.has_value());
+  CHECK(result_conflict.error().code() == error_code::conflict);
+}
+
+TEST_CASE("resource claims reject zero fallback capacity and retain the activity before dispatch", "[store][activity][budget]") {
+  using centurion::store::error_code;
+
+  activity_workspace workspace("zero-resource-reservation");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(
+      workflows, "01990000-0000-7000-8000-000000000e40", "01990000-0000-7000-8000-000000000e41",
+      "01990000-0000-7000-8000-000000000e42", "01990000-0000-7000-8000-000000000e43", "01990000-0000-7000-8000-000000000e90",
+      R"json({"activity_concurrency":4,"attempt_ceiling":4,"evidence_bytes":1,"input_bytes":64,"result_bytes":1,"run_deadline_ms":1800000})json",
+      R"json({"fingerprint":"b1787c5782b633529ee26fbfa5464fe5f5f00ea54ad58fb6850311a4ff45bca7","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json");
+  auto scheduled =
+      activities.schedule(schedule_request(run, "01990000-0000-7000-8000-000000000e44", "01990000-0000-7000-8000-000000000e45",
+                                           "zero-fallback", centurion::store::activity_effect::idempotent, 'e', 10));
+  REQUIRE(scheduled.has_value());
+
+  auto fallback = activities.claim_next({
+      .worker_id_        = "worker-zero-fallback",
+      .attempt_id_       = "01990000-0000-7000-8000-000000000e46",
+      .now_              = activity_time(20),
+      .lease_expires_at_ = activity_time(60),
+  });
+  REQUIRE_FALSE(fallback.has_value());
+  CHECK(fallback.error().code() == error_code::conflict);
+
+  auto explicit_zero = activities.claim_next({
+      .worker_id_                  = "worker-explicit-zero",
+      .attempt_id_                 = "01990000-0000-7000-8000-000000000e47",
+      .now_                        = activity_time(21),
+      .lease_expires_at_           = activity_time(60),
+      .result_bytes_reservation_   = 0U,
+      .evidence_bytes_reservation_ = 0U,
+  });
+  REQUIRE_FALSE(explicit_zero.has_value());
+  CHECK(explicit_zero.error().code() == error_code::conflict);
+  auto pending = activities.find(scheduled->id_);
+  REQUIRE(pending.has_value());
+  REQUIRE(pending->has_value());
+  CHECK((**pending).status_ == centurion::store::activity_status::pending);
+  auto attempts = activities.attempts(scheduled->id_);
+  REQUIRE(attempts.has_value());
+  CHECK(attempts->empty());
+
+  auto minimum = activities.claim_next({
+      .worker_id_                  = "worker-minimum",
+      .attempt_id_                 = "01990000-0000-7000-8000-000000000e48",
+      .now_                        = activity_time(22),
+      .lease_expires_at_           = activity_time(60),
+      .result_bytes_reservation_   = 1U,
+      .evidence_bytes_reservation_ = 1U,
+  });
+  REQUIRE(minimum.has_value());
+  REQUIRE(minimum->has_value());
+  REQUIRE((**minimum).reservation_.has_value());
+  CHECK((**minimum).reservation_->result_bytes_reserved_ == 1U);
+  CHECK((**minimum).reservation_->evidence_bytes_reserved_ == 1U);
+  auto completion           = complete_request(**minimum, "01990000-0000-7000-8000-000000000e49", 40);
+  completion.result_json_   = "0";
+  completion.evidence_json_ = "0";
+  REQUIRE(activities.complete(completion).has_value());
 }
 
 TEST_CASE("invalid completion event rolls back result and attempt", "[store][activity][transaction]") {

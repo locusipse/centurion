@@ -69,7 +69,7 @@ auto command_matches(const activity_command& command, const store::activity& rec
          command.reconciliation_policy_json_ == recorded.reconciliation_policy_json_ &&
          command.late_result_policy_json_ == recorded.late_result_policy_json_ && command.input_json_ == recorded.input_json_ &&
          command.input_sha256_ == recorded.input_sha256_ && command.retry_policy_json_ == recorded.retry_policy_json_ &&
-         command.timeout_at_ == recorded.timeout_at_;
+         command.timeout_at_ == recorded.timeout_at_ && command.contract_id_ == recorded.contract_id_;
 }
 
 auto load_activities(std::span<const store::workflow_event> history, store::activity_repository& repository)
@@ -468,6 +468,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .correlation_id_             = state->run_.root_run_id_,
         .event_payload_json_         = std::format(R"json({{"activity_id":"{}","schema_version":1}})json", activity_id),
         .created_at_                 = _clock(),
+        .contract_id_                = result.activity_->contract_id_,
     });
     if (!scheduled) {
       if (expected_control_race(scheduled.error()))

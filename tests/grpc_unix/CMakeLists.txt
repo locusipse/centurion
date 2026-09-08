@@ -22,7 +22,7 @@ target_compile_definitions(
 target_link_libraries(
   centurion_grpc_unix_listener_tests
   PRIVATE centurion::daemon_grpc_unix centurion::daemon_service centurion::daemon_model centurion_run_grpc_generated
-          centurion_console_grpc_generated centurion::store centurion::async centurion::notify grpc++ centurion::options
+          centurion_console_grpc_generated centurion::runtime_policy centurion::store centurion::async centurion::notify grpc++ centurion::options
           centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(

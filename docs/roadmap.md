@@ -2,6 +2,81 @@
 
 ## Status
 
+The library-consumption configuration slice now resolves closed selected-profile
+and invocation settings at the public runtime boundary, records redacted
+provenance and a stable fingerprint, and freezes its canonical policy and
+resource ceiling for every RunService adapter (embedded, in-process, Unix, TLS,
+and loopback TCP) and console-originated workflow admission. Store admission
+rejects incomplete, forged, or unbound policy/budget snapshots before it can
+create a resource budget.
+Durable reservation settlement and recovery remain tracked by ADR-0043.
+The library-consumption extension slice now persists an activity's frozen
+implementation contract as an immutable `activity_contracts` row referenced by a
+nullable `activities.contract_id`, under migration 0024 and
+[ADR-0044](adr/0044-persisted-activity-contract-references.md). A worker claims
+only pinned activities whose contract it resolves exactly, so a missing
+implementation blocks its own work without being claimed, dispatched, or failed
+while unrelated compatible runs proceed, and blocked contracts are inspectable
+without dispatch. Activity rows written before this migration carry no reference
+and keep their legacy builtin meaning. The Lua host's `durable_v3` compatibility
+surface (`lua-5.5-v3`) now resolves a scheduled activity's effect class and
+pinned contract row from `centurion.extension`'s registered, authorized
+descriptors, refusing an unknown or unauthorized contract before scheduling;
+every earlier surface keeps emitting the legacy `pure`, contract-less command
+unchanged, and a replayed `durable_v3` command trusts the row already recorded
+for it rather than re-resolving against a possibly-changed live registry.
+That slice now also publishes fenced durable effect evidence under migration
+0025 and [ADR-0045](adr/0045-fenced-durable-extension-evidence.md). A handler
+commits an intent before it starts an effect, checkpoints typed process
+identity, and records terminal evidence; publication is idempotent on identity
+and content and refuses changed content. An obsolete generation cannot admit an
+intent, a checkpoint, or terminal success, while late evidence is still recorded
+as documentary and does not revive eligibility. Because a missing intent is the
+only proof of absence, a crash in the process-start window reports ambiguity
+rather than absence, and staged output is reclaimed by reference rather than by
+age. Reconcilers read a value-typed evidence view with no database handle.
+
+That evidence is now consumed by the durable workers themselves, which completes
+the library-consumption extension milestone. Recovery classifies an expiring
+attempt from its committed records instead of from `dispatch_state` and the
+frozen effect class alone: an outcome proven under a live fence parks the
+activity for acceptance rather than repeating an effect whose result is already
+known -- including for an `idempotent` contract, where the effect class alone
+would have handed the work straight back to a worker -- and an admitted intent
+contradicts `not_dispatched`, so it can no longer grant a retry. A proven
+outcome is then accepted exactly once, fenced on the parked status and on the
+owning run's cancellation generation, settling the attempt's retained
+`uncertain` reservation in the same transaction so a retry can neither reset the
+run budget nor spend the same capacity twice. Documentary proof is refused at the
+durable boundary as well as in the reconciler, so a report from an obsolete fence
+documents a prior effect without reviving eligibility or overwriting a terminal
+outcome. A worker losing the right to commit its result now documents the
+attempt's outcome before unwinding, and claims terminality only for a handler
+that actually reached success; a handler that admitted an effect and then failed
+parks the activity as unresolved instead of asserting a terminal failure the
+runtime cannot prove. ADR-0045 deliberately left the source of `start_token`
+unbuilt; it is now the kernel's own process start marker, read through
+`/proc` on Linux and `proc_pidinfo` on macOS with no added dependency, and a host
+that cannot obtain a trustworthy one records that fact rather than substituting a
+weaker token, so ownership stays `unknown` instead of being falsely proven.
+Evidence staging is swept by reference at startup, with the store answering the
+reference question and the service owning the deletion.
+
+Review of that slice found four rules ADR-0045 had left underspecified, and
+[ADR-0046](adr/0046-effect-evidence-admission-and-outcome-identity.md) now
+supersedes it while carrying its core forward. A terminal record's content *is*
+the activity result, bare, so a drained host and a host allowed to finish commit
+the same durable result instead of differing by an envelope. An unadmitted
+outcome parks by effect class rather than by how the host stopped, so a `pure` or
+`idempotent` activity whose handler failed retryably is retried exactly as an
+expired lease would have retried it, instead of parking forever. Presented proof
+is scoped to a `resolved` attempt and prefers an `admitted` record, so an earlier
+documentary report cannot mask genuine proof published later. A terminal activity
+status is obsolete for admission whatever the generations say, closing the direct
+`cancel` path where a late handler could still be told a brand-new effect was
+authorized; and an attempt admits at most one operation, so a second operation's
+unaccounted effect cannot hide behind the first's terminal evidence.
+
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
 [data-model.md](data-model.md). Milestones are ordered to prove the durability

@@ -1399,7 +1399,7 @@ in their value, and the model-facing tool keys are emitted only when
 configured, operational, and authorized for the requesting principal on its
 ingress transport, so the default `workspace.tools.enabled = false` advertises
 no tool. Why presence differs by key is owned by
-[the daemon service README](../src/cmd/daemon/service/README.md).
+[the daemon service README](../src/lib/daemon_service/README.md).
 The authorization axis withholds the model-facing tool keys from a caller with
 no authenticated principal and from the remote mutual-TLS surface; with one
 shared loopback bearer token it is enforced but cannot yet be observed to

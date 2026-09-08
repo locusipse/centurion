@@ -74,21 +74,24 @@ auto definition() -> centurion::store::workflow_definition {
 }
 
 auto new_run() -> centurion::store::new_workflow_run {
-  return {.id_                    = "019b0000-0000-7000-8000-000000000010",
-          .definition_id_         = "019b0000-0000-7000-8000-000000000001",
-          .parent_run_id_         = std::nullopt,
-          .root_run_id_           = std::nullopt,
-          .continued_from_run_id_ = std::nullopt,
-          .history_generation_    = 0,
-          .parent_command_key_    = std::nullopt,
-          .input_json_            = "{}",
-          .policy_snapshot_json_  = "{}",
-          .budget_snapshot_json_  = "{}",
-          .auto_resume_           = true,
-          .event_id_              = "019b0000-0000-7000-8000-000000000011",
-          .correlation_id_        = "019b0000-0000-7000-8000-000000000012",
-          .started_payload_json_  = "{}",
-          .created_at_            = at(1)};
+  return {
+      .id_                    = "019b0000-0000-7000-8000-000000000010",
+      .definition_id_         = "019b0000-0000-7000-8000-000000000001",
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_ =
+          R"json({"fingerprint":"d24089224555ab949ed213a246b50c55b29d3ebbd1a08bd7d70a84049abf5496","force_stop_grace_ms":5000,"graceful_shutdown_ms":30000,"idle_grace_ms":60000,"provenance":{"activity_concurrency":"defaults","attempt_ceiling":"defaults","evidence_bytes":"defaults","force_stop_grace":"defaults","graceful_shutdown":"defaults","idle_grace":"defaults","input_bytes":"defaults","result_bytes":"defaults","run_deadline":"defaults","startup_timeout":"defaults","token_limit":"defaults"},"startup_timeout_ms":30000,"version":1})json",
+      .budget_snapshot_json_ =
+          R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json",
+      .auto_resume_          = true,
+      .event_id_             = "019b0000-0000-7000-8000-000000000011",
+      .correlation_id_       = "019b0000-0000-7000-8000-000000000012",
+      .started_payload_json_ = "{}",
+      .created_at_           = at(1)};
 }
 
 auto transition(centurion::store::run_status expected, centurion::store::run_status target, std::uint64_t sequence,

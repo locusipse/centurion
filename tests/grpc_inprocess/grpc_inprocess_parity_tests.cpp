@@ -44,10 +44,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.async;
+import centurion.runtime.policy;
 import centurion.store;
 
 #include "centurion/v1/run.grpc.pb.h"
 
+#include <array>
 #include <atomic>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/run.pb.h>
@@ -85,6 +87,16 @@ auto fixed_time() -> cstore::timestamp {
 
 auto message_equal(const ::google::protobuf::Message& lhs, const ::google::protobuf::Message& rhs) -> bool {
   return MessageDifferencer::Equals(lhs, rhs);
+}
+
+auto configured_snapshots() -> std::pair<std::string, std::string> {
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"},
+                           centurion::runtime_policy::configuration_entry{"run_deadline", "30s"}};
+  const std::array invocation{centurion::runtime_policy::configuration_entry{"input_bytes", "1024"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, invocation);
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
 }
 
 // A pass-through executor that counts admissions and forwards to a real inner
@@ -183,7 +195,8 @@ auto insert_definition(cstore::workflow_repository& repository) -> void {
 }
 
 auto create_run(cstore::workflow_repository& repository, std::string_view run_id, std::string_view event_id) -> void {
-  auto created = repository.create_run(cstore::new_workflow_run{
+  const auto [policy_snapshot, budget_snapshot] = configured_snapshots();
+  auto created                                  = repository.create_run(cstore::new_workflow_run{
       .id_                    = std::string(run_id),
       .definition_id_         = std::string(definition_id),
       .parent_run_id_         = std::nullopt,
@@ -192,8 +205,8 @@ auto create_run(cstore::workflow_repository& repository, std::string_view run_id
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = policy_snapshot,
+      .budget_snapshot_json_  = budget_snapshot,
       .auto_resume_           = true,
       .event_id_              = std::string(event_id),
       .correlation_id_        = std::string(run_id),
@@ -251,7 +264,7 @@ auto commit_completed(cstore::workflow_repository& repository, std::string_view 
 auto commit_completed_with_large_result(cstore::workflow_repository& repository, std::string_view run_id,
                                         std::uint64_t expected_seq, std::string_view event_id) -> void {
   const std::string payload = std::format(R"json({{"result":{{"blob":"{}"}}}})json", std::string(1'048'576U, 'x'));
-  auto result                = repository.transition_run(cstore::run_transition{
+  auto              result  = repository.transition_run(cstore::run_transition{
       .run_id_             = std::string(run_id),
       .expected_status_    = cstore::run_status::running,
       .expected_sequence_  = expected_seq,
@@ -294,7 +307,7 @@ struct parity_harness {
   std::shared_ptr<grpc::Channel>                     channel;
   std::unique_ptr<::centurion::v1::RunService::Stub> stub;
 
-  parity_harness()
+  explicit parity_harness(std::string policy_snapshot = {}, std::string budget_snapshot = {})
       : directory(std::filesystem::temp_directory_path() /
                   std::format("centurion-grpc-inprocess-{}", static_cast<const void*>(this))),
         database_path(directory / "state.db") {
@@ -313,8 +326,12 @@ struct parity_harness {
                             "01990000-0000-7000-8000-0000000000f3");
       commit_completed(repository, stream_run_id, 3, "01990000-0000-7000-8000-0000000000f4");
     }
-    auto created = cdaemon::inprocess_server::create(
-        {.database_path_ = database_path, .io_executor_ = &io, .blocking_executor_ = &blocking, .writer_executor_ = &writer});
+    auto created = cdaemon::inprocess_server::create({.database_path_     = database_path,
+                                                      .policy_snapshot_   = std::move(policy_snapshot),
+                                                      .budget_snapshot_   = std::move(budget_snapshot),
+                                                      .io_executor_       = &io,
+                                                      .blocking_executor_ = &blocking,
+                                                      .writer_executor_   = &writer});
     INFO((created.has_value() ? std::string{} : created.error()));
     REQUIRE(created.has_value());
     server  = std::move(*created);
@@ -343,7 +360,7 @@ struct parity_harness {
 
 TEST_CASE("in-process gRPC and embedded calls each persist one equivalent redacted RPC audit entry",
           "[grpc][inprocess][parity][audit]") {
-  parity_harness harness;
+  parity_harness      harness;
   cs::get_run_request request;
   request.set_run_id(std::string(stream_run_id));
 
@@ -355,10 +372,10 @@ TEST_CASE("in-process gRPC and embedded calls each persist one equivalent redact
   auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
   REQUIRE(database.has_value());
   cstore::rpc_audit_repository audit(*database);
-  auto entries = audit.entries();
+  auto                         entries = audit.entries();
   REQUIRE(entries.has_value());
   REQUIRE(entries->size() == 2U);
-  const auto& embedded = entries->at(0);
+  const auto& embedded  = entries->at(0);
   const auto& inprocess = entries->at(1);
   CHECK(embedded.transport_ == cstore::rpc_audit_transport::embedded);
   CHECK(inprocess.transport_ == cstore::rpc_audit_transport::grpc_in_process);
@@ -405,6 +422,25 @@ TEST_CASE("in-process gRPC StartRun mutation and request-ledger replay match the
     REQUIRE(replayed.has_value());
     CHECK(message_equal(grpc_created, *replayed));
   }
+}
+
+TEST_CASE("in-process StartRun persists the frozen configured admission snapshots", "[grpc][inprocess][configuration]") {
+  auto [policy, budget] = configured_snapshots();
+  parity_harness                    harness(policy, budget);
+  const auto                        request = make_start_request("01990000-0000-7000-8000-000000000a11");
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  const auto                        status = harness.stub->StartRun(&context, request, &response);
+  INFO(status.error_message());
+  REQUIRE(status.ok());
+  auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::workflow_repository repository(*database);
+  const auto                  durable = repository.run(response.run().id());
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).policy_snapshot_json_ == policy);
+  CHECK((**durable).budget_snapshot_json_ == budget);
 }
 
 TEST_CASE("in-process gRPC GetRun read matches the embedded adapter", "[grpc][inprocess][parity]") {
@@ -477,9 +513,9 @@ TEST_CASE("in-process adapter exposes malformed deadline cancellation and replay
   SECTION("malformed mutation") {
     auto embedded = cdaemon::embedded_start_run(harness.database_path, make_start_request(""));
     REQUIRE_FALSE(embedded.has_value());
-    grpc::ClientContext context;
+    grpc::ClientContext               context;
     ::centurion::v1::StartRunResponse response;
-    const auto status = harness.stub->StartRun(&context, make_start_request(""), &response);
+    const auto                        status = harness.stub->StartRun(&context, make_start_request(""), &response);
     REQUIRE(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
     ::centurion::v1::ErrorDetail detail;
     REQUIRE(detail.ParseFromString(status.error_details()));
@@ -490,8 +526,7 @@ TEST_CASE("in-process adapter exposes malformed deadline cancellation and replay
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() - std::chrono::seconds(1));
     ::centurion::v1::StartRunResponse response;
-    const auto status = harness.stub->StartRun(
-        &context, make_start_request("01990000-0000-7000-8000-000000000d02"), &response);
+    const auto status = harness.stub->StartRun(&context, make_start_request("01990000-0000-7000-8000-000000000d02"), &response);
     CHECK(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
     CHECK(response.run().id().empty());
   }
@@ -501,15 +536,15 @@ TEST_CASE("in-process adapter exposes malformed deadline cancellation and replay
     request.set_run_id(std::string(stream_run_id));
     grpc::ClientContext context;
     context.TryCancel();
-    auto reader = harness.stub->WatchRun(&context, request);
+    auto                              reader = harness.stub->WatchRun(&context, request);
     ::centurion::v1::WatchRunResponse response;
     CHECK_FALSE(reader->Read(&response));
     CHECK(reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
   }
 
   SECTION("cross-adapter replay remains field-identical") {
-    const auto request = make_start_request("01990000-0000-7000-8000-000000000d03");
-    grpc::ClientContext context;
+    const auto                        request = make_start_request("01990000-0000-7000-8000-000000000d03");
+    grpc::ClientContext               context;
     ::centurion::v1::StartRunResponse created;
     REQUIRE(harness.stub->StartRun(&context, request, &created).ok());
     auto replay = cdaemon::embedded_start_run(harness.database_path, request);
@@ -522,7 +557,7 @@ TEST_CASE("in-process adapter exposes malformed deadline cancellation and replay
     const std::vector<std::string_view> requested{"status"};
     const std::vector<std::string_view> allowlist{"status"};
     const std::vector<std::string_view> immutable;
-    const auto rejected = cs::validate_field_mask(requested, allowlist, immutable, false);
+    const auto                          rejected = cs::validate_field_mask(requested, allowlist, immutable, false);
     REQUIRE_FALSE(rejected.has_value());
     CHECK(rejected.error().code() == cs::error_code::invalid_argument);
   }
@@ -792,7 +827,7 @@ TEST_CASE("in-process WatchRun gates cursor-stable keepalives behind the additiv
 
 TEST_CASE("in-process gRPC WatchRun records one internal audit outcome for a non-resumable oversized replay item",
           "[grpc][inprocess][parity][audit][adr-0034]") {
-  parity_harness harness;
+  parity_harness             harness;
   constexpr std::string_view oversized_run_id = "01990000-0000-7000-8000-0000000000c1";
   {
     auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
@@ -809,8 +844,8 @@ TEST_CASE("in-process gRPC WatchRun records one internal audit outcome for a non
   cs::watch_run_request request;
   request.set_run_id(std::string(oversized_run_id));
   request.set_replay_only(true);
-  grpc::ClientContext context;
-  auto                reader = harness.stub->WatchRun(&context, request);
+  grpc::ClientContext               context;
+  auto                              reader = harness.stub->WatchRun(&context, request);
   ::centurion::v1::WatchRunResponse response;
   CHECK_FALSE(reader->Read(&response));
   const auto status = reader->Finish();
@@ -829,7 +864,7 @@ TEST_CASE("in-process gRPC WatchRun records one internal audit outcome for a non
   auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
   REQUIRE(database.has_value());
   cstore::rpc_audit_repository audit(*database);
-  auto entries = audit.entries();
+  auto                         entries = audit.entries();
   REQUIRE(entries.has_value());
   REQUIRE(entries->size() == 1U);
   CHECK(entries->front().transport_ == cstore::rpc_audit_transport::grpc_in_process);
@@ -838,7 +873,7 @@ TEST_CASE("in-process gRPC WatchRun records one internal audit outcome for a non
 
 TEST_CASE("embedded WatchRun records one internal audit outcome for a non-resumable oversized replay item",
           "[grpc][inprocess][parity][audit][adr-0034]") {
-  parity_harness harness;
+  parity_harness             harness;
   constexpr std::string_view oversized_run_id = "01990000-0000-7000-8000-0000000000c6";
   {
     auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
@@ -867,7 +902,7 @@ TEST_CASE("embedded WatchRun records one internal audit outcome for a non-resuma
   auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
   REQUIRE(database.has_value());
   cstore::rpc_audit_repository audit(*database);
-  auto entries = audit.entries();
+  auto                         entries = audit.entries();
   REQUIRE(entries.has_value());
   REQUIRE(entries->size() == 1U);
   CHECK(entries->front().transport_ == cstore::rpc_audit_transport::embedded);

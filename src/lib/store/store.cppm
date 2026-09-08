@@ -2950,6 +2950,54 @@ export enum class attempt_status {
   abandoned, /**< Attempt lease expired or its worker disappeared. */
 };
 
+/**
+ * @brief Frozen implementation-contract tuple an activity was admitted under.
+ *
+ * Every field participates in identity: two tuples that differ anywhere describe two different
+ * contracts, so installing a redefined implementation can never be mistaken for the contract an
+ * already-persisted activity resolved.
+ */
+export struct activity_contract_identity {
+  std::string     namespace_;                       /**< Owning integration namespace. */
+  std::string     name_;                            /**< Activity name, unique within the namespace. */
+  std::uint32_t   version_{1};                      /**< Monotonic contract version. */
+  std::string     qualified_name_;                  /**< `namespace.name@version`, equal to the activity type. */
+  std::string     input_schema_digest_;             /**< Lowercase hexadecimal accepted-input schema digest. */
+  std::string     result_schema_digest_;            /**< Lowercase hexadecimal produced-result schema digest. */
+  bool            result_nullable_{};               /**< Whether a null successful result is schema-valid. */
+  activity_effect effect_{activity_effect::unsafe}; /**< Frozen external-effect safety class. */
+  std::string     required_capabilities_json_;      /**< Canonical sorted JSON array of required capabilities. */
+  std::size_t     max_concurrent_attempts_{1};      /**< Live handler-instance ceiling frozen at admission. */
+
+  /**
+   * @brief Compare every frozen contract field for exact equality.
+   * @param other Contract identity compared against this one.
+   * @return `true` when every field matches.
+   */
+  [[nodiscard]] auto operator==(const activity_contract_identity& other) const -> bool = default;
+};
+
+/** @brief Durable immutable contract row referenced by scheduled activities. */
+export struct activity_contract {
+  std::string                id_;            /**< Contract row identifier. */
+  activity_contract_identity identity_;      /**< Frozen contract tuple. */
+  timestamp                  recorded_at_{}; /**< First admission time of this exact tuple. */
+};
+
+/** @brief Request to record, or recover, one immutable activity contract row. */
+export struct record_activity_contract_request {
+  std::string                id_;            /**< Identifier used only when this exact tuple is new. */
+  activity_contract_identity identity_;      /**< Frozen contract tuple. */
+  timestamp                  recorded_at_{}; /**< Admission time used only on first record. */
+};
+
+/** @brief One persisted contract that no live implementation can currently resolve. */
+export struct unavailable_activity_contract {
+  activity_contract contract_;             /**< Persisted contract nothing currently implements. */
+  std::size_t       blocked_activities_{}; /**< Non-terminal activities pinned to this contract. */
+  std::size_t       blocked_runs_{};       /**< Distinct runs those activities belong to. */
+};
+
 /** @brief Current durable projection of one logical activity. */
 export struct activity {
   std::string                id_;                         /**< Activity identifier. */
@@ -2977,6 +3025,7 @@ export struct activity {
   timestamp                  created_at_;                 /**< Durable intent creation time. */
   std::optional<timestamp>   started_at_;                 /**< First claim time. */
   std::optional<timestamp>   completed_at_;               /**< Terminal completion time. */
+  std::optional<std::string> contract_id_;                /**< Pinned contract row; empty for legacy builtin activities. */
 };
 
 /** @brief Durable record of one concrete activity execution attempt. */
@@ -3016,20 +3065,63 @@ export struct schedule_activity_request {
   std::string                correlation_id_;             /**< Cross-run correlation identifier. */
   std::string                event_payload_json_;         /**< Versioned scheduled-event payload as JSON. */
   timestamp                  created_at_;                 /**< Shared activity and event creation time. */
+  std::optional<std::string> contract_id_{};              /**< Pinned contract row; empty schedules a legacy builtin activity. */
 };
 
 /** @brief Worker request to claim the next eligible durable activity. */
 export struct claim_activity_request {
-  std::string worker_id_;        /**< Worker acquiring the lease. */
-  std::string attempt_id_;       /**< Identifier for the new concrete attempt. */
-  timestamp   now_;              /**< Claim decision time. */
-  timestamp   lease_expires_at_; /**< Exclusive lease deadline. */
+  std::string                worker_id_;                    /**< Worker acquiring the lease. */
+  std::string                attempt_id_;                   /**< Identifier for the new concrete attempt. */
+  timestamp                  now_;                          /**< Claim decision time. */
+  timestamp                  lease_expires_at_;             /**< Exclusive lease deadline. */
+  std::optional<std::size_t> result_bytes_reservation_{};   /**< Bounded canonical result capacity for this attempt. */
+  std::optional<std::size_t> evidence_bytes_reservation_{}; /**< Bounded canonical evidence capacity for this attempt. */
+  std::optional<std::vector<std::string>>
+      resolvable_contracts_{}; /**< Contract rows this worker can resolve; empty filter claims any contract. */
+};
+
+/** @brief Frozen or legacy-unbounded budget projection for one root workflow run. */
+export struct run_resource_budget {
+  std::string                run_id_;                       /**< Root run owning the shared capacity. */
+  std::string                policy_fingerprint_;           /**< Redacted frozen-policy fingerprint. */
+  bool                       legacy_unbounded_{};           /**< Whether this predates durable resource accounting. */
+  std::optional<std::size_t> input_bytes_ceiling_;          /**< Shared canonical input-byte ceiling. */
+  std::optional<std::size_t> result_bytes_ceiling_;         /**< Shared canonical result-byte ceiling. */
+  std::optional<std::size_t> evidence_bytes_ceiling_;       /**< Shared canonical evidence-byte ceiling. */
+  std::optional<std::size_t> activity_concurrency_ceiling_; /**< Shared live-reservation ceiling. */
+  std::optional<std::size_t> attempt_ceiling_;              /**< Shared admitted-attempt ceiling. */
+  std::optional<timestamp>   run_deadline_at_;              /**< Absolute root-run admission deadline. */
+  std::size_t                input_bytes_used_{};           /**< Settled input-byte usage. */
+  std::size_t                result_bytes_used_{};          /**< Settled result-byte usage. */
+  std::size_t                evidence_bytes_used_{};        /**< Settled evidence-byte usage. */
+  std::size_t                settled_attempts_{};           /**< Number of fenced settlements. */
+};
+
+/** @brief Durable per-attempt capacity retained through settlement or uncertainty. */
+export struct activity_attempt_resource_reservation {
+  std::string attempt_id_;                /**< Concrete attempt identity. */
+  std::string run_id_;                    /**< Root run sharing this reservation. */
+  std::size_t input_bytes_reserved_{};    /**< Canonical input bytes charged while pending. */
+  std::size_t result_bytes_reserved_{};   /**< Canonical result bytes charged while pending. */
+  std::size_t evidence_bytes_reserved_{}; /**< Canonical evidence bytes charged while pending. */
+  std::string status_;                    /**< `reserved`, `settled`, or `uncertain`. */
 };
 
 /** @brief Activity and attempt atomically created by one successful claim. */
 export struct activity_claim {
-  activity         activity_; /**< Claimed logical activity projection. */
-  activity_attempt attempt_;  /**< New concrete attempt record. */
+  activity                                             activity_;    /**< Claimed logical activity projection. */
+  activity_attempt                                     attempt_;     /**< New concrete attempt record. */
+  std::optional<activity_attempt_resource_reservation> reservation_; /**< Durable reservation, when the root is budgeted. */
+};
+
+/** @brief Authoritative bounded settlement of an uncertain concrete attempt. */
+export struct reconcile_activity_resource_request {
+  std::string attempt_id_;               /**< Attempt whose unknown consumption was externally verified. */
+  std::size_t input_bytes_used_{};       /**< Verified canonical input consumption. */
+  std::size_t result_bytes_used_{};      /**< Verified canonical result consumption. */
+  std::size_t evidence_bytes_used_{};    /**< Verified canonical evidence consumption. */
+  std::string completion_evidence_json_; /**< Canonical evidence for the authoritative finding. */
+  timestamp   settled_at_;               /**< Authority observation time. */
 };
 
 /** @brief Fenced heartbeat request for one running activity attempt. */
@@ -3059,6 +3151,7 @@ export struct complete_activity_request {
   std::string   worker_id_;          /**< Current lease owner. */
   std::uint64_t lease_generation_;   /**< Current ownership generation. */
   std::string   result_json_;        /**< Successful activity result as JSON. */
+  std::string   evidence_json_{};    /**< Canonical non-secret completion evidence. */
   std::string   event_id_;           /**< `activity.completed` event identifier. */
   std::string   correlation_id_;     /**< Cross-run correlation identifier. */
   std::string   event_payload_json_; /**< Versioned completed-event payload as JSON. */
@@ -3080,6 +3173,22 @@ export struct fail_activity_request {
   std::string                correlation_id_;     /**< Cross-run correlation identifier. */
   std::string                event_payload_json_; /**< Versioned failure event payload as JSON. */
   timestamp                  failed_at_;          /**< Shared attempt and event failure time. */
+  /**
+   * Park the activity in `reconciliation_required` instead of asserting a terminal failure.
+   *
+   * A handler that already admitted an effect and then failed leaves an outcome nobody observed.
+   * Recording that as `failed` would claim proof the runtime does not have and would hide a
+   * surviving effect, so the caller sets this when the classified failure is real but the effect's
+   * outcome is not. The classified failure stays durably inspectable either way; only the terminal
+   * assertion and any automatic retry are withheld.
+   *
+   * The store honours this only where repeating the effect is unsafe (ADR-0046). A `pure` or
+   * `idempotent` activity keeps its frozen contract that repetition is safe and is routed by the
+   * ordinary retry rules, exactly as `recover_expired` returns one to `pending` on the same durable
+   * shape; parking it here would make identical evidence resolve differently depending on whether
+   * the worker returned or its host died.
+   */
+  bool unresolved_{};
 };
 
 /** @brief Authoritative request to cancel a non-terminal activity. */
@@ -3113,6 +3222,128 @@ export struct durable_timer {
 export struct activity_recovery {
   std::size_t retryable_;               /**< Pure or idempotent activities returned to pending. */
   std::size_t reconciliation_required_; /**< Ambiguous effects stopped for reconciliation. */
+  std::size_t proven_{};                /**< Expired attempts whose terminal evidence already proves an outcome. */
+  std::size_t admitted_effects_{};      /**< Expired attempts that admitted an effect whose outcome is unknown. */
+};
+
+/**
+ * @brief Classification of one published durable effect record (ADR-0045).
+ *
+ * An `intent` commits before its effect starts, which is what makes the absence of one a proof
+ * that the effect never started. A `checkpoint` records live progress or process identity for an
+ * already-admitted effect, and `evidence` records what that effect actually did.
+ */
+export enum class effect_record_kind {
+  intent,     /**< Declares an effect that is about to start; commits before the effect. */
+  checkpoint, /**< Records live progress or process identity for an admitted effect. */
+  evidence,   /**< Records the observed outcome of an admitted effect. */
+};
+
+/** @brief Whether a published record admitted an effect or only documents a prior one. */
+export enum class effect_record_disposition {
+  admitted,    /**< Published under a current fence; may admit an effect. */
+  documentary, /**< Published under an obsolete fence; documents a prior effect without reviving eligibility. */
+};
+
+/**
+ * @brief Durable typed identity of a process started for one effect operation.
+ *
+ * A pid alone is never ownership. The start token separates a reused pid from the original
+ * process, the group establishes process-tree ownership, and the record's operation key names the
+ * operation the process was started for; ownership requires all of them to agree.
+ */
+export struct effect_process_identity {
+  std::int64_t pid_{};         /**< Operating-system process identifier. */
+  std::string  start_token_;   /**< Host-supplied token distinguishing a reused pid. */
+  std::string  process_group_; /**< Process-tree ownership evidence. */
+
+  /**
+   * @brief Compare every identity component for exact equality.
+   * @param other Identity compared against this one.
+   * @return `true` when every component matches.
+   */
+  [[nodiscard]] auto operator==(const effect_process_identity& other) const -> bool = default;
+};
+
+/**
+ * @brief Immutable durable record of one fenced extension effect operation.
+ *
+ * Identity is the owning attempt plus the caller-chosen operation key. Keys are attempt-scoped
+ * rather than activity-scoped so a retry reusing the same logical key never inherits the previous
+ * attempt's intent; cross-attempt reasoning belongs to the reconciler's activity-scoped read.
+ */
+export struct activity_effect_record {
+  std::string                            id_;             /**< Effect record identifier. */
+  std::string                            activity_id_;    /**< Owning logical activity. */
+  std::string                            attempt_id_;     /**< Concrete publishing attempt. */
+  std::string                            operation_key_;  /**< Caller-chosen key, unique within the attempt. */
+  effect_record_kind                     kind_;           /**< Intent, checkpoint, or evidence. */
+  std::string                            content_json_;   /**< Canonical non-secret record content as JSON. */
+  std::string                            content_sha256_; /**< Lowercase hexadecimal digest of the canonical content. */
+  std::uint64_t                          cancellation_generation_{}; /**< Run cancellation fence observed at publication. */
+  std::uint64_t                          lease_generation_{};        /**< Ownership fence observed at publication. */
+  effect_record_disposition              disposition_{};             /**< Whether the publication admitted an effect. */
+  bool                                   terminal_{};        /**< Whether this evidence proves the effect's final outcome. */
+  std::optional<effect_process_identity> process_identity_;  /**< Process identity, on a process-start checkpoint. */
+  std::optional<std::string>             staged_object_key_; /**< Runtime-owned staging this record references. */
+  timestamp                              published_at_{};    /**< Durable commit time. */
+
+  /**
+   * @brief Compare every published field for exact equality.
+   * @param other Record compared against this one.
+   * @return `true` when every field matches.
+   */
+  [[nodiscard]] auto operator==(const activity_effect_record& other) const -> bool = default;
+};
+
+/**
+ * @brief Fenced request to publish one durable effect record.
+ *
+ * The two expected generations are compared against the owning activity. A current fence admits
+ * the record; an obsolete fence refuses an `intent` or `checkpoint` and records `evidence` as
+ * documentary, so late knowledge of a real effect is never discarded to keep the fence tidy.
+ */
+export struct publish_effect_record_request {
+  std::string        id_;                                      /**< Identifier used only when this key is new. */
+  std::string        activity_id_;                             /**< Owning logical activity. */
+  std::string        attempt_id_;                              /**< Publishing attempt, which must belong to the activity. */
+  std::string        operation_key_;                           /**< Caller-chosen key, unique within the attempt. */
+  effect_record_kind kind_{};                                  /**< Intent, checkpoint, or evidence. */
+  std::string        content_json_;                            /**< Canonical non-secret content as JSON. */
+  std::string        content_sha256_;                          /**< Digest that must equal the canonical content's. */
+  std::uint64_t      expected_cancellation_generation_{};      /**< Run cancellation fence the caller believes it holds. */
+  std::uint64_t      expected_lease_generation_{};             /**< Ownership fence the caller believes it holds. */
+  bool               terminal_{};                              /**< Only an `evidence` record may prove a final outcome. */
+  std::optional<effect_process_identity> process_identity_{};  /**< Only a `checkpoint` may carry process identity. */
+  std::optional<std::string>             staged_object_key_{}; /**< Runtime-owned staging this record references. */
+  timestamp                              published_at_{};      /**< Publication time used only on first record. */
+};
+
+/** @brief Committed effect record plus whether the publication was an exact repeat. */
+export struct published_effect_record {
+  activity_effect_record record_;     /**< The durably committed record. */
+  bool                   replayed_{}; /**< `true` when an identical record was already committed. */
+};
+
+/**
+ * @brief Request to accept an outcome that committed evidence already proves (ADR-0045).
+ *
+ * This is the terminal half of reconciliation, and it is fenced on the activity being parked in
+ * `reconciliation_required` rather than on holding a lease: the attempt that produced the proof no
+ * longer owns one. Acceptance is deliberately narrow. It never repeats the effect, it refuses to
+ * cross the owning run's cancellation fence, and it settles the attempt's retained `uncertain`
+ * reservation in the same transaction, so proven capacity is charged exactly once no matter how
+ * many times reconciliation runs.
+ */
+export struct accept_reconciled_outcome_request {
+  std::string activity_id_;        /**< Activity parked in `reconciliation_required`. */
+  std::string attempt_id_;         /**< Attempt whose terminal evidence proves the outcome. */
+  std::string result_json_;        /**< Canonical proven result as JSON. */
+  std::string evidence_json_{};    /**< Canonical non-secret evidence backing the acceptance. */
+  std::string event_id_;           /**< `activity.completed` event identifier. */
+  std::string correlation_id_;     /**< Cross-run correlation identifier. */
+  std::string event_payload_json_; /**< Versioned completed-event payload as JSON. */
+  timestamp   accepted_at_;        /**< Shared activity, reservation, and event acceptance time. */
 };
 
 /** @brief Immutable published-artifact classification (mirrors the schema `kind` check). */
@@ -3381,6 +3612,37 @@ public:
   auto schedule(const schedule_activity_request& request) -> std::expected<activity, error>;
 
   /**
+   * @brief Record one immutable contract tuple, or recover the row that already froze it.
+   *
+   * Recording is idempotent on the whole frozen tuple: an identical resubmission returns the existing
+   * row and its original identifier, while any differing field becomes a separate contract row rather
+   * than redefining what an already-scheduled activity resolved.
+   *
+   * @param request Contract tuple plus the identifier and time used only on first record.
+   * @return The durable contract row or a classified error.
+   */
+  auto record_contract(const record_activity_contract_request& request) -> std::expected<activity_contract, error>;
+
+  /**
+   * @brief Read one persisted contract row.
+   * @param id Contract row identifier.
+   * @return Matching contract, empty when absent, or a classified error.
+   */
+  [[nodiscard]] auto find_contract(std::string_view id) const -> std::expected<std::optional<activity_contract>, error>;
+
+  /**
+   * @brief Report persisted contracts that block non-terminal work because nothing can resolve them.
+   *
+   * This is a pure read: it reports what a host cannot currently dispatch without claiming, leasing,
+   * or failing any activity, so inspection never produces an effect.
+   *
+   * @param resolvable_contract_ids Contract rows the caller's live registrations can resolve exactly.
+   * @return Blocked contracts with their activity and run counts, or a classified error.
+   */
+  [[nodiscard]] auto unavailable_contracts(const std::vector<std::string>& resolvable_contract_ids) const
+      -> std::expected<std::vector<unavailable_activity_contract>, error>;
+
+  /**
    * @brief Atomically claim the oldest eligible activity and create its attempt.
    * @param request Worker, attempt, and lease timing values.
    * @return Claim, empty when no work is eligible, or a classified error.
@@ -3435,6 +3697,102 @@ public:
    * @return Counts returned to pending and stopped for reconciliation.
    */
   auto recover_expired(timestamp now) -> std::expected<activity_recovery, error>;
+
+  /**
+   * @brief Read activities parked awaiting reconciliation, oldest first.
+   *
+   * This is the durable-row-driven input to reconciliation; it claims, leases, and dispatches
+   * nothing, so inspecting parked work can never restart an effect.
+   *
+   * @param limit Maximum activities returned.
+   * @return Activities whose status is `reconciliation_required`.
+   */
+  [[nodiscard]] auto activities_requiring_reconciliation(std::size_t limit) const -> std::expected<std::vector<activity>, error>;
+
+  /**
+   * @brief Accept an outcome that committed evidence already proves, exactly once.
+   *
+   * The activity must be parked in `reconciliation_required` and its run must still be waiting for
+   * it behind an unchanged cancellation fence, so a proof that arrives after cancellation can
+   * neither resurrect the run nor overwrite a terminal outcome. A repeat of the same acceptance
+   * observes the committed result instead of charging capacity twice.
+   *
+   * @param request Proven result, backing evidence, and acceptance event.
+   * @return The accepted activity, or a classified conflict.
+   */
+  auto accept_reconciled_outcome(const accept_reconciled_outcome_request& request) -> std::expected<activity, error>;
+
+  /** @brief Settle one uncertain reservation exactly once from authoritative usage evidence. */
+  auto reconcile_resource(const reconcile_activity_resource_request& request) -> std::expected<void, error>;
+
+  /**
+   * @brief Publish one immutable durable effect record under the caller's generation fence.
+   *
+   * Publication is idempotent on identity and content: republishing an operation key with the same
+   * kind, canonical content, and staging reference returns the committed row with `replayed_` set,
+   * regardless of the fence, because returning an already-committed record admits nothing new.
+   * Republishing that key with any different field is refused as a conflict.
+   *
+   * An obsolete generation refuses an `intent` or `checkpoint` — an expired fence must not admit a
+   * new effect, and a checkpoint would assert ownership the publisher no longer holds — but records
+   * `evidence` as `documentary`, which documents a prior effect without creating eligibility. This
+   * call never completes, fails, or cancels an activity; terminal acceptance stays separately fenced.
+   *
+   * A terminal activity status refuses an `intent` or `checkpoint` on the same grounds (ADR-0046).
+   * `cancel` moves neither generation, so without this a handler that outlived a direct cancel
+   * would be told a brand-new effect is authorized on an activity nobody will accept a result for.
+   * Evidence is still recorded, because a cancelled effect that really ran must stay visible.
+   *
+   * An attempt admits at most one operation: a second `intent` under a different operation key is
+   * refused with `conflict`, which is what keeps the per-attempt effect disposition able to report
+   * an unaccounted operation instead of masking it behind a sibling operation that resolved.
+   *
+   * @param request Record identity, canonical content, staging reference, and expected generations.
+   * @return The committed record and whether it was an exact repeat, or a classified error.
+   */
+  auto publish_effect_record(const publish_effect_record_request& request) -> std::expected<published_effect_record, error>;
+
+  /**
+   * @brief Read every effect record published for one logical activity, across all its attempts.
+   *
+   * This is the recovery read: it is what lets a reconciler distinguish an attempt that never
+   * admitted an intent from one that admitted an intent and then went silent.
+   *
+   * @param activity_id Owning activity identifier.
+   * @return Records ordered by publication time then identifier, or a classified error.
+   */
+  [[nodiscard]] auto effect_records(std::string_view activity_id) const
+      -> std::expected<std::vector<activity_effect_record>, error>;
+
+  /**
+   * @brief Read every effect record published by one concrete attempt.
+   * @param attempt_id Publishing attempt identifier.
+   * @return Records ordered by publication time then identifier, or a classified error.
+   */
+  [[nodiscard]] auto attempt_effect_records(std::string_view attempt_id) const
+      -> std::expected<std::vector<activity_effect_record>, error>;
+
+  /**
+   * @brief Report which candidate staged objects no effect record references.
+   *
+   * Reclamation is reference-aware rather than age-based: staging named by any record is retained,
+   * because evidence proving a completed effect must stay readable long after its attempt ended.
+   * This is a pure read that deletes nothing; the caller owns the filesystem removal, exactly as
+   * ADR-0032 keeps the atomic rename outside the store transaction.
+   *
+   * @param candidates Staged object keys the caller is considering reclaiming.
+   * @return The unreferenced subset in ascending key order, or a classified error.
+   */
+  [[nodiscard]] auto reclaimable_staged_objects(const std::vector<std::string>& candidates) const
+      -> std::expected<std::vector<std::string>, error>;
+
+  /** @brief Read the frozen resource budget for a root run. */
+  [[nodiscard]] auto resource_budget(std::string_view root_run_id) const
+      -> std::expected<std::optional<run_resource_budget>, error>;
+
+  /** @brief Read one attempt's durable resource reservation. */
+  [[nodiscard]] auto resource_reservation(std::string_view attempt_id) const
+      -> std::expected<std::optional<activity_attempt_resource_reservation>, error>;
 
   /**
    * @brief Look up one activity projection by identifier.

@@ -109,8 +109,10 @@ a module hold internal helpers alongside its public types.
 Language modules do not automatically belong in the shared-library tree. Place
 code according to its architectural owner:
 
-- `src/cmd/daemon` owns daemon application policy: the engine/composition root,
-  lifecycle wiring, recovery coordination, and daemon-side service adapters.
+- `src/cmd/daemon` owns stock-host application policy: invocation parsing,
+  signal handling, health checks, and exit policy. `src/lib/runtime` owns the
+  reusable runtime composition, lifecycle wiring, recovery coordination, and
+  daemon-side service adapters.
 - `src/cmd/cli` owns terminal application policy: commands, client transport
   adaptation, REPL behavior, TUI state, rendering, and input handling.
 - `src/lib` owns command-neutral substrates and shared contracts with a real

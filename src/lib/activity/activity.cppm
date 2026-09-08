@@ -53,11 +53,20 @@ export struct activity_context {
 /** @brief Coroutine handler for one registered activity type. */
 export using activity_handler = std::function<async::task<execution_result>(activity_context)>;
 
-/** @brief Registry entry defining one executable activity type. */
+/**
+ * @brief Registry entry defining one executable activity type.
+ *
+ * `contract_` is the frozen implementation contract this handler implements. A registration that
+ * carries one may only execute activities pinned to exactly that contract, and a registration
+ * without one may only execute activities that pinned no contract, so an extension implementation
+ * can never take over a legacy activity's meaning and a legacy handler can never take over an
+ * extension contract's.
+ */
 export struct activity_registration {
-  std::string            activity_type_; /**< Stable activity type name. */
-  store::activity_effect effect_;        /**< Effect contract required by the handler. */
-  activity_handler       handler_;       /**< Coroutine implementation. */
+  std::string                                      activity_type_; /**< Stable activity type name. */
+  store::activity_effect                           effect_;        /**< Effect contract required by the handler. */
+  activity_handler                                 handler_;       /**< Coroutine implementation. */
+  std::optional<store::activity_contract_identity> contract_{};    /**< Frozen contract this handler implements. */
 };
 
 /** @brief In-process registry of typed activity coroutine implementations. */
@@ -92,9 +101,13 @@ public:
 
 /** @brief Timing and identity policy for one durable activity worker. */
 export struct worker_config {
-  std::string               worker_id_;          /**< Stable worker identity stored in leases. */
-  std::chrono::milliseconds lease_duration_;     /**< Lease duration from claim or heartbeat time. */
-  std::chrono::milliseconds heartbeat_interval_; /**< Delay between lease renewals. */
+  std::string                worker_id_;                    /**< Stable worker identity stored in leases. */
+  std::chrono::milliseconds  lease_duration_;               /**< Lease duration from claim or heartbeat time. */
+  std::chrono::milliseconds  heartbeat_interval_;           /**< Delay between lease renewals. */
+  std::optional<std::size_t> result_bytes_reservation_{};   /**< Bounded result capacity requested for each attempt. */
+  std::optional<std::size_t> evidence_bytes_reservation_{}; /**< Bounded evidence capacity requested for each attempt. */
+  std::function<std::vector<std::string>()>
+      resolvable_contracts_{}; /**< Contract rows this host can resolve; unset claims every contract. */
 };
 
 /** @brief UTC wall-clock source used only for durable timestamps. */
@@ -118,6 +131,8 @@ export class activity_worker {
   activity_worker(store::activity_repository& repository, activity_registry& registry, worker_config configuration,
                   clock_source clock, identifier_source identifiers);
 
+  auto resolve_contract(const activity_registration& registration, const store::activity& claimed) const
+      -> std::expected<std::string, error>;
   auto execute(std::shared_ptr<execution_state> state) -> async::task<void>;
   auto heartbeat(std::shared_ptr<execution_state> state) -> async::task<void>;
 
@@ -179,6 +194,16 @@ public:
 export struct supervisor_config {
   std::size_t               max_concurrency_; /**< Maximum simultaneously executing logical activities. */
   std::chrono::milliseconds poll_interval_;   /**< Delay between durable work scans. */
+  /**
+   * Invoked after every successful recovery scan, with that scan's summary.
+   *
+   * Recovery parks work whose external effect it cannot classify, and something has to look at
+   * what the durable evidence proves about it. That reader lives above this module -- reconciling
+   * extension evidence is `centurion.extension`'s job, and this module must not depend on it -- so
+   * the supervisor exposes the seam rather than the policy. A hook that throws is a programming
+   * error in the host, not a durable failure, so failures belong inside the hook.
+   */
+  std::function<void(store::activity_recovery)> after_recovery_{};
 };
 
 /** @brief Continuous durable timer, recovery, and activity dispatch supervisor. */

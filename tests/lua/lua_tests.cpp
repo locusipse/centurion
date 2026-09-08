@@ -9,11 +9,19 @@
 
 import centurion.async;
 import centurion.lua;
+import centurion.runtime.policy;
 import centurion.store;
 import centurion.workflow;
 import std;
 
 namespace {
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
 
 auto context_with_source(std::string source, std::string input_json = "{}",
                          std::vector<centurion::store::activity>    activities   = {},
@@ -48,8 +56,8 @@ auto context_with_source(std::string source, std::string input_json = "{}",
               .input_json_              = std::move(input_json),
               .result_json_             = std::nullopt,
               .error_json_              = std::nullopt,
-              .policy_snapshot_json_    = "{}",
-              .budget_snapshot_json_    = "{}",
+              .policy_snapshot_json_    = default_admission_snapshots().first,
+              .budget_snapshot_json_    = default_admission_snapshots().second,
               .auto_resume_             = true,
               .control_intent_          = std::nullopt,
               .control_generation_      = 0,
@@ -98,6 +106,7 @@ auto completed_activity(std::string result_json = R"json({"echoed":true})json") 
       .created_at_                 = {},
       .started_at_                 = std::nullopt,
       .completed_at_               = std::nullopt,
+      .contract_id_                = std::nullopt,
   };
 }
 

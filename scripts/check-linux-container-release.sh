@@ -30,6 +30,6 @@ image_owned=1
 docker image inspect "$image" >/dev/null
 
 echo "OK: pinned Linux container toolchain built daemon, CLI, and tests"
-echo "OK: isolated CMake install contains the exact 22 reversible migrations"
-echo "OK: installed daemon recorded exactly 22 ordered successful migrations"
+echo "OK: isolated CMake install contains the exact 25 reversible migrations"
+echo "OK: installed daemon recorded exactly 25 ordered successful migrations"
 echo "All Linux container release gates passed"

@@ -1,0 +1,189 @@
+# Centurion library consumption
+
+## Status and scope
+
+Accepted Centurion-only runtime-extraction design, governed by
+[ADR-0042](adr/0042-consumer-boundary-for-library-consumption.md), which
+supersedes [ADR-0041](adr/0041-embeddable-runtime-and-registered-extensions.md).
+Inspection baseline: `9ed54f31`, 2026-09-06; working tree clean before this proposal.
+Source and existing tests were inspected before implementation. Public runtime
+composition is now owned by `src/lib/runtime/` as `centurion::runtime`; its
+module name remains `centurion.daemon` while source-consumption/package export
+work is completed in the following milestone. The stock host owns command-line
+policy, signal handlers, and exit policy.
+
+This document owns integration boundaries and delivery gates. Workflow replay
+semantics remain in [workflow-engine.md](workflow-engine.md); runtime architecture
+in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
+
+## Implementation status
+
+| Capability | Status | Evidence / delta |
+|---|---|---|
+| Embeddable lifecycle | Built | `src/lib/runtime/engine.cppm`: initialize/running/shutdown and caller stop token; the stock daemon remains a thin process host. |
+| Registered activities | Partial | `src/lib/extension/extension.cppm`: public `centurion.extension` module exports an abstract per-attempt `activity_handler` interface, an immutable `activity_descriptor` (namespaced identity, contract version, schema digests, effect class, required capabilities, concurrency ceiling), and a `registry` that adapts a registered/authorized factory into `centurion::activity::activity_registration`. Registration and authorization are separate steps; every adapted dispatch re-checks authorization, the frozen effect class, and requested-capability containment, and bounds live handler instances per descriptor. `centurion.lua`'s `durable_v3` host surface (`lua-5.5-v3`) now resolves a scheduled activity's effect class and pinned contract row from this registry through `lua::make_contract_resolver`/`extension::record_contract_ids`, refusing an unknown or unauthorized contract before scheduling; every older host surface keeps emitting the legacy `pure`, contract-less command unchanged. |
+| Persisted contract identity | Built | Migration 0024 and [ADR-0044](adr/0044-persisted-activity-contract-references.md): immutable `activity_contracts` rows plus a nullable `activities.contract_id` whose null value is the legacy builtin contract. Recording is idempotent on the whole frozen tuple; a worker claims only pinned activities whose contract it resolves exactly, so a missing implementation is never claimed, leased, dispatched, or failed; `extension::missing_contracts` classifies blocked contracts as unregistered, incompatible, or unauthorized without dispatch. `workflow::activity_command` carries the pinned reference; `centurion.lua`'s `durable_v3` surface now produces it for a new scheduling decision, while a replayed command reuses the recorded row rather than re-resolving, so an uninstalled or redefined extension never changes what an already-committed run meant. |
+| Durable extension evidence | Built | Migration 0025 and [ADR-0045](adr/0045-fenced-durable-extension-evidence.md): immutable `activity_effect_records` keyed by `(attempt_id, operation_key)`. `activity_repository::publish_effect_record` is idempotent on identity and content and refuses changed content; an obsolete generation refuses an intent or checkpoint but records evidence as `documentary`, which documents a prior effect without reviving eligibility. Because no effect may start before its intent commits, a missing intent is the only proof of absence; a crash in the process-start window classifies as `ambiguous_start`, never as absence. Process identity is typed (`pid`, `start_token`, `process_group`, operation key), so `extension::classify_process_ownership` reports `reused` on a bare pid match and `unknown` when nothing was recorded or observed. `extension::load_evidence` hands a reconciler a value-typed `evidence_view` with no database handle, and `extension::reconcile` is a pure decision. `reclaimable_staged_objects` reclaims by reference, not by age. [ADR-0046](adr/0046-effect-evidence-admission-and-outcome-identity.md) supersedes ADR-0045 and tightens three rules on the same schema: a terminal record's `content_json` *is* the activity result, bare, because acceptance stores it verbatim; a terminal activity status is obsolete for admission whatever the generations say, so a handler that outlived a direct cancel cannot publish an admitted intent or checkpoint; and an attempt admits at most one operation, which is what keeps the per-attempt disposition from masking a second operation's unaccounted effect behind the first's terminal evidence. |
+| Extension recovery and reconciliation | Built | `recover_expired` now classifies an expiring attempt from its committed effect records rather than from `dispatch_state` and the frozen effect class alone: terminal evidence admitted under a live fence parks the activity for acceptance instead of repeating a proven effect, even when the contract says repetition is safe, and an admitted intent contradicts `not_dispatched` so it can no longer grant a retry. `activity_repository::accept_reconciled_outcome` accepts a proven outcome exactly once, fenced on `reconciliation_required` and on the owning run's cancellation generation, settling the attempt's retained `uncertain` reservation in the same transaction so proven capacity is charged once. `extension::reconcile_recovered_activities` drives that from `activities_requiring_reconciliation`, and the activity supervisor's `after_recovery_` seam runs it after every recovery scan without `centurion.activity` depending on `centurion.extension`. A worker that loses the right to commit its result documents the attempt's outcome before unwinding, claiming terminality only for a handler that actually reached success, and publishes the bare result so a drained host and a finished one commit the same durable result. A handler that admitted an effect and then failed parks the activity as unresolved only where repeating the effect is unsafe: `pure` and `idempotent` keep their frozen contract and are retried, exactly as `recover_expired` returns one to `pending` on the identical evidence, so an activity's fate no longer depends on whether its worker returned or its host died. `evidence_view::proven_outcome` presents proof scoped to a `resolved` attempt and prefers an `admitted` record over a `documentary` one, so an earlier documentary record cannot mask genuine proof published later and park the work permanently. Documentary proof is refused at the durable boundary, not only in the reconciler. |
+| Process-start attestation | Built | `extension::attest_process_start` supplies ADR-0045's deliberately unbuilt `start_token` from the kernel's own process start marker -- `/proc/<pid>/stat` field 22 paired with the boot identifier on Linux, `proc_pidinfo`'s BSD task info on macOS -- through platform interfaces already available to the process, adding no dependency. A host that cannot obtain a trustworthy marker records that fact: `evidence_publisher::publish_process_start` then commits a checkpoint carrying **no** typed identity and saying `"attested":false`, so `classify_process_ownership` reports `unknown` rather than comparing two substituted placeholders and concluding `owned`. `service::reclaim_evidence_staging` performs the reference-aware staging sweep, asking the store which confined objects nothing references and owning the deletion itself. |
+| Durable workflow execution | Built | `src/lib/workflow/`, `src/lib/lua/`, and existing workflow tests provide the execution authority that the runtime composes. |
+| Consumer-selected workflow admission | Partial | Versioned definitions exist; `WorkflowService` exposes get/list, not registration. Generic non-console admission remains a Centurion capability to design. |
+| Reusable protocol client | Partial | Run stubs and client composition live under `src/cmd/cli/`; extract from presentation without importing daemon execution. |
+| Library-only runtime build | Built | `centurion::runtime` is source-consumable through `add_subdirectory()` with both stock command targets disabled; `tests/source_consumer/` configures, builds, starts, and drains that separate consumer. |
+| Dependency/resource packaging | Built for source consumption | `CENTURION_MIGRATIONS_PATH` selects an explicit resource directory; installed reversible migrations and the consumer fixture prove startup after the compiled fallback path is absent. FTXUI remains CLI-only, so library consumers do not compose terminal targets. A separately installed CMake package and prebuilt ABI remain deferred. |
+| Effective configuration and run budgets | Partial | `src/lib/runtime/policy.cppm` resolves closed profile/invocation precedence, exposes redacted provenance and a stable fingerprint, and `runtime_configuration` freezes the resulting canonical policy and resource ceiling on run and console admission. [ADR-0043](adr/0043-durable-run-resource-reservations.md) governs durable reservation settlement and recovery. |
+| Effectful Lua extensions | Partial | `src/lib/lua/lua.cpp`'s `durable_v3` surface resolves effect and pinned contract from registered extensions instead of a caller-controlled assertion; every surface, `durable_v3` included, still fixes one attempt and no timeout per activity. |
+| On-demand shared host | Planned | Existing continuous/once modes do not establish exclusive startup, idle retirement, or submission/drain negotiation. |
+| Headless-agent extension | Planned | Existing model/tool loop is not a complete external agent-process adapter. |
+
+## Architecture
+
+```text
+consumer application -> Centurion client -> local service -> integration host
+                                                       | runtime library
+                                                       | registered extensions
+                                                       | durable Lua workflows
+                                                       v
+                                                 Centurion state
+```
+
+The host owns process lifetime. The runtime owns engine composition and durable
+execution. An extension supplies an activity implementation through the public
+abstract interface. The client owns no Lua VM, scheduling, or execution database.
+Stock `centuriond` and an integration host exercise the same runtime. Consumer
+workflow conversion, host wiring, and coordination state are outside this
+document's scope; see [ADR-0042](adr/0042-consumer-boundary-for-library-consumption.md).
+
+### Extension contract
+
+The public contract covers descriptor, execution, and reconciliation. Final C++
+signatures are a first-milestone deliverable. Registration transfers ownership
+and closes before effectful recovery/admission. Capability checks and descriptor
+validation precede execution; results are validated before durable acceptance.
+Recovery distinguishes proven completion, safe retry, and unknown outcome.
+No generic retry may repeat an ambiguous workspace mutation or agent attempt.
+
+A handler publishes durable evidence through `extension::evidence_publisher`,
+which is fenced by the claim that authorized its attempt. It must commit an
+intent before it starts an effect: that ordering is what makes a missing intent
+a proof that nothing happened, and it is the only negative knowledge recovery
+has. Failure between creating a process and recording its identity is explicitly
+ambiguous, and recovery reports that rather than inferring absence. Reconcilers
+receive committed evidence as values; no repository or database handle crosses
+the interface. One attempt admits at most one operation, and any evidence it
+publishes as terminal carries the activity's result verbatim rather than a
+description of it. See [ADR-0045](adr/0045-fenced-durable-extension-evidence.md)
+as superseded by
+[ADR-0046](adr/0046-effect-evidence-admission-and-outcome-identity.md).
+
+Exact contract identity is persisted with commands under [ADR-0044](adr/0044-persisted-activity-contract-references.md),
+and every activity row written before that migration keeps its legacy builtin
+meaning. Frozen builtin workflows retain their engine/version semantics: the Lua
+host's `durable_v3` compatibility version resolves effect and pinned contract
+from validated registered metadata rather than a caller-controlled assertion
+that an operation is pure, while `lua-5.5`, `lua-5.5-v1`, and `lua-5.5-v2`
+continue emitting exactly what they always have. A replayed `durable_v3`
+activity command reuses the contract already recorded for it instead of
+re-resolving, so an extension uninstalled or redefined since scheduling never
+changes what an already-committed run meant.
+
+### On-demand lifecycle
+
+One startup owner holds an OS-backed lock per canonical profile/state identity.
+Waiters join readiness with a bounded deadline and verify protocol, configuration,
+and extension compatibility. Readiness follows registration and required recovery.
+The lifecycle is starting -> accepting -> draining -> stopped. Admission and
+entry into draining share a serialized decision boundary. Rejected or uncertain
+submissions retry with the same durable request ID after reconnect.
+
+An idle timer is configurable; 60 seconds is a proposed initial default.
+Runnable work, active effects, and unresolved reconciliation keep the host alive.
+Durably parked user interactions may survive shutdown. Retry timers keep the
+initial host alive until due; shutdown across autonomous timers requires a real
+external wake mechanism. Client disconnection is not workflow cancellation.
+Shutdown drains owned work under explicit limits; forced termination records no
+invented success and leaves uncertain effects for recovery.
+
+### Source consumption
+
+Separate runtime/client targets from executable options. Audit unconditional
+dependencies, global cache settings, target-name collisions, and transitive
+module requirements. Build against a compatible pinned compiler/libc++/language
+configuration. Source consumers choose `CMAKE_CXX_STANDARD` before
+`add_subdirectory()`; Centurion requires C++23 or later and builds its complete
+module graph at that selected standard. Use a pinned release archive with hash
+and checked-in dependency cache, following repository vendoring policy. Resolve migrations through
+`CENTURION_MIGRATIONS_PATH` or `runtime_configuration::migrations_path_`, never
+by requiring the original source checkout at runtime.
+
+A separately installed CMake package and prebuilt ABI distribution are later
+packaging options; first prove source consumption in an independent build.
+
+## Delivery milestones
+
+1. **Freeze the consumption contract.** Review ADR-0042, map affected accepted
+   ADRs, finalize extension ownership/concurrency/versioning and headless admission.
+   Gate: each public boundary, compatibility rule, and old-plan dependency is
+   explicit; resolve transport and resource-policy choices below.
+2. **Extract runtime and build boundary.** Public runtime under `src/lib/`, thin
+   stock daemon, executable-independent targets and relocatable resources.
+   Gate: independent consumer configures/builds with both CLI and daemon disabled,
+   starts a fixture runtime, and shuts it down; existing lifecycle tests pass.
+3. **Register an external implementation.** Export abstract interface, adapt to
+   workers, enforce frozen descriptors and compatible Lua effect admission.
+   Gate: separately authored module executes through normal durable workflow
+   dispatch; duplicate/missing/version mismatch, exceptions, cancellation, restart,
+   replay without repeated effects, and destruction-after-drain are exercised.
+4. **Extract client and workflow admission.** Typed client, definition bundle
+   registration, authenticated non-console start, inspect/follow/cancel/interact.
+   Gate: no store/Lua/runtime dependency in client; authorized start and response
+   replay survive lost acknowledgement; mismatched input is refused.
+5. **Add on-demand host policy.** Startup ownership, readiness/compatibility,
+   admission/drain race, idle retirement and reconnect.
+   Gate: racing callers start one host; submitting during retirement loses no
+   acknowledged work; caller death leaves execution alive; parked interaction
+   survives restart; timer behavior and bounded shutdown match policy.
+6. **Prove independent consumer acceptance.** Pinned source consumption, a thin
+   extension host, and a fixture workflow establish the generic runtime,
+   registration, and client contracts. Gate: the fixture proves the documented
+   Centurion behavior without consumer product code or state.
+
+Milestones 2 and 3 establish library consumption. Milestones 4–6 establish the
+remaining generic Centurion contracts; consumer integration is separate work.
+
+## Open design choices
+
+Descriptor version representation and the treatment of missing extensions during
+recovery are settled by
+[ADR-0044](adr/0044-persisted-activity-contract-references.md): the version is
+part of a frozen contract tuple persisted as an immutable row, a missing
+implementation blocks only its own pinned activities, and unrelated compatible
+runs proceed.
+
+- Choose the minimum local transport and supported operations from implemented
+  service coverage; prefer existing owner-only Unix transport where sufficient.
+- Choose per-attempt handler factories versus shared concurrent instances and
+  specify which executors may invoke execution/reconciliation.
+- Choose packaged migration directory versus embedded immutable migration assets.
+- Define provider CLI adapters' containment, credentials, global budget accounting,
+  and process-tree reconciliation before allowing real agent effects.
+- Consumer startup, workflow conversion, and coordination policy belong to
+  consumer-specific design work, outside this delivery.
+
+## Invariants
+
+1. One Lua engine and one durable execution authority, both in Centurion.
+2. Registration is implementation availability, not invocation authorization.
+3. Module boundaries are not process boundaries or native-code sandboxes.
+4. Durable identity survives host restart; native objects do not.
+5. Replay never silently adopts a different activity contract.
+6. An effect starts only after its durable intent commits, so a missing intent
+   is the sole proof that no effect ran; every other silence is ambiguity.
+7. No client disconnect, daemon exit, or process exit code establishes task success.
+
+## Cross-references
+
+- [ADR index](adr/README.md)
+- [Daemon composition map](../src/cmd/daemon/README.md)
+- [Data model](data-model.md)
+- [Roadmap](roadmap.md)

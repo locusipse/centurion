@@ -45,6 +45,12 @@ Migration 0020 preserves immutable migration-0016 bytes while adding
 workflow-profile routing authority and the canonical adapter-manifest,
 tool-presentation, and identity-digest sources required for complete restart
 reconstruction.
+Migration 0023 adds the ADR-0043 `run_resource_budgets` root-run projection
+and fenced `activity_attempt_resource_reservations` rows. New admitted runs
+freeze a non-secret policy fingerprint and complete canonical byte/slot
+ceilings; preexisting roots are explicitly legacy-unbounded rather than being
+assigned a contemporary default. A lease loss retains its reservation as
+`uncertain` until authoritative settlement.
 The shared store layer now compiles a handoff from an existing checkpoint's
 committed references without adding schema authority: it revalidates context,
 accepted entries, terminal generalized tool results, authorized artifact
@@ -625,6 +631,7 @@ state is ephemeral by design.
 | `cancellation_generation` | Owning run cancellation fence captured at schedule time |
 | `attempt_count` | Attempts started |
 | `created_at`, `started_at`, `completed_at` | Lifecycle timestamps |
+| `contract_id` | Pinned immutable implementation contract; null is the legacy builtin contract |
 
 Constraints:
 
@@ -636,7 +643,9 @@ Constraints:
 - Claim, completion, retry, timer, and late-result mutations must match both
   the activity lease generation and the owning run cancellation generation.
 
-The activity cancellation-generation column is implemented by migration 0009.
+The activity contract-reference column is implemented by migration 0024 and is
+described with `activity_contracts` below. The activity cancellation-generation
+column is implemented by migration 0009.
 Existing lease generation continues to identify worker ownership; an activity
 late-result policy cannot override a run cancellation-generation mismatch.
 
@@ -670,6 +679,165 @@ reconciliation_required
 | `started_at`, `heartbeat_at`, `completed_at` | Timing |
 
 Unique `(activity_id, ordinal)`.
+
+#### `run_resource_budgets` and `activity_attempt_resource_reservations`
+
+Migration 0023 implements [ADR-0043](adr/0043-durable-run-resource-reservations.md). `run_resource_budgets` has one row per root run and owns the frozen non-secret policy fingerprint, legacy-unbounded marker, canonical input/result/evidence byte ceilings, activity-concurrency and attempt ceilings, absolute deadline, and settled usage counters. The root row is the only aggregate authority: child and continuation runs use its capacity and cannot create a second budget.
+
+`activity_attempt_resource_reservations` is keyed by concrete `attempt_id` and records that attempt's root-run ID, reserved input/result/evidence bytes, status, actual usage, canonical completion evidence, and settlement time. `reserved` moves once to `settled` on fenced completion or classified safe failure; `uncertain` is retained after cancellation, lease loss, or ambiguous dispatch and only a reconciler may settle it. A settled row, its requested vector, and its evidence are immutable. The same-root trigger prevents an attempt from charging a different root.
+
+The activity repository owns atomic claim-plus-reservation, fenced completion, failure settlement, uncertainty retention, and reconciliation. Activity input, result, and completion evidence must each be exact SQLite `json(...)` minified JSON before their UTF-8 BLOB lengths are charged; alternate whitespace spellings are refused rather than creating a different durable byte charge or idempotency identity. SQLite's canonicalization contract preserves object member order and numeric spellings, so callers must supply those bytes consistently. It keeps `used + reserved + uncertain + request` within every frozen ceiling and rejects a claim whose explicit or fallback result/evidence reservation is zero, so no effect is dispatched with capacity that cannot represent canonical terminal evidence. It reconstructs the aggregate from durable rows after restart. Extensions receive only the resulting projection and cannot widen it.
+
+#### `activity_contracts` (migration 0024 schema)
+
+Migration 0024 implements [ADR-0044](adr/0044-persisted-activity-contract-references.md).
+`activity_contracts` holds one immutable row per distinct frozen implementation
+contract: owning namespace, activity name, contract version, the
+`namespace.name@version` qualified name, input and result schema digests, result
+nullability, effect class, the canonical sorted JSON array of required
+capabilities, the live-instance ceiling, and the first admission time. The whole
+tuple is unique, so recording an unchanged descriptor is idempotent and a
+descriptor that changed any field becomes a separate contract row instead of
+redefining the one an already-scheduled activity resolved. An update trigger
+makes a recorded row immutable.
+
+`activities.contract_id` references that table and is nullable by construction.
+Null is the legacy builtin contract, which is exactly what every row written
+before migration 0024 means; it is never a missing or unknown value. Insert
+triggers require a pinned activity's `activity_type` to equal its contract's
+qualified name and its `effect_class` to equal the contract's, and an update
+trigger makes the reference itself immutable, so replay cannot silently adopt a
+different contract.
+
+Resolution is admission, not failure. A worker declares the contract rows it can
+resolve exactly and the claim query skips every pinned activity outside that set,
+so an activity whose implementation is absent is never claimed, leased,
+dispatched, or failed — it waits for a host that has the implementation while
+unrelated compatible runs proceed. `activity_repository::unavailable_contracts`
+reports blocked contracts with their activity and run counts as a pure read.
+Dispatch re-checks the recorded tuple after the claim and refuses before any
+dispatch record or handler instance exists when it differs, when the contract row
+is absent, or when a contract-bearing registration faces a legacy row.
+
+The migration-0024 downgrade aborts while any contract row or pinned activity
+exists, because an activity that resolved an extension contract cannot be
+re-expressed as a legacy builtin row. A database whose activity history is
+entirely legacy downgrades, reapplies, and retains every identity, reference, and
+effect.
+
+#### `activity_effect_records` (migration 0025 schema)
+
+Migration 0025 implements [ADR-0045](adr/0045-fenced-durable-extension-evidence.md),
+as superseded by [ADR-0046](adr/0046-effect-evidence-admission-and-outcome-identity.md).
+`activity_effect_records` holds one immutable row per published effect
+operation.
+
+| Column | Meaning |
+|---|---|
+| `id` | Effect record identifier |
+| `activity_id` | Owning logical activity |
+| `attempt_id` | Concrete publishing attempt |
+| `operation_key` | Caller-chosen key, unique within the attempt |
+| `record_kind` | `intent`, `checkpoint`, or `evidence` |
+| `content_json` | Canonical non-secret record content |
+| `content_sha256` | Digest of the canonical content |
+| `cancellation_generation` | Run cancellation fence observed at publication |
+| `lease_generation` | Ownership fence observed at publication |
+| `disposition` | `admitted`, or `documentary` for evidence on an obsolete fence |
+| `terminal` | Whether this evidence proves the effect's final outcome |
+| `process_pid`, `process_start_token`, `process_group` | Typed process identity, on a process-start checkpoint |
+| `staged_object_key` | Runtime-owned staging this record references and retains |
+| `published_at` | Durable commit time |
+
+Identity is unique on `(attempt_id, operation_key)`. Publication is idempotent
+on identity *and* content: republishing a key with the same kind, content, and
+staging reference returns the committed row, and republishing it with any
+different field is a conflict. Keys are attempt-scoped rather than
+activity-scoped so a retry reusing the same logical key never inherits an
+earlier attempt's intent.
+
+**An attempt admits at most one operation.** A second admitted `intent` under a
+different operation key in the same attempt is a conflict. Per-attempt
+classification folds an admitted intent, any checkpoint, and any terminal row
+across that attempt's rows, which describes a single operation only while this
+rule holds; without it, one operation's terminal evidence would classify the
+attempt `resolved` while another operation's effect stayed unaccounted for. A
+handler needing two effects uses two attempts, or admits one composite
+operation and describes its parts in `content_json`.
+
+**No effect may start before its intent record commits.** That ordering rule is
+what gives recovery negative knowledge: with no admitted `intent` for an
+attempt, the effect provably never started. Every other durable signal here is
+one-sided, so the intent record is the only construct that lets the runtime say
+"nothing happened" and be right. The store enforces its observable half — a
+`checkpoint` or `evidence` row is refused unless an admitted `intent` already
+exists for that attempt.
+
+The generation fence admits effects without suppressing evidence. A current
+fence commits the row as `admitted`. An obsolete fence refuses an `intent` or
+`checkpoint`, because an expired generation must not admit a new effect and a
+checkpoint would assert ownership the publisher no longer holds. An obsolete
+fence still commits `evidence`, as `documentary`: a worker whose lease expired
+may hold the only knowledge of an effect that really ran, and discarding it
+would make an executed effect look retryable. A `documentary` row changes no
+activity status and creates no eligibility. Terminal acceptance stays separately
+fenced on `lease_generation` in the completion transaction.
+
+A terminal activity status — `completed`, `failed`, `cancelled`, or
+`abandoned` — is obsolete for admission whatever the generations say, and
+refuses an `intent` or `checkpoint` on the same grounds. `cancel` moves neither
+generation, so without this a handler that outlived a direct activity cancel
+would be told a brand-new effect is authorized on an activity nobody will accept
+a result for. `evidence` still commits, because an effect that ran before the
+cancel must stay visible. Row `disposition` remains derived from the generations
+alone: it records whether the publisher still held the fence it believed it
+held, while whether a row can change anything is decided by the acceptance path,
+which admits only `reconciliation_required`.
+
+**A `terminal` row's `content_json` is the activity result, bare.**
+`accept_reconciled_outcome` stores it verbatim as `activities.result_json`, so a
+workflow resuming from a reconciled acceptance observes exactly what a live
+`complete` would have committed. A producer of terminal evidence never wraps the
+result in an envelope; non-terminal evidence proves nothing about the effect and
+is never read as a result.
+
+`terminal` and the process columns are typed and constrained rather than
+conventions inside `content_json`, because recovery must answer "is this outcome
+proven?" and "is that process ours?" without interpreting caller-defined
+content. `terminal` is valid only on `evidence`; the three process columns are
+valid only on a `checkpoint` and are wholly present or wholly absent. Ownership
+compares the pid, start token, process group, and operation key together: a bare
+pid match is a reused identifier, and observing nothing at the recorded pid is
+unknown rather than absent.
+
+Recovery classifies each attempt as `no_effect_admitted` (retry is safe),
+`ambiguous_start` (an intent committed and nothing followed — report ambiguity,
+never absence), `unresolved` (checkpointed, outcome unproven), or `resolved`
+(terminal evidence). An activity takes its most blocking attempt's
+classification. Reconciliation reads these rows to discover an outcome and never
+reruns the original effect to find one. The row it presents as proof is scoped
+to an attempt classified `resolved` and prefers an `admitted` row over a
+`documentary` one, matching what the durable acceptance path will accept: an
+earlier documentary row must not mask genuine proof published later.
+
+An unresolved failure — a real classified failure whose effect's outcome nobody
+observed — parks the activity in `reconciliation_required` only where repeating
+the effect is unsafe. `pure` and `idempotent` keep their frozen contract that
+repetition is safe and are routed by the ordinary retry rules, exactly as
+`recover_expired` returns one to `pending` on the identical durable shape; the
+store re-derives the class from the activity row rather than trusting the
+caller's flag. `not_dispatched` does not qualify as safe here, because an
+admitted intent contradicts it.
+
+Staging reclamation is reference-aware, not age-based:
+`activity_repository::reclaimable_staged_objects` returns only candidates that
+no record references, so output backing committed evidence stays readable long
+after its attempt ended. Rows are immutable and are not deleted.
+
+The migration-0025 downgrade aborts while any effect record exists, because an
+attempt whose effect was durably recorded cannot be re-expressed as one that
+recorded nothing. A database that never published a record downgrades,
+reapplies, and keeps every row it had.
 
 #### `durable_timers`
 
@@ -1836,6 +2004,9 @@ In one transaction, close the reconciliation attempt and apply exactly one
 verdict. `effect_confirmed` commits the discovered result and wakes the run;
 `effect_absent` moves the activity to retry-ready with a new lease generation;
 `still_unknown` preserves `reconciliation_required` and records the evidence.
+`effect_absent` is only reachable when `activity_effect_records` holds no
+admitted intent for the attempt, or an authority proves absence independently; a
+missing process-identity record is `still_unknown`, never `effect_absent`.
 A late worker result is compared with the current generation and policy before
 it can alter state.
 

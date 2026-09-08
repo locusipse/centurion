@@ -38,6 +38,7 @@ import centurion.async;
 import centurion.config;
 import centurion.http;
 import centurion.notify;
+import centurion.runtime.policy;
 import centurion.store;
 import centurion.test.ephemeral_port;
 import std;
@@ -69,6 +70,28 @@ public:
 
 constexpr auto daemon_time(std::int64_t offset = 0) -> centurion::store::timestamp {
   return centurion::store::timestamp(std::chrono::milliseconds(1'780'000'000'000 + offset));
+}
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
+
+auto activity_admission_snapshots() -> std::pair<std::string, std::string> {
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "4194304"},
+                           centurion::runtime_policy::configuration_entry{"result_bytes", "4194304"},
+                           centurion::runtime_policy::configuration_entry{"evidence_bytes", "4194304"},
+                           centurion::runtime_policy::configuration_entry{"run_deadline", "86400s"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
+
+auto live_admission_time() -> centurion::store::timestamp {
+  return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
 }
 
 auto open_database(const std::filesystem::path& path) -> centurion::store::database {
@@ -225,40 +248,39 @@ auto admit_mutated_v2_turn(const std::filesystem::path& path, const std::functio
       R"json({{"workflow":{{"id":"{}","name":"{}","version":2,"source_sha256":"{}","origin":"WORKFLOW_ORIGIN_BUILTIN","lua_version":"5.5","engine_version":"lua-5.5-v1"}},"input":{}}})json",
       centurion::store::interactive_chat_workflow_v2_definition_id, centurion::store::interactive_chat_workflow_name,
       centurion::store::interactive_chat_workflow_source_sha256, input);
-  auto admitted = consoles.admit_turn(
-      {.principal_                  = std::string(principal),
-       .input_entry_                = {.id_                 = "019c0000-0000-7000-8000-00000000a105",
-                                       .console_session_id_ = std::string(session_id),
-                                       .kind_               = centurion::store::console_entry_kind::user_input,
-                                       .commit_key_         = std::nullopt,
-                                       .content_json_       = R"json({"text":"mutated authority"})json",
-                                       .created_at_         = daemon_time(102)},
-       .turn_id_                    = std::string(turn_id),
-       .response_commit_key_        = std::format("chat-response:{}", turn_id),
-       .terminal_notice_commit_key_ = std::format("chat-notice:{}", turn_id),
-       .run_ = {.id_                    = std::string(run_id),
-                .definition_id_         = std::string(centurion::store::interactive_chat_workflow_v2_definition_id),
-                .parent_run_id_         = std::nullopt,
-                .root_run_id_           = std::nullopt,
-                .continued_from_run_id_ = std::nullopt,
-                .history_generation_    = 0,
-                .parent_command_key_    = std::nullopt,
-                .input_json_            = input,
-                .policy_snapshot_json_  = std::string(centurion::store::interactive_chat_workflow_v2_default_policy),
-                .budget_snapshot_json_ =
-                    R"json({"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8})json",
-                .auto_resume_          = true,
-                .event_id_             = "019c0000-0000-7000-8000-00000000a106",
-                .correlation_id_       = std::string(run_id),
-                .started_payload_json_ = started_payload,
-                .created_at_           = daemon_time(103)}},
-      {.principal_      = std::string(principal),
-       .request_id_     = "019c0000-0000-7000-8000-00000000a107",
-       .api_version_    = "centurion.v1",
-       .service_        = "centurion.v1.ConsoleService",
-       .method_         = "SubmitConsoleInput",
-       .request_sha256_ = std::string(64, 'a')},
-      &snapshot);
+  auto admitted =
+      consoles.admit_turn({.principal_                  = std::string(principal),
+                           .input_entry_                = {.id_                 = "019c0000-0000-7000-8000-00000000a105",
+                                                           .console_session_id_ = std::string(session_id),
+                                                           .kind_               = centurion::store::console_entry_kind::user_input,
+                                                           .commit_key_         = std::nullopt,
+                                                           .content_json_       = R"json({"text":"mutated authority"})json",
+                                                           .created_at_         = daemon_time(102)},
+                           .turn_id_                    = std::string(turn_id),
+                           .response_commit_key_        = std::format("chat-response:{}", turn_id),
+                           .terminal_notice_commit_key_ = std::format("chat-notice:{}", turn_id),
+                           .run_ = {.id_            = std::string(run_id),
+                                    .definition_id_ = std::string(centurion::store::interactive_chat_workflow_v2_definition_id),
+                                    .parent_run_id_ = std::nullopt,
+                                    .root_run_id_   = std::nullopt,
+                                    .continued_from_run_id_ = std::nullopt,
+                                    .history_generation_    = 0,
+                                    .parent_command_key_    = std::nullopt,
+                                    .input_json_            = input,
+                                    .policy_snapshot_json_  = default_admission_snapshots().first,
+                                    .budget_snapshot_json_  = default_admission_snapshots().second,
+                                    .auto_resume_           = true,
+                                    .event_id_              = "019c0000-0000-7000-8000-00000000a106",
+                                    .correlation_id_        = std::string(run_id),
+                                    .started_payload_json_  = started_payload,
+                                    .created_at_            = live_admission_time()}},
+                          {.principal_      = std::string(principal),
+                           .request_id_     = "019c0000-0000-7000-8000-00000000a107",
+                           .api_version_    = "centurion.v1",
+                           .service_        = "centurion.v1.ConsoleService",
+                           .method_         = "SubmitConsoleInput",
+                           .request_sha256_ = std::string(64, 'a')},
+                          &snapshot);
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());
 }
@@ -398,6 +420,11 @@ WHERE run_id = (SELECT run_id FROM activities WHERE activity_type = 'agent.run' 
       AND event_type = 'activity.completed'
     LIMIT 1
   );
+DELETE FROM activity_attempt_resource_reservations
+WHERE attempt_id IN (
+  SELECT id FROM activity_attempts
+  WHERE activity_id IN (SELECT id FROM activities WHERE activity_type = 'console.response.commit')
+);
 DELETE FROM activity_attempts
 WHERE activity_id IN (SELECT id FROM activities WHERE activity_type = 'console.response.commit');
 DELETE FROM activities WHERE activity_type = 'console.response.commit';
@@ -474,7 +501,8 @@ auto seed_fake_echo(const std::filesystem::path& path) -> std::string {
                   .created_at_            = daemon_time(),
               })
               .has_value());
-  auto run = workflows.create_run(centurion::store::new_workflow_run{
+  const auto [policy_snapshot, budget_snapshot] = activity_admission_snapshots();
+  auto run                                      = workflows.create_run(centurion::store::new_workflow_run{
       .id_                    = "019c0000-0000-7000-8000-000000000010",
       .definition_id_         = "019c0000-0000-7000-8000-000000000001",
       .parent_run_id_         = std::nullopt,
@@ -483,13 +511,13 @@ auto seed_fake_echo(const std::filesystem::path& path) -> std::string {
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = policy_snapshot,
+      .budget_snapshot_json_  = budget_snapshot,
       .auto_resume_           = true,
       .event_id_              = "019c0000-0000-7000-8000-000000000011",
       .correlation_id_        = "019c0000-0000-7000-8000-000000000010",
       .started_payload_json_  = "{}",
-      .created_at_            = daemon_time(1),
+      .created_at_            = live_admission_time(),
   });
   REQUIRE(run.has_value());
   auto runnable = workflows.transition_run(centurion::store::run_transition{
@@ -556,6 +584,8 @@ auto seed_recovery_run(const std::filesystem::path& path, bool auto_resume,
                        std::string engine_version = "1", std::string source = "return daemon.run()\n") -> std::string {
   auto                                  database = open_database(path);
   centurion::store::workflow_repository workflows(database);
+  const auto [policy_snapshot, budget_snapshot] =
+      source.contains("fake.echo") ? activity_admission_snapshots() : default_admission_snapshots();
   REQUIRE(workflows
               .insert_definition(centurion::store::workflow_definition{
                   .id_                    = "019c0000-0000-7000-8000-000000000101",
@@ -581,13 +611,13 @@ auto seed_recovery_run(const std::filesystem::path& path, bool auto_resume,
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = policy_snapshot,
+      .budget_snapshot_json_  = budget_snapshot,
       .auto_resume_           = auto_resume,
       .event_id_              = "019c0000-0000-7000-8000-000000000111",
       .correlation_id_        = "019c0000-0000-7000-8000-000000000110",
       .started_payload_json_  = "{}",
-      .created_at_            = daemon_time(1),
+      .created_at_            = live_admission_time(),
   });
   REQUIRE(run.has_value());
   auto runnable = workflows.transition_run(centurion::store::run_transition{
@@ -685,8 +715,8 @@ auto seed_pending_fake_run(const std::filesystem::path& path, std::string engine
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = default_admission_snapshots().first,
+      .budget_snapshot_json_  = default_admission_snapshots().second,
       .auto_resume_           = true,
       .event_id_              = "019c0000-0000-7000-8000-000000000211",
       .correlation_id_        = "019c0000-0000-7000-8000-000000000210",
@@ -729,8 +759,8 @@ auto seed_running_fake_run(const std::filesystem::path& path, bool auto_resume, 
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = default_admission_snapshots().first,
+      .budget_snapshot_json_  = default_admission_snapshots().second,
       .auto_resume_           = auto_resume,
       .event_id_              = "019c0000-0000-7000-8000-000000000311",
       .correlation_id_        = "019c0000-0000-7000-8000-000000000310",
@@ -901,6 +931,18 @@ TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generali
     auto reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
     REQUIRE(reverted->has_value());
+    REQUIRE(**reverted == 25);
+    reverted = migrations->revert(*database);
+    REQUIRE(reverted.has_value());
+    REQUIRE(reverted->has_value());
+    REQUIRE(**reverted == 24);
+    reverted = migrations->revert(*database);
+    REQUIRE(reverted.has_value());
+    REQUIRE(reverted->has_value());
+    REQUIRE(**reverted == 23);
+    reverted = migrations->revert(*database);
+    REQUIRE(reverted.has_value());
+    REQUIRE(reverted->has_value());
     REQUIRE(**reverted == 22);
     reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
@@ -930,10 +972,6 @@ TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generali
     REQUIRE(reverted.has_value());
     REQUIRE(reverted->has_value());
     REQUIRE(**reverted == 15);
-    reverted = migrations->revert(*database);
-    REQUIRE(reverted.has_value());
-    REQUIRE(reverted->has_value());
-    REQUIRE(**reverted == 14);
 
     centurion::store::workflow_repository workflows(*database);
     REQUIRE(workflows
@@ -1068,39 +1106,38 @@ auto verify_retained_v1_recovery(std::string_view base_url, const std::function<
         R"json({{"workflow":{{"id":"{}","name":"{}","version":1,"source_sha256":"{}","origin":"WORKFLOW_ORIGIN_BUILTIN","lua_version":"5.5","engine_version":"lua-5.5-v1"}},"input":{}}})json",
         centurion::store::interactive_chat_workflow_v1_definition_id, centurion::store::interactive_chat_workflow_name,
         centurion::store::interactive_chat_workflow_source_sha256, input);
-    auto admitted = consoles.admit_turn(
-        {.principal_                  = std::string(principal),
-         .input_entry_                = {.id_                 = "019c0000-0000-7000-8000-000000000e15",
-                                         .console_session_id_ = std::string(session_id),
-                                         .kind_               = centurion::store::console_entry_kind::user_input,
-                                         .commit_key_         = std::nullopt,
-                                         .content_json_       = R"json({"text":"compatibility replay"})json",
-                                         .created_at_         = daemon_time(503)},
-         .turn_id_                    = std::string(turn_id),
-         .response_commit_key_        = std::format("chat-response:{}", turn_id),
-         .terminal_notice_commit_key_ = std::format("chat-notice:{}", turn_id),
-         .run_ = {.id_                    = std::string(run_id),
-                  .definition_id_         = std::string(centurion::store::interactive_chat_workflow_v1_definition_id),
-                  .parent_run_id_         = std::nullopt,
-                  .root_run_id_           = std::nullopt,
-                  .continued_from_run_id_ = std::nullopt,
-                  .history_generation_    = 0,
-                  .parent_command_key_    = std::nullopt,
-                  .input_json_            = input,
-                  .policy_snapshot_json_  = std::string(centurion::store::interactive_chat_workflow_v1_default_policy),
-                  .budget_snapshot_json_ =
-                      R"json({"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":0})json",
-                  .auto_resume_          = true,
-                  .event_id_             = "019c0000-0000-7000-8000-000000000e16",
-                  .correlation_id_       = std::string(run_id),
-                  .started_payload_json_ = started_payload,
-                  .created_at_           = daemon_time(504)}},
-        {.principal_      = std::string(principal),
-         .request_id_     = "019c0000-0000-7000-8000-000000000e17",
-         .api_version_    = "centurion.v1",
-         .service_        = "centurion.v1.ConsoleService",
-         .method_         = "SubmitConsoleInput",
-         .request_sha256_ = std::string(64, 'a')});
+    auto admitted =
+        consoles.admit_turn({.principal_                  = std::string(principal),
+                             .input_entry_                = {.id_                 = "019c0000-0000-7000-8000-000000000e15",
+                                                             .console_session_id_ = std::string(session_id),
+                                                             .kind_               = centurion::store::console_entry_kind::user_input,
+                                                             .commit_key_         = std::nullopt,
+                                                             .content_json_       = R"json({"text":"compatibility replay"})json",
+                                                             .created_at_         = daemon_time(503)},
+                             .turn_id_                    = std::string(turn_id),
+                             .response_commit_key_        = std::format("chat-response:{}", turn_id),
+                             .terminal_notice_commit_key_ = std::format("chat-notice:{}", turn_id),
+                             .run_ = {.id_            = std::string(run_id),
+                                      .definition_id_ = std::string(centurion::store::interactive_chat_workflow_v1_definition_id),
+                                      .parent_run_id_ = std::nullopt,
+                                      .root_run_id_   = std::nullopt,
+                                      .continued_from_run_id_ = std::nullopt,
+                                      .history_generation_    = 0,
+                                      .parent_command_key_    = std::nullopt,
+                                      .input_json_            = input,
+                                      .policy_snapshot_json_  = default_admission_snapshots().first,
+                                      .budget_snapshot_json_  = default_admission_snapshots().second,
+                                      .auto_resume_           = true,
+                                      .event_id_              = "019c0000-0000-7000-8000-000000000e16",
+                                      .correlation_id_        = std::string(run_id),
+                                      .started_payload_json_  = started_payload,
+                                      .created_at_            = live_admission_time()}},
+                            {.principal_      = std::string(principal),
+                             .request_id_     = "019c0000-0000-7000-8000-000000000e17",
+                             .api_version_    = "centurion.v1",
+                             .service_        = "centurion.v1.ConsoleService",
+                             .method_         = "SubmitConsoleInput",
+                             .request_sha256_ = std::string(64, 'a')});
     INFO((admitted ? std::string_view{} : admitted.error().message()));
     REQUIRE(admitted.has_value());
   }
@@ -1156,6 +1193,26 @@ TEST_CASE("daemon loads migrations from an explicit relocated directory", "[daem
   INFO((result.has_value() ? std::string_view{} : std::string_view(result.error())));
   REQUIRE(result.has_value());
   REQUIRE(std::filesystem::exists(workspace.database_path()));
+}
+
+TEST_CASE("runtime reports missing migration resources and releases startup state", "[daemon][lifecycle][scenario-2650]") {
+  daemon_workspace           workspace;
+  const auto                 missing_resources = workspace.database_path().parent_path() / "missing-migrations";
+  centurion::daemon::runtime runtime(centurion::daemon::runtime_configuration{
+      .database_path_   = workspace.database_path(),
+      .migrations_path_ = missing_resources,
+      .mode_            = centurion::daemon::run_mode::continuous,
+  });
+
+  auto initialized = runtime.initialize();
+  REQUIRE_FALSE(initialized.has_value());
+  CHECK(initialized.error().contains(missing_resources.string()));
+  CHECK_FALSE(runtime.running());
+  CHECK(runtime.shutdown().has_value());
+
+  std::error_code removed;
+  std::filesystem::remove(workspace.database_path(), removed);
+  CHECK_FALSE(removed);
 }
 
 TEST_CASE("continuous daemon honors embedded cancellation and drains cleanly", "[daemon][shutdown]") {
@@ -1288,6 +1345,37 @@ TEST_CASE("one-pass daemon starts and completes a run through the embedded servi
   auto                                  after = replayed_repository.events(run_id);
   REQUIRE(after.has_value());
   CHECK(after->size() == committed_events);
+}
+
+TEST_CASE("embedded runtime start freezes profile and invocation configuration", "[daemon][ingress][configuration]") {
+  daemon_workspace  workspace;
+  const std::vector profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"},
+                            centurion::runtime_policy::configuration_entry{"run_deadline", "30s"}};
+  const std::vector invocation{centurion::runtime_policy::configuration_entry{"input_bytes", "1024"}};
+  const auto        configuration = centurion::runtime_policy::resolve_configuration(profile, invocation);
+  REQUIRE(configuration.has_value());
+  const auto                 policy     = centurion::runtime_policy::policy_snapshot_json(*configuration);
+  const auto                 budget     = centurion::runtime_policy::budget_snapshot_json(*configuration);
+  constexpr std::string_view request_id = "01990000-0000-7000-8000-0000000000a2";
+
+  const auto started = run_daemon(centurion::daemon::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .profile_configuration_    = profile,
+      .invocation_configuration_ = invocation,
+      .mode_                     = centurion::daemon::run_mode::once,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+      .start_run_                = true,
+      .start_request_id_         = std::string(request_id),
+  });
+  INFO((started.has_value() ? std::string_view{} : started.error()));
+  REQUIRE(started.has_value());
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository repository(database);
+  const auto                            durable = repository.run(ledger_run_id(workspace.database_path(), request_id));
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).policy_snapshot_json_ == policy);
+  CHECK((**durable).budget_snapshot_json_ == budget);
 }
 
 TEST_CASE("daemon startup durably resumes an eligible interrupted workflow", "[daemon][recovery][auto-resume]") {
@@ -2431,9 +2519,8 @@ auto create_console_over_tcp(std::uint16_t port, std::string_view request_id) ->
     ::centurion::v1::ErrorDetail detail;
     const auto                   decoded =
         detail.ParseFromString(frame->payload_) ? detail.DebugString() : std::string("<not decodable as ErrorDetail>");
-    FAIL("create console session returned frame kind " << static_cast<unsigned>(frame->kind_) << ": as ErrorDetail ["
-                                                       << decoded << "], raw payload [" << escape_payload(frame->payload_)
-                                                       << "]");
+    FAIL("create console session returned frame kind " << static_cast<unsigned>(frame->kind_) << ": as ErrorDetail [" << decoded
+                                                       << "], raw payload [" << escape_payload(frame->payload_) << "]");
     return {};
   }
   ::centurion::v1::CreateConsoleSessionResponse response;
@@ -5687,7 +5774,7 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
 // in every other test and in production.
 
 TEST_CASE("engine initialize() runs its phases in the fixed order for continuous mode and tears down cleanly",
-          "[daemon][lifecycle][phases]") {
+          "[daemon][lifecycle][phases][scenario-2649]") {
   daemon_workspace           workspace;
   std::vector<std::string>   observed;
   centurion::daemon::runtime runtime(
@@ -5841,8 +5928,8 @@ TEST_CASE("engine initialize() drains once after register_activities and stops b
   CHECK(runtime.shutdown().has_value());
 }
 
-TEST_CASE("injected once-mode factory drains a workflow and its durable activity before supervision",
-          "[daemon][lifecycle][once][store-injection][workflow][activity]") {
+TEST_CASE("runtime fixture starts and drains a durable activity before supervision",
+          "[daemon][lifecycle][once][store-injection][workflow][activity][scenario-2648]") {
   daemon_workspace workspace;
   auto             edge_database = migrated_database(workspace.database_path());
   const auto       run_id =

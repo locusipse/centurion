@@ -17,30 +17,34 @@
 # ------------------------------------------------------------------------------
 
 # spdlog — fast C++ logging. https://github.com/gabime/spdlog
-CPMAddPackage(
-  NAME spdlog
-  VERSION 1.17.0
-  URL https://github.com/gabime/spdlog/archive/refs/tags/v1.17.0.tar.gz
-  URL_HASH SHA256=d8862955c6d74e5846b3f580b1605d2428b11d97a410d86e2fb13e857cd3a744
-  EXCLUDE_FROM_ALL YES
-  SYSTEM YES
-  OPTIONS
-    "SPDLOG_BUILD_EXAMPLE OFF"
-    "SPDLOG_BUILD_TESTS OFF"
-    "SPDLOG_INSTALL OFF"
-    "SPDLOG_BUILD_PIC ON")
+if(NOT TARGET spdlog::spdlog)
+  CPMAddPackage(
+    NAME spdlog
+    VERSION 1.17.0
+    URL https://github.com/gabime/spdlog/archive/refs/tags/v1.17.0.tar.gz
+    URL_HASH SHA256=d8862955c6d74e5846b3f580b1605d2428b11d97a410d86e2fb13e857cd3a744
+    EXCLUDE_FROM_ALL YES
+    SYSTEM YES
+    OPTIONS
+      "SPDLOG_BUILD_EXAMPLE OFF"
+      "SPDLOG_BUILD_TESTS OFF"
+      "SPDLOG_INSTALL OFF"
+      "SPDLOG_BUILD_PIC ON")
+endif()
 
 # simdjson — SIMD-accelerated JSON parsing. https://github.com/simdjson/simdjson
-CPMAddPackage(
-  NAME simdjson
-  VERSION 4.6.4
-  URL https://github.com/simdjson/simdjson/archive/refs/tags/v4.6.4.tar.gz
-  URL_HASH SHA256=b091107844fe928158c5c2265c20360fff312889ddf7ebc4528a0f0f8f2ff9cd
-  EXCLUDE_FROM_ALL YES
-  SYSTEM YES
-  OPTIONS
-    "SIMDJSON_DEVELOPER_MODE OFF"
-    "BUILD_SHARED_LIBS OFF")
+if(NOT TARGET simdjson::simdjson)
+  CPMAddPackage(
+    NAME simdjson
+    VERSION 4.6.4
+    URL https://github.com/simdjson/simdjson/archive/refs/tags/v4.6.4.tar.gz
+    URL_HASH SHA256=b091107844fe928158c5c2265c20360fff312889ddf7ebc4528a0f0f8f2ff9cd
+    EXCLUDE_FROM_ALL YES
+    SYSTEM YES
+    OPTIONS
+      "SIMDJSON_DEVELOPER_MODE OFF"
+      "BUILD_SHARED_LIBS OFF")
+endif()
 
 # SQLite — embedded durable state store. https://sqlite.org
 CPMAddPackage(
@@ -160,22 +164,24 @@ CPMAddPackage(
     "ENABLE_ARES OFF"
     "PICKY_COMPILER OFF")
 
-# FTXUI — terminal UI components for the centurion CLI.
-# https://github.com/ArthurSonzogni/FTXUI
-CPMAddPackage(
-  NAME ftxui
-  VERSION 7.0.0
-  URL https://github.com/ArthurSonzogni/FTXUI/archive/refs/tags/v7.0.0.tar.gz
-  URL_HASH SHA256=14bef1f8caff548c49af8eeadfca21910d66e93e68237f0c3d20236b60c01e7e
-  EXCLUDE_FROM_ALL YES
-  SYSTEM YES
-  OPTIONS
-    "FTXUI_BUILD_DOCS OFF"
-    "FTXUI_BUILD_EXAMPLES OFF"
-    "FTXUI_BUILD_MODULES OFF"
-    "FTXUI_BUILD_TESTS OFF"
-    "FTXUI_BUILD_TESTS_FUZZER OFF"
-    "FTXUI_ENABLE_INSTALL OFF")
+# FTXUI is presentation-only.  Source consumers that disable the stock CLI do
+# not configure it, so their target graph has no terminal dependency.
+if(CENTURION_BUILD_CLI)
+  CPMAddPackage(
+    NAME ftxui
+    VERSION 7.0.0
+    URL https://github.com/ArthurSonzogni/FTXUI/archive/refs/tags/v7.0.0.tar.gz
+    URL_HASH SHA256=14bef1f8caff548c49af8eeadfca21910d66e93e68237f0c3d20236b60c01e7e
+    EXCLUDE_FROM_ALL YES
+    SYSTEM YES
+    OPTIONS
+      "FTXUI_BUILD_DOCS OFF"
+      "FTXUI_BUILD_EXAMPLES OFF"
+      "FTXUI_BUILD_MODULES OFF"
+      "FTXUI_BUILD_TESTS OFF"
+      "FTXUI_BUILD_TESTS_FUZZER OFF"
+      "FTXUI_ENABLE_INSTALL OFF")
+endif()
 
 if(BUILD_TESTING)
   # Catch2 — unit and integration test framework. https://github.com/catchorg/Catch2
@@ -299,15 +305,17 @@ else()
   set(_etc_download_auth "")
 endif()
 
-CPMAddPackage(
-  NAME etc
-  VERSION 0.2.0
-  URL https://github.com/locumipsum/etc/archive/refs/tags/v0.2.0.tar.gz
-  URL_HASH SHA256=844397f1ba03765e2910d582ba2f36b40dacd704b8f797a9b314f229e3078abf
-  CUSTOM_CACHE_KEY v0.2.0
-  ${_etc_download_auth}
-  EXCLUDE_FROM_ALL YES
-  SYSTEM YES)
+if(NOT TARGET etc::error)
+  CPMAddPackage(
+    NAME etc
+    VERSION 0.2.0
+    URL https://github.com/locumipsum/etc/archive/refs/tags/v0.2.0.tar.gz
+    URL_HASH SHA256=844397f1ba03765e2910d582ba2f36b40dacd704b8f797a9b314f229e3078abf
+    CUSTOM_CACHE_KEY v0.2.0
+    ${_etc_download_auth}
+    EXCLUDE_FROM_ALL YES
+    SYSTEM YES)
+endif()
 
 # Abseil — support library required by Protocol Buffers.
 # https://github.com/abseil/abseil-cpp

@@ -25,6 +25,7 @@
 #include <vector>
 
 import centurion.store;
+import centurion.runtime.policy;
 
 namespace {
 
@@ -63,6 +64,13 @@ auto open_database(const std::filesystem::path& path) -> centurion::store::datab
   REQUIRE(migrations.has_value());
   REQUIRE(migrations->run(*opened).has_value());
   return std::move(*opened);
+}
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
 }
 
 auto execute(const std::filesystem::path& path, std::string_view sql) -> void {
@@ -137,8 +145,8 @@ auto seed(centurion::store::database& database, const std::filesystem::path& pat
                            .history_generation_    = 0,
                            .parent_command_key_    = std::nullopt,
                            .input_json_            = "{}",
-                           .policy_snapshot_json_  = "{}",
-                           .budget_snapshot_json_  = "{}",
+                           .policy_snapshot_json_  = default_admission_snapshots().first,
+                           .budget_snapshot_json_  = default_admission_snapshots().second,
                            .auto_resume_           = true,
                            .event_id_              = std::format("019c0000-0000-7000-8001-{}", suffix),
                            .correlation_id_        = run_id,

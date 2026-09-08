@@ -43,11 +43,13 @@
 
 import centurion.async;
 import centurion.daemon.model;
+import centurion.runtime.policy;
 import centurion.store;
 
 #include "centurion/v1/console.grpc.pb.h"
 #include "centurion/v1/run.grpc.pb.h"
 
+#include <algorithm>
 #include <atomic>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
@@ -64,7 +66,6 @@ import centurion.store;
 #include <google/protobuf/util/message_differencer.h>
 #include <grpcpp/create_channel.h>
 #include <grpcpp/grpcpp.h>
-#include <algorithm>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -92,6 +93,23 @@ constexpr std::string_view definition_id    = "01990000-0000-7000-8000-000000000
 constexpr std::string_view stream_run_id    = "01990000-0000-7000-8000-0000000000e2";
 constexpr std::string_view stream_run_ev    = "01990000-0000-7000-8000-0000000000e0";
 constexpr std::string_view mapped_principal = "local-owner";
+
+auto default_admission_snapshots() -> std::pair<std::string, std::string> {
+  const auto configuration = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
+
+auto configured_snapshots() -> std::pair<std::string, std::string> {
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "2048"},
+                           centurion::runtime_policy::configuration_entry{"run_deadline", "30s"}};
+  const std::array invocation{centurion::runtime_policy::configuration_entry{"input_bytes", "1024"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, invocation);
+  REQUIRE(configuration.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*configuration),
+          centurion::runtime_policy::budget_snapshot_json(*configuration)};
+}
 
 auto next_counter() -> unsigned {
   static std::atomic<unsigned> counter{0};
@@ -266,7 +284,8 @@ auto insert_definition(cstore::workflow_repository& repository) -> void {
 }
 
 auto create_run(cstore::workflow_repository& repository, std::string_view run_id, std::string_view event_id) -> void {
-  auto created = repository.create_run(cstore::new_workflow_run{
+  const auto [policy_snapshot, budget_snapshot] = default_admission_snapshots();
+  auto created                                  = repository.create_run(cstore::new_workflow_run{
       .id_                    = std::string(run_id),
       .definition_id_         = std::string(definition_id),
       .parent_run_id_         = std::nullopt,
@@ -275,8 +294,8 @@ auto create_run(cstore::workflow_repository& repository, std::string_view run_id
       .history_generation_    = 0,
       .parent_command_key_    = std::nullopt,
       .input_json_            = "{}",
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
+      .policy_snapshot_json_  = policy_snapshot,
+      .budget_snapshot_json_  = budget_snapshot,
       .auto_resume_           = true,
       .event_id_              = std::string(event_id),
       .correlation_id_        = std::string(run_id),
@@ -391,12 +410,11 @@ auto seed_model_catalog(const std::filesystem::path& database_path) -> void {
   REQUIRE(cdaemon::reconcile_interactive_chat_seeds(models, fixed_time()).has_value());
   auto entries = models.registry_entries(cdaemon::interactive_chat_registry_generation());
   REQUIRE(entries.has_value());
-  auto qualified =
-      cdaemon::qualify_model_catalog(R"json({"data":[{"id":"gpt-5.4-mini","owned_by":"openai"}]})json", *entries,
-                                     {.snapshot_id_   = "01990000-0000-7000-8000-0000000050a1",
-                                      .generation_id_ = "01990000-0000-7000-8000-0000000050a2",
-                                      .started_at_    = fixed_time(),
-                                      .completed_at_  = fixed_time()});
+  auto qualified = cdaemon::qualify_model_catalog(R"json({"data":[{"id":"gpt-5.4-mini","owned_by":"openai"}]})json", *entries,
+                                                  {.snapshot_id_   = "01990000-0000-7000-8000-0000000050a1",
+                                                   .generation_id_ = "01990000-0000-7000-8000-0000000050a2",
+                                                   .started_at_    = fixed_time(),
+                                                   .completed_at_  = fixed_time()});
   REQUIRE(qualified.has_value());
   REQUIRE(models.activate_refresh(*qualified).has_value());
 }
@@ -423,22 +441,23 @@ auto leave_stale_socket(const std::filesystem::path& path) -> void {
 // and the listener shuts down (joining every gRPC-owned thread) before its
 // executors.
 struct listener_harness {
-  temp_runtime                                       runtime;
-  std::filesystem::path                              database_path;
-  casync::io_executor                                io;
-  casync::blocking_executor                          blocking;
-  casync::thread_executor                            writer; // serialized writer queue; outlives the listener's shutdown
+  temp_runtime              runtime;
+  std::filesystem::path     database_path;
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  casync::thread_executor   writer; // serialized writer queue; outlives the listener's shutdown
   // The daemon-shared console engine/notifier, declared before the listener so it
   // outlives every follow the listener admits. This is the same wiring the engine
   // composition performs; without it a live WatchConsole degrades to a call-local
   // replay-only fallback.
-  std::optional<cs::console_engine>                  consoles_engine;
-  std::unique_ptr<cdaemon::unix_listener>            listener;
-  std::shared_ptr<grpc::Channel>                     channel;
-  std::unique_ptr<::centurion::v1::RunService::Stub> stub;
+  std::optional<cs::console_engine>                      consoles_engine;
+  std::unique_ptr<cdaemon::unix_listener>                listener;
+  std::shared_ptr<grpc::Channel>                         channel;
+  std::unique_ptr<::centurion::v1::RunService::Stub>     stub;
   std::unique_ptr<::centurion::v1::ConsoleService::Stub> consoles;
 
-  listener_harness() : database_path(runtime.dir / "state.db") {
+  explicit listener_harness(std::string policy_snapshot = {}, std::string budget_snapshot = {})
+      : database_path(runtime.dir / "state.db") {
     seed_database(database_path);
     consoles_engine.emplace(database_path);
     auto created = cdaemon::unix_listener::create({
@@ -446,6 +465,8 @@ struct listener_harness {
         .principal_         = std::string(mapped_principal),
         .scopes_            = {"centurion.local.v1"},
         .database_path_     = database_path,
+        .policy_snapshot_   = std::move(policy_snapshot),
+        .budget_snapshot_   = std::move(budget_snapshot),
         .io_executor_       = &io,
         .blocking_executor_ = &blocking,
         .writer_executor_   = &writer,
@@ -501,8 +522,8 @@ auto path_is_socket(const std::filesystem::path& path) -> bool {
 
 // The terminal audit record is written by the producer after the stream ends, so
 // a stream assertion polls for it rather than reading once.
-auto wait_for_audit_entry(const std::filesystem::path& database_path, std::string_view method,
-                          std::string_view status_code = {}) -> std::optional<cstore::rpc_audit_entry> {
+auto wait_for_audit_entry(const std::filesystem::path& database_path, std::string_view method, std::string_view status_code = {})
+    -> std::optional<cstore::rpc_audit_entry> {
   using namespace std::chrono_literals;
   const auto deadline = std::chrono::steady_clock::now() + 5s;
   do {
@@ -527,8 +548,8 @@ auto console_entry_sequences(const std::filesystem::path& path, std::string_view
   ::sqlite3* handle = nullptr;
   REQUIRE(::sqlite3_open(path.c_str(), &handle) == SQLITE_OK);
   ::sqlite3_stmt* statement = nullptr;
-  REQUIRE(::sqlite3_prepare_v2(handle, "SELECT sequence FROM console_entries WHERE console_session_id = ? ORDER BY sequence;",
-                               -1, &statement, nullptr) == SQLITE_OK);
+  REQUIRE(::sqlite3_prepare_v2(handle, "SELECT sequence FROM console_entries WHERE console_session_id = ? ORDER BY sequence;", -1,
+                               &statement, nullptr) == SQLITE_OK);
   REQUIRE(::sqlite3_bind_text(statement, 1, session_id.data(), static_cast<int>(session_id.size()), SQLITE_TRANSIENT) ==
           SQLITE_OK);
   std::vector<std::int64_t> sequences;
@@ -585,6 +606,25 @@ TEST_CASE("unix listener serves canonical operations under the explicit mapped p
   }
 }
 
+TEST_CASE("unix StartRun persists the frozen configured admission snapshots", "[grpc][unix][configuration]") {
+  auto [policy, budget] = configured_snapshots();
+  listener_harness                  harness(policy, budget);
+  const auto                        request = make_start_request("01990000-0000-7000-8000-000000000a11");
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  const auto                        status = harness.stub->StartRun(&context, request, &response);
+  INFO(status.error_message());
+  REQUIRE(status.ok());
+  auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::workflow_repository repository(*database);
+  const auto                  durable = repository.run(response.run().id());
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).policy_snapshot_json_ == policy);
+  CHECK((**durable).budget_snapshot_json_ == budget);
+}
+
 TEST_CASE("unix adapter rejects malformed unauthorized cancelled and expired calls without mutation",
           "[grpc][unix][parity][negative]") {
   listener_harness harness;
@@ -593,7 +633,7 @@ TEST_CASE("unix adapter rejects malformed unauthorized cancelled and expired cal
   SECTION("malformed authenticated mutation") {
     grpc::ClientContext               context;
     ::centurion::v1::StartRunResponse response;
-    const auto status = harness.stub->StartRun(&context, make_start_request(""), &response);
+    const auto                        status = harness.stub->StartRun(&context, make_start_request(""), &response);
     CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
     CHECK(response.run().id().empty());
   }
@@ -609,8 +649,7 @@ TEST_CASE("unix adapter rejects malformed unauthorized cancelled and expired cal
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() - std::chrono::seconds(1));
     ::centurion::v1::StartRunResponse response;
-    const auto status = harness.stub->StartRun(
-        &context, make_start_request("01990000-0000-7000-8000-000000000a03"), &response);
+    const auto status = harness.stub->StartRun(&context, make_start_request("01990000-0000-7000-8000-000000000a03"), &response);
     CHECK(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
     CHECK(response.run().id().empty());
   }
@@ -620,7 +659,7 @@ TEST_CASE("unix adapter rejects malformed unauthorized cancelled and expired cal
     request.set_run_id(std::string(stream_run_id));
     grpc::ClientContext context;
     context.TryCancel();
-    auto reader = harness.stub->WatchRun(&context, request);
+    auto                              reader = harness.stub->WatchRun(&context, request);
     ::centurion::v1::WatchRunResponse response;
     CHECK_FALSE(reader->Read(&response));
     CHECK(reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
@@ -631,26 +670,30 @@ TEST_CASE("unix adapter rejects malformed unauthorized cancelled and expired cal
 
 TEST_CASE("unix adapter reconnect replays one mutation outcome after listener restart",
           "[grpc][unix][parity][reconnect][replay]") {
-  listener_harness harness;
-  const auto request = make_start_request("01990000-0000-7000-8000-000000000a04");
-  grpc::ClientContext first_context;
+  listener_harness                  harness;
+  const auto                        request = make_start_request("01990000-0000-7000-8000-000000000a04");
+  grpc::ClientContext               first_context;
   ::centurion::v1::StartRunResponse first;
   REQUIRE(harness.stub->StartRun(&first_context, request, &first).ok());
 
   harness.stub.reset();
   harness.channel.reset();
   harness.listener.reset();
-  auto restarted = cdaemon::unix_listener::create({
-      .socket_ = harness.runtime.socket(), .principal_ = std::string(mapped_principal), .scopes_ = {"centurion.local.v1"},
-      .database_path_ = harness.database_path, .io_executor_ = &harness.io, .blocking_executor_ = &harness.blocking,
-      .writer_executor_ = &harness.writer, .console_engine_ = &*harness.consoles_engine});
+  auto restarted = cdaemon::unix_listener::create({.socket_            = harness.runtime.socket(),
+                                                   .principal_         = std::string(mapped_principal),
+                                                   .scopes_            = {"centurion.local.v1"},
+                                                   .database_path_     = harness.database_path,
+                                                   .io_executor_       = &harness.io,
+                                                   .blocking_executor_ = &harness.blocking,
+                                                   .writer_executor_   = &harness.writer,
+                                                   .console_engine_    = &*harness.consoles_engine});
   REQUIRE(restarted.has_value());
   harness.listener = std::move(*restarted);
-  harness.channel = grpc::CreateChannel(std::format("unix:{}", harness.listener->socket_path().string()),
-                                        grpc::InsecureChannelCredentials());
+  harness.channel =
+      grpc::CreateChannel(std::format("unix:{}", harness.listener->socket_path().string()), grpc::InsecureChannelCredentials());
   harness.stub = ::centurion::v1::RunService::NewStub(harness.channel);
 
-  grpc::ClientContext replay_context;
+  grpc::ClientContext               replay_context;
   ::centurion::v1::StartRunResponse replay;
   REQUIRE(harness.stub->StartRun(&replay_context, request, &replay).ok());
   CHECK(message_equal(first, replay));
@@ -1081,8 +1124,8 @@ TEST_CASE("unix listener answers ListConsoleSessions over the socket, empty then
   listener_harness harness;
 
   // Empty: a principal with no consoles gets an empty page, not an error.
-  ::centurion::v1::ListConsoleSessionsRequest empty_request;
-  grpc::ClientContext                         empty_context;
+  ::centurion::v1::ListConsoleSessionsRequest  empty_request;
+  grpc::ClientContext                          empty_context;
   ::centurion::v1::ListConsoleSessionsResponse empty_response;
   const auto empty_status = harness.consoles->ListConsoleSessions(&empty_context, empty_request, &empty_response);
   INFO(empty_status.error_message());
@@ -1094,13 +1137,13 @@ TEST_CASE("unix listener answers ListConsoleSessions over the socket, empty then
   // exercises the served surface end to end rather than seeding behind it.
   ::centurion::v1::CreateConsoleSessionRequest create_request;
   create_request.set_request_id("01990000-0000-7000-8000-0000000000f1");
-  grpc::ClientContext                          create_context;
+  grpc::ClientContext                           create_context;
   ::centurion::v1::CreateConsoleSessionResponse created;
   const auto create_status = harness.consoles->CreateConsoleSession(&create_context, create_request, &created);
   INFO(create_status.error_message());
   REQUIRE(create_status.ok());
 
-  ::centurion::v1::ListConsoleSessionsRequest populated_request;
+  ::centurion::v1::ListConsoleSessionsRequest  populated_request;
   grpc::ClientContext                          populated_context;
   ::centurion::v1::ListConsoleSessionsResponse populated_response;
   const auto populated_status = harness.consoles->ListConsoleSessions(&populated_context, populated_request, &populated_response);
@@ -1112,10 +1155,9 @@ TEST_CASE("unix listener answers ListConsoleSessions over the socket, empty then
 
 // Scenario (test spec 567): "Happy path — the command catalog is served
 // without committing". Verifies task:local-command-catalog.
-TEST_CASE("unix listener answers GetConsoleCommandCatalog over the socket without committing",
-          "[grpc][unix][console][happy]") {
+TEST_CASE("unix listener answers GetConsoleCommandCatalog over the socket without committing", "[grpc][unix][console][happy]") {
   listener_harness harness;
-  const auto        rows_before = scalar(harness.database_path, "SELECT count(*) FROM rpc_requests;");
+  const auto       rows_before = scalar(harness.database_path, "SELECT count(*) FROM rpc_requests;");
 
   ::centurion::v1::GetConsoleCommandCatalogRequest  request;
   grpc::ClientContext                               context;
@@ -1164,7 +1206,7 @@ TEST_CASE("unix listener never completes a deliberately unarmed console method",
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() + 500ms);
     ::centurion::v1::GetConsoleSessionResponse response;
-    const auto status = harness.consoles->GetConsoleSession(&context, request, &response);
+    const auto                                 status = harness.consoles->GetConsoleSession(&context, request, &response);
     CHECK_FALSE(status.ok());
     CHECK(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
   }
@@ -1175,7 +1217,7 @@ TEST_CASE("unix listener never completes a deliberately unarmed console method",
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() + 500ms);
     ::centurion::v1::RefreshModelsResponse response;
-    const auto status = harness.consoles->RefreshModels(&context, request, &response);
+    const auto                             status = harness.consoles->RefreshModels(&context, request, &response);
     CHECK_FALSE(status.ok());
     CHECK(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
   }
@@ -1193,7 +1235,7 @@ TEST_CASE("unix listener never completes a deliberately unarmed console method",
 
   ::centurion::v1::CreateConsoleSessionRequest create_request;
   create_request.set_request_id("01990000-0000-7000-8000-0000000000fa");
-  grpc::ClientContext                          create_context;
+  grpc::ClientContext create_context;
   create_context.set_deadline(std::chrono::system_clock::now() + 20s);
   ::centurion::v1::CreateConsoleSessionResponse create_response;
   const auto create_status = harness.consoles->CreateConsoleSession(&create_context, create_request, &create_response);
@@ -1224,9 +1266,9 @@ TEST_CASE("unix listener creates a console over the socket and replays one ledge
   request.set_request_id("01990000-0000-7000-8000-000000000101");
   request.set_title("first");
 
-  grpc::ClientContext                          context;
+  grpc::ClientContext                           context;
   ::centurion::v1::CreateConsoleSessionResponse response;
-  const auto status = harness.consoles->CreateConsoleSession(&context, request, &response);
+  const auto                                    status = harness.consoles->CreateConsoleSession(&context, request, &response);
   INFO(status.error_message());
   REQUIRE(status.ok());
   CHECK_FALSE(response.session().id().empty());
@@ -1242,7 +1284,7 @@ TEST_CASE("unix listener creates a console over the socket and replays one ledge
   CHECK(list_response.sessions(0).id() == response.session().id());
 
   // Ledger admission: the same (principal, request_id) commits exactly once.
-  grpc::ClientContext                          replay_context;
+  grpc::ClientContext                           replay_context;
   ::centurion::v1::CreateConsoleSessionResponse replay_response;
   const auto replay_status = harness.consoles->CreateConsoleSession(&replay_context, request, &replay_response);
   INFO(replay_status.error_message());
@@ -1271,7 +1313,7 @@ TEST_CASE("unix listener submits console input over the socket and replays one l
   submit_request.set_console_session_id(created.session().id());
   submit_request.set_input("/models list");
 
-  grpc::ClientContext                        submit_context;
+  grpc::ClientContext                         submit_context;
   ::centurion::v1::SubmitConsoleInputResponse submit_response;
   const auto submit_status = harness.consoles->SubmitConsoleInput(&submit_context, submit_request, &submit_response);
   INFO(submit_status.error_message());
@@ -1279,7 +1321,7 @@ TEST_CASE("unix listener submits console input over the socket and replays one l
   REQUIRE(submit_response.result().has_input_entry());
   CHECK(submit_response.result().input_entry().sequence() > previous_last_sequence);
 
-  grpc::ClientContext                        replay_context;
+  grpc::ClientContext                         replay_context;
   ::centurion::v1::SubmitConsoleInputResponse replay_response;
   const auto replay_status = harness.consoles->SubmitConsoleInput(&replay_context, submit_request, &replay_response);
   INFO(replay_status.error_message());
@@ -1323,7 +1365,8 @@ TEST_CASE("unix listener fails the console mutations with resource exhaustion wh
   INFO((listener_created.has_value() ? std::string{} : listener_created.error()));
   REQUIRE(listener_created.has_value());
   auto listener = std::move(*listener_created);
-  auto channel  = grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
+  auto channel =
+      grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
   auto consoles = ::centurion::v1::ConsoleService::NewStub(channel);
 
   const auto sessions_before = scalar(database_path, "SELECT count(*) FROM console_sessions;");
@@ -1341,7 +1384,7 @@ TEST_CASE("unix listener fails the console mutations with resource exhaustion wh
   submit_request.set_request_id("01990000-0000-7000-8000-000000000106");
   submit_request.set_console_session_id(seeded->session().id());
   submit_request.set_input("/models list");
-  grpc::ClientContext                        submit_context;
+  grpc::ClientContext                         submit_context;
   ::centurion::v1::SubmitConsoleInputResponse submit_response;
   const auto submit_status = consoles->SubmitConsoleInput(&submit_context, submit_request, &submit_response);
   REQUIRE_FALSE(submit_status.ok());
@@ -1394,8 +1437,7 @@ TEST_CASE("unix listener runs concurrent console reads on the blocking pool with
   // status. Shared by both sections so neither can drift into covering fewer
   // reads than the other.
   const auto run_every_read = [](::centurion::v1::ConsoleService::Stub& consoles, std::string_view session_id,
-                                 std::string_view provider, std::string_view model,
-                                 std::vector<grpc::Status>& statuses) {
+                                 std::string_view provider, std::string_view model, std::vector<grpc::Status>& statuses) {
     std::vector<std::jthread> clients;
     clients.reserve(statuses.size());
     for (std::size_t index = 0; index < statuses.size(); ++index) {
@@ -1533,7 +1575,7 @@ TEST_CASE("unix listener runs concurrent console reads on the blocking pool with
 
     ::centurion::v1::CreateConsoleSessionRequest create_request;
     create_request.set_request_id("01990000-0000-7000-8000-000000000302");
-    grpc::ClientContext                          create_context;
+    grpc::ClientContext                           create_context;
     ::centurion::v1::CreateConsoleSessionResponse created;
     INFO("seeding create");
     REQUIRE(consoles->CreateConsoleSession(&create_context, create_request, &created).ok());
@@ -1549,7 +1591,7 @@ TEST_CASE("unix listener runs concurrent console reads on the blocking pool with
       request.set_request_id("01990000-0000-7000-8000-000000000303");
       request.set_console_session_id(session_id);
       request.set_input("/models list");
-      grpc::ClientContext                        context;
+      grpc::ClientContext                         context;
       ::centurion::v1::SubmitConsoleInputResponse response;
       INFO("calibration mutation");
       REQUIRE(consoles->SubmitConsoleInput(&context, request, &response).ok());
@@ -1582,7 +1624,7 @@ TEST_CASE("unix listener runs concurrent console reads on the blocking pool with
         request.set_request_id("01990000-0000-7000-8000-000000000304");
         request.set_console_session_id(session_id);
         request.set_input("/models list");
-        grpc::ClientContext                        context;
+        grpc::ClientContext                         context;
         ::centurion::v1::SubmitConsoleInputResponse response;
         mutation_status = consoles->SubmitConsoleInput(&context, request, &response);
       });
@@ -1633,7 +1675,8 @@ TEST_CASE("unix listener fails SelectConsoleModel with resource exhaustion when 
   INFO((listener_created.has_value() ? std::string{} : listener_created.error()));
   REQUIRE(listener_created.has_value());
   auto listener = std::move(*listener_created);
-  auto channel  = grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
+  auto channel =
+      grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
   auto consoles = ::centurion::v1::ConsoleService::NewStub(channel);
 
   // The catalog read and the current selection are reads: they answer even with
@@ -1644,7 +1687,7 @@ TEST_CASE("unix listener fails SelectConsoleModel with resource exhaustion when 
   REQUIRE(consoles->ListModels(&list_context, list_request, &list_response).ok());
   REQUIRE_FALSE(list_response.models().empty());
 
-  ::centurion::v1::GetConsoleModelSelectionRequest  current_request;
+  ::centurion::v1::GetConsoleModelSelectionRequest current_request;
   current_request.set_console_session_id(seeded->session().id());
   grpc::ClientContext                               current_context;
   ::centurion::v1::GetConsoleModelSelectionResponse current_response;
@@ -1691,10 +1734,10 @@ TEST_CASE("unix listener serializes concurrent console submissions into gapless 
   REQUIRE(harness.consoles->CreateConsoleSession(&create_context, create_request, &created).ok());
   const auto session_id = created.session().id();
 
-  constexpr std::size_t        submissions = 8;
-  std::vector<std::jthread>    clients;
-  std::vector<grpc::Status>    statuses(submissions);
-  std::vector<std::uint64_t>   observed(submissions, 0U);
+  constexpr std::size_t      submissions = 8;
+  std::vector<std::jthread>  clients;
+  std::vector<grpc::Status>  statuses(submissions);
+  std::vector<std::uint64_t> observed(submissions, 0U);
   clients.reserve(submissions);
   for (std::size_t index = 0; index < submissions; ++index) {
     clients.emplace_back([&, index] {
@@ -1702,7 +1745,7 @@ TEST_CASE("unix listener serializes concurrent console submissions into gapless 
       request.set_request_id(std::format("01990000-0000-7000-8000-00000000020{}", index));
       request.set_console_session_id(session_id);
       request.set_input("/models list");
-      grpc::ClientContext                        context;
+      grpc::ClientContext                         context;
       ::centurion::v1::SubmitConsoleInputResponse response;
       statuses[index] = harness.consoles->SubmitConsoleInput(&context, request, &response);
       if (statuses[index].ok() && response.result().has_input_entry())
@@ -1762,14 +1805,13 @@ TEST_CASE("unix listener replays then follows a console over the socket", "[grpc
     first.set_request_id("01990000-0000-7000-8000-000000000109");
     first.set_console_session_id(session_id);
     first.set_input("/models list");
-    grpc::ClientContext                        first_context;
+    grpc::ClientContext                         first_context;
     ::centurion::v1::SubmitConsoleInputResponse first_response;
     REQUIRE(harness.consoles->SubmitConsoleInput(&first_context, first, &first_response).ok());
     // A command submission commits an input entry and may commit its result
     // entry too; the replay must reach whichever sequence is highest.
-    const auto replayed_through = first_response.result().has_result_entry()
-                                      ? first_response.result().result_entry().sequence()
-                                      : first_response.result().input_entry().sequence();
+    const auto replayed_through = first_response.result().has_result_entry() ? first_response.result().result_entry().sequence()
+                                                                             : first_response.result().input_entry().sequence();
 
     ::centurion::v1::WatchConsoleRequest watch;
     watch.set_console_session_id(session_id);
@@ -1792,7 +1834,7 @@ TEST_CASE("unix listener replays then follows a console over the socket", "[grpc
     second.set_request_id("01990000-0000-7000-8000-00000000010a");
     second.set_console_session_id(session_id);
     second.set_input("/models list");
-    grpc::ClientContext                        second_context;
+    grpc::ClientContext                         second_context;
     ::centurion::v1::SubmitConsoleInputResponse second_response;
     REQUIRE(harness.consoles->SubmitConsoleInput(&second_context, second, &second_response).ok());
 
@@ -1824,11 +1866,11 @@ TEST_CASE("unix WatchConsole cancellation trips the producer and records the can
   submit.set_request_id("01990000-0000-7000-8000-00000000010c");
   submit.set_console_session_id(created.session().id());
   submit.set_input("/models list");
-  grpc::ClientContext                        submit_context;
+  grpc::ClientContext                         submit_context;
   ::centurion::v1::SubmitConsoleInputResponse submitted;
   REQUIRE(harness.consoles->SubmitConsoleInput(&submit_context, submit, &submitted).ok());
   const auto replayed_through = submitted.result().has_result_entry() ? submitted.result().result_entry().sequence()
-                                                                     : submitted.result().input_entry().sequence();
+                                                                      : submitted.result().input_entry().sequence();
 
   ::centurion::v1::WatchConsoleRequest watch;
   watch.set_console_session_id(created.session().id());
@@ -1917,7 +1959,7 @@ TEST_CASE("unix listener closes a console over the socket idempotently on the wr
   // so create-then-close runs entirely on the served surface.
   ::centurion::v1::CreateConsoleSessionRequest create_request;
   create_request.set_request_id("01990000-0000-7000-8000-0000000000f4");
-  grpc::ClientContext                          create_context;
+  grpc::ClientContext                           create_context;
   ::centurion::v1::CreateConsoleSessionResponse created;
   const auto create_status = harness.consoles->CreateConsoleSession(&create_context, create_request, &created);
   INFO(create_status.error_message());
@@ -1974,7 +2016,8 @@ TEST_CASE("unix listener fails CloseConsoleSession with resource exhaustion when
   INFO((listener_created.has_value() ? std::string{} : listener_created.error()));
   REQUIRE(listener_created.has_value());
   auto listener = std::move(*listener_created);
-  auto channel  = grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
+  auto channel =
+      grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
   auto consoles = ::centurion::v1::ConsoleService::NewStub(channel);
 
   ::centurion::v1::CloseConsoleSessionRequest close_request;
@@ -1982,7 +2025,7 @@ TEST_CASE("unix listener fails CloseConsoleSession with resource exhaustion when
   close_request.set_console_session_id(created->session().id());
   grpc::ClientContext                          context;
   ::centurion::v1::CloseConsoleSessionResponse response;
-  const auto status = consoles->CloseConsoleSession(&context, close_request, &response);
+  const auto                                   status = consoles->CloseConsoleSession(&context, close_request, &response);
   REQUIRE_FALSE(status.ok());
   CHECK(status.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED);
   CHECK(writer.posts() == 1);
@@ -2001,7 +2044,7 @@ TEST_CASE("unix listener answers the model operations over the socket", "[grpc][
   // itself admitted.
   ::centurion::v1::CreateConsoleSessionRequest create_request;
   create_request.set_request_id("01990000-0000-7000-8000-0000000000f8");
-  grpc::ClientContext                          create_context;
+  grpc::ClientContext                           create_context;
   ::centurion::v1::CreateConsoleSessionResponse created;
   const auto create_status = harness.consoles->CreateConsoleSession(&create_context, create_request, &created);
   INFO(create_status.error_message());
@@ -2010,7 +2053,7 @@ TEST_CASE("unix listener answers the model operations over the socket", "[grpc][
   ::centurion::v1::ListModelsRequest  list_request;
   grpc::ClientContext                 list_context;
   ::centurion::v1::ListModelsResponse list_response;
-  const auto list_status = harness.consoles->ListModels(&list_context, list_request, &list_response);
+  const auto                          list_status = harness.consoles->ListModels(&list_context, list_request, &list_response);
   INFO(list_status.error_message());
   REQUIRE(list_status.ok());
   REQUIRE_FALSE(list_response.models().empty());
@@ -2020,7 +2063,7 @@ TEST_CASE("unix listener answers the model operations over the socket", "[grpc][
   ::centurion::v1::ExplainModelRequest explain_request;
   explain_request.set_provider(provider);
   explain_request.set_model(model);
-  grpc::ClientContext                    explain_context;
+  grpc::ClientContext                   explain_context;
   ::centurion::v1::ExplainModelResponse explain_response;
   const auto explain_status = harness.consoles->ExplainModel(&explain_context, explain_request, &explain_response);
   INFO(explain_status.error_message());
@@ -2030,7 +2073,7 @@ TEST_CASE("unix listener answers the model operations over the socket", "[grpc][
 
   ::centurion::v1::GetConsoleModelSelectionRequest current_request;
   current_request.set_console_session_id(created.session().id());
-  grpc::ClientContext                                current_context;
+  grpc::ClientContext                               current_context;
   ::centurion::v1::GetConsoleModelSelectionResponse current_response;
   const auto current_status = harness.consoles->GetConsoleModelSelection(&current_context, current_request, &current_response);
   INFO(current_status.error_message());
@@ -2044,7 +2087,7 @@ TEST_CASE("unix listener answers the model operations over the socket", "[grpc][
   select_request.set_mode(::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_PINNED);
   select_request.set_provider(provider);
   select_request.set_model(model);
-  grpc::ClientContext                          select_context;
+  grpc::ClientContext                         select_context;
   ::centurion::v1::SelectConsoleModelResponse select_response;
   const auto select_status = harness.consoles->SelectConsoleModel(&select_context, select_request, &select_response);
   INFO(select_status.error_message());

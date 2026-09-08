@@ -244,7 +244,7 @@ TEST_CASE("workspace registration selection and removal are owner and revision f
   workspace_fixture fixture("repository");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 25U);
 
   centurion::store::console_repository consoles(database);
   auto                                 console = consoles.create_session(centurion::store::new_console_session{
@@ -342,7 +342,7 @@ TEST_CASE("compiled read tool reconciliation and agent snapshots freeze exact bo
   workspace_fixture fixture("tool-registry");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 25U);
 
   centurion::store::tool_registry_repository tools(database);
   const auto                                 compiled = centurion::store::compiled_workspace_read_file_definition(at(200));
@@ -389,7 +389,7 @@ TEST_CASE("tool call admission rejects workspace and grant revision drift before
   workspace_fixture fixture("tool-call-authority-drift");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 25U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
   REQUIRE(snapshot.authority_.has_value());
 
@@ -442,7 +442,7 @@ TEST_CASE("tool dispatch revalidates the exact frozen workspace and owner grant 
   workspace_fixture fixture("tool-dispatch-authority-drift");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 25U);
   static_cast<void>(seed_tool_lineage(database, fixture.database_path()));
 
   centurion::store::tool_call_repository calls(database);
@@ -523,7 +523,7 @@ TEST_CASE("logical tool calls preserve normalized lineage and commit one termina
   workspace_fixture fixture("tool-call-terminal");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 25U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
 
   centurion::store::tool_call_repository calls(database);
@@ -636,7 +636,7 @@ TEST_CASE("generation fences stale completion and retention preserves live repla
   workspace_fixture fixture("tool-call-fence");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 25U);
   std::ignore = seed_tool_lineage(database, fixture.database_path());
 
   centurion::store::tool_call_repository calls(database);
@@ -727,7 +727,7 @@ TEST_CASE("workspace tool migration downgrades to 0010 and reapplies without pri
   workspace_fixture fixture("migration");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 25U);
 
   centurion::store::console_repository consoles(database);
   REQUIRE(consoles
@@ -760,6 +760,9 @@ insert into tool_definitions (
 );
 )sql") == SQLITE_CONSTRAINT);
 
+  REQUIRE(**migrator.revert(database) == 25);
+  REQUIRE(**migrator.revert(database) == 24);
+  REQUIRE(**migrator.revert(database) == 23);
   REQUIRE(**migrator.revert(database) == 22);
   REQUIRE(**migrator.revert(database) == 21);
   REQUIRE(**migrator.revert(database) == 20);
@@ -796,11 +799,14 @@ insert into tool_definitions (
                                         "('agent_tool_snapshots_validate_context_principal', "
                                         "'agent_tool_snapshot_entries_validate_exact_authority')") == 0);
 
-  REQUIRE(migrator.run(database).value() == 10U);
+  REQUIRE(migrator.run(database).value() == 13U);
   CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name in "
                                         "('agent_tool_snapshots_validate_context_principal', "
                                         "'agent_tool_snapshot_entries_validate_exact_authority')") == 2);
 
+  REQUIRE(**migrator.revert(database) == 25);
+  REQUIRE(**migrator.revert(database) == 24);
+  REQUIRE(**migrator.revert(database) == 23);
   REQUIRE(**migrator.revert(database) == 22);
   REQUIRE(**migrator.revert(database) == 21);
   REQUIRE(**migrator.revert(database) == 20);
@@ -852,7 +858,7 @@ insert into tool_definitions (
   CHECK(scalar(fixture.database_path(), "select count(*) from console_sessions where id = "
                                         "'019b0000-0000-7000-8000-000000000020'") == 1);
 
-  REQUIRE(migrator.run(database).value() == 12U);
+  REQUIRE(migrator.run(database).value() == 15U);
   CHECK(scalar(fixture.database_path(),
                "select count(*) from sqlite_schema where type = 'table' and name in "
                "('workspaces', 'workspace_grants', 'console_session_workspaces', 'tool_definitions', "
