@@ -126,13 +126,38 @@ gives, through `GetRun`, `WatchRun`, and `follow_run` alike. Without this a
 non-console run would remain unowned, which is the third consequence above and
 the one a green suite would never have surfaced.
 
+That check is armed by composition, not by dispatch: `authorize_run_lineage`
+fails open — returning an ungated result — when its `run_service` was built with
+a null bundle repository. **Every composition that serves the run *read* surface
+therefore attaches one, whether or not it routes the bundle *start* surface.**
+The two are independent, and conflating them is the specific way this decision
+can be silently defeated: refusing `StartBundleRun` on a transport does nothing
+to refuse `GetRun` on that transport against a run admitted over another
+transport into the same database. A bundle-admitted run carries no console link
+by schema fence, so console lineage cannot stand in for the missing check —
+`lineage->linked_` is false and the run projects ungated. The loopback listener
+composition is pinned by a durable listener-composition test for exactly this
+reason, as the console axis already was.
+
 Two schema triggers make the separation structural rather than incidental: a
 bundle admission is refused on a console-linked run, and a console link is
 refused on a bundle-admitted run. "Without creating a console session" therefore
 becomes a durable property of the run, not a property of the code path that
-happened to create it. A third trigger re-derives the admission's principal from
-its ledger row, so an admission can never claim an identity the authenticated
-request was not made under.
+happened to create it. A third trigger *compares* the admission's principal
+against the referenced `rpc_requests` row and aborts on mismatch — it does not
+rewrite the value, and a future editor must not weaken it into a derivation: an
+admission can never claim an identity the authenticated request was not made
+under, and the insert fails rather than being silently corrected.
+
+Migration 0027 adds the fourth: the admitted principal must appear in the frozen
+bundle's `authorized_principals_json`, tested with the same `json_each`
+membership shape the authorized-bundle page query uses. Identity and
+authorization are distinct claims, and 0026 made only the first structural. The
+admission row is the read-authorization target for the run, so an admission
+recorded for a principal the bundle never authorized would durably grant read
+access to a run that principal was never allowed to start. Every other invariant
+on these tables is structural precisely so a second call site cannot weaken it;
+this one is too, rather than living only in `run_service::start_bundle_run`.
 
 ### The reserved input namespace
 
@@ -247,8 +272,27 @@ because a run admitted by a named principal cannot be re-expressed as an unowned
 baseline run without widening who may inspect it. A database that never
 installed a bundle downgrades, reapplies, and keeps every identity it had.
 
-The bundle surface is wired to the owner-only Unix listener and to the shared
-`dispatch_*` boundary every transport routes through. The loopback TCP listener,
-the in-process adapter, and the remote TLS listener do not arm it; their clients
-resolve `centurion.workflow.bundles` to `nullopt` and are refused, which is the
-honest answer for a transport that never wired the surface.
+Two separate things are decided per transport, and this decision keeps them
+separate on purpose.
+
+*Arming the bundle start surface* — routing `StartBundleRun` and
+`ListWorkflowBundles` — is wired to the owner-only Unix listener and to the
+shared `dispatch_*` boundary every transport routes through. The loopback TCP
+listener, the in-process adapter, and the remote TLS listener do not arm it;
+their clients resolve `centurion.workflow.bundles` to `nullopt` and are refused,
+which is the honest answer for a transport that never wired the surface.
+
+*Enforcing bundle ownership* — projecting another principal's bundle-admitted
+run as `not_found` on `GetRun`, `WatchRun`, and `FollowRun` — is required of
+**every** transport that serves the run read surface, including the ones that do
+not arm the start surface. Runs are admitted into one database, and a transport
+that cannot create a bundle run can still read one. The loopback TCP listener
+therefore composes a `bundle_repository` even though it routes no bundle method.
+
+The in-process adapter takes the strict posture on both axes it serves: its
+`GetRun`, `WatchRun`, and `FollowRun` all enforce the admission owner against
+`run_service::embedded_principal`. Trust in that transport governs
+*authentication* — the principal is asserted rather than proven — and does not
+widen *authorization*. Anything else would leave the same caller with three
+answers for one run, since its `FollowRun` already routes through the armed
+local path.

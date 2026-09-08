@@ -523,7 +523,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   REQUIRE(migrations.has_value());
   auto applied = migrations->run(connection);
   REQUIRE(applied.has_value());
-  CHECK(*applied == 26U);
+  CHECK(*applied == 27U);
   centurion::store::workflow_repository workflows(connection);
   centurion::store::activity_repository activities(connection);
   auto                                  run = prepare_running_workflow(workflows, evidence_uuid(0x20));
@@ -534,14 +534,30 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
                                                  R"json({"argv":["build"]})json", 20))
               .has_value());
 
-  // Step past 0026 first, which this database installed no bundle for, so the refusal under test is
-  // 0025's own. Prepended rather than renumbered: renumbering would test the wrong migration.
-  REQUIRE(migrations->revert(connection).has_value());
+  // Step past 0027 and 0026 first, neither of which this database installed a bundle for, so the
+  // refusal under test is 0025's own. Prepended rather than renumbered: renumbering would test the
+  // wrong migration. Each step pins the version it reverted, exactly as the sibling ladders do: a
+  // bare has_value() would still pass if a later migration were added and this ladder silently
+  // stopped one short of 0025.
+  auto reverted_bundle_authorization = migrations->revert(connection);
+  REQUIRE(reverted_bundle_authorization.has_value());
+  REQUIRE(reverted_bundle_authorization->has_value());
+  CHECK(**reverted_bundle_authorization == 27);
+  auto reverted_bundles = migrations->revert(connection);
+  REQUIRE(reverted_bundles.has_value());
+  REQUIRE(reverted_bundles->has_value());
+  CHECK(**reverted_bundles == 26);
 
   // A reversible pair that discards recorded meaning is not reversible: an attempt whose effect was
   // durably recorded cannot be re-expressed as one that recorded nothing.
   auto refused = migrations->revert(connection);
   CHECK_FALSE(refused.has_value());
+  // Version-qualified: the refusal is 0025's own down guard. The applied depth is still exactly 25,
+  // so the ladder stopped where this case claims it stopped rather than somewhere a later migration
+  // moved it to.
+  const auto depth_after_refusal = migrations->status(connection);
+  REQUIRE(depth_after_refusal.has_value());
+  CHECK(std::ranges::count_if(*depth_after_refusal, [](const auto& entry) { return entry.applied_; }) == 25);
   CHECK(scalar(workspace.database_path(), "select count(*) from activity_effect_records") == 1);
 
   // A database that never published a record downgrades, reapplies, and keeps every row it had.
@@ -556,11 +572,16 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
 
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
-  auto reverted_bundles = migrations->revert(legacy);
-  INFO((reverted_bundles.has_value() ? std::string_view{} : reverted_bundles.error().message()));
-  REQUIRE(reverted_bundles.has_value());
-  REQUIRE(reverted_bundles->has_value());
-  CHECK(**reverted_bundles == 26);
+  auto legacy_bundle_authorization = migrations->revert(legacy);
+  INFO((legacy_bundle_authorization.has_value() ? std::string_view{} : legacy_bundle_authorization.error().message()));
+  REQUIRE(legacy_bundle_authorization.has_value());
+  REQUIRE(legacy_bundle_authorization->has_value());
+  CHECK(**legacy_bundle_authorization == 27);
+  auto legacy_bundles = migrations->revert(legacy);
+  INFO((legacy_bundles.has_value() ? std::string_view{} : legacy_bundles.error().message()));
+  REQUIRE(legacy_bundles.has_value());
+  REQUIRE(legacy_bundles->has_value());
+  CHECK(**legacy_bundles == 26);
   auto reverted = migrations->revert(legacy);
   INFO((reverted.has_value() ? std::string_view{} : reverted.error().message()));
   REQUIRE(reverted.has_value());
@@ -568,7 +589,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   CHECK(**reverted == 25);
   auto reapplied = migrations->run(legacy);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 2U);
+  CHECK(*reapplied == 3U);
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activities") == activities_before);
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activity_effect_records") == 0);
 }

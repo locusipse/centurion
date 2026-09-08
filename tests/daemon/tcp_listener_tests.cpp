@@ -252,6 +252,41 @@ values ('01990000-0000-7000-8000-000000009080', '{}',
   sqlite3_close(raw);
 }
 
+// Admit an existing run under a host-installed bundle owned by a *foreign*
+// principal, so the loopback caller neither started nor may read it. Written raw
+// because installation is a host-process capability with no wire operation, and
+// because the point of the case below is what the *listener composition* does
+// with a row the daemon could legitimately hold.
+//
+// A bundle-admitted run carries no console link — the schema fences the two
+// admission paths against each other — so the console gate cannot cover this run.
+// Only a non-null bundle repository on the listener's run_service can.
+auto admit_run_to_foreign_bundle(const std::filesystem::path& path, std::string_view run_id) -> void {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  const auto sql     = std::format(R"sql(
+insert into workflow_bundles (id, bundle_name, bundle_version, qualified_name, definition_id,
+                              input_contract_json, input_contract_sha256, authorized_principals_json, installed_at)
+values ('01990000-0000-7000-8000-000000009090', 'acme.foreign', 1, 'acme.foreign@1', '{}',
+        '{{"schema_version":1,"required":{{}},"additional_properties":true}}',
+        '{}', '["principal:operator"]', 1);
+insert into rpc_requests (request_id, principal, api_version, service, method, request_sha256, status, created_at)
+values ('01990000-0000-7000-8000-000000009091', 'principal:operator', 'centurion.v1',
+        'centurion.v1.RunService', 'StartBundleRun', '{}', 'running', 1);
+insert into bundle_run_admissions (run_id, bundle_id, principal, rpc_request_id, admitted_at)
+values ('{}', '01990000-0000-7000-8000-000000009090', 'principal:operator',
+        (select id from rpc_requests where request_id = '01990000-0000-7000-8000-000000009091'), 1);
+)sql",
+                                   definition_id, std::string(64, 'c'), std::string(64, 'd'), run_id);
+  char*      failure = nullptr;
+  INFO(sql);
+  const auto code = sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &failure);
+  INFO((failure == nullptr ? std::string{} : std::string(failure)));
+  CHECK(code == SQLITE_OK);
+  sqlite3_free(failure);
+  sqlite3_close(raw);
+}
+
 auto commit_status_changed(centurion::store::workflow_repository& repository, std::string_view run_id,
                            centurion::store::run_status from, centurion::store::run_status to, std::uint64_t expected_seq,
                            std::string_view event_id) -> void {
@@ -1535,6 +1570,84 @@ TEST_CASE("loopback listener gates a foreign-console run on GetRun and WatchRun 
   // Positive control: a run with no console lineage stays on the ungated baseline
   // run surface, so the not-found projections above are the lineage gate at work,
   // not a run the listener simply cannot serve.
+  REQUIRE(send_request(fd, method_get_run, get_run_payload(baseline_run_id)));
+  auto baseline_frame = read_frame(fd);
+  REQUIRE(baseline_frame.has_value());
+  REQUIRE(baseline_frame->kind_ == frame_message);
+  ::centurion::v1::GetRunResponse baseline_response;
+  REQUIRE(baseline_response.ParseFromString(baseline_frame->payload_));
+  CHECK(baseline_response.run().id() == baseline_run_id);
+
+  ::close(fd);
+}
+
+// Task 6470 review FINDING-1: the bundle-axis twin of the guard above, and it
+// exists for the identical reason. `authorize_run_lineage` consults the bundle
+// admission only when the service was composed with a non-null
+// `bundle_repository`; with it null the call reaches the console lineage check,
+// where a bundle-admitted run is *not* linked (the schema forbids it carrying a
+// console link at all), so the gate returns an ungated result and the run is
+// served over the wire.
+//
+// The consequence is not theoretical: this listener authenticates every caller to
+// one shared-token principal, so any holder of that token could read another
+// principal's bundle-admitted run — its durable input and its complete event
+// history — through GetRun, WatchRun, or FollowRun. None of those are bundle
+// methods, so the fact that this transport routes no bundle method does not help;
+// the run was admitted over the Unix listener into the same database.
+//
+// A refactor that dropped `&bundle_repository` from the listener composition would
+// silently reopen that authorization bypass. This test catches it: the gated run
+// would then be served instead of hidden, on all three read operations.
+TEST_CASE("loopback listener gates a foreign-bundle run on GetRun, WatchRun and FollowRun through a non-null bundle repository",
+          "[service][tcp][listener][authorization][bundle]") {
+  fixture                    harness("listener-foreign-bundle");
+  constexpr std::string_view gated_run_id    = "01990000-0000-7000-8000-000000009020";
+  constexpr std::string_view baseline_run_id = "01990000-0000-7000-8000-000000009021";
+  create_run(*harness.writer, gated_run_id);
+  create_run(*harness.writer, baseline_run_id);
+  // Only the first run is admitted under a bundle, and its admitting principal is
+  // not the loopback caller.
+  admit_run_to_foreign_bundle(harness.workspace.database_path(), gated_run_id);
+
+  const int fd = connect_loopback(harness.port());
+
+  // GetRun on the foreign-bundle run is indistinguishable from an absent run.
+  REQUIRE(send_request(fd, method_get_run, get_run_payload(gated_run_id)));
+  auto get_frame = read_frame(fd);
+  REQUIRE(get_frame.has_value());
+  REQUIRE(get_frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail get_detail;
+  REQUIRE(get_detail.ParseFromString(get_frame->payload_));
+  CHECK(get_detail.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
+
+  // WatchRun (replay-only) shares authorize_run_lineage and never streams the
+  // run's events.
+  REQUIRE(send_request(fd, method_watch_run, watch_run_payload(gated_run_id, 0, true)));
+  auto watch_frame = read_frame(fd);
+  REQUIRE(watch_frame.has_value());
+  REQUIRE(watch_frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail watch_detail;
+  REQUIRE(watch_detail.ParseFromString(watch_frame->payload_));
+  CHECK(watch_detail.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
+
+  // FollowRun (the live, non-replay-only branch) is asserted separately rather
+  // than assumed to follow from WatchRun: it reaches the gate through
+  // dispatch_follow_run, a different call path, and it is the operation that would
+  // stream the run's history indefinitely if it ever admitted.
+  const int follow_fd = connect_loopback(harness.port());
+  REQUIRE(send_request(follow_fd, method_watch_run, watch_run_payload(gated_run_id, 0, false)));
+  auto follow_frame = read_frame(follow_fd);
+  REQUIRE(follow_frame.has_value());
+  REQUIRE(follow_frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail follow_detail;
+  REQUIRE(follow_detail.ParseFromString(follow_frame->payload_));
+  CHECK(follow_detail.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
+  ::close(follow_fd);
+
+  // Positive control: a run with no bundle admission stays on the ungated baseline
+  // run surface, so the three not-found projections above are the ownership gate at
+  // work rather than a run the listener simply cannot serve.
   REQUIRE(send_request(fd, method_get_run, get_run_payload(baseline_run_id)));
   auto baseline_frame = read_frame(fd);
   REQUIRE(baseline_frame.has_value());

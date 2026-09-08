@@ -70,6 +70,22 @@ enum class rpc_operation {
 };
 
 /**
+ * @brief Number of `rpc_operation` enumerators — the single statement of the enum's extent.
+ *
+ * Every exhaustive sweep over the operation enum bounds itself with this, never
+ * by naming the enumerator that happened to be last when it was written. A
+ * hard-coded final enumerator keeps compiling and keeps passing after the enum
+ * grows, while silently proving nothing about anything appended after it; that
+ * defect shipped four times across this codebase before it was found.
+ *
+ * The constant itself cannot go stale unnoticed: `declared_capability_source`
+ * below is an exhaustive switch with no `default:`, so appending an enumerator is
+ * already a build error in this header, and the maintainer fixing it is looking
+ * at this line. `rpc_semantics.cpp` additionally pins `policies.size()` to it.
+ */
+inline constexpr std::size_t rpc_operation_count = static_cast<std::size_t>(rpc_operation::list_workflow_bundles) + 1U;
+
+/**
  * @brief Idempotency behavior fixed for one public operation.
  *
  * `offset_resume` describes a generation-fenced client-streamed upload whose

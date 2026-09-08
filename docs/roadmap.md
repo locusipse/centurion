@@ -78,7 +78,7 @@ authorized; and an attempt admits at most one operation, so a second operation's
 unaccounted effect cannot hide behind the first's terminal evidence.
 
 The library-consumption client milestone now opens with generic non-console
-workflow admission under migration 0026 and
+workflow admission under migrations 0026-0027 and
 [ADR-0047](adr/0047-host-installed-bundle-admission.md). A host process installs
 immutable `workflow_bundles` rows through `store::bundle_repository::install` —
 registration is deliberately not a wire operation, so a transport credential
@@ -105,9 +105,15 @@ deterministic refusal commits a `failed` ledger row and replays verbatim, while 
 transient refusal commits nothing — the rule the on-demand host's
 accepting-to-draining boundary depends on, since a durable refusal there would
 lose the submission instead of allowing it to be retried under the same identity.
-The surface is armed on the owner-only Unix listener; the loopback TCP,
+Migration 0027 makes the authorization half structural as well: an admission must
+name a principal the frozen bundle's authorized set contains, so a direct store
+call cannot record an admission `start_bundle_run` would have refused. The bundle
+*start* surface is armed on the owner-only Unix listener; the loopback TCP,
 in-process, and TLS transports resolve its capability key to `nullopt` and refuse
-it. Extracting the reusable protocol client and the bundle lifecycle remain the
+it. Bundle *ownership* on the run read surface is separate and is enforced on
+every transport that serves `GetRun`, `WatchRun`, or `FollowRun`, including the
+ones that arm no bundle method — a transport that cannot create a bundle run can
+still read one out of the same database. Extracting the reusable protocol client and the bundle lifecycle remain the
 next items in this milestone.
 
 Draft execution sequence for the product described in

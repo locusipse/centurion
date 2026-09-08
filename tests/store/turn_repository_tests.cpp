@@ -1490,6 +1490,10 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
   REQUIRE(migrations.has_value());
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  const auto reverted_bundle_authorization = migrations->revert(database);
+  REQUIRE(reverted_bundle_authorization.has_value());
+  REQUIRE(reverted_bundle_authorization->has_value());
+  CHECK(**reverted_bundle_authorization == 27);
   const auto reverted_workflow_bundles = migrations->revert(database);
   REQUIRE(reverted_workflow_bundles.has_value());
   REQUIRE(reverted_workflow_bundles->has_value());
@@ -1515,7 +1519,7 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   const auto reapplied = migrations->run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 5U);
+  CHECK(*reapplied == 6U);
   auto admitted = turns.admit(request);
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());

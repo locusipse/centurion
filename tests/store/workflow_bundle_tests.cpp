@@ -345,6 +345,13 @@ TEST_CASE("populated bundle history survives a migration 0026 roundtrip and bloc
     REQUIRE(migrations.run(connection).has_value());
     centurion::store::bundle_repository bundles(connection);
     REQUIRE(bundles.install(install_request(bundle_uuid(0x80), reindex_identity(), reindex_definition())).has_value());
+    // Step past 0027 first, which drops only a trigger and refuses nothing.
+    // Prepended rather than renumbered: renumbering would put 0027's clean
+    // downgrade under test instead of 0026's refusal.
+    auto stepped_past_authorization = migrations.revert(connection);
+    REQUIRE(stepped_past_authorization.has_value());
+    REQUIRE(stepped_past_authorization->has_value());
+    CHECK(**stepped_past_authorization == 27);
     // Downgrading past a recorded bundle would widen who may inspect its runs,
     // so it is refused rather than silently discarded.
     auto refused = migrations.revert(connection);
@@ -356,6 +363,13 @@ TEST_CASE("populated bundle history survives a migration 0026 roundtrip and bloc
   REQUIRE(migrations.run(connection).has_value());
   // A database that never installed a bundle downgrades, reapplies, and keeps
   // every identity it had.
+  // Prepended, not renumbered: incrementing the first step would silently shorten
+  // this ladder by one while still passing.
+  auto reverted_bundle_authorization = migrations.revert(connection);
+  INFO((reverted_bundle_authorization.has_value() ? std::string_view{} : reverted_bundle_authorization.error().message()));
+  REQUIRE(reverted_bundle_authorization.has_value());
+  REQUIRE(reverted_bundle_authorization->has_value());
+  CHECK(**reverted_bundle_authorization == 27);
   auto reverted = migrations.revert(connection);
   INFO((reverted.has_value() ? std::string_view{} : reverted.error().message()));
   REQUIRE(reverted.has_value());
@@ -366,4 +380,177 @@ TEST_CASE("populated bundle history survives a migration 0026 roundtrip and bloc
   REQUIRE(reapplied.has_value());
   centurion::store::bundle_repository bundles(connection);
   REQUIRE(bundles.install(install_request(bundle_uuid(0x81), reindex_identity(), reindex_definition())).has_value());
+}
+
+namespace {
+
+/** Build a plain (non-bundle) run row, so the fence under test is the only thing that can refuse an admission. */
+auto plain_run(std::string id, std::string definition_id, std::string event_id, std::int64_t offset)
+    -> centurion::store::new_workflow_run {
+  auto correlation = id;
+  return centurion::store::new_workflow_run{.id_                    = std::move(id),
+                                            .definition_id_         = std::move(definition_id),
+                                            .parent_run_id_         = std::nullopt,
+                                            .root_run_id_           = std::nullopt,
+                                            .continued_from_run_id_ = std::nullopt,
+                                            .history_generation_    = 0,
+                                            .parent_command_key_    = std::nullopt,
+                                            .input_json_            = "{}",
+                                            .policy_snapshot_json_  = "{}",
+                                            .budget_snapshot_json_  = "{}",
+                                            .auto_resume_           = true,
+                                            .event_id_              = std::move(event_id),
+                                            .correlation_id_        = std::move(correlation),
+                                            .started_payload_json_  = "{}",
+                                            .created_at_            = bundle_time(offset)};
+}
+
+auto ledger_identity(std::string principal, std::string request_id, char digest) -> centurion::store::rpc_request_identity {
+  return centurion::store::rpc_request_identity{.principal_      = std::move(principal),
+                                                .request_id_     = std::move(request_id),
+                                                .api_version_    = "centurion.v1",
+                                                .service_        = "centurion.v1.RunService",
+                                                .method_         = "StartBundleRun",
+                                                .request_sha256_ = std::string(64, digest)};
+}
+
+/** The raw admission insert both fence cases attempt, parameterized only by what the case is fencing. */
+auto admission_insert(std::string_view run_id, std::string_view bundle_id, std::string_view principal,
+                      std::string_view request_id) -> std::string {
+  return std::format("insert into bundle_run_admissions (run_id, bundle_id, principal, rpc_request_id, admitted_at) "
+                     "values ('{}', '{}', '{}', (select id from rpc_requests where request_id = '{}'), 1)",
+                     run_id, bundle_id, principal, request_id);
+}
+
+} // namespace
+
+// Task 6470 review FINDING-5. The console/bundle fence is bidirectional in the
+// schema, and the *other* direction — a console link refused on a bundle-admitted
+// run — is asserted in the admission case above. This is the direction that
+// shipped with no test at all, even though ADR-0047, docs/data-model.md and
+// migrations/README.md all claim both. An untested half of a claimed-bidirectional
+// fence is indistinguishable from a fence that only ever worked one way.
+//
+// Every other reason this insert could fail is removed first, so the refusal is
+// attributable to `bundle_run_admissions_reject_console_linked_runs` and nothing
+// else: the ledger row exists and its principal matches (0026's identity fence
+// passes), the bundle authorizes that principal (0027's authorization fence
+// passes), and the console lineage is genuine — a real open session and a real
+// `command_request` entry — so migration 0005's own guard is not what refuses it.
+TEST_CASE("a bundle admission is refused on a console-linked run", "[store][bundle][fence][SCN-2664]") {
+  bundle_workspace workspace("admission-on-console-linked");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  auto installed = bundles.install(install_request(bundle_uuid(0x90), reindex_identity(), reindex_definition()));
+  INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
+  REQUIRE(installed.has_value());
+
+  // A plain run: no admission, so it is eligible for console lineage.
+  auto created = workflows.create_run(plain_run(bundle_uuid(0xa0), installed->bundle_.definition_id_, bundle_uuid(0xa1), 0),
+                                      ledger_identity("centurion:host:a", bundle_uuid(0xa2), 'd'), {}, std::nullopt);
+  INFO((created.has_value() ? std::string_view{} : created.error().message()));
+  REQUIRE(created.has_value());
+  REQUIRE(connection.close().has_value());
+
+  // Genuine console lineage, exactly as the sibling direction builds it.
+  raw_ok(workspace.database_path(),
+         std::format("insert into console_sessions (id, owner_principal, title, status, last_entry_sequence, created_at, "
+                     "updated_at) values ('{}', 'centurion:host:a', null, 'open', 0, 1, 1)",
+                     bundle_uuid(0xa3)));
+  raw_ok(workspace.database_path(),
+         std::format("insert into console_entries (id, console_session_id, sequence, kind, rpc_request_id, commit_key, "
+                     "content_json, created_at) values ('{}', '{}', 1, 'command_request', null, null, '{{}}', 1)",
+                     bundle_uuid(0xa4), bundle_uuid(0xa3)));
+  raw_ok(workspace.database_path(),
+         std::format("insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at) "
+                     "values ('{}', '{}', '{}', 'workflow_command', 1)",
+                     bundle_uuid(0xa3), bundle_uuid(0xa0), bundle_uuid(0xa4)));
+
+  // The admission is valid in every respect except that its run already carries a
+  // console link, so it is refused — and refused by the bundle fence.
+  CHECK(raw_failure(workspace.database_path(),
+                    admission_insert(bundle_uuid(0xa0), installed->bundle_.id_, "centurion:host:a", bundle_uuid(0xa2))) ==
+        "a bundle-admitted run cannot also be console linked");
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 0);
+
+  // Positive control: the identical insert against a run with no console link is
+  // admitted, so the refusal above is the console fence rather than a setup defect
+  // that would refuse any admission this case could construct.
+  auto                                  reopened = open_database(workspace.database_path());
+  centurion::store::workflow_repository unlinked_workflows(reopened);
+  REQUIRE(unlinked_workflows
+              .create_run(plain_run(bundle_uuid(0xa5), installed->bundle_.definition_id_, bundle_uuid(0xa6), 10),
+                          ledger_identity("centurion:host:a", bundle_uuid(0xa7), 'e'), {}, std::nullopt)
+              .has_value());
+  REQUIRE(reopened.close().has_value());
+  raw_ok(workspace.database_path(),
+         admission_insert(bundle_uuid(0xa5), installed->bundle_.id_, "centurion:host:a", bundle_uuid(0xa7)));
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
+}
+
+// Task 6470 review FINDING-3, migration 0027. Migration 0026 made the admission's
+// *identity* structural but left its *authorization* to one call site in
+// run_service. The admission row is the read-authorization target for the run, so
+// a row recorded for a principal the frozen bundle never authorized would durably
+// grant read access to a run that principal could not have started. This asserts
+// the fence at the schema, where a second call site cannot route around it.
+TEST_CASE("a bundle admission is refused for a principal the bundle does not authorize",
+          "[store][bundle][fence][migration][SCN-2664]") {
+  bundle_workspace workspace("admission-authorization");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  // Authorizes host:a only.
+  auto installed = bundles.install(install_request(bundle_uuid(0xb0), reindex_identity(), reindex_definition()));
+  REQUIRE(installed.has_value());
+  // An inert bundle: a valid, empty authorization array, which is not a wildcard.
+  auto inert_identity      = reindex_identity({});
+  inert_identity.name_     = "acme.inert";
+  auto inert_definition    = reindex_definition(bundle_uuid(0xb1));
+  inert_definition.name_   = "acme.inert";
+  inert_definition.source_ = "return function() return 9 end";
+  auto inert               = bundles.install(install_request(bundle_uuid(0xb2), inert_identity, inert_definition));
+  REQUIRE(inert.has_value());
+
+  // Two plain runs, each with a genuine ledger row whose principal matches the one
+  // the admission will claim — so 0026's identity fence passes and cannot be the
+  // reason anything below is refused.
+  REQUIRE(workflows
+              .create_run(plain_run(bundle_uuid(0xb3), installed->bundle_.definition_id_, bundle_uuid(0xb4), 0),
+                          ledger_identity("centurion:host:b", bundle_uuid(0xb5), 'd'), {}, std::nullopt)
+              .has_value());
+  REQUIRE(workflows
+              .create_run(plain_run(bundle_uuid(0xb6), installed->bundle_.definition_id_, bundle_uuid(0xb7), 10),
+                          ledger_identity("centurion:host:a", bundle_uuid(0xb8), 'e'), {}, std::nullopt)
+              .has_value());
+  REQUIRE(workflows
+              .create_run(plain_run(bundle_uuid(0xb9), inert->bundle_.definition_id_, bundle_uuid(0xba), 20),
+                          ledger_identity("centurion:host:a", bundle_uuid(0xbb), 'f'), {}, std::nullopt)
+              .has_value());
+  REQUIRE(connection.close().has_value());
+
+  // host:b holds a genuine authenticated request under its own identity, and the
+  // bundle simply does not authorize it. The schema refuses the row.
+  CHECK(raw_failure(workspace.database_path(),
+                    admission_insert(bundle_uuid(0xb3), installed->bundle_.id_, "centurion:host:b", bundle_uuid(0xb5))) ==
+        "a bundle run admission must name a principal the bundle authorizes");
+
+  // An empty authorization array is not a wildcard here either: the same principal
+  // the other bundle authorizes is still refused by the inert one.
+  CHECK(raw_failure(workspace.database_path(),
+                    admission_insert(bundle_uuid(0xb9), inert->bundle_.id_, "centurion:host:a", bundle_uuid(0xbb))) ==
+        "a bundle run admission must name a principal the bundle authorizes");
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 0);
+
+  // Positive control: an authorized principal is admitted through the identical
+  // statement, so the two refusals above are the authorization fence and not a
+  // statement this case could never have made succeed.
+  raw_ok(workspace.database_path(),
+         admission_insert(bundle_uuid(0xb6), installed->bundle_.id_, "centurion:host:a", bundle_uuid(0xb8)));
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
 }

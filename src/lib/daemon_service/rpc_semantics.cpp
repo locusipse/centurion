@@ -118,7 +118,7 @@ constexpr std::array policies{
                             60s, rpc_idempotency::read_only, false, false},
 };
 
-static_assert(policies.size() == static_cast<std::size_t>(rpc_operation::list_workflow_bundles) + 1U);
+static_assert(policies.size() == rpc_operation_count, "every rpc_operation enumerator must have a canonical semantics row");
 
 // `authorize_rpc_capability` returns early on an empty `capability_`, so a row
 // that declares no key is not gated at all. That is the correct contract for

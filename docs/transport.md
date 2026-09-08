@@ -181,6 +181,20 @@ to `nullopt` and refuses the operation. A client therefore learns that support i
 absent from the advertised capability set rather than inferring it from the
 Protobuf declaration.
 
+**Not arming that surface is not the same as not enforcing bundle ownership**,
+and the two must not be read as one statement. Runs admitted through the Unix
+listener live in the same database this listener reads, so a loopback caller
+holding the shared token could otherwise retrieve another principal's
+bundle-admitted run — its durable input and its complete event history — through
+`GetRun`, `WatchRun`, or `FollowRun`, none of which are bundle methods. The
+ownership check in `run_service::authorize_run_lineage` is armed by
+*composition*: it fails open when the service is built with a null
+`bundle_repository`, and a bundle-admitted run is console-unlinked by schema
+fence, so console lineage does not cover it. This listener therefore constructs a
+`bundle_repository` for every dispatch even though it routes no bundle method,
+and a listener-composition test pins that, mirroring the existing console-axis
+guard.
+
 ### Authentication
 
 The payload's **64-character lowercase-hex bearer token** is validated by

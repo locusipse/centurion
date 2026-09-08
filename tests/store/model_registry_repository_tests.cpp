@@ -1286,6 +1286,7 @@ TEST_CASE("migration 0015 downgrade and re-upgrade preserve populated qualified 
   REQUIRE(migrations.has_value());
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  REQUIRE(**migrations->revert(database) == 27);
   REQUIRE(**migrations->revert(database) == 26);
   REQUIRE(**migrations->revert(database) == 25);
   REQUIRE(**migrations->revert(database) == 24);
@@ -1330,7 +1331,7 @@ TEST_CASE("migration 0015 downgrade and re-upgrade preserve populated qualified 
   auto reapplied = migrations->run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 12U);
+  CHECK(*reapplied == 13U);
   retained = repository.qualified_routes(succeeded.generation_.id_);
   REQUIRE(retained.has_value());
   CHECK(retained->size() == 1U);
@@ -1363,6 +1364,7 @@ TEST_CASE("migration 0015 checked rebuild rolls back an injected populated-child
   REQUIRE(migrations.has_value());
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  REQUIRE(**migrations->revert(database) == 27);
   REQUIRE(**migrations->revert(database) == 26);
   REQUIRE(**migrations->revert(database) == 25);
   REQUIRE(**migrations->revert(database) == 24);

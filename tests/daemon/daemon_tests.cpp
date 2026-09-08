@@ -930,6 +930,10 @@ TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generali
     REQUIRE(migrations->run(*database).has_value());
     // Prepended, not renumbered: incrementing the first step would silently shorten
     // this ladder by one while still passing.
+    auto reverted_bundle_authorization = migrations->revert(*database);
+    REQUIRE(reverted_bundle_authorization.has_value());
+    REQUIRE(reverted_bundle_authorization->has_value());
+    REQUIRE(**reverted_bundle_authorization == 27);
     auto reverted_bundles = migrations->revert(*database);
     REQUIRE(reverted_bundles.has_value());
     REQUIRE(reverted_bundles->has_value());

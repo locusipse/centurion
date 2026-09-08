@@ -300,6 +300,28 @@ because a host that restarts mints a fresh identifier for unchanged source.
 An empty `authorized_principals_json` array is not a wildcard — there is no
 wildcard. A bundle installed without principals is inert.
 
+Constraints and indexes:
+
+- `id` is a UUIDv7 enforced by CHECK: 36 lowercase characters, hyphens at the
+  canonical offsets, version nibble `7`, variant nibble in `[89ab]`, and 32
+  hexadecimal digits once the hyphens are removed.
+- `bundle_name` is non-empty and `bundle_version > 0`, so version zero is not a
+  representable bundle.
+- `qualified_name` is CHECK-pinned to `bundle_name || '@' || bundle_version`, and
+  carries its own `unique (qualified_name)` alongside
+  `unique (bundle_name, bundle_version)` — the selector a caller types and the
+  pair it decomposes to are each unambiguous on their own.
+- `input_contract_json` must satisfy `json_valid` and be a JSON *object*;
+  `input_contract_sha256` must be 64 lowercase hexadecimal characters.
+- `authorized_principals_json` must satisfy `json_valid` and be a JSON *array*.
+  The CHECK enforces only validity and array-ness: sorting and de-duplication
+  are the repository's job (`canonical_principals_json` in `store.cpp`), not the
+  schema's, so a row written by any other path could be unsorted while still
+  satisfying the constraint. Membership queries use `json_each` and do not depend
+  on the ordering.
+- `workflow_bundles_definition_idx` on `(definition_id)` supports the
+  `on delete restrict` reference back to `workflow_definitions`.
+
 #### `bundle_run_admissions` (migration 0026 schema)
 
 | Column | Meaning |
@@ -315,9 +337,17 @@ Constraints:
 - The row is written in the same transaction as the run, its first
   `workflow.started` event, and the `rpc_requests` row, so an acknowledged
   non-console start is never visible without its admission.
-- An insert trigger re-derives `principal` from the referenced ledger row, so an
-  admission can never claim an identity the authenticated request was not made
-  under.
+- An insert trigger *compares* `principal` against the referenced `rpc_requests`
+  row and aborts on mismatch. It does not re-derive or rewrite the value: a
+  mismatched insert fails rather than being silently corrected, so an admission
+  can never claim an identity the authenticated request was not made under.
+- A migration 0027 insert trigger additionally requires `principal` to appear in
+  the referenced bundle's `authorized_principals_json`, using the same `json_each`
+  membership test the authorized-bundle page query uses. Identity and
+  authorization are separate claims and both are now structural: a direct store
+  call cannot durably record an admission the frozen bundle does not authorize,
+  and that matters because the admission row is the read-authorization target for
+  the run.
 - A bundle admission is refused on a run that already carries a console link, and
   a console link is refused on a bundle-admitted run. The two admission paths are
   mutually exclusive at the schema in both directions, so "admitted without a
@@ -327,6 +357,12 @@ Constraints:
   target for every later read of that run. `run_service::authorize_run_lineage`
   projects a run whose admission names another principal as the same non-leaking
   not-found an absent run gives.
+- `bundle_run_admissions_principal_idx` on `(principal, admitted_at, run_id)`
+  serves owner-scoped listing; `bundle_run_admissions_bundle_idx` on
+  `(bundle_id)` serves the `on delete restrict` reference to `workflow_bundles`.
+- Migration 0027's downgrade drops only the authorization trigger and discards no
+  row, so it is unconditionally reversible; the durable-evidence guard lives in
+  0026's downgrade below.
 - Migration 0026's downgrade aborts while any bundle or admission row exists,
   because a run admitted by a named principal cannot be re-expressed as an unowned
   baseline run without widening who may inspect it. A database that never
