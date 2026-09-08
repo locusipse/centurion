@@ -439,7 +439,7 @@ TEST_CASE("a handler publishes through the fenced publisher and a reconciler acc
 // ---------------------------------------------------------------------------------------------
 
 TEST_CASE("admitted proof published after a documentary record is the outcome reconciliation acts on",
-          "[extension][evidence][SCN-2685]") {
+          "[extension][evidence][SCN-2659]") {
   // The reachable shape for an idempotent activity: attempt one's lease expires and it is retried,
   // attempt one's survivor reports late (documentary), and attempt two proves the outcome under a
   // live fence before its own host dies. Records arrive in publication order, so the documentary
@@ -468,7 +468,7 @@ TEST_CASE("admitted proof published after a documentary record is the outcome re
 }
 
 TEST_CASE("a terminal record belonging to an unresolved attempt never becomes the accepted outcome",
-          "[extension][evidence][SCN-2685]") {
+          "[extension][evidence][SCN-2659]") {
   // Only an attempt this view classifies `resolved` can supply the proof, because the durable
   // acceptance path re-queries proof scoped to the attempt named on the request.
   const ext::evidence_view view{record_uuid(0x10),
@@ -490,7 +490,7 @@ TEST_CASE("a terminal record belonging to an unresolved attempt never becomes th
   CHECK_FALSE(decision.proven_outcome_.has_value());
 }
 
-TEST_CASE("documentary proof is still reported when no admitted record exists", "[extension][evidence][SCN-2685]") {
+TEST_CASE("documentary proof is still reported when no admitted record exists", "[extension][evidence][SCN-2659]") {
   const ext::evidence_view view{record_uuid(0x10),
                                 {
                                     admitted_intent(0x20, record_uuid(0x30), 10),

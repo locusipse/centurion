@@ -594,7 +594,7 @@ auto fail_with_unadmitted_outcome(centurion::store::activity_repository&  activi
 } // namespace
 
 TEST_CASE("an idempotent activity whose admitted effect failed retryably is retried, not parked forever",
-          "[store][evidence][SCN-2682]") {
+          "[store][evidence][SCN-2660]") {
   evidence_workspace workspace("unresolved-idempotent");
   auto               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -631,7 +631,7 @@ TEST_CASE("an idempotent activity whose admitted effect failed retryably is retr
   CHECK(events->back().event_type_ == "activity.retry_scheduled");
 }
 
-TEST_CASE("an at-most-once activity whose admitted effect failed is parked for reconciliation", "[store][evidence][SCN-2682]") {
+TEST_CASE("an at-most-once activity whose admitted effect failed is parked for reconciliation", "[store][evidence][SCN-2660]") {
   evidence_workspace workspace("unresolved-at-most-once");
   auto               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -682,7 +682,7 @@ auto cancel_claimed(centurion::store::activity_repository& activities, const cen
 } // namespace
 
 TEST_CASE("a cancelled activity admits no first effect even though cancellation moves no generation",
-          "[store][evidence][SCN-2683]") {
+          "[store][evidence][SCN-2661]") {
   evidence_workspace workspace("cancel-fence-intent");
   auto               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -708,7 +708,7 @@ TEST_CASE("a cancelled activity admits no first effect even though cancellation 
 }
 
 TEST_CASE("a cancelled activity takes no checkpoint but still records the evidence of what already ran",
-          "[store][evidence][SCN-2683]") {
+          "[store][evidence][SCN-2661]") {
   evidence_workspace workspace("cancel-fence-checkpoint");
   auto               connection = open_database(workspace.database_path());
   migrate(connection);
@@ -744,7 +744,7 @@ TEST_CASE("a cancelled activity takes no checkpoint but still records the eviden
 }
 
 TEST_CASE("an attempt admits at most one operation, so a second operation cannot hide behind the first",
-          "[store][evidence][SCN-2684]") {
+          "[store][evidence][SCN-2675]") {
   evidence_workspace workspace("one-operation");
   auto               connection = open_database(workspace.database_path());
   migrate(connection);

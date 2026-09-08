@@ -12,7 +12,7 @@ under a generation fence, read back by recovery as a value-typed
 `evidence_view`. Its core is right and is carried forward unchanged below. What
 it did not do is say precisely enough *what an effect record's content means*,
 *what makes a fence obsolete*, and *what an attempt's disposition is a
-disposition of*. Implementation exposed four places where those three silences
+disposition of*. Implementation exposed five places where those three silences
 produce observably wrong durable behavior.
 
 **The result of a reconciled activity depended on how its host stopped.** Two

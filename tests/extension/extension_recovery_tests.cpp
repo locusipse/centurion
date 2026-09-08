@@ -1137,7 +1137,7 @@ TEST_CASE("acceptance refuses proof that arrived under an obsolete fence even wh
 // ---------------------------------------------------------------------------------------------
 
 TEST_CASE("a drained handler's late outcome is accepted as the same result a live completion would have committed",
-          "[extension][recovery][SCN-2686]") {
+          "[extension][recovery][SCN-2659]") {
   recovery_workspace      workspace("drained");
   auto                    connection = open_migrated(workspace.database_path());
   st::workflow_repository workflows(connection);
