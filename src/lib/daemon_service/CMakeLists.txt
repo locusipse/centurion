@@ -25,7 +25,7 @@ add_library(centurion::daemon_service ALIAS centurion_daemon_service)
 
 target_sources(
   centurion_daemon_service
-  PRIVATE agent_service.cpp artifact_readiness.cpp artifact_service.cpp chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp embedded_reference.cpp ingress.cpp interaction_console_bridge.cpp interaction_service.cpp local_reference.cpp rpc_audit.cpp rpc_dispatch.cpp rpc_semantics.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_readiness.cpp workspace_service.cpp
+  PRIVATE agent_service.cpp artifact_readiness.cpp artifact_service.cpp chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp embedded_reference.cpp evidence_staging.cpp ingress.cpp interaction_console_bridge.cpp interaction_service.cpp local_reference.cpp rpc_audit.cpp rpc_dispatch.cpp rpc_semantics.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_readiness.cpp workspace_service.cpp
   PUBLIC FILE_SET CXX_MODULES FILES bounded_stream.cppm workspace_read.cppm replay_follow.cppm
   PUBLIC FILE_SET
          HEADERS

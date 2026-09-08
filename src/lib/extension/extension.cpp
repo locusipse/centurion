@@ -8,6 +8,17 @@
  * @see centurion.extension
  * @see centurion.activity
  */
+module;
+
+#include <unistd.h>
+
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sys/proc_info.h>
+#elif defined(__linux__)
+#include <sys/types.h>
+#endif
+
 module centurion.extension;
 
 import centurion.activity;
@@ -651,6 +662,255 @@ auto load_evidence(const store::activity_repository& repository, std::string_vie
     return std::unexpected(std::move(records.error()));
   }
   return evidence_view{std::string(activity_id), std::move(*records)};
+}
+
+namespace {
+
+/**
+ * Read a process's own start marker. Both platform sources report a value the kernel assigns when
+ * the process is created, which is precisely the property a recycled pid cannot reproduce.
+ */
+auto read_start_marker(std::int64_t pid) -> std::expected<std::string, std::string> {
+#if defined(__APPLE__)
+  proc_bsdinfo info{};
+  const auto   read = ::proc_pidinfo(static_cast<int>(pid), PROC_PIDTBSDINFO, 0, &info, sizeof(info));
+  if (read != static_cast<int>(sizeof(info))) {
+    return std::unexpected(std::string("proc_pidinfo reported no task info for the pid"));
+  }
+  return std::format("darwin.tbsd:{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec);
+#elif defined(__linux__)
+  // Field 22 of /proc/<pid>/stat is the process start time in clock ticks since boot. It is paired
+  // with the boot identifier so the marker cannot collide across a reboot that resets the counter.
+  std::ifstream stat(std::format("/proc/{}/stat", pid));
+  if (!stat) {
+    return std::unexpected(std::string("no /proc entry exists for the pid"));
+  }
+  std::string contents((std::istreambuf_iterator<char>(stat)), std::istreambuf_iterator<char>());
+  // The second field is the executable name in parentheses and may itself contain spaces, so
+  // fields are counted from the last ')' rather than by splitting the whole line.
+  const auto command_end = contents.rfind(')');
+  if (command_end == std::string::npos) {
+    return std::unexpected(std::string("the /proc stat entry is malformed"));
+  }
+  auto        remainder = std::string_view(contents).substr(command_end + 1);
+  std::size_t field     = 2; // field 1 is the pid, field 2 the command just skipped.
+  std::string start_ticks;
+  while (!remainder.empty()) {
+    const auto begin = remainder.find_first_not_of(' ');
+    if (begin == std::string_view::npos) {
+      break;
+    }
+    remainder      = remainder.substr(begin);
+    const auto end = remainder.find(' ');
+    const auto tok = remainder.substr(0, end);
+    ++field;
+    if (field == 22) {
+      start_ticks = std::string(tok);
+      break;
+    }
+    remainder = end == std::string_view::npos ? std::string_view{} : remainder.substr(end);
+  }
+  if (start_ticks.empty()) {
+    return std::unexpected(std::string("the /proc stat entry carries no start time"));
+  }
+  std::ifstream boot("/proc/sys/kernel/random/boot_id");
+  std::string   boot_id;
+  if (boot) {
+    std::getline(boot, boot_id);
+  }
+  if (boot_id.empty()) {
+    return std::unexpected(std::string("the host exposes no boot identifier to bound the start time"));
+  }
+  return std::format("linux.proc:{}:{}", boot_id, start_ticks);
+#else
+  static_cast<void>(pid);
+  return std::unexpected(std::string("this build has no authoritative process start marker source"));
+#endif
+}
+
+constexpr auto platform_has_start_marker() -> bool {
+#if defined(__APPLE__) || defined(__linux__)
+  return true;
+#else
+  return false;
+#endif
+}
+
+/** Escape a host-authored reason so it is always a well-formed JSON string member. */
+auto json_string(std::string_view value) -> std::string {
+  std::string encoded;
+  encoded.reserve(value.size() + 2);
+  encoded.push_back('"');
+  for (const auto character : value) {
+    switch (character) {
+    case '"':
+      encoded += "\\\"";
+      break;
+    case '\\':
+      encoded += R"(\\)";
+      break;
+    case '\n':
+      encoded += R"(\n)";
+      break;
+    case '\r':
+      encoded += R"(\r)";
+      break;
+    case '\t':
+      encoded += R"(\t)";
+      break;
+    default:
+      if (static_cast<unsigned char>(character) < 0x20U) {
+        encoded += std::format(R"(\u{:04x})", static_cast<unsigned>(static_cast<unsigned char>(character)));
+      } else {
+        encoded.push_back(character);
+      }
+      break;
+    }
+  }
+  encoded.push_back('"');
+  return encoded;
+}
+
+auto canonical_process_content(std::int64_t pid, const process_start_attestation& attestation) -> std::string {
+  if (attestation.status_ == attestation_status::attested) {
+    return std::format(R"json({{"attested":true,"pid":{},"process_group":"{}"}})json", pid,
+                       attestation.identity_->process_group_);
+  }
+  // The pid is recorded for an operator, explicitly flagged as not attested. It carries no typed
+  // identity, so nothing can read it back as an ownership claim.
+  return std::format(R"json({{"attested":false,"pid":{},"reason":{}}})json", pid, json_string(attestation.detail_));
+}
+
+} // namespace
+
+auto attest_process_start(std::int64_t pid) -> process_start_attestation {
+  if (pid <= 0) {
+    return process_start_attestation{
+        .status_   = attestation_status::unavailable,
+        .identity_ = std::nullopt,
+        .detail_   = "a process identifier must be positive to be attested",
+    };
+  }
+  if constexpr (!platform_has_start_marker()) {
+    return process_start_attestation{
+        .status_   = attestation_status::unsupported_platform,
+        .identity_ = std::nullopt,
+        .detail_   = "this build has no authoritative process start marker source",
+    };
+  }
+  auto marker = read_start_marker(pid);
+  if (!marker) {
+    return process_start_attestation{
+        .status_   = attestation_status::unavailable,
+        .identity_ = std::nullopt,
+        .detail_   = std::move(marker.error()),
+    };
+  }
+  const auto group = ::getpgid(static_cast<pid_t>(pid));
+  if (group < 0) {
+    return process_start_attestation{
+        .status_   = attestation_status::unavailable,
+        .identity_ = std::nullopt,
+        .detail_   = "the process tree owning the pid could not be read",
+    };
+  }
+  return process_start_attestation{
+      .status_ = attestation_status::attested,
+      .identity_ =
+          store::effect_process_identity{
+              .pid_           = pid,
+              .start_token_   = std::move(*marker),
+              .process_group_ = std::format("{}", group),
+          },
+      .detail_ = {},
+  };
+}
+
+auto observe_process_start(std::int64_t pid, std::string operation_key) -> std::optional<process_claim> {
+  auto attestation = attest_process_start(pid);
+  if (attestation.status_ != attestation_status::attested) {
+    return std::nullopt;
+  }
+  return process_claim{.identity_ = std::move(*attestation.identity_), .operation_key_ = std::move(operation_key)};
+}
+
+auto evidence_publisher::publish_process_start(std::string operation_key, std::int64_t pid, store::timestamp published_at)
+    -> std::expected<published_process_start, store::error> {
+  auto       attestation = attest_process_start(pid);
+  const auto content     = canonical_process_content(pid, attestation);
+  const auto attested    = attestation.status_ == attestation_status::attested;
+  auto       published   = attested ? publish_process_identity(operation_key, *attestation.identity_, content, published_at)
+                                    : publish_checkpoint(operation_key, content, published_at);
+  if (!published) {
+    return std::unexpected(std::move(published.error()));
+  }
+  return published_process_start{
+      .record_      = std::move(*published),
+      .attestation_ = attestation.status_,
+      .detail_      = std::move(attestation.detail_),
+  };
+}
+
+auto reconcile_recovered_activities(store::activity_repository& repository, const std::function<std::string()>& identifiers,
+                                    store::timestamp now, std::size_t limit)
+    -> std::expected<reconciliation_summary, store::error> {
+  auto parked = repository.activities_requiring_reconciliation(limit);
+  if (!parked) {
+    return std::unexpected(std::move(parked.error()));
+  }
+  reconciliation_summary summary{};
+  for (const auto& activity : *parked) {
+    auto evidence = load_evidence(repository, activity.id_);
+    if (!evidence) {
+      return std::unexpected(std::move(evidence.error()));
+    }
+    const auto decision = reconcile(*evidence);
+    ++summary.inspected_;
+    reconciliation_outcome outcome{
+        .activity_id_      = activity.id_,
+        .disposition_      = decision.disposition_,
+        .action_           = decision.action_,
+        .accepted_         = false,
+        .documentary_only_ = decision.documentary_only_,
+        .detail_           = decision.detail_,
+    };
+
+    // Only a proof published under a live fence may change status. Documentary proof documents a
+    // prior effect and creates no eligibility, and an unknown outcome is never guessed at.
+    if (decision.action_ != reconciliation_action::accept_completion || decision.documentary_only_ || !decision.proven_outcome_) {
+      ++summary.awaiting_;
+      summary.outcomes_.push_back(std::move(outcome));
+      continue;
+    }
+    const auto& proof    = *decision.proven_outcome_;
+    auto        accepted = repository.accept_reconciled_outcome(store::accept_reconciled_outcome_request{
+        .activity_id_        = activity.id_,
+        .attempt_id_         = proof.attempt_id_,
+        .result_json_        = proof.content_json_,
+        .evidence_json_      = "0",
+        .event_id_           = identifiers(),
+        .correlation_id_     = activity.run_id_,
+        .event_payload_json_ = std::format(
+            R"json({{"schema_version":1,"activity_id":"{}","attempt_id":"{}","effect_record_id":"{}","reconciled":true}})json",
+            activity.id_, proof.attempt_id_, proof.id_),
+        .accepted_at_ = now,
+    });
+    if (!accepted) {
+      // A fence that moved under this pass is not a reconciliation failure: the activity stays
+      // parked and visible, and the next pass reads whatever the new state proves.
+      if (accepted.error().code() != store::error_code::conflict) {
+        return std::unexpected(std::move(accepted.error()));
+      }
+      outcome.detail_ = std::format("{}; acceptance was refused: {}", outcome.detail_, accepted.error().message());
+      ++summary.awaiting_;
+      summary.outcomes_.push_back(std::move(outcome));
+      continue;
+    }
+    outcome.accepted_ = true;
+    ++summary.accepted_;
+    summary.outcomes_.push_back(std::move(outcome));
+  }
+  return summary;
 }
 
 evidence_publisher::evidence_publisher(store::activity_repository& repository, const activity::activity_context& context,

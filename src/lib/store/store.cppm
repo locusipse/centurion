@@ -3173,6 +3173,16 @@ export struct fail_activity_request {
   std::string                correlation_id_;     /**< Cross-run correlation identifier. */
   std::string                event_payload_json_; /**< Versioned failure event payload as JSON. */
   timestamp                  failed_at_;          /**< Shared attempt and event failure time. */
+  /**
+   * Park the activity in `reconciliation_required` instead of asserting a terminal failure.
+   *
+   * A handler that already admitted an effect and then failed leaves an outcome nobody observed.
+   * Recording that as `failed` would claim proof the runtime does not have and would hide a
+   * surviving effect, so the caller sets this when the classified failure is real but the effect's
+   * outcome is not. The classified failure stays durably inspectable either way; only the terminal
+   * assertion and any automatic retry are withheld.
+   */
+  bool unresolved_{};
 };
 
 /** @brief Authoritative request to cancel a non-terminal activity. */
@@ -3206,6 +3216,8 @@ export struct durable_timer {
 export struct activity_recovery {
   std::size_t retryable_;               /**< Pure or idempotent activities returned to pending. */
   std::size_t reconciliation_required_; /**< Ambiguous effects stopped for reconciliation. */
+  std::size_t proven_{};                /**< Expired attempts whose terminal evidence already proves an outcome. */
+  std::size_t admitted_effects_{};      /**< Expired attempts that admitted an effect whose outcome is unknown. */
 };
 
 /**
@@ -3305,6 +3317,27 @@ export struct publish_effect_record_request {
 export struct published_effect_record {
   activity_effect_record record_;     /**< The durably committed record. */
   bool                   replayed_{}; /**< `true` when an identical record was already committed. */
+};
+
+/**
+ * @brief Request to accept an outcome that committed evidence already proves (ADR-0045).
+ *
+ * This is the terminal half of reconciliation, and it is fenced on the activity being parked in
+ * `reconciliation_required` rather than on holding a lease: the attempt that produced the proof no
+ * longer owns one. Acceptance is deliberately narrow. It never repeats the effect, it refuses to
+ * cross the owning run's cancellation fence, and it settles the attempt's retained `uncertain`
+ * reservation in the same transaction, so proven capacity is charged exactly once no matter how
+ * many times reconciliation runs.
+ */
+export struct accept_reconciled_outcome_request {
+  std::string activity_id_;        /**< Activity parked in `reconciliation_required`. */
+  std::string attempt_id_;         /**< Attempt whose terminal evidence proves the outcome. */
+  std::string result_json_;        /**< Canonical proven result as JSON. */
+  std::string evidence_json_{};    /**< Canonical non-secret evidence backing the acceptance. */
+  std::string event_id_;           /**< `activity.completed` event identifier. */
+  std::string correlation_id_;     /**< Cross-run correlation identifier. */
+  std::string event_payload_json_; /**< Versioned completed-event payload as JSON. */
+  timestamp   accepted_at_;        /**< Shared activity, reservation, and event acceptance time. */
 };
 
 /** @brief Immutable published-artifact classification (mirrors the schema `kind` check). */
@@ -3658,6 +3691,30 @@ public:
    * @return Counts returned to pending and stopped for reconciliation.
    */
   auto recover_expired(timestamp now) -> std::expected<activity_recovery, error>;
+
+  /**
+   * @brief Read activities parked awaiting reconciliation, oldest first.
+   *
+   * This is the durable-row-driven input to reconciliation; it claims, leases, and dispatches
+   * nothing, so inspecting parked work can never restart an effect.
+   *
+   * @param limit Maximum activities returned.
+   * @return Activities whose status is `reconciliation_required`.
+   */
+  [[nodiscard]] auto activities_requiring_reconciliation(std::size_t limit) const -> std::expected<std::vector<activity>, error>;
+
+  /**
+   * @brief Accept an outcome that committed evidence already proves, exactly once.
+   *
+   * The activity must be parked in `reconciliation_required` and its run must still be waiting for
+   * it behind an unchanged cancellation fence, so a proof that arrives after cancellation can
+   * neither resurrect the run nor overwrite a terminal outcome. A repeat of the same acceptance
+   * observes the committed result instead of charging capacity twice.
+   *
+   * @param request Proven result, backing evidence, and acceptance event.
+   * @return The accepted activity, or a classified conflict.
+   */
+  auto accept_reconciled_outcome(const accept_reconciled_outcome_request& request) -> std::expected<activity, error>;
 
   /** @brief Settle one uncertain reservation exactly once from authoritative usage evidence. */
   auto reconcile_resource(const reconcile_activity_resource_request& request) -> std::expected<void, error>;

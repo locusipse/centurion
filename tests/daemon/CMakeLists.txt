@@ -1,4 +1,4 @@
-add_executable(centurion_daemon_tests daemon_tests.cpp)
+add_executable(centurion_daemon_tests daemon_tests.cpp evidence_staging_tests.cpp)
 
 set_target_properties(centurion_daemon_tests PROPERTIES CXX_MODULE_STD ON)
 

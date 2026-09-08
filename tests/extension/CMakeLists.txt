@@ -1,4 +1,5 @@
 add_executable(centurion_extension_tests contract_diagnostic_tests.cpp durable_evidence_tests.cpp
+                                         extension_recovery_tests.cpp
                                          extension_registry_tests.cpp)
 
 set_target_properties(centurion_extension_tests PROPERTIES CXX_MODULE_STD ON)

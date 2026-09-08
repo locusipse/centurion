@@ -194,6 +194,16 @@ public:
 export struct supervisor_config {
   std::size_t               max_concurrency_; /**< Maximum simultaneously executing logical activities. */
   std::chrono::milliseconds poll_interval_;   /**< Delay between durable work scans. */
+  /**
+   * Invoked after every successful recovery scan, with that scan's summary.
+   *
+   * Recovery parks work whose external effect it cannot classify, and something has to look at
+   * what the durable evidence proves about it. That reader lives above this module -- reconciling
+   * extension evidence is `centurion.extension`'s job, and this module must not depend on it -- so
+   * the supervisor exposes the seam rather than the policy. A hook that throws is a programming
+   * error in the host, not a durable failure, so failures belong inside the hook.
+   */
+  std::function<void(store::activity_recovery)> after_recovery_{};
 };
 
 /** @brief Continuous durable timer, recovery, and activity dispatch supervisor. */

@@ -5367,9 +5367,13 @@ WHERE id = ?1 AND activity_id = ?2 AND worker_id = ?3
   }
   sqlite3_reset(dispatch_query.get());
 
-  const auto retry_safe    = *dispatch == dispatch_state::not_dispatched || (**current).effect_ == activity_effect::pure ||
-                             (**current).effect_ == activity_effect::idempotent;
-  const auto target_status = request.retry_at_
+  const auto retry_safe = *dispatch == dispatch_state::not_dispatched || (**current).effect_ == activity_effect::pure ||
+                          (**current).effect_ == activity_effect::idempotent;
+  // An unresolved failure is one where the classification is real but the effect's outcome is not
+  // known. Asserting `failed` there would claim proof the runtime does not have, so the activity is
+  // parked for reconciliation and no retry timer is armed, whatever the caller requested.
+  const auto target_status = request.unresolved_ ? activity_status::reconciliation_required
+                             : request.retry_at_
                                  ? (retry_safe ? activity_status::waiting_retry : activity_status::reconciliation_required)
                                  : activity_status::failed;
   const auto event_type    = target_status == activity_status::waiting_retry ? std::string_view("activity.retry_scheduled")
@@ -6667,9 +6671,47 @@ WHERE activity_id = ?1 AND lease_generation = ?2 AND status = 'running'
       return std::unexpected(std::move(dispatch.error()));
     }
     sqlite3_reset(dispatch_query.get());
-    const auto retryable = *dispatch == dispatch_state::not_dispatched || record.effect_ == activity_effect::pure ||
-                           record.effect_ == activity_effect::idempotent;
-    statement  close_attempt;
+
+    // ADR-0045: the durable effect record, not the dispatch enum, is what this host actually knows
+    // about the outside world. Read the two facts recovery depends on for the expiring attempt.
+    statement evidence_query;
+    if (auto prepared = evidence_query.prepare(connection, R"sql(
+SELECT
+  coalesce(max(record_kind = 'intent' AND disposition = 'admitted'), 0),
+  coalesce(max(terminal = 1 AND disposition = 'admitted'), 0)
+FROM activity_effect_records
+WHERE attempt_id = (
+  SELECT id FROM activity_attempts WHERE activity_id = ?1 AND lease_generation = ?2
+)
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, evidence_query.get(), 1, record.id_, "bind expired evidence activity"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(evidence_query.get(), 2, *generation) != SQLITE_OK ||
+        sqlite3_step(evidence_query.get()) != SQLITE_ROW) {
+      rollback(connection);
+      return std::unexpected(error(error_code::conflict, "expired activity effect records cannot be inspected"));
+    }
+    const auto admitted_effect = sqlite3_column_int64(evidence_query.get(), 0) != 0;
+    const auto proven_outcome  = sqlite3_column_int64(evidence_query.get(), 1) != 0;
+
+    // Terminal evidence makes repetition unnecessary for every effect class: the outcome is already
+    // proven, so the activity is parked for acceptance rather than handed back to a worker that
+    // would redo work whose result is known.
+    //
+    // An admitted intent contradicts `not_dispatched`. Because no effect may start before its
+    // intent commits, an admitted intent proves an effect was admitted, and a missing intent is
+    // the only proof of absence -- so `not_dispatched` must not grant retry once one exists.
+    // `pure` and `idempotent` keep their frozen contract that repetition is safe.
+    const auto repetition_is_safe = record.effect_ == activity_effect::pure || record.effect_ == activity_effect::idempotent;
+    const auto retryable =
+        !proven_outcome && (repetition_is_safe || (*dispatch == dispatch_state::not_dispatched && !admitted_effect));
+    statement close_attempt;
     if (auto prepared = close_attempt.prepare(connection, R"sql(
 UPDATE activity_attempts
 SET status = 'abandoned', error_class = 'lease_expired',
@@ -6749,12 +6791,336 @@ WHERE id = ?2 AND status = 'running' AND lease_generation = ?3
     } else {
       ++recovery.reconciliation_required_;
     }
+    if (proven_outcome) {
+      ++recovery.proven_;
+    } else if (admitted_effect) {
+      ++recovery.admitted_effects_;
+    }
   }
   if (auto committed = execute_sql(connection, "COMMIT", "commit expired activity recovery"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
   }
   return recovery;
+}
+
+auto activity_repository::activities_requiring_reconciliation(std::size_t limit) const
+    -> std::expected<std::vector<activity>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read parked activities from a closed database"));
+  }
+  if (limit == 0) {
+    return std::vector<activity>{};
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
+       reconciliation_policy_json, late_result_policy_json, status, input_json,
+       input_sha256, result_json, error_json, retry_policy_json, timeout_at,
+       next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
+       lease_generation, cancellation_generation, attempt_count, created_at,
+       started_at, completed_at, contract_id
+FROM activities
+WHERE status = 'reconciliation_required'
+ORDER BY created_at, id
+LIMIT ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  auto bounded = sqlite_integer(limit, "parked activity limit");
+  if (!bounded) {
+    return std::unexpected(std::move(bounded.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 1, *bounded) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind parked activity limit"));
+  }
+  std::vector<activity> parked;
+  while (true) {
+    const auto stepped = sqlite3_step(query.get());
+    if (stepped == SQLITE_DONE) {
+      break;
+    }
+    if (stepped != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read parked activities"));
+    }
+    auto record = read_activity_row(query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    parked.push_back(std::move(*record));
+  }
+  return parked;
+}
+
+auto activity_repository::accept_reconciled_outcome(const accept_reconciled_outcome_request& request)
+    -> std::expected<activity, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot accept a reconciled outcome in a closed database"));
+  }
+  const auto canonical_evidence =
+      request.evidence_json_.empty() ? std::string_view{"{}"} : std::string_view{request.evidence_json_};
+  auto* connection = _database->_impl->connection;
+  if (auto valid =
+          validate_canonical_json_value(connection, request.result_json_, request.result_json_.size(), "reconciled result");
+      !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  if (auto valid = validate_canonical_json_value(connection, canonical_evidence, canonical_evidence.size(),
+                                                 "reconciled acceptance evidence");
+      !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin reconciled outcome acceptance"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto current = find(request.activity_id_);
+  if (!current) {
+    rollback(connection);
+    return std::unexpected(std::move(current.error()));
+  }
+  if (!*current) {
+    rollback(connection);
+    return std::unexpected(error(error_code::not_found, "reconciled activity does not exist"));
+  }
+
+  // Acceptance happens once. A second pass over the same proof observes the committed result rather
+  // than charging the run's capacity a second time.
+  if ((**current).status_ == activity_status::completed) {
+    if ((**current).result_json_ == request.result_json_) {
+      if (auto committed = execute_sql(connection, "COMMIT", "observe repeated reconciled acceptance"); !committed) {
+        rollback(connection);
+        return std::unexpected(std::move(committed.error()));
+      }
+      return std::move(**current);
+    }
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "repeated reconciled acceptance changed its result"));
+  }
+
+  // Only parked work may be accepted. A cancelled, failed, or already-terminal activity keeps the
+  // outcome it has: late proof documents what happened, it never overwrites a terminal state.
+  if ((**current).status_ != activity_status::reconciliation_required) {
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "only an activity awaiting reconciliation can accept a proven outcome"));
+  }
+
+  // The proving attempt must belong to this activity, and it must actually have proven something.
+  statement proof;
+  if (auto prepared = proof.prepare(connection, R"sql(
+SELECT count(*) FROM activity_effect_records
+WHERE attempt_id = ?1 AND activity_id = ?2 AND record_kind = 'evidence' AND terminal = 1
+  AND disposition = 'admitted'
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const std::array proof_identity{
+      std::tuple{1, std::string_view(request.attempt_id_), std::string_view("bind reconciled proof attempt")},
+      std::tuple{2, std::string_view(request.activity_id_), std::string_view("bind reconciled proof activity")},
+  };
+  for (const auto& [index, text, context] : proof_identity) {
+    if (auto bound = bind_text(connection, proof.get(), index, text, context); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (sqlite3_step(proof.get()) != SQLITE_ROW || sqlite3_column_int64(proof.get(), 0) == 0) {
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "a reconciled outcome requires terminal evidence admitted under a live "
+                                                       "fence; documentary proof documents a prior effect and creates no "
+                                                       "eligibility"));
+  }
+
+  workflow_repository runs(*_database);
+  auto                run = runs.run((**current).run_id_);
+  if (!run) {
+    rollback(connection);
+    return std::unexpected(std::move(run.error()));
+  }
+  // A proof that arrives after cancellation cannot resurrect the run. The evidence stays readable;
+  // only the state change is refused.
+  if (!*run || (**run).status_ == run_status::cancelled || (**run).control_intent_ == run_control_intent::cancel ||
+      (**run).cancellation_generation_ != (**current).cancellation_generation_) {
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "reconciled acceptance crossed the owning run cancellation fence"));
+  }
+  if ((**run).status_ != run_status::waiting_activity) {
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "workflow run is not waiting for the reconciled activity"));
+  }
+
+  statement update_activity;
+  if (auto prepared = update_activity.prepare(connection, R"sql(
+UPDATE activities
+SET status = 'completed', result_json = coalesce(result_json, ?1), error_json = NULL,
+    lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+    completed_at = ?2
+WHERE id = ?3 AND status = 'reconciliation_required'
+  AND (result_json IS NULL OR result_json = ?1)
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, update_activity.get(), 1, request.result_json_, "bind reconciled result"); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(update_activity.get(), 2, to_milliseconds(request.accepted_at_)) != SQLITE_OK) {
+    rollback(connection);
+    return std::unexpected(sqlite_error(connection, "bind reconciled acceptance time"));
+  }
+  if (auto bound = bind_text(connection, update_activity.get(), 3, request.activity_id_, "bind reconciled activity id"); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(update_activity.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "activity changed or its result conflicts during reconciled acceptance"));
+  }
+
+  // The reservation recovery retained as `uncertain` is now resolved by evidence. Settling it here,
+  // in the same transaction as the acceptance, is what makes proven capacity charged exactly once.
+  statement settle_reservation;
+  if (auto prepared = settle_reservation.prepare(connection, R"sql(
+UPDATE activity_attempt_resource_reservations
+SET status = 'settled', input_bytes_used = input_bytes_reserved,
+    result_bytes_used = ?1, evidence_bytes_used = ?2,
+    completion_evidence_json = ?3, settled_at = ?4
+WHERE attempt_id = ?5 AND status IN ('reserved', 'uncertain')
+  AND ?1 <= result_bytes_reserved AND ?2 <= evidence_bytes_reserved
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_bind_int64(settle_reservation.get(), 1, static_cast<sqlite3_int64>(request.result_json_.size())) != SQLITE_OK ||
+      sqlite3_bind_int64(settle_reservation.get(), 2, static_cast<sqlite3_int64>(canonical_evidence.size())) != SQLITE_OK ||
+      sqlite3_bind_int64(settle_reservation.get(), 4, to_milliseconds(request.accepted_at_)) != SQLITE_OK) {
+    rollback(connection);
+    return std::unexpected(sqlite_error(connection, "bind reconciled settlement time"));
+  }
+  if (auto bound = bind_text(connection, settle_reservation.get(), 3, canonical_evidence, "bind reconciled settlement evidence");
+      !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, settle_reservation.get(), 5, request.attempt_id_, "bind reconciled settled attempt");
+      !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(settle_reservation.get()) != SQLITE_DONE) {
+    auto failure = constraint_error(connection, "settle reconciled resource reservation");
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  if (sqlite3_changes(connection) == 1) {
+    statement charge_budget;
+    if (auto prepared = charge_budget.prepare(connection, R"sql(
+UPDATE run_resource_budgets
+SET input_bytes_used = input_bytes_used + (
+      SELECT input_bytes_used FROM activity_attempt_resource_reservations WHERE attempt_id = ?1
+    ), result_bytes_used = result_bytes_used + (
+      SELECT result_bytes_used FROM activity_attempt_resource_reservations WHERE attempt_id = ?1
+    ), evidence_bytes_used = evidence_bytes_used + (
+      SELECT evidence_bytes_used FROM activity_attempt_resource_reservations WHERE attempt_id = ?1
+    ), settled_attempts = settled_attempts + 1
+WHERE run_id = (SELECT run_id FROM activity_attempt_resource_reservations WHERE attempt_id = ?1)
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, charge_budget.get(), 1, request.attempt_id_, "bind reconciled charged attempt");
+        !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(charge_budget.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+      rollback(connection);
+      return std::unexpected(error(error_code::sqlite, "reconciled resource reservation has no root budget"));
+    }
+  }
+
+  auto run_sequence = sqlite_integer((**run).last_event_sequence_, "reconciled acceptance event sequence");
+  if (!run_sequence) {
+    rollback(connection);
+    return std::unexpected(std::move(run_sequence.error()));
+  }
+  statement update_run;
+  if (auto prepared = update_run.prepare(connection, R"sql(
+UPDATE workflow_runs
+SET status = CASE WHEN control_intent = 'pause' THEN status ELSE 'runnable' END,
+    updated_at = ?1
+WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
+  AND control_intent IS NOT 'cancel' AND cancellation_generation = ?4
+)sql");
+      !prepared) {
+    rollback(connection);
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_bind_int64(update_run.get(), 1, to_milliseconds(request.accepted_at_)) != SQLITE_OK) {
+    rollback(connection);
+    return std::unexpected(sqlite_error(connection, "bind reconciled acceptance run time"));
+  }
+  if (auto bound = bind_text(connection, update_run.get(), 2, (**current).run_id_, "bind reconciled acceptance run id"); !bound) {
+    rollback(connection);
+    return std::unexpected(std::move(bound.error()));
+  }
+  auto run_cancellation_generation = sqlite_integer((**run).cancellation_generation_, "reconciled acceptance run fence");
+  if (!run_cancellation_generation || sqlite3_bind_int64(update_run.get(), 3, *run_sequence) != SQLITE_OK ||
+      sqlite3_bind_int64(update_run.get(), 4, *run_cancellation_generation) != SQLITE_OK ||
+      sqlite3_step(update_run.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "workflow run changed during reconciled acceptance"));
+  }
+
+  auto event = workflow_event{
+      .id_                 = request.event_id_,
+      .run_id_             = (**current).run_id_,
+      .sequence_           = (**run).last_event_sequence_ + 1,
+      .event_type_         = "activity.completed",
+      .command_key_        = (**current).command_key_,
+      .activity_id_        = request.activity_id_,
+      .interaction_id_     = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = request.correlation_id_,
+      .payload_json_       = request.event_payload_json_,
+      .created_at_         = request.accepted_at_,
+  };
+  if (auto inserted_event = insert_event(connection, event); !inserted_event) {
+    auto failure = std::move(inserted_event.error());
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  const auto accepted_run_id = std::string((**current).run_id_);
+  const auto accepted_seq    = (**run).last_event_sequence_ + 1U;
+  if (auto committed = execute_sql(connection, "COMMIT", "commit reconciled outcome acceptance"); !committed) {
+    rollback(connection);
+    return std::unexpected(std::move(committed.error()));
+  }
+  {
+    event_hook snap;
+    {
+      std::scoped_lock lock(_hook_mutex);
+      snap = _hook;
+    }
+    if (snap) {
+      snap(accepted_run_id, accepted_seq);
+    }
+  }
+  auto accepted = find(request.activity_id_);
+  if (!accepted) {
+    return std::unexpected(std::move(accepted.error()));
+  }
+  if (!*accepted) {
+    return std::unexpected(error(error_code::not_found, "accepted activity disappeared"));
+  }
+  return std::move(**accepted);
 }
 
 namespace {

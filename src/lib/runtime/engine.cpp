@@ -13,6 +13,7 @@ module;
 #include <artifact_reconcile.hpp>
 #include <chat_prerequisites.hpp>
 #include <console_engine.hpp>
+#include <evidence_staging.hpp>
 #include <ingress.hpp>
 #include <inprocess_server.hpp>
 #include <interaction_console_bridge.hpp>
@@ -35,6 +36,7 @@ import centurion.daemon.workspace_read;
 import centurion.http;
 import centurion.http.sse;
 import centurion.crypto;
+import centurion.extension;
 import etc.json;
 import etc.log;
 import centurion.lua;
@@ -2397,6 +2399,25 @@ auto engine::recover_and_reconcile(state& runtime) -> std::expected<void, error>
                    reconciled->scanned_, reconciled->published_, reconciled->truncated_, reconciled->consistent_,
                    reconciled->failed_closed_);
   }
+  {
+    // Extension evidence staging is reclaimed by reference, never by age: an object a committed
+    // effect record names must stay readable long after the attempt that wrote it ended, because
+    // that record may be the only proof of what an effect did (ADR-0045). The root is prepared with
+    // the same 0700 discipline as the artifact roots so a permissive umask cannot widen it.
+    const auto evidence_root = runtime._configuration.database_factory_->database_path().parent_path() / "evidence";
+    if (auto failed = service::ensure_artifact_root(evidence_root)) {
+      return std::unexpected(error(error_code::recovery, std::format("evidence staging root preparation failed: {}", *failed)));
+    }
+    auto swept = service::reclaim_evidence_staging(*runtime._activities, evidence_root);
+    if (!swept) {
+      return std::unexpected(error(error_code::recovery, std::format("reclaim evidence staging: {}", swept.error())));
+    }
+    if (swept->scanned_ != 0U || swept->skipped_ != 0U) {
+      etc::log::info("Evidence staging reclaimed by reference: {} scanned, {} reclaimed, {} retained by a committed "
+                     "record, {} skipped as unconfinable",
+                     swept->scanned_, swept->reclaimed_, swept->retained_, swept->skipped_);
+    }
+  }
   return {};
 }
 
@@ -2675,6 +2696,37 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
   return {};
 }
 
+namespace {
+
+/**
+ * Report what a recovery scan found and settle anything its evidence already proves.
+ *
+ * Recovery can only park work whose external effect it cannot classify; deciding what the durable
+ * evidence proves about that work is ADR-0045's reconciliation, and it belongs above
+ * `centurion.activity`. A reconciliation failure is logged rather than propagated: parked work
+ * staying parked is the safe outcome, and failing the supervisor would stop unrelated healthy work.
+ */
+auto settle_recovered_activities(store::activity_repository& activities, const std::function<std::string()>& identifiers,
+                                 const store::activity_recovery& recovered) -> void {
+  if (recovered.retryable_ != 0U || recovered.reconciliation_required_ != 0U) {
+    etc::log::info("Activity recovery: {} returned to pending, {} awaiting reconciliation ({} with proven outcomes, "
+                   "{} with an admitted effect of unknown outcome)",
+                   recovered.retryable_, recovered.reconciliation_required_, recovered.proven_, recovered.admitted_effects_);
+  }
+  auto settled = extension::reconcile_recovered_activities(activities, identifiers, utc_now(), 64U);
+  if (!settled) {
+    etc::log::warn("Extension reconciliation could not read parked activities: {}", settled.error().message());
+    return;
+  }
+  if (settled->inspected_ != 0U) {
+    etc::log::info("Extension reconciliation inspected {} parked activities: {} proven outcomes accepted, "
+                   "{} still awaiting resolution",
+                   settled->inspected_, settled->accepted_, settled->awaiting_);
+  }
+}
+
+} // namespace
+
 auto engine::drain_once(state& runtime) -> std::expected<void, error> {
   if (runtime._configuration.test_.on_phase_enter_) {
     runtime._configuration.test_.on_phase_enter_("drain_once");
@@ -2685,6 +2737,7 @@ auto engine::drain_once(state& runtime) -> std::expected<void, error> {
     return std::unexpected(error(error_code::recovery,
                                  !recovered ? std::string(recovered.error().message()) : std::string(fired.error().message())));
   }
+  settle_recovered_activities(*runtime._activities, [&runtime] { return runtime._identifiers(); }, *recovered);
   async::task_scope work(*runtime._executor);
   while (true) {
     auto workflow_dispatched = runtime._workflow_worker->dispatch_one(work);
@@ -2712,9 +2765,15 @@ auto engine::wire_supervisors(state& runtime) -> std::expected<void, error> {
   if (runtime._configuration.test_.on_phase_enter_) {
     runtime._configuration.test_.on_phase_enter_("wire_supervisors");
   }
-  const auto& configuration       = runtime._configuration;
-  auto        activity_supervisor = activity::activity_supervisor::create(
-      *runtime._activities, *runtime._activity_worker, configuration.activity_supervisor_, utc_now, *runtime._executor);
+  const auto& configuration = runtime._configuration;
+  // Every recovery scan is immediately followed by the reconciliation that reads what the parked
+  // work's durable evidence proves, so a proven outcome is accepted rather than parked forever.
+  auto activity_supervision            = configuration.activity_supervisor_;
+  activity_supervision.after_recovery_ = [&runtime](store::activity_recovery recovered) {
+    settle_recovered_activities(*runtime._activities, [&runtime] { return runtime._identifiers(); }, recovered);
+  };
+  auto activity_supervisor = activity::activity_supervisor::create(*runtime._activities, *runtime._activity_worker,
+                                                                   std::move(activity_supervision), utc_now, *runtime._executor);
   if (!activity_supervisor) {
     return std::unexpected(error(error_code::execution, std::string(activity_supervisor.error().message())));
   }

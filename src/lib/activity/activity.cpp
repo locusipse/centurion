@@ -10,6 +10,7 @@
 module centurion.activity;
 
 import centurion.async;
+import centurion.crypto;
 import centurion.store;
 import std;
 
@@ -111,6 +112,77 @@ public:
     _active->fetch_sub(1, std::memory_order_acq_rel);
   }
 };
+
+/** @brief What an attempt's own published records prove about its external effect (ADR-0045). */
+struct attempt_effect_knowledge {
+  bool admitted_effect_{}; /**< An intent committed, so an effect was admitted and may have run. */
+  bool proven_outcome_{};  /**< Terminal evidence already proves what the effect did. */
+};
+
+/**
+ * Read what this attempt durably published about its own effect. A read failure yields the empty
+ * knowledge, which keeps the worker on its pre-existing behavior rather than inventing a claim.
+ */
+auto read_attempt_effects(store::activity_repository& repository, std::string_view attempt_id) -> attempt_effect_knowledge {
+  auto records = repository.attempt_effect_records(attempt_id);
+  if (!records) {
+    return {};
+  }
+  attempt_effect_knowledge knowledge{};
+  for (const auto& record : *records) {
+    if (record.kind_ == store::effect_record_kind::intent && record.disposition_ == store::effect_record_disposition::admitted) {
+      knowledge.admitted_effect_ = true;
+    }
+    if (record.terminal_) {
+      knowledge.proven_outcome_ = true;
+    }
+  }
+  return knowledge;
+}
+
+/**
+ * Document how an attempt ended when the worker is losing the right to commit its result.
+ *
+ * This is the half of ADR-0045's asymmetry the worker owns. A worker whose fence moved under it may
+ * still be holding the only knowledge of an effect that really happened, so it reports that before
+ * unwinding. The store decides the record's disposition: under a live fence the report is admitted
+ * and lets recovery accept a proven outcome, and under an obsolete one it commits as documentary,
+ * which documents the effect without reviving the run's eligibility.
+ *
+ * Terminality is claimed only for a handler that actually reached success. A handler that was
+ * interrupted mid-effect proves nothing about that effect, and recording its interruption as a
+ * terminal outcome would manufacture exactly the false proof the evidence model exists to prevent.
+ */
+auto document_late_outcome(store::activity_repository& repository, const store::activity_claim& claim,
+                           const execution_result& result, std::string record_id, store::timestamp observed_at) -> void {
+  const auto knowledge = read_attempt_effects(repository, claim.attempt_.id_);
+  // Nothing was admitted, so there is no effect to document, and the store would refuse the record
+  // anyway: evidence cannot document an effect that was never admitted.
+  if (!knowledge.admitted_effect_ || knowledge.proven_outcome_) {
+    return;
+  }
+  const auto succeeded = result.status_ == execution_status::succeeded && result.result_json_.has_value();
+  const auto content =
+      succeeded
+          ? std::format(R"json({{"schema_version":1,"outcome":"succeeded","result":{}}})json", *result.result_json_)
+          : std::format(R"json({{"schema_version":1,"outcome":"interrupted","error_class":"{}"}})json",
+                        result.error_class_.empty() ? std::string_view("cancelled") : std::string_view(result.error_class_));
+  static_cast<void>(repository.publish_effect_record(store::publish_effect_record_request{
+      .id_                               = std::move(record_id),
+      .activity_id_                      = claim.activity_.id_,
+      .attempt_id_                       = claim.attempt_.id_,
+      .operation_key_                    = "centurion.activity/attempt-outcome",
+      .kind_                             = store::effect_record_kind::evidence,
+      .content_json_                     = content,
+      .content_sha256_                   = crypto::sha256_hex(content),
+      .expected_cancellation_generation_ = claim.activity_.cancellation_generation_,
+      .expected_lease_generation_        = claim.activity_.lease_generation_,
+      .terminal_                         = succeeded,
+      .process_identity_                 = std::nullopt,
+      .staged_object_key_                = std::nullopt,
+      .published_at_                     = observed_at,
+  }));
+}
 
 auto expected_control_fence(store::activity_repository& repository, const store::activity_claim& claim,
                             const store::error& failure) -> bool {
@@ -329,6 +401,12 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
   }
 
   if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
+    // The worker is losing the right to commit this result, but it may hold the only knowledge of
+    // an effect that really ran. Record that before unwinding so an uncertain surviving effect
+    // stays visible to reconciliation instead of vanishing with the process.
+    if (state->registration_) {
+      document_late_outcome(*_repository, state->claim_, result, _identifiers(), _clock());
+    }
     co_return;
   }
 
@@ -354,8 +432,15 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     co_return;
   }
 
-  const auto retry_at = result.retry_after_ ? std::optional<store::timestamp>(finished_at + *result.retry_after_) : std::nullopt;
-  auto       failed   = _repository->fail(store::fail_activity_request{
+  // A handler that already admitted an effect and then failed leaves an outcome nobody observed.
+  // Recording that as a terminal failure would assert proof the runtime does not have and would
+  // hide a surviving effect, so the classified failure is kept and the activity is parked instead.
+  const auto knowledge =
+      state->registration_ ? read_attempt_effects(*_repository, state->claim_.attempt_.id_) : attempt_effect_knowledge{};
+  const auto unresolved = knowledge.admitted_effect_ && !knowledge.proven_outcome_;
+  const auto retry_at =
+      !unresolved && result.retry_after_ ? std::optional<store::timestamp>(finished_at + *result.retry_after_) : std::nullopt;
+  auto failed = _repository->fail(store::fail_activity_request{
       .activity_id_        = state->claim_.activity_.id_,
       .attempt_id_         = state->claim_.attempt_.id_,
       .worker_id_          = state->claim_.attempt_.worker_id_,
@@ -369,6 +454,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
       .correlation_id_     = state->claim_.activity_.run_id_,
       .event_payload_json_ = failed_payload(state->claim_, result, retry_at),
       .failed_at_          = finished_at,
+      .unresolved_         = unresolved,
   });
   if (!failed) {
     if (expected_control_fence(*_repository, state->claim_, failed.error()))
@@ -440,6 +526,9 @@ auto activity_supervisor::run() -> async::task<std::expected<void, error>> {
     if (!recovered) {
       co_await stop_children();
       co_return std::unexpected(error(error_code::store, std::string(recovered.error().message())));
+    }
+    if (_configuration.after_recovery_) {
+      _configuration.after_recovery_(*recovered);
     }
     auto fired = _repository->fire_due_timers(now);
     if (!fired) {

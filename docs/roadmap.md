@@ -36,6 +36,32 @@ only proof of absence, a crash in the process-start window reports ambiguity
 rather than absence, and staged output is reclaimed by reference rather than by
 age. Reconcilers read a value-typed evidence view with no database handle.
 
+That evidence is now consumed by the durable workers themselves, which completes
+the library-consumption extension milestone. Recovery classifies an expiring
+attempt from its committed records instead of from `dispatch_state` and the
+frozen effect class alone: an outcome proven under a live fence parks the
+activity for acceptance rather than repeating an effect whose result is already
+known -- including for an `idempotent` contract, where the effect class alone
+would have handed the work straight back to a worker -- and an admitted intent
+contradicts `not_dispatched`, so it can no longer grant a retry. A proven
+outcome is then accepted exactly once, fenced on the parked status and on the
+owning run's cancellation generation, settling the attempt's retained
+`uncertain` reservation in the same transaction so a retry can neither reset the
+run budget nor spend the same capacity twice. Documentary proof is refused at the
+durable boundary as well as in the reconciler, so a report from an obsolete fence
+documents a prior effect without reviving eligibility or overwriting a terminal
+outcome. A worker losing the right to commit its result now documents the
+attempt's outcome before unwinding, and claims terminality only for a handler
+that actually reached success; a handler that admitted an effect and then failed
+parks the activity as unresolved instead of asserting a terminal failure the
+runtime cannot prove. ADR-0045 deliberately left the source of `start_token`
+unbuilt; it is now the kernel's own process start marker, read through
+`/proc` on Linux and `proc_pidinfo` on macOS with no added dependency, and a host
+that cannot obtain a trustworthy one records that fact rather than substituting a
+weaker token, so ownership stays `unknown` instead of being falsely proven.
+Evidence staging is swept by reference at startup, with the store answering the
+reference question and the service owning the deletion.
+
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
 [data-model.md](data-model.md). Milestones are ordered to prove the durability

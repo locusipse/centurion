@@ -252,6 +252,49 @@ export enum class effect_disposition {
   resolved,           /**< Terminal evidence proves what the effect did. */
 };
 
+/**
+ * @brief Why a host could or could not produce a trustworthy process start token (ADR-0045).
+ *
+ * ADR-0045 fixes that the token must be recorded and compared but leaves its source to the host,
+ * because it is platform-specific. It also fixes what a host must do when it cannot obtain one:
+ * record that fact rather than substitute a weaker one. `unsupported_platform` and `unavailable`
+ * are therefore first-class outcomes, not errors to paper over -- a pid on its own is not a
+ * degraded token, it is no token at all.
+ */
+export enum class attestation_status {
+  attested,             /**< An authoritative process start marker was read for this pid. */
+  unsupported_platform, /**< This build has no authoritative source for a start marker. */
+  unavailable,          /**< The platform source exists but did not answer for this pid. */
+};
+
+/**
+ * @brief A host's attempt to establish a process's start marker.
+ *
+ * `identity_` is populated only when `status_` is `attested`. There is deliberately no fallback
+ * identity: publishing a pid with an invented token would let two unrelated processes compare
+ * equal and be classified `owned`, which is exactly the false proof the start token exists to
+ * prevent.
+ */
+export struct process_start_attestation {
+  attestation_status                            status_{}; /**< Whether a trustworthy marker was obtained. */
+  std::optional<store::effect_process_identity> identity_; /**< Complete identity, only when attested. */
+  std::string                                   detail_;   /**< Redacted operator-facing reason when not attested. */
+};
+
+/**
+ * @brief Read an authoritative process start marker for one live process.
+ *
+ * The marker is the process's own start time as the kernel reports it, which a reused pid cannot
+ * reproduce: on Linux from `/proc/<pid>/stat` combined with the boot identifier, and on macOS from
+ * `proc_pidinfo`'s BSD task info. Both are read through platform interfaces already available to
+ * the process; no dependency is introduced. On any other platform, or when the source does not
+ * answer, the result reports that rather than inventing a substitute.
+ *
+ * @param pid Operating-system process identifier to attest.
+ * @return An attested identity, or the classified reason no trustworthy token exists.
+ */
+export [[nodiscard]] auto attest_process_start(std::int64_t pid) -> process_start_attestation;
+
 /** @brief A recorded or observed process together with the operation it was started for. */
 export struct process_claim {
   store::effect_process_identity identity_;      /**< Pid, start token, and process-tree ownership. */
@@ -287,6 +330,20 @@ export enum class process_ownership {
  */
 export [[nodiscard]] auto classify_process_ownership(const std::optional<process_claim>& recorded,
                                                      const std::optional<process_claim>& observed) -> process_ownership;
+
+/**
+ * @brief Observe a live process at one pid as a comparable claim.
+ *
+ * The observation is produced only when the running process can itself be attested, so a pid that
+ * has been recycled yields a claim carrying the *new* process's marker and classifies as `reused`
+ * rather than `owned`. An exited process, or one this host cannot attest, yields no observation at
+ * all, which classifies as `unknown` -- never as proof the process never ran.
+ *
+ * @param pid Operating-system process identifier to observe.
+ * @param operation_key Operation the caller is probing on behalf of.
+ * @return An observed claim, empty when nothing comparable is there.
+ */
+export [[nodiscard]] auto observe_process_start(std::int64_t pid, std::string operation_key) -> std::optional<process_claim>;
 
 /**
  * @brief Value-typed read-only projection of one activity's committed effect evidence.
@@ -414,6 +471,62 @@ export [[nodiscard]] auto reconcile(const evidence_view& evidence) -> reconcilia
 export auto load_evidence(const store::activity_repository& repository, std::string_view activity_id)
     -> std::expected<evidence_view, store::error>;
 
+/** @brief What one pass of reconciliation concluded about a single parked activity. */
+export struct reconciliation_outcome {
+  std::string           activity_id_;        /**< Activity the finding describes. */
+  effect_disposition    disposition_{};      /**< What its committed evidence proves. */
+  reconciliation_action action_{};           /**< What that evidence permitted. */
+  bool                  accepted_{};         /**< A proven outcome was accepted by this pass. */
+  bool                  documentary_only_{}; /**< The proof arrived under an obsolete fence. */
+  std::string           detail_;             /**< Redacted operator-facing explanation. */
+};
+
+/** @brief Summary of one reconciliation pass over parked activities. */
+export struct reconciliation_summary {
+  std::size_t                         inspected_{}; /**< Parked activities read. */
+  std::size_t                         accepted_{};  /**< Proven outcomes accepted, once each. */
+  std::size_t                         awaiting_{};  /**< Activities whose outcome remains unknown. */
+  std::vector<reconciliation_outcome> outcomes_;    /**< Per-activity findings, in inspection order. */
+};
+
+/**
+ * @brief Reconcile activities recovery parked, accepting only what evidence proves.
+ *
+ * This is the consumer side of ADR-0045 in the durable runtime. For each parked activity it reads
+ * committed records into a value-typed view, decides purely from that value, and then performs at
+ * most one durable action: accepting a proven outcome exactly once. It never repeats an effect,
+ * never probes an external system, and never fails the pass because one activity could not be
+ * settled -- an activity whose fence moved under it simply stays parked and visible.
+ *
+ * Documentary proof is deliberately not accepted. A record published under an obsolete generation
+ * documents that an effect happened; letting it drive a status change would let an expired lease
+ * resurrect a cancelled run, which is the fence the cancellation generation exists to enforce.
+ *
+ * @param repository Durable activity repository owning parked activities and their records.
+ * @param identifiers UUIDv7 source used for acceptance events.
+ * @param now Acceptance time.
+ * @param limit Maximum parked activities inspected in this pass.
+ * @return Per-activity findings and counts, or a classified store error.
+ */
+export auto reconcile_recovered_activities(store::activity_repository&         repository,
+                                           const std::function<std::string()>& identifiers, store::timestamp now,
+                                           std::size_t limit) -> std::expected<reconciliation_summary, store::error>;
+
+/** @brief A committed process-start checkpoint and whether its identity is attested. */
+export struct published_process_start {
+  store::published_effect_record record_;        /**< The committed checkpoint. */
+  attestation_status             attestation_{}; /**< Whether the record carries a trustworthy identity. */
+  std::string                    detail_;        /**< Redacted reason, when no identity could be attested. */
+
+  /**
+   * @brief Whether this record asserts a comparable process identity.
+   * @return `true` only when a trustworthy start token was recorded.
+   */
+  [[nodiscard]] auto attested() const -> bool {
+    return attestation_ == attestation_status::attested;
+  }
+};
+
 /**
  * @brief Fenced intent, checkpoint, and evidence publication for one executing attempt.
  *
@@ -465,6 +578,25 @@ public:
    */
   auto publish_process_identity(std::string operation_key, store::effect_process_identity identity, std::string content_json,
                                 store::timestamp published_at) -> std::expected<store::published_effect_record, store::error>;
+
+  /**
+   * @brief Attest and record a process this attempt started, honestly on either outcome.
+   *
+   * When the host can read an authoritative start marker this publishes a complete typed identity,
+   * which is what later lets recovery prove ownership. When it cannot, it publishes a checkpoint
+   * that carries **no** typed identity and says so in its content. That difference is deliberate:
+   * an unattested checkpoint can never be mistaken for an ownership claim, so
+   * `classify_process_ownership` reports `unknown` for it instead of comparing two invented tokens
+   * and concluding `owned`. Either way a checkpoint commits, so the attempt is `unresolved` rather
+   * than `ambiguous_start` and recovery knows a process was started.
+   *
+   * @param operation_key Stable key identifying this checkpoint within the attempt.
+   * @param pid Operating-system process identifier that was started.
+   * @param published_at Publication time.
+   * @return The committed record and how it was attested, or a classified error.
+   */
+  auto publish_process_start(std::string operation_key, std::int64_t pid, store::timestamp published_at)
+      -> std::expected<published_process_start, store::error>;
 
   /**
    * @brief Record progress for an admitted operation without asserting an outcome.
