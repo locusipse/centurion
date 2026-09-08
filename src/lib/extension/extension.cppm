@@ -526,4 +526,22 @@ export auto missing_contracts(const registry& source, const store::activity_repo
                               const std::vector<std::string>& resolvable_contract_ids)
     -> std::expected<std::vector<contract_diagnostic>, store::error>;
 
+/**
+ * @brief Record every authorized contract durably and return each qualified name's persisted row id.
+ *
+ * Recording is idempotent on the frozen tuple, exactly as `record_contracts`; this variant keeps the
+ * per-name correspondence a caller needs to pin a *new* scheduling decision to the row identifying the
+ * exact contract it resolved, rather than only the flat id list `record_contracts` returns for the
+ * worker's claim filter.
+ *
+ * @param source Registry whose authorized descriptors are being persisted.
+ * @param repository Durable activity repository owning contract rows.
+ * @param identifiers UUIDv7 source used only when a contract is recorded for the first time.
+ * @param recorded_at Admission time used only on first record.
+ * @return Qualified name to durable contract row id, or a classified store error.
+ */
+export auto record_contract_ids(const registry& source, store::activity_repository& repository,
+                                const std::function<std::string()>& identifiers, store::timestamp recorded_at)
+    -> std::expected<std::unordered_map<std::string, std::string>, store::error>;
+
 } // namespace centurion::extension

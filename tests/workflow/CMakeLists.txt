@@ -1,4 +1,4 @@
-add_executable(centurion_workflow_tests workflow_worker_tests.cpp)
+add_executable(centurion_workflow_tests workflow_worker_tests.cpp lua_contract_admission_tests.cpp)
 
 set_target_properties(centurion_workflow_tests PROPERTIES CXX_MODULE_STD ON)
 
@@ -8,8 +8,9 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_workflow_tests
-  PRIVATE centurion::workflow centurion::lua centurion::notify centurion::runtime_policy centurion::options centurion::warnings
-          SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
+  PRIVATE centurion::workflow centurion::lua centurion::extension centurion::activity centurion::notify
+          centurion::runtime_policy centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
+          centurion_catch2_compat)
 
 catch_discover_tests(centurion_workflow_tests TEST_PREFIX "centurion.workflow."
                      PROPERTIES LABELS "workflow")

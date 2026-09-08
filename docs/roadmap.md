@@ -18,8 +18,13 @@ only pinned activities whose contract it resolves exactly, so a missing
 implementation blocks its own work without being claimed, dispatched, or failed
 while unrelated compatible runs proceed, and blocked contracts are inspectable
 without dispatch. Activity rows written before this migration carry no reference
-and keep their legacy builtin meaning. Compatible Lua effect admission remains
-open work.
+and keep their legacy builtin meaning. The Lua host's `durable_v3` compatibility
+surface (`lua-5.5-v3`) now resolves a scheduled activity's effect class and
+pinned contract row from `centurion.extension`'s registered, authorized
+descriptors, refusing an unknown or unauthorized contract before scheduling;
+every earlier surface keeps emitting the legacy `pure`, contract-less command
+unchanged, and a replayed `durable_v3` command trusts the row already recorded
+for it rather than re-resolving against a possibly-changed live registry.
 That slice now also publishes fenced durable effect evidence under migration
 0025 and [ADR-0045](adr/0045-fenced-durable-extension-evidence.md). A handler
 commits an intent before it starts an effect, checkpoints typed process
