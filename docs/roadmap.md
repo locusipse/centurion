@@ -168,10 +168,13 @@ advertising it and refusing every call.
 
 The on-demand shared host now has its startup half, under
 [ADR-0049](adr/0049-on-demand-shared-host-ownership.md) and `centurion::host`
-(`src/lib/host/`). One startup owner per canonical profile/state identity holds a
+(`src/lib/host/`). One startup owner per canonical protocol/state identity holds a
 kernel-owned `flock` for its whole process lifetime, so exclusivity is decided by
 a single syscall — there is no window in which two callers both believe they may
-start — and a crashed owner frees the identity with no sweep and no timeout.
+start — and a crashed owner frees the identity with no sweep and no timeout. The
+configuration fingerprint is checked but does not partition the identity, so two
+profiles over one database therefore contend and the loser is refused rather than
+both starting.
 Readiness is published only after the owner's launcher reports the host serving,
 into an atomically renamed owner-only endpoint record carrying the identity, the
 socket target, a per-instance identifier, the catalog digest, and the owner's
