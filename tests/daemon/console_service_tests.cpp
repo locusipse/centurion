@@ -12,6 +12,7 @@
 #include "run_control_console_bridge.hpp"
 #include "workspace_readiness.hpp"
 
+#include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/console.pb.h>
@@ -2725,12 +2726,50 @@ TEST_CASE("every capability key an operation declares is emitted by the health s
                                                               centurion::service::artifact_capability_probe(staging, published)));
   const auto                          health = adapter.health();
 
-  for (auto value = 0U; value <= static_cast<unsigned>(centurion::service::rpc_operation::abort_artifact_upload); ++value) {
+  // The one declared key no health projection emits, named rather than left
+  // outside a bound that stops at whichever enumerator was last when this was
+  // written. `centurion.workflow.bundles` is declared by StartBundleRun and
+  // ListWorkflowBundles and resolved by `bundle_capability_probe`, but the only
+  // transport that arms those methods — the owner-only Unix listener — routes no
+  // `Health.Check`, and the two transports that do route it (loopback, TLS)
+  // deliberately arm no bundle surface. So there is presently no health
+  // projection this key could be emitted from; it is un-negotiable for want of a
+  // surface, not because an emission was forgotten. Closing that belongs with the
+  // bundle lifecycle work (task 6472), not here.
+  //
+  // The exception is fail-loud rather than silent: the two assertions below pin
+  // exactly why it is claimed, so the moment a health-routing transport composes
+  // the bundle probe, this case fails and forces the entry to be removed.
+  constexpr std::array<std::string_view, 1> keys_no_health_projection_emits{"centurion.workflow.bundles"};
+  const auto                                is_excluded = [&](std::string_view key) {
+    return std::ranges::find(keys_no_health_projection_emits, key) != keys_no_health_projection_emits.end();
+  };
+
+  for (auto value = 0U; value < centurion::service::rpc_operation_count; ++value) {
     const auto key = centurion::service::rpc_semantics(static_cast<centurion::service::rpc_operation>(value)).capability_;
     if (key.empty())
       continue; // the baseline run/health surface declares no key and is never gated
     INFO(centurion::service::rpc_semantics(static_cast<centurion::service::rpc_operation>(value)).name_);
+    if (is_excluded(key)) {
+      // The exclusion's own precondition: this fully composed chain cannot resolve
+      // the key, and health does not emit it. Both must hold for the skip to be
+      // honest, and both stop holding the moment the probe is wired in.
+      CHECK_FALSE(adapter.advertised_capability(key).has_value());
+      CHECK_FALSE(health.capabilities().contains(std::string(key)));
+      continue;
+    }
     CHECK(health.capabilities().contains(std::string(key)));
+  }
+
+  // The excluded key is not orphaned: it is still declared by an operation, so the
+  // entry above describes a real surface rather than a stale string.
+  for (const auto excluded : keys_no_health_projection_emits) {
+    std::size_t declaring_operations = 0U;
+    for (auto value = 0U; value < centurion::service::rpc_operation_count; ++value)
+      if (centurion::service::rpc_semantics(static_cast<centurion::service::rpc_operation>(value)).capability_ == excluded)
+        ++declaring_operations;
+    INFO(excluded);
+    CHECK(declaring_operations > 0U);
   }
 
   // The asymmetry itself, asserted rather than described: the key resolves at the
@@ -2738,7 +2777,7 @@ TEST_CASE("every capability key an operation declares is emitted by the health s
   // All three must hold together — this is one coherent state, not a gap.
   CHECK(adapter.advertised_capability("centurion.console.session_close_command").has_value());
   CHECK_FALSE(health.capabilities().contains("centurion.console.session_close_command"));
-  for (auto value = 0U; value <= static_cast<unsigned>(centurion::service::rpc_operation::abort_artifact_upload); ++value)
+  for (auto value = 0U; value < centurion::service::rpc_operation_count; ++value)
     CHECK(centurion::service::rpc_semantics(static_cast<centurion::service::rpc_operation>(value)).capability_ !=
           "centurion.console.session_close_command");
 }

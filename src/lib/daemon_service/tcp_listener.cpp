@@ -205,21 +205,39 @@ constexpr auto operation_for_method(std::uint8_t method) -> std::optional<rpc_op
 // assertion in run_service_tests.cpp (task 5307): that one proves every
 // enumerator has a canonical semantics row; this one proves every enumerator has
 // a wire method. Exactly-once also rejects two operations aliased onto one byte.
+//
+// The bundle surface is the one deliberate exclusion, and it is stated as an
+// explicit list rather than left outside a bound that stops at the last
+// enumerator anyone remembered. A bound is not a decision: it silently absorbs
+// every operation appended after it, so the exclusion and the oversight become
+// indistinguishable. Naming the excluded operations makes removing one from this
+// list — or adding a new one to it — a deliberate edit, and every enumerator
+// outside the list must still route.
+constexpr std::array unrouted_on_loopback{rpc_operation::start_bundle_run, rpc_operation::list_workflow_bundles};
+
+constexpr auto is_unrouted_on_loopback(rpc_operation operation) -> bool {
+  for (const auto excluded : unrouted_on_loopback)
+    if (excluded == operation)
+      return true;
+  return false;
+}
+
 consteval auto every_operation_routes_to_one_method() -> bool {
-  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+  for (auto value = 0U; value < rpc_operation_count; ++value) {
     const auto  operation   = static_cast<rpc_operation>(value);
     std::size_t occurrences = 0U;
     for (auto method = 1U; method <= 255U; ++method)
       if (operation_for_method(static_cast<std::uint8_t>(method)) == operation)
         ++occurrences;
-    if (occurrences != 1U)
+    if (occurrences != (is_unrouted_on_loopback(operation) ? 0U : 1U))
       return false;
   }
   return true;
 }
 
 static_assert(every_operation_routes_to_one_method(),
-              "every rpc_operation must map to exactly one loopback transport method byte");
+              "every rpc_operation outside the declared loopback exclusion list must map to exactly one method byte, and "
+              "every excluded one to none");
 
 // The probe-coverage half of the same invariant (task 5881). Routing an operation
 // is not enough: the gate this listener composes per dispatch must also be able to
@@ -230,12 +248,25 @@ static_assert(every_operation_routes_to_one_method(),
 // This listener composes all three sources — `console_service` answers its own
 // keys, and it is constructed with `workspace_capability_probe` fronting
 // `artifact_capability_probe` in one chain (see the composition in `dispatch`) —
-// and the assertion above proves it routes every operation, so the routed set here
-// is the whole enum rather than a hand-kept list that could go stale.
+// and the assertion above proves it routes every operation outside
+// `unrouted_on_loopback`, so the routed set here is derived from that one
+// exclusion list rather than restated as a second hand-kept roster that could go
+// stale against it. Note what this therefore does *not* claim: the bundle probe
+// is deliberately absent from the composed sources because the bundle surface is
+// unrouted. That is a statement about which methods dispatch here, not about
+// which runs this listener may read — bundle *ownership* on GetRun/WatchRun/
+// FollowRun is enforced by the `bundle_repository` the dispatch composition
+// attaches, and the two must not be conflated (ADR-0047).
 consteval auto loopback_probe_resolves_every_routed_key() -> bool {
-  std::array<rpc_operation, static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U> routed{};
-  for (auto value = 0U; value < routed.size(); ++value)
-    routed[value] = static_cast<rpc_operation>(value);
+  std::array<rpc_operation, rpc_operation_count - unrouted_on_loopback.size()> routed{};
+  std::size_t                                                                  next = 0U;
+  for (auto value = 0U; value < rpc_operation_count; ++value) {
+    const auto operation = static_cast<rpc_operation>(value);
+    if (!is_unrouted_on_loopback(operation))
+      routed[next++] = operation;
+  }
+  if (next != routed.size())
+    return false;
   return capability_probe_covers(routed, capability_probe_source::console | capability_probe_source::workspace |
                                              capability_probe_source::artifact);
 }
@@ -681,13 +712,23 @@ struct tcp_listener::impl {
       store::tool_call_repository   tool_repository(*database);
       store::rpc_request_repository request_repository(*database);
       store::rpc_audit_repository   audit_repository(*database);
-      run_service                   service(
+      // The bundle surface itself (StartBundleRun / ListWorkflowBundles) is not
+      // routed on this transport, but that is a routing fact and not an
+      // authorization one: a run this listener never could have admitted is
+      // still readable through the GetRun / WatchRun / FollowRun trio it does
+      // serve, against the same database the owner-only Unix listener admits
+      // into. authorize_run_lineage fails open when `_bundle_repository` is
+      // null — a bundle-admitted run carries no console link by schema fence,
+      // so console lineage cannot gate it — so the ownership check is armed
+      // here for exactly the read surface this listener exposes.
+      store::bundle_repository bundle_repository(*database);
+      run_service              service(
           repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
           [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
             if (signal)
               signal(run_id, action != run_control_action::resume, action == run_control_action::cancel);
           },
-          configuration_.run_policy_snapshot_, configuration_.run_budget_snapshot_);
+          configuration_.run_policy_snapshot_, configuration_.run_budget_snapshot_, &bundle_repository);
       interaction_service interactions(interaction_repository, console_repository);
       workspace_service   workspaces(workspace_repository, request_repository);
       agent_service       agents(turn_repository, tool_repository, repository);

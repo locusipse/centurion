@@ -359,7 +359,7 @@ TEST_CASE("console mutation, cursor, and lineage fields keep their golden number
 TEST_CASE("RunService preserves its original methods and adds operational control", "[protocol][run][compatibility]") {
   const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.RunService");
   REQUIRE(service != nullptr);
-  REQUIRE(service->method_count() == 8);
+  REQUIRE(service->method_count() == 10);
   CHECK(service->method(0)->name() == "StartRun");
   CHECK(service->method(1)->name() == "GetRun");
   CHECK(service->method(2)->name() == "ListRuns");
@@ -368,8 +368,34 @@ TEST_CASE("RunService preserves its original methods and adds operational contro
   CHECK(service->method(5)->name() == "PauseRun");
   CHECK(service->method(6)->name() == "ResumeRun");
   CHECK(service->method(7)->name() == "CancelRun");
+  // The non-console bundle surface is appended, so every shipped method keeps
+  // the position a client already froze.
+  CHECK(service->method(8)->name() == "StartBundleRun");
+  CHECK(service->method(9)->name() == "ListWorkflowBundles");
   CHECK_FALSE(service->method(0)->server_streaming());
   CHECK(service->method(3)->server_streaming());
+  CHECK_FALSE(service->method(8)->server_streaming());
+  CHECK_FALSE(service->method(9)->server_streaming());
+
+  // A bundle start is idempotent on the same key layout as StartRun, and it
+  // names a bundle rather than an opaque definition identifier so a caller can
+  // never reach a definition no bundle installed.
+  CHECK(field_number(centurion::v1::StartBundleRunRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::StartBundleRunRequest::descriptor(), "bundle_name") == 2);
+  CHECK(field_number(centurion::v1::StartBundleRunRequest::descriptor(), "bundle_version") == 3);
+  CHECK(field_number(centurion::v1::StartBundleRunRequest::descriptor(), "input") == 4);
+  CHECK(centurion::v1::StartBundleRunRequest::descriptor()->FindFieldByName("workflow_definition_id") == nullptr);
+  CHECK(field_number(centurion::v1::StartBundleRunResponse::descriptor(), "run") == 1);
+  CHECK(field_number(centurion::v1::StartBundleRunResponse::descriptor(), "bundle") == 2);
+  CHECK(field_number(centurion::v1::WorkflowBundle::descriptor(), "qualified_name") == 4);
+  // ADR-0048's lifecycle fields are appended, never renumbered: the mutable
+  // selection is a new field on WorkflowBundle, and a start selecting the
+  // published version says so explicitly instead of giving a bundle_version this
+  // package already refuses a second meaning.
+  CHECK(field_number(centurion::v1::WorkflowBundle::descriptor(), "published") == 8);
+  CHECK(field_number(centurion::v1::StartBundleRunRequest::descriptor(), "use_published_version") == 6);
+  CHECK(field_number(centurion::v1::ListWorkflowBundlesRequest::descriptor(), "page") == 1);
+  CHECK(field_number(centurion::v1::ListWorkflowBundlesResponse::descriptor(), "page") == 2);
 
   CHECK(field_number(centurion::v1::Run::descriptor(), "id") == 1);
   CHECK(field_number(centurion::v1::Run::descriptor(), "last_event_sequence") == 10);

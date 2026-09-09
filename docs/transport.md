@@ -169,6 +169,82 @@ The Agent loopback surface is currently `get_agent_turn` only; `ListAgentTurns`
 and `WatchAgentTurn` exist in `agent.proto` but are not yet wired to the
 loopback transport.
 
+`RunService` also defines the non-console host-installed bundle surface
+(`StartBundleRun`, `ListWorkflowBundles`,
+[ADR-0047](adr/0047-host-installed-bundle-admission.md)). It is deliberately
+absent from the roster above: it has no loopback method tag and is armed only on
+the owner-only Unix gRPC listener. Both operations declare the
+capability key `centurion.workflow.bundles`, resolved by a probe over the live
+bundle schema, so a transport that does not compose that probe — this loopback
+listener, the in-process adapter, and the remote TLS listener — resolves the key
+to `nullopt` and refuses the operation. A client therefore learns that support is
+absent from the advertised capability set rather than inferring it from the
+Protobuf declaration. The probe covers both the immutable bundle tables and the
+mutable admission lifecycle migration 0028 adds
+([ADR-0048](adr/0048-bundle-admission-lifecycle.md)): a start consults the
+lifecycle, so a database migrated to 0027 but not 0028 reports the surface
+unsupported instead of advertising it and refusing every call.
+
+Two appended fields carry that lifecycle on the wire, neither renumbering nor
+redefining anything: `WorkflowBundle.published` says whether a listed version is
+the one a start naming no version resolves to, and
+`StartBundleRunRequest.use_published_version` selects it. A request setting the
+flag must leave `bundle_version` unset — a start states one selection. The
+canonical request digest appends its published marker only when the flag is set,
+so a request written before the selector existed keeps the digest it already
+committed under and a retry across an upgrade replays instead of surfacing as an
+idempotency conflict. A retired version refuses new admission with the
+byte-identical `not_found` an unknown bundle gives and is absent from
+`ListWorkflowBundles`, while every run it already admitted stays readable through
+`GetRun`, `WatchRun`, and `FollowRun`. That refusal applies only to a `request_id`
+that has not already succeeded: a completed start replays ahead of the lifecycle
+check, so withdrawing or re-selecting a version narrows *new* admission without
+stranding a caller that lost its acknowledgement and no longer knows its run id.
+The replayed response carries the bundle that **admitted** the run, not the one
+published when the retry arrived, so `run` and `bundle` in one message always name
+the same admission.
+
+**Not arming that surface is not the same as not enforcing bundle ownership**,
+and the two must not be read as one statement. Runs admitted through the Unix
+listener live in the same database this listener reads, so a loopback caller
+holding the shared token could otherwise retrieve another principal's
+bundle-admitted run — its durable input and its complete event history — through
+`GetRun`, `WatchRun`, or `FollowRun`, none of which are bundle methods. The
+ownership check in `run_service::authorize_run_lineage` is armed by
+*composition*: it fails open when the service is built with a null
+`bundle_repository`, and a bundle-admitted run is console-unlinked by schema
+fence, so console lineage does not cover it. This listener therefore constructs a
+`bundle_repository` for every dispatch even though it routes no bundle method,
+and a listener-composition test pins that, mirroring the existing console-axis
+guard.
+
+### The Unix listener's own surface (task 6471)
+
+The owner-only Unix gRPC listener (`src/lib/daemon_service/grpc/unix/`) is a
+separate `RunService` + partial `ConsoleService` server, not the loopback
+listener the roster above describes; its served surface is documented in
+[its own README](../src/lib/daemon_service/grpc/unix/README.md) rather than
+restated here. It now also arms `CancelRun` — transport exposure only, reusing
+`CancelRun`'s existing selected-console-lineage semantics unchanged, exactly the
+class of change the console-surface commit made for `ConsoleService`. It does
+**not** register `InteractionService` at all. gRPC synthesizes `UNIMPLEMENTED`
+immediately for a method belonging to no registered service, as opposed to the
+registered-but-unarmed case documented at the arming site in
+`unix_listener.cpp` (a call queues with no consumer and hangs until the client's
+deadline) — so a caller who tries `AnswerInteraction` against this listener gets
+a fast, clean, classified refusal rather than a hang, and rather than inferring
+support from the Protobuf declaration.
+
+`centurion::client` (`src/lib/client/`, [library-consumption.md](library-consumption.md))
+is the public protocol client built against this listener: typed
+`resolve_endpoint`/`start_run`/`start_bundle_run`/`list_workflow_bundles`/
+`probe_bundle_capability`/`get_run`/`watch_run`/`cancel_run`/`answer_interaction`
+operations reusing the canonical service semantics above unchanged, with no
+daemon execution dependency. Because `CancelRun` and `AnswerInteraction` both
+still require a selected console session, a bundle-admitted (console-less) run
+cannot be cancelled or answered through this client, or through any other
+transport, today.
+
 ### Authentication
 
 The payload's **64-character lowercase-hex bearer token** is validated by

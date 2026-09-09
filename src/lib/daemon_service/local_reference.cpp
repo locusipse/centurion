@@ -9,6 +9,7 @@
  */
 #include "local_reference.hpp"
 
+#include "bundle_readiness.hpp"
 #include "console_service.hpp"
 #include "rpc_audit.hpp"
 #include "rpc_dispatch.hpp"
@@ -101,10 +102,11 @@ auto local_start_run(const std::filesystem::path& database_path, const cs::start
   }
   store::workflow_repository  repository(*database);
   store::console_repository   consoles(*database);
+  store::bundle_repository    bundles(*database);
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
   cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, nullptr, {},
-                                      std::move(policy_snapshot), std::move(budget_snapshot));
+                                      std::move(policy_snapshot), std::move(budget_snapshot), &bundles);
   return cs::dispatch_start_run(service, request,
                                 local_gate<cs::rpc_operation::start_run, cs::capability_probe_source::none>(
                                     principal, audit, authorization_scopes, transport));
@@ -119,9 +121,10 @@ auto local_get_run(const std::filesystem::path& database_path, const cs::get_run
   }
   store::workflow_repository  repository(*database);
   store::console_repository   consoles(*database);
+  store::bundle_repository    bundles(*database);
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
-  cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
+  cs::run_service service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, nullptr, {}, {}, {}, &bundles);
   return cs::dispatch_get_run(service, request,
                               local_gate<cs::rpc_operation::get_run, cs::capability_probe_source::none>(
                                   principal, audit, authorization_scopes, transport));
@@ -136,9 +139,10 @@ auto local_watch_run(const std::filesystem::path& database_path, const cs::watch
   }
   store::workflow_repository  repository(*database);
   store::console_repository   consoles(*database);
+  store::bundle_repository    bundles(*database);
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
-  cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
+  cs::run_service service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, nullptr, {}, {}, {}, &bundles);
   const auto gate = local_gate<cs::rpc_operation::watch_run, cs::capability_probe_source::none>(principal, audit,
                                                                                                 authorization_scopes, transport);
   auto       result = cs::dispatch_watch_run(service, request, gate);
@@ -162,9 +166,10 @@ auto local_follow_run(const std::filesystem::path& database_path, const cs::watc
   }
   store::workflow_repository  repository(*database);
   store::console_repository   consoles(*database);
+  store::bundle_repository    bundles(*database);
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
-  cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
+  cs::run_service service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, nullptr, {}, {}, {}, &bundles);
   const auto gate = local_gate<cs::rpc_operation::watch_run, cs::capability_probe_source::none>(principal, audit,
                                                                                                 authorization_scopes, transport);
   auto       dispatched = cs::dispatch_follow_run(service, request, sink, stop, gate);
@@ -180,6 +185,82 @@ auto local_follow_run(const std::filesystem::path& database_path, const cs::watc
   if (auto recorded = cs::record_watch_run_outcome(gate, outcome); !recorded)
     return std::unexpected(recorded.error());
   return outcome;
+}
+
+auto local_start_bundle_run(const std::filesystem::path& database_path, const cs::start_bundle_run_request& request,
+                            std::string_view principal, std::span<const std::string> authorization_scopes,
+                            cs::audit_transport transport, std::string policy_snapshot, std::string budget_snapshot)
+    -> std::expected<cs::start_bundle_run_response, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository  repository(*database);
+  store::console_repository   consoles(*database);
+  store::bundle_repository    bundles(*database);
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, nullptr, {},
+                                      std::move(policy_snapshot), std::move(budget_snapshot), &bundles);
+  return cs::dispatch_start_bundle_run(
+      service, request,
+      local_gate<cs::rpc_operation::start_bundle_run, cs::capability_probe_source::bundle>(
+          principal, audit, authorization_scopes, transport, cs::bundle_capability_probe(bundles)));
+}
+
+auto local_list_workflow_bundles(const std::filesystem::path& database_path, const cs::list_workflow_bundles_request& request,
+                                 std::string_view principal, std::span<const std::string> authorization_scopes,
+                                 cs::audit_transport transport) -> std::expected<cs::list_workflow_bundles_response, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository  repository(*database);
+  store::console_repository   consoles(*database);
+  store::bundle_repository    bundles(*database);
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::run_service service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, nullptr, {}, {}, {}, &bundles);
+  return cs::dispatch_list_workflow_bundles(
+      service, request,
+      local_gate<cs::rpc_operation::list_workflow_bundles, cs::capability_probe_source::bundle>(
+          principal, audit, authorization_scopes, transport, cs::bundle_capability_probe(bundles)));
+}
+
+auto local_cancel_run(const std::filesystem::path& database_path, const cs::cancel_run_request& request,
+                      std::string_view principal, std::span<const std::string> authorization_scopes,
+                      cs::audit_transport transport) -> std::expected<cs::cancel_run_response, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository    repository(*database);
+  store::console_repository     consoles(*database);
+  store::run_control_repository control_repository(*database);
+  store::bundle_repository      bundles(*database);
+  store::rpc_audit_repository   audit_repository(*database);
+  cs::rpc_audit_recorder        audit(audit_repository);
+  // CancelRun's declared capability key (`centurion.console.run_control`) is
+  // resolved by `console_service::advertised_capability`, exactly as the
+  // console surface already armed on this listener resolves its own keys.
+  // This is transport exposure of an unmodified operation, not a new
+  // authorization decision: the service still requires selected-console
+  // lineage, so a bundle-admitted (non-console) run cannot be cancelled
+  // through this adapter any more than through any other one. `bundles` is
+  // passed for the same reason every sibling composition here passes it --
+  // matching the composition shape, not arming a new bundle-cancel path --
+  // this task records the open question of whether cancel should ever gain
+  // one; today `admit_control`'s `authorized_control_target` join is the sole
+  // authorization check reached and does not consult it.
+  cs::console_engine  engine(database_path);
+  cs::console_service capability_source(engine);
+  cs::run_service     service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, &control_repository, {}, {}, {},
+                              &bundles);
+  return cs::dispatch_cancel_run(
+      service, request,
+      local_gate<cs::rpc_operation::cancel_run, cs::capability_probe_source::console>(
+          principal, audit, authorization_scopes, transport,
+          [&capability_source](std::string_view key) { return capability_source.advertised_capability(key); }));
 }
 
 auto local_watch_console(const std::filesystem::path& database_path, const ::centurion::v1::WatchConsoleRequest& request,

@@ -70,7 +70,10 @@ constexpr auto fixed_time() -> centurion::store::timestamp {
 TEST_CASE("canonical RPC policies cover every shipped operation with bounded deadlines and messages",
           "[service][rpc][semantics][bounds]") {
   using centurion::service::rpc_operation;
-  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+  // Bounded by `rpc_operation_count`, the enum's one stated extent, never by an
+  // enumerator named here: a hard-coded final enumerator keeps compiling and keeps
+  // passing while proving nothing about anything appended after it.
+  for (auto value = 0U; value < centurion::service::rpc_operation_count; ++value) {
     const auto& policy = centurion::service::rpc_semantics(static_cast<rpc_operation>(value));
     CHECK_FALSE(policy.name_.empty());
     CHECK(policy.maximum_request_bytes_ > 0U);
@@ -91,7 +94,7 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
   // at different positions — silently giving every later operation the wrong limits,
   // deadline, and mutating flag. Every row is therefore bound to its enumerator by
   // name here, so a misordered insertion fails loudly instead of drifting.
-  constexpr std::array<std::pair<rpc_operation, std::string_view>, 37> bindings{{
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, 39> bindings{{
       {rpc_operation::start_run, "centurion.v1.RunService.StartRun"},
       {rpc_operation::get_run, "centurion.v1.RunService.GetRun"},
       {rpc_operation::watch_run, "centurion.v1.RunService.WatchRun"},
@@ -129,19 +132,23 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
       {rpc_operation::get_artifact_upload, "centurion.v1.ArtifactService.GetArtifactUpload"},
       {rpc_operation::commit_artifact_upload, "centurion.v1.ArtifactService.CommitArtifactUpload"},
       {rpc_operation::abort_artifact_upload, "centurion.v1.ArtifactService.AbortArtifactUpload"},
+      {rpc_operation::start_bundle_run, "centurion.v1.RunService.StartBundleRun"},
+      {rpc_operation::list_workflow_bundles, "centurion.v1.RunService.ListWorkflowBundles"},
   }};
-  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U,
+  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::list_workflow_bundles) + 1U,
                 "every enumerator must be bound to its canonical method name");
 
   // A size check alone is satisfied by a duplicated entry paired with an
-  // omission: the count stays 37 while one enumerator is bound twice and another
-  // never appears, silently leaving that row's canonical name unchecked below.
-  // This asserts, at compile time, that every enumerator in [start_run,
-  // abort_artifact_upload] appears in the binding list exactly once, so a
-  // duplicate-plus-omission fails to compile instead of passing vacuously.
+  // omission: the count stays correct while one enumerator is bound twice and
+  // another never appears, silently leaving that row's canonical name unchecked
+  // below. This asserts, at compile time, that every enumerator appears in the
+  // binding list exactly once, so a duplicate-plus-omission fails to compile
+  // instead of passing vacuously. The bound comes from the table, which the size
+  // assertion above already ties to the enum, so an appended enumerator cannot
+  // fall outside this proof while still compiling.
   static_assert(
       [](const auto& table) constexpr {
-        for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+        for (auto value = 0U; value < table.size(); ++value) {
           const auto  probed      = static_cast<rpc_operation>(value);
           std::size_t occurrences = 0U;
           for (const auto& entry : table) {
@@ -401,7 +408,7 @@ TEST_CASE("every canonical RPC operation is bound to its declared capability, or
   // `available(...) ? 1U : 0U`, so the key is always present, and a gate that
   // refuses only on an absent value could never refuse — gated in appearance,
   // ungated in effect.
-  constexpr std::array<std::pair<rpc_operation, std::string_view>, 37> gates{{
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, centurion::service::rpc_operation_count> gates{{
       {rpc_operation::start_run, ""},
       {rpc_operation::get_run, ""},
       {rpc_operation::watch_run, ""},
@@ -439,16 +446,21 @@ TEST_CASE("every canonical RPC operation is bound to its declared capability, or
       {rpc_operation::get_artifact_upload, "centurion.artifacts.upload"},
       {rpc_operation::commit_artifact_upload, "centurion.artifacts.upload"},
       {rpc_operation::abort_artifact_upload, "centurion.artifacts.upload"},
+      {rpc_operation::start_bundle_run, "centurion.workflow.bundles"},
+      {rpc_operation::list_workflow_bundles, "centurion.workflow.bundles"},
   }};
-  static_assert(gates.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U,
+  static_assert(gates.size() == centurion::service::rpc_operation_count,
                 "every enumerator must have a declared capability expectation");
 
   // Same duplicate-plus-omission guard the name binding uses: a size check alone is
   // satisfied by one enumerator listed twice and another never listed, which would
-  // leave the omitted operation's gate unchecked while the count still reads 37.
+  // leave the omitted operation's gate unchecked while the count still matches.
+  // Bounded by `rpc_operation_count` rather than by a named enumerator, which is
+  // how `start_bundle_run` and `list_workflow_bundles` previously shipped with no
+  // asserted gate behaviour at all while this assertion still read as exhaustive.
   static_assert(
       [](const auto& table) constexpr {
-        for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+        for (auto value = 0U; value < centurion::service::rpc_operation_count; ++value) {
           const auto  probed      = static_cast<rpc_operation>(value);
           std::size_t occurrences = 0U;
           for (const auto& entry : table) {
@@ -1389,6 +1401,149 @@ WHERE principal = 'centurion:test:nonfinite'
   CHECK(sqlite3_column_int(query, 6) == 0);
   sqlite3_finalize(query);
   sqlite3_close(raw);
+}
+
+TEST_CASE("start run rejects invalid UTF-8, an embedded NUL byte, and an oversized input before effects",
+          "[service][run][literal-data][SCN-2685]") {
+  service_workspace workspace("literal-data-boundaries");
+  auto              connection = open_database(workspace.path() / "centurion.db");
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  centurion::service::run_service service(repository, fixed_time);
+
+  const auto count_runs = [&] {
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open_v2((workspace.path() / "centurion.db").c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+    sqlite3_stmt* statement = nullptr;
+    REQUIRE(sqlite3_prepare_v2(raw, "SELECT count(*) FROM workflow_runs;", -1, &statement, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+    const auto count = sqlite3_column_int64(statement, 0);
+    REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+    REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+    return count;
+  };
+
+  SECTION("invalid UTF-8 is refused, and the offending bytes are not echoed into the refusal") {
+    auto request = start_request("01980000-0000-7000-8000-000000001030");
+    (*request.mutable_input()->mutable_fields())["secret"].set_string_value(std::string("\xC3\x28", 2));
+    const auto before  = count_runs();
+    auto       started = service.start_run(request);
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().code() == centurion::service::error_code::invalid_argument);
+    CHECK(started.error().message() == "input must be valid UTF-8 with no embedded NUL bytes");
+    // The assertion that fails if this mechanism is reverted: a message that
+    // echoed the field or its content would contain "secret" or the raw bytes.
+    CHECK(started.error().message().find("secret") == std::string_view::npos);
+    CHECK(count_runs() == before);
+  }
+
+  SECTION("an embedded NUL byte is refused, even though it is technically valid UTF-8") {
+    auto request = start_request("01980000-0000-7000-8000-000000001031");
+    (*request.mutable_input()->mutable_fields())["credential"].set_string_value(std::string("token=\0-leaked", 14));
+    const auto before  = count_runs();
+    auto       started = service.start_run(request);
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().code() == centurion::service::error_code::invalid_argument);
+    CHECK(started.error().message() == "input must be valid UTF-8 with no embedded NUL bytes");
+    CHECK(started.error().message().find("credential") == std::string_view::npos);
+    CHECK(started.error().message().find("leaked") == std::string_view::npos);
+    CHECK(count_runs() == before);
+  }
+
+  SECTION("a NUL nested inside a list value is found by the same recursive check that finds a reserved key") {
+    auto  request = start_request("01980000-0000-7000-8000-000000001032");
+    auto* values  = (*request.mutable_input()->mutable_fields())["items"].mutable_list_value();
+    values->add_values()->set_string_value("clean");
+    values->add_values()->set_string_value(std::string("dirty\0tail", 10));
+    const auto before  = count_runs();
+    auto       started = service.start_run(request);
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().message() == "input must be valid UTF-8 with no embedded NUL bytes");
+    CHECK(count_runs() == before);
+  }
+
+  SECTION("an input serialized beyond the admitted byte ceiling is refused as resource_exhausted before effects") {
+    const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "64"}};
+    const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, {});
+    REQUIRE(configuration.has_value());
+    const auto                      policy = centurion::runtime_policy::policy_snapshot_json(*configuration);
+    const auto                      budget = centurion::runtime_policy::budget_snapshot_json(*configuration);
+    centurion::service::run_service bounded(repository, fixed_time, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {},
+                                            policy, budget);
+
+    auto oversized = start_request("01980000-0000-7000-8000-000000001033");
+    (*oversized.mutable_input()->mutable_fields())["padding"].set_string_value(std::string(200, 'x'));
+    const auto before  = count_runs();
+    auto       refused = bounded.start_run(oversized);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == centurion::service::error_code::resource_exhausted);
+    CHECK(refused.error().message() == "input exceeds the admitted input byte ceiling");
+    CHECK(count_runs() == before);
+
+    // Negative control: the same 64-byte ceiling admits input that fits under
+    // it, so the refusal above is the ceiling and not an unconditional reject.
+    auto fits = start_request("01980000-0000-7000-8000-000000001034");
+    fits.mutable_input()->clear_fields();
+    (*fits.mutable_input()->mutable_fields())["g"].set_string_value("ok");
+    auto admitted = bounded.start_run(fits);
+    INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+    REQUIRE(admitted.has_value());
+    CHECK(count_runs() == before + 1);
+  }
+}
+
+TEST_CASE("a committed start replays across a shrunken input ceiling because the refusal is computed inside the same "
+          "replay-first transaction",
+          "[service][run][literal-data][positional][SCN-2685]") {
+  // This is the F1 lesson (task 6472) applied to `start_run`'s own admission
+  // path: `create_run` reads its existing ledger row before it ever consults
+  // `deterministic_failure`, so a completed identity is safe to replay
+  // regardless of what a newly configured host would decide about a *fresh*
+  // start under the same identity. If a future change moved this decision
+  // ahead of that replay, this test would start failing the moment the
+  // ceiling shrinks.
+  service_workspace workspace("literal-data-positional-safety");
+  auto              connection = open_database(workspace.path() / "centurion.db");
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+
+  auto request = start_request("01980000-0000-7000-8000-000000001035");
+  (*request.mutable_input()->mutable_fields())["payload"].set_string_value(std::string(48, 'y'));
+
+  std::string run_id;
+  {
+    centurion::service::run_service generous(repository, fixed_time);
+    auto                            started = generous.start_run(request);
+    INFO((started.has_value() ? std::string_view{} : started.error().message()));
+    REQUIRE(started.has_value());
+    run_id = started->run().id();
+  }
+
+  // A host reconfigured with a ceiling too small for this same input would
+  // refuse a *fresh* start with this identity and content.
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "16"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, {});
+  REQUIRE(configuration.has_value());
+  const auto policy = centurion::runtime_policy::policy_snapshot_json(*configuration);
+  const auto budget = centurion::runtime_policy::budget_snapshot_json(*configuration);
+  {
+    centurion::service::run_service shrunken(repository, fixed_time, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr,
+                                             {}, policy, budget);
+    auto                            fresh_with_new_identity = start_request("01980000-0000-7000-8000-000000001036");
+    (*fresh_with_new_identity.mutable_input()->mutable_fields())["payload"].set_string_value(std::string(48, 'y'));
+    auto refused = shrunken.start_run(fresh_with_new_identity);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == centurion::service::error_code::resource_exhausted);
+
+    // The already-committed identity above is unaffected: its replay reads the
+    // durable ledger before this instance's tiny ceiling is ever consulted.
+    auto replayed = shrunken.start_run(request);
+    INFO((replayed.has_value() ? std::string_view{} : replayed.error().message()));
+    REQUIRE(replayed.has_value());
+    CHECK(replayed->run().id() == run_id);
+  }
 }
 
 TEST_CASE("start run records one normalized durable authenticated ledger outcome", "[service][run][ledger]") {

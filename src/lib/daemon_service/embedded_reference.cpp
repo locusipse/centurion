@@ -33,6 +33,16 @@ import centurion.store;
 // one shared `centurion::service::dispatch_*` boundary. The in-process gRPC
 // listener (task 5291) invokes exactly these functions on its server side, so
 // the embedded and in-process transports cannot diverge in semantics.
+//
+// Bundle-ownership posture (ADR-0047): every read of a run through this adapter
+// enforces the admission owner, exactly as the loopback and local paths do.
+// `embedded_principal` is a real principal, not a bypass — a bundle-admitted run
+// owned by someone else projects the same non-leaking `not_found` an absent run
+// gives. The read entry points therefore attach a `bundle_repository`, so
+// GetRun, WatchRun, and the FollowRun the in-process listener routes through
+// `local_follow_run` return one answer for one run rather than three. Trust in
+// this transport governs *authentication* (the principal is asserted, not
+// proven); it does not widen *authorization*.
 
 namespace centurion::daemon {
 
@@ -96,9 +106,10 @@ auto embedded_get_run(const std::filesystem::path& database_path, const cs::get_
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
   store::workflow_repository  repository(*database);
+  store::bundle_repository    bundles(*database);
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
-  cs::run_service             service(repository);
+  cs::run_service service(repository, {}, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
   return cs::dispatch_get_run(service, request, embedded_gate<cs::rpc_operation::get_run>(audit, transport));
 }
 
@@ -110,11 +121,12 @@ auto embedded_watch_run(const std::filesystem::path& database_path, const cs::wa
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
   store::workflow_repository  repository(*database);
+  store::bundle_repository    bundles(*database);
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
-  cs::run_service             service(repository);
-  const auto                  gate   = embedded_gate<cs::rpc_operation::watch_run>(audit, transport);
-  auto                        result = cs::dispatch_watch_run(service, request, gate);
+  cs::run_service service(repository, {}, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+  const auto      gate   = embedded_gate<cs::rpc_operation::watch_run>(audit, transport);
+  auto            result = cs::dispatch_watch_run(service, request, gate);
   if (!result)
     return result;
   const auto outcome =

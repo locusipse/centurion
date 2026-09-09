@@ -276,6 +276,159 @@ Constraints:
 - `source_sha256` must match the stored source before execution.
 - A run references a definition version, never merely a mutable name.
 
+#### `workflow_bundles` (migration 0026 schema)
+
+Migration 0026 implements [ADR-0047](adr/0047-host-installed-bundle-admission.md).
+`workflow_bundles` holds one immutable row per host-installed workflow admission
+contract: bundle name, bundle version, the `name@version` qualified selector, the
+frozen definition it starts, its bounded declared input contract and that
+contract's SHA-256, the canonical sorted JSON array of principals authorized to
+start it, and the installation time. Update and delete triggers make an installed
+row immutable.
+
+Installation is a host-process capability: `store::bundle_repository::install` is
+the only writer, and no `centurion.v1` operation installs, edits, or removes a
+bundle. A caller selects a bundle by name and version, so unlike migration 0024's
+contract rows the identity is `(bundle_name, bundle_version)` rather than the whole
+frozen tuple — selection has to be unambiguous. Reinstalling an identical bundle
+returns the existing row and writes nothing; reinstalling one whose contract,
+authorized principals, or definition *content* differs is refused as a
+redefinition, so changing anything about a bundle means installing a new version.
+Identity uses definition content rather than the definition's minted identifier
+because a host that restarts mints a fresh identifier for unchanged source.
+
+An empty `authorized_principals_json` array is not a wildcard — there is no
+wildcard. A bundle installed without principals is inert.
+
+Constraints and indexes:
+
+- `id` is a UUIDv7 enforced by CHECK: 36 lowercase characters, hyphens at the
+  canonical offsets, version nibble `7`, variant nibble in `[89ab]`, and 32
+  hexadecimal digits once the hyphens are removed.
+- `bundle_name` is non-empty and `bundle_version > 0`, so version zero is not a
+  representable bundle.
+- `qualified_name` is CHECK-pinned to `bundle_name || '@' || bundle_version`, and
+  carries its own `unique (qualified_name)` alongside
+  `unique (bundle_name, bundle_version)` — the selector a caller types and the
+  pair it decomposes to are each unambiguous on their own.
+- `input_contract_json` must satisfy `json_valid` and be a JSON *object*;
+  `input_contract_sha256` must be 64 lowercase hexadecimal characters.
+- `authorized_principals_json` must satisfy `json_valid` and be a JSON *array*.
+  The CHECK enforces only validity and array-ness: sorting and de-duplication
+  are the repository's job (`canonical_principals_json` in `store.cpp`), not the
+  schema's, so a row written by any other path could be unsorted while still
+  satisfying the constraint. Membership queries use `json_each` and do not depend
+  on the ordering.
+- `workflow_bundles_definition_idx` on `(definition_id)` supports the
+  `on delete restrict` reference back to `workflow_definitions`.
+
+#### `bundle_run_admissions` (migration 0026 schema)
+
+| Column | Meaning |
+|---|---|
+| `run_id` | Admitted workflow run, and the row's primary key |
+| `bundle_id` | Frozen bundle that admitted the run |
+| `principal` | Authenticated principal the start was made under |
+| `rpc_request_id` | Owning durable request-ledger row |
+| `admitted_at` | Admission commit time |
+
+Constraints:
+
+- The row is written in the same transaction as the run, its first
+  `workflow.started` event, and the `rpc_requests` row, so an acknowledged
+  non-console start is never visible without its admission.
+- An insert trigger *compares* `principal` against the referenced `rpc_requests`
+  row and aborts on mismatch. It does not re-derive or rewrite the value: a
+  mismatched insert fails rather than being silently corrected, so an admission
+  can never claim an identity the authenticated request was not made under.
+- A migration 0027 insert trigger additionally requires `principal` to appear in
+  the referenced bundle's `authorized_principals_json`, using the same `json_each`
+  membership test the authorized-bundle page query uses. Identity and
+  authorization are separate claims and both are now structural: a direct store
+  call cannot durably record an admission the frozen bundle does not authorize,
+  and that matters because the admission row is the read-authorization target for
+  the run.
+- A bundle admission is refused on a run that already carries a console link, and
+  a console link is refused on a bundle-admitted run. The two admission paths are
+  mutually exclusive at the schema in both directions, so "admitted without a
+  console session" is a durable property of the run rather than a property of the
+  code path that created it.
+- Rows are immutable and are never deleted: the admission is the authorization
+  target for every later read of that run. `run_service::authorize_run_lineage`
+  projects a run whose admission names another principal as the same non-leaking
+  not-found an absent run gives.
+- `bundle_run_admissions_principal_idx` on `(principal, admitted_at, run_id)`
+  serves owner-scoped listing; `bundle_run_admissions_bundle_idx` on
+  `(bundle_id)` serves the `on delete restrict` reference to `workflow_bundles`.
+- Migration 0027's downgrade drops only the authorization trigger and discards no
+  row, so it is unconditionally reversible; the durable-evidence guard lives in
+  0026's downgrade below.
+- Migration 0026's downgrade aborts while any bundle or admission row exists,
+  because a run admitted by a named principal cannot be re-expressed as an unowned
+  baseline run without widening who may inspect it. A database that never
+  installed a bundle downgrades, reapplies, and keeps every identity it had.
+- A migration 0028 insert trigger requires the named bundle to have a lifecycle
+  row in `installed` or `published`, so a withdrawn version cannot admit a new
+  run through any call site. It fails closed on a *missing* lifecycle row too.
+
+#### `workflow_bundle_lifecycle` (migration 0028 schema)
+
+Migration 0028 implements [ADR-0048](adr/0048-bundle-admission-lifecycle.md).
+`workflow_bundles` rows are immutable, so everything a host decides *after*
+installation lives here instead: one mutable row per installed bundle version.
+
+| Column | Meaning |
+|---|---|
+| `bundle_id` | Installed bundle this state describes, and the row's primary key |
+| `bundle_name` | Denormalized selector name, pinned to the bundle row by trigger |
+| `bundle_version` | Denormalized selector version, pinned the same way |
+| `admission_state` | `installed`, `published`, or `retired` |
+| `updated_at` | Time of the last lifecycle decision |
+
+`installed` is startable by `name@version` but is not the name's selection;
+`published` is additionally the single version a start naming no version resolves
+to; `retired` admits no new run under any selector and is retained forever.
+Installation writes the row in the installing transaction as `installed` —
+installing a version never silently reroutes a name's existing selection to it,
+and migration 0028's backfill publishes nothing for the same reason.
+
+`publish`, `retire`, and `uninstall` on `store::bundle_repository` are the only
+writers, and like installation they are host-process capabilities: no
+`centurion.v1` operation reaches them.
+
+Constraints and indexes:
+
+- A partial unique index `workflow_bundle_lifecycle_published_idx` on
+  `(bundle_name) where admission_state = 'published'` makes "at most one
+  published version per name" structural. `publish` demotes the current
+  selection and promotes the new one in one transaction, demote strictly first
+  because SQLite checks a unique index per statement — so a reader sees the old
+  selection or the new one, never two and never none. An invalid publication is
+  refused before anything is written, leaving the previous selection intact.
+- Insert and update triggers pin `bundle_name`/`bundle_version` to the immutable
+  row `bundle_id` names, and refuse repointing a lifecycle row at another bundle.
+  Without them a lifecycle row could publish a selector no installed bundle has.
+- An update trigger makes retirement terminal: no transition out of `retired`.
+  The withdrawal reason is not recorded, so un-retiring would be a decision made
+  without the information that motivated the original one. Rolling forward means
+  publishing a version that was never withdrawn.
+- A delete trigger refuses removal of a lifecycle row. Retirement is a state,
+  never a deletion, and deleting a row would silently return its version to
+  admitting new runs.
+- `workflow_bundle_lifecycle_name_idx` on `(bundle_name, bundle_version)` serves
+  per-name lifecycle sweeps, which is what `uninstall` is: a single set-based
+  update retiring every version of a name, so there is no window in which one
+  version of an uninstalled workflow is still startable. It deletes nothing —
+  the bundle rows, definitions, admissions, runs, and events all remain.
+- `bundle_repository::authorized_bundles` joins this table and excludes `retired`
+  inside the query rather than as a post-filter, exactly as it does for
+  authorization, so a withdrawn bundle is never read into memory.
+- Migration 0028's downgrade aborts while any version is `retired`, because
+  discarding the table would return every withdrawn version to service.
+  Publication is deliberately unguarded: it selects a version only for a start
+  that names none, and no such start exists before 0028, so losing the selection
+  withdraws nothing that was previously reachable.
+
 ### Workflow runs
 
 #### `workflow_runs`

@@ -130,6 +130,41 @@ auto dispatch_start_run(run_service& service, const start_run_request& request, 
   return record_outcome(operation, gate, std::move(response));
 }
 
+auto dispatch_start_bundle_run(run_service& service, const start_bundle_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<start_bundle_run_response, error> {
+  constexpr auto operation = rpc_operation::start_bundle_run;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return record_outcome(operation, gate, std::expected<start_bundle_run_response, error>(std::unexpected(gated.error())),
+                          gated.error().code() == error_code::permission_denied);
+  }
+  auto response = service.start_bundle_run(request, gate.principal_);
+  if (!response) {
+    return record_outcome(operation, gate, std::expected<start_bundle_run_response, error>(std::unexpected(response.error())));
+  }
+  if (auto valid = validate_rpc_response(operation, *response); !valid) {
+    return record_outcome(operation, gate, std::expected<start_bundle_run_response, error>(std::unexpected(valid.error())));
+  }
+  return record_outcome(operation, gate, std::move(response));
+}
+
+auto dispatch_list_workflow_bundles(run_service& service, const list_workflow_bundles_request& request,
+                                    const rpc_gate_context& gate) -> std::expected<list_workflow_bundles_response, error> {
+  constexpr auto operation = rpc_operation::list_workflow_bundles;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return record_outcome(operation, gate, std::expected<list_workflow_bundles_response, error>(std::unexpected(gated.error())),
+                          gated.error().code() == error_code::permission_denied);
+  }
+  auto response = service.list_bundles(request, gate.principal_);
+  if (!response) {
+    return record_outcome(operation, gate,
+                          std::expected<list_workflow_bundles_response, error>(std::unexpected(response.error())));
+  }
+  if (auto valid = validate_rpc_response(operation, *response); !valid) {
+    return record_outcome(operation, gate, std::expected<list_workflow_bundles_response, error>(std::unexpected(valid.error())));
+  }
+  return record_outcome(operation, gate, std::move(response));
+}
+
 auto dispatch_get_run(run_service& service, const get_run_request& request, const rpc_gate_context& gate)
     -> std::expected<get_run_response, error> {
   constexpr auto operation = rpc_operation::get_run;
@@ -180,6 +215,23 @@ auto dispatch_follow_run(run_service& service, const watch_run_request& request,
   // the adapter to observe and record, preserving the single audit record's
   // terminal truth without giving the adapter application authority.
   return {.outcome_ = service.follow_run(request, sink, stop, gate.principal_), .admitted_ = true};
+}
+
+auto dispatch_cancel_run(run_service& service, const cancel_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<cancel_run_response, error> {
+  constexpr auto operation = rpc_operation::cancel_run;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return record_outcome(operation, gate, std::expected<cancel_run_response, error>(std::unexpected(gated.error())),
+                          gated.error().code() == error_code::permission_denied);
+  }
+  auto response = service.cancel_run(request, gate.principal_);
+  if (!response) {
+    return record_outcome(operation, gate, std::expected<cancel_run_response, error>(std::unexpected(response.error())));
+  }
+  if (auto valid = validate_rpc_response(operation, *response); !valid) {
+    return record_outcome(operation, gate, std::expected<cancel_run_response, error>(std::unexpected(valid.error())));
+  }
+  return record_outcome(operation, gate, std::move(response));
 }
 
 } // namespace centurion::service

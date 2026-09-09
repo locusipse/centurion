@@ -25,6 +25,7 @@
 #include <vector>
 
 namespace centurion::store {
+class bundle_repository;
 class console_repository;
 class run_control_repository;
 class workflow_repository;
@@ -69,6 +70,18 @@ using resume_run_request  = ::centurion::v1::ResumeRunRequest;
 using resume_run_response = ::centurion::v1::ResumeRunResponse;
 using cancel_run_request  = ::centurion::v1::CancelRunRequest;
 using cancel_run_response = ::centurion::v1::CancelRunResponse;
+
+/** @brief Protobuf request for starting one host-installed bundle without a console session. */
+using start_bundle_run_request = ::centurion::v1::StartBundleRunRequest;
+
+/** @brief Protobuf response containing the admitted run and the bundle that admitted it. */
+using start_bundle_run_response = ::centurion::v1::StartBundleRunResponse;
+
+/** @brief Protobuf request selecting the bundles one principal may start. */
+using list_workflow_bundles_request = ::centurion::v1::ListWorkflowBundlesRequest;
+
+/** @brief Protobuf response containing one authorized bundle page. */
+using list_workflow_bundles_response = ::centurion::v1::ListWorkflowBundlesResponse;
 
 /** @brief Durable control action supplied to the non-blocking runtime hint. */
 enum class run_control_action { pause, resume, cancel };
@@ -215,6 +228,22 @@ public:
  */
 [[nodiscard]] auto loopback_token_principal(std::string_view validated_token) -> std::string;
 
+/** @brief Canonical capability key gating the non-console host-installed bundle surface. */
+inline constexpr std::string_view workflow_bundle_capability = "centurion.workflow.bundles";
+
+/**
+ * @brief Validate one host-installed bundle input contract's declared shape.
+ * @param contract_json Canonical bundle input contract as JSON.
+ * @return `nullopt` when the contract is usable, otherwise a redacted reason it is not.
+ *
+ * The contract is a bounded declaration — `schema_version`, a `required` object
+ * of field names to JSON type names, and a boolean `additional_properties` — and
+ * deliberately not a general schema language. A host validates a contract with
+ * this before installing it; admission re-checks it and reports a malformed
+ * contract as an internal defect rather than admitting an unchecked input.
+ */
+[[nodiscard]] auto validate_bundle_input_contract(std::string_view contract_json) -> std::optional<std::string>;
+
 /** @brief Return the lowercase SHA-256 digest of canonical semantic request bytes. */
 [[nodiscard]] auto semantic_sha256(std::string_view canonical_bytes) -> std::string;
 
@@ -223,6 +252,7 @@ class run_service {
   store::workflow_repository*    _repository;
   store::console_repository*     _console_repository;
   store::run_control_repository* _control_repository;
+  store::bundle_repository*      _bundle_repository{};
   clock_source                   _clock;
   notify::run_notifier*          _notifier;
   std::chrono::milliseconds      _poll_interval;
@@ -259,6 +289,11 @@ class run_service {
    * ungated baseline run surface, as do embedded and test compositions that
    * attach no console repository. This is the ADR-0032 rule that an identifier
    * is never bearer authority (decision 820).
+   *
+   * A run admitted through a host-installed bundle is authorized the same way:
+   * it belongs to the principal recorded on its admission, and it projects as the
+   * same non-leaking not-found to every other principal, so a bundle start does
+   * not land on the ungated baseline surface merely because it has no console.
    *
    * @param run_id Durable run identifier.
    * @param principal Authenticated caller principal.
@@ -304,12 +339,51 @@ public:
    * @param console_repository Optional selected-console authorization repository.
    * @param control_repository Optional durable run-control repository.
    * @param control_signal Optional post-commit live-work coordination hint.
+   * @param policy_snapshot Frozen effective policy admitted with a new run.
+   * @param budget_snapshot Frozen effective budgets admitted with a new run.
+   * @param bundle_repository Optional host-installed bundle repository. Without
+   *                          it the bundle surface is unavailable and a
+   *                          bundle-admitted run stays on the ungated baseline
+   *                          run surface, exactly as a composition without a
+   *                          console repository does for console lineage.
    */
   explicit run_service(store::workflow_repository& repository, clock_source clock = {}, notify::run_notifier* notifier = nullptr,
                        std::chrono::milliseconds      poll_interval      = std::chrono::milliseconds{250},
                        store::console_repository*     console_repository = nullptr,
                        store::run_control_repository* control_repository = nullptr, run_control_signal control_signal = {},
-                       std::string policy_snapshot = {}, std::string budget_snapshot = {});
+                       std::string policy_snapshot = {}, std::string budget_snapshot = {},
+                       store::bundle_repository* bundle_repository = nullptr);
+
+  /**
+   * @brief Idempotently admit or replay one non-console start of a host-installed bundle.
+   * @param request Versioned Protobuf request naming a bundle and carrying a UUIDv7 request ID.
+   * @param principal Stable authenticated identity that scopes the request ID and is authorized against the bundle.
+   * @return The admitted run with its frozen bundle, or a classified service failure.
+   *
+   * The call creates no console session and can never produce a console-linked
+   * run: the schema refuses a console link on a bundle-admitted run in both
+   * directions. Every deterministic refusal of a well-formed identified request
+   * — an unknown bundle, a retired one, an unauthorized principal, an input the bundle does not
+   * accept, or an input carrying a reserved key — is committed to the request
+   * ledger, so a retry of the same identity replays it and a changed input under
+   * that identity conflicts.
+   */
+  auto start_bundle_run(const start_bundle_run_request& request, std::string_view principal = embedded_principal)
+      -> std::expected<start_bundle_run_response, error>;
+
+  /**
+   * @brief List the host-installed bundles one authenticated principal may start.
+   * @param request Versioned Protobuf request carrying an optional bounded page.
+   * @param principal Authenticated caller principal.
+   * @return The authorized page, or a classified service failure. A retired
+   *         version is absent from the page: the catalog is what the host still
+   *         offers, and an uninstalled workflow lists nothing while every run it
+   *         admitted stays readable. A bundle the
+   *         principal cannot start is absent rather than reported as forbidden.
+   */
+  [[nodiscard]] auto list_bundles(const list_workflow_bundles_request& request,
+                                  std::string_view                     principal = embedded_principal) const
+      -> std::expected<list_workflow_bundles_response, error>;
 
   /** @brief Admit or replay durable pause intent through selected-console lineage. */
   auto pause_run(const pause_run_request& request, std::string_view principal) -> std::expected<pause_run_response, error>;

@@ -286,3 +286,34 @@ schema revision. Generalized turn/checkpoint authority remains migrations
 0016–0020 and 0022; resumable artifact publication remains migrations 0016 and
 0021. Release validation must therefore apply, downgrade, and reapply these
 tracked pairs without rewriting their published checksums.
+
+`0026_workflow_bundles` adds immutable host-installed workflow bundles and the
+non-console run admissions they authorize, implementing
+[ADR-0047](../docs/adr/0047-host-installed-bundle-admission.md). A bundle freezes
+its name, version, `name@version` selector, definition, declared input contract
+and digest, and the canonical sorted array of authorized principals; update and
+delete triggers make an installed row immutable, and `(bundle_name,
+bundle_version)` is unique because a caller selects a bundle by that pair.
+`bundle_run_admissions` records the run, bundle, admitting principal, and owning
+request-ledger row in the transaction that creates the run. Its triggers *compare*
+the recorded principal against that ledger row and abort on mismatch — they never
+rewrite it — and refuse a bundle admission on a console-linked run and a console
+link on a bundle-admitted run, so the two admission paths are mutually exclusive
+in both directions. The downgrade is
+refused while any bundle or admission row exists, because a run admitted by a
+named principal cannot be re-expressed as an unowned baseline run without widening
+who may inspect it; a database that never installed a bundle downgrades and
+reapplies cleanly.
+
+`0027_bundle_admission_authorization` completes the same ADR-0047 fence on the
+authorization axis: an insert into `bundle_run_admissions` must name a principal
+that appears in the referenced bundle's `authorized_principals_json`, tested with
+the same `json_each` membership shape `bundle_repository::authorized_bundles`
+uses. 0026 made the admission's *identity* structural but left its
+*authorization* to one call site, and the admission row is what later reads of
+the run authorize against. The downgrade drops the trigger only — it discards no
+row and is unconditionally reversible, since the durable-evidence guard belongs
+to 0026.
+
+(Migrations 0023-0025 predate this note and are described in
+[../docs/data-model.md](../docs/data-model.md) and their ADRs.)

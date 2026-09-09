@@ -11,6 +11,7 @@ shared service contract.
 |----------------|--------------------------------------------------------------------|
 | `src/lib/activity/` | `centurion::activity` — registry and durable coroutine workers    |
 | `src/lib/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
+| `src/lib/client/`  | `centurion::client` — protocol client with no execution dependency  |
 | `src/lib/http/`    | Bounded libuv/libcurl transport and incremental SSE framing       |
 | `src/lib/identity/` | Shared UUIDv7 generation and stable cross-command identifiers     |
 | `src/lib/model/`   | Provider-neutral failures and OpenAI chat normalization           |

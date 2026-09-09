@@ -65,7 +65,25 @@ enum class rpc_operation {
   get_artifact_upload,
   commit_artifact_upload,
   abort_artifact_upload,
+  start_bundle_run,
+  list_workflow_bundles,
 };
+
+/**
+ * @brief Number of `rpc_operation` enumerators — the single statement of the enum's extent.
+ *
+ * Every exhaustive sweep over the operation enum bounds itself with this, never
+ * by naming the enumerator that happened to be last when it was written. A
+ * hard-coded final enumerator keeps compiling and keeps passing after the enum
+ * grows, while silently proving nothing about anything appended after it; that
+ * defect shipped four times across this codebase before it was found.
+ *
+ * The constant itself cannot go stale unnoticed: `declared_capability_source`
+ * below is an exhaustive switch with no `default:`, so appending an enumerator is
+ * already a build error in this header, and the maintainer fixing it is looking
+ * at this line. `rpc_semantics.cpp` additionally pins `policies.size()` to it.
+ */
+inline constexpr std::size_t rpc_operation_count = static_cast<std::size_t>(rpc_operation::list_workflow_bundles) + 1U;
 
 /**
  * @brief Idempotency behavior fixed for one public operation.
@@ -128,6 +146,7 @@ enum class capability_probe_source : unsigned {
   console   = 1U, /**< Resolved by `console_service::advertised_capability` itself. */
   workspace = 2U, /**< Resolved only behind `workspace_capability_probe`. */
   artifact  = 4U, /**< Resolved only behind `artifact_capability_probe`. */
+  bundle    = 8U, /**< Resolved only behind `bundle_capability_probe`. */
 };
 
 /** @brief Combine probe sources into the mask a gate composition supplies. */
@@ -186,6 +205,9 @@ enum class capability_probe_source : unsigned {
   case rpc_operation::commit_artifact_upload:
   case rpc_operation::abort_artifact_upload:
     return capability_probe_source::artifact;
+  case rpc_operation::start_bundle_run:
+  case rpc_operation::list_workflow_bundles:
+    return capability_probe_source::bundle;
   }
   return capability_probe_source::none;
 }

@@ -132,6 +132,27 @@ using rpc_operation_invocation = std::function<std::expected<void, error>()>;
     -> std::expected<start_run_response, error>;
 
 /**
+ * @brief Route a StartBundleRun call through the canonical gate sequence and the one application authority.
+ * @param service Owning run service.
+ * @param request Parsed StartBundleRun request.
+ * @param gate Normalized call context, principal, and capability probe.
+ * @return The validated StartBundleRun response, or the first canonical failure the gate sequence produced.
+ */
+[[nodiscard]] auto dispatch_start_bundle_run(run_service& service, const start_bundle_run_request& request,
+                                             const rpc_gate_context& gate) -> std::expected<start_bundle_run_response, error>;
+
+/**
+ * @brief Route a ListWorkflowBundles call through the canonical gate sequence and the one application authority.
+ * @param service Owning run service.
+ * @param request Parsed ListWorkflowBundles request.
+ * @param gate Normalized call context, principal, and capability probe.
+ * @return The authorized bundle page, or the first canonical failure the gate sequence produced.
+ */
+[[nodiscard]] auto dispatch_list_workflow_bundles(run_service& service, const list_workflow_bundles_request& request,
+                                                  const rpc_gate_context& gate)
+    -> std::expected<list_workflow_bundles_response, error>;
+
+/**
  * @brief Route a GetRun call through the canonical gate sequence and the one application authority.
  * @param service Owning run service.
  * @param request Parsed GetRun request.
@@ -168,5 +189,15 @@ using rpc_operation_invocation = std::function<std::expected<void, error>()>;
  */
 [[nodiscard]] auto dispatch_follow_run(run_service& service, const watch_run_request& request, const event_sink& sink,
                                        std::stop_token stop, const rpc_gate_context& gate) -> follow_run_dispatch_result;
+
+/**
+ * @brief Route a CancelRun call through the canonical gate sequence and the one application authority.
+ * @param service Owning run service.
+ * @param request Parsed CancelRun request.
+ * @param gate Normalized call context, principal, and capability probe.
+ * @return The validated CancelRun response, or the first canonical failure the gate sequence produced.
+ */
+[[nodiscard]] auto dispatch_cancel_run(run_service& service, const cancel_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<cancel_run_response, error>;
 
 } // namespace centurion::service

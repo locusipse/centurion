@@ -23,6 +23,10 @@ elseif(CASE MATCHES "^cli-to-(store|workflow|model|activity)$")
   set(execution_target "centurion_${CMAKE_MATCH_1}")
   set(expected_diagnostic
       "CLI target depends on daemon execution component: cli_client -> cli_bridge -> ${execution_target}")
+elseif(CASE MATCHES "^client-to-(store|workflow|model|activity)$")
+  set(execution_target "centurion_${CMAKE_MATCH_1}")
+  set(expected_diagnostic
+      "protocol-client target depends on daemon execution component: client_root -> client_bridge -> ${execution_target}")
 else()
   message(FATAL_ERROR "Unknown architecture fixture '${CASE}'")
 endif()

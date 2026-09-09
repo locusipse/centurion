@@ -30,7 +30,7 @@ consumed by the `centurion.daemon` module through Protobuf-free headers.
   messages directly): `run_service`, `console_service` / `console_engine` /
   `console_command`, `workspace_service`, `interaction_service`, the
   `*_console_bridge`s, `chat_prerequisites`, and the embedded `ingress`.
-- **Capability advertisement** — `artifact_readiness` and `workspace_readiness`:
+- **Capability advertisement** — `artifact_readiness`, `bundle_readiness`, and `workspace_readiness`:
   fail-closed probes that decide which keys `console_service::health()` publishes
   and which the pre-dispatch gate admits. Each is chained behind the console's own
   keys at composition time, so a key nobody in the chain owns fails closed. See
@@ -74,6 +74,18 @@ something dispatch would refuse.
 Resolution order is: the console's own keys, then the injected probe chain, then
 `nullopt`. **`nullopt` is the answer for any key nobody owns**, which is what
 makes an unknown or unmet capability a rejection rather than a default-allow.
+
+`centurion.workflow.bundles` (ADR-0047) is the newest such key and is the clean
+illustration of the rule. Its probe reads the live `workflow_bundles` schema on
+the connection the dispatch already opened — and, since ADR-0048, the
+`workflow_bundle_lifecycle` schema beside it, because a start consults the
+lifecycle and a database migrated to 0027 but not 0028 would otherwise advertise
+the surface and then fail every call with an opaque store error. Only the
+owner-only Unix listener composes the probe. Every other transport therefore
+resolves the key to `nullopt` and refuses `StartBundleRun` and
+`ListWorkflowBundles` — which is the correct, visible
+answer for a transport that never wired the surface, and is what lets a client
+distinguish "this deployment does not serve it" from "the proto declares it".
 
 Three axes decide a workspace key (`workspace_readiness.hpp`). They are
 conjuncts, and the authorization axis is folded into the single helper every
@@ -131,3 +143,5 @@ slice lands — never a zero a client could mistake for something negotiable.
 - ADR-0003 — loopback TCP transport slice.
 - ADR-0004 — container-only bind opt-in.
 - ADR-0027 — why the Protobuf/plain-TU constraint outlives the gRPC move.
+- ADR-0047 — host-installed bundle admission and the `centurion.workflow.bundles` key.
+- ADR-0048 — the bundle admission lifecycle the same capability probe now covers.

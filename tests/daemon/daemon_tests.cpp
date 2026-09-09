@@ -928,6 +928,19 @@ TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generali
     auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
     REQUIRE(migrations.has_value());
     REQUIRE(migrations->run(*database).has_value());
+    // Prepended, not renumbered: incrementing the first step would silently shorten
+    // this ladder by one while still passing.
+    // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses
+    // nothing here because no database in this case withdrew a bundle version.
+    REQUIRE(**migrations->revert(*database) == 28);
+    auto reverted_bundle_authorization = migrations->revert(*database);
+    REQUIRE(reverted_bundle_authorization.has_value());
+    REQUIRE(reverted_bundle_authorization->has_value());
+    REQUIRE(**reverted_bundle_authorization == 27);
+    auto reverted_bundles = migrations->revert(*database);
+    REQUIRE(reverted_bundles.has_value());
+    REQUIRE(reverted_bundles->has_value());
+    REQUIRE(**reverted_bundles == 26);
     auto reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
     REQUIRE(reverted->has_value());

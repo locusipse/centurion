@@ -109,9 +109,16 @@ constexpr std::array policies{
                             30s, 120s, rpc_idempotency::achieved_state, true, false},
     rpc_operation_semantics{"centurion.v1.ArtifactService.AbortArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
                             30s, 120s, rpc_idempotency::achieved_state, true, false},
+    // The non-console bundle surface declares its own capability key, so a
+    // deployment whose bundle slice is absent refuses these two operations
+    // instead of letting a client infer support from the proto declaration.
+    rpc_operation_semantics{"centurion.v1.RunService.StartBundleRun", "centurion.workflow.bundles", 256 * kib, 256 * kib, 30s,
+                            120s, rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.RunService.ListWorkflowBundles", "centurion.workflow.bundles", 4 * kib, 256 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
 };
 
-static_assert(policies.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U);
+static_assert(policies.size() == rpc_operation_count, "every rpc_operation enumerator must have a canonical semantics row");
 
 // `authorize_rpc_capability` returns early on an empty `capability_`, so a row
 // that declares no key is not gated at all. That is the correct contract for
@@ -149,7 +156,10 @@ static_assert(policies.size() == static_cast<std::size_t>(rpc_operation::abort_a
 consteval auto only_the_declared_rows_omit_a_capability() -> bool {
   constexpr rpc_operation ungated[]{rpc_operation::start_run, rpc_operation::get_run, rpc_operation::watch_run,
                                     rpc_operation::check_health};
-  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+  // Bounded by the table, not by the last enumerator that existed when this was
+  // written: a hard-coded final enumerator silently stops proving anything about
+  // every operation appended after it, while still compiling and still passing.
+  for (auto value = 0U; value < policies.size(); ++value) {
     auto declared_ungated = false;
     for (const auto operation : ungated)
       if (operation == static_cast<rpc_operation>(value))
@@ -170,17 +180,19 @@ static_assert(only_the_declared_rows_omit_a_capability(),
 //
 // The rule it is proved against is the composition contract itself: a
 // `centurion.artifacts.*` key is answered only behind `artifact_capability_probe`,
-// a `centurion.workspace.*` key only behind `workspace_capability_probe`, and
-// every other declared key by `console_service::advertised_capability`'s own
+// a `centurion.workspace.*` key only behind `workspace_capability_probe`, a
+// `centurion.workflow.*` key only behind `bundle_capability_probe`, and every
+// other declared key by `console_service::advertised_capability`'s own
 // resolution. Re-keying an operation onto a different family without restating its
 // source — or classifying a new operation into the wrong one — fails the build
 // here rather than silently making a transport's coverage assertion vacuous.
 consteval auto every_classification_matches_its_declared_key() -> bool {
-  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+  for (auto value = 0U; value < policies.size(); ++value) {
     const auto key      = policies[value].capability_;
     const auto expected = key.empty()                               ? capability_probe_source::none
                           : key.starts_with("centurion.artifacts.") ? capability_probe_source::artifact
                           : key.starts_with("centurion.workspace.") ? capability_probe_source::workspace
+                          : key.starts_with("centurion.workflow.")  ? capability_probe_source::bundle
                                                                     : capability_probe_source::console;
     if (declared_capability_source(static_cast<rpc_operation>(value)) != expected)
       return false;
@@ -350,7 +362,10 @@ auto authorize_rpc_capability(rpc_operation operation, const rpc_capability_prob
 auto rpc_authorization_scope(rpc_operation operation) noexcept -> std::string_view {
   switch (operation) {
   case rpc_operation::start_run:
+  case rpc_operation::start_bundle_run:
     return "run.start";
+  case rpc_operation::list_workflow_bundles:
+    return "run.observe";
   case rpc_operation::get_run:
   case rpc_operation::watch_run:
     return "run.observe";

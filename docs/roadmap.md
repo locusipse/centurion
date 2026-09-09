@@ -77,6 +77,129 @@ status is obsolete for admission whatever the generations say, closing the direc
 authorized; and an attempt admits at most one operation, so a second operation's
 unaccounted effect cannot hide behind the first's terminal evidence.
 
+The library-consumption client milestone now opens with generic non-console
+workflow admission under migrations 0026-0027 and
+[ADR-0047](adr/0047-host-installed-bundle-admission.md). A host process installs
+immutable `workflow_bundles` rows through `store::bundle_repository::install` —
+registration is deliberately not a wire operation, so a transport credential
+cannot install Lua into the execution authority — and `RunService.StartBundleRun`
+admits a start by `name@version` behind the `centurion.workflow.bundles`
+capability key, with `ListWorkflowBundles` enumerating only what the calling
+principal may start. Reinstalling an identical bundle is idempotent on definition
+content rather than on a minted identifier, so a host restart converges; changing
+a bundle's contract, authorized principals, or implementation requires a new
+version rather than an edit.
+
+That slice also closes an ownership hole the prior non-console path carried. A
+run created without a console was claimed by no console and therefore had no
+owner, so any authenticated principal could read it; `bundle_run_admissions` now
+records the admitting principal and `authorize_run_lineage` projects another
+principal's non-console run as the same non-leaking not-found an absent run
+gives. Schema triggers make a bundle admission and a console link mutually
+exclusive in both directions, so admission without a console session is a durable
+property of the run rather than of the code path that created it, and caller
+input may not carry a reserved `centurion.`-prefixed or `console_session_id` key
+at any depth. An unknown bundle and an unauthorized principal produce the
+byte-identical refusal, so a start is never an existence oracle. Every
+deterministic refusal commits a `failed` ledger row and replays verbatim, while a
+transient refusal commits nothing — the rule the on-demand host's
+accepting-to-draining boundary depends on, since a durable refusal there would
+lose the submission instead of allowing it to be retried under the same identity.
+Migration 0027 makes the authorization half structural as well: an admission must
+name a principal the frozen bundle's authorized set contains, so a direct store
+call cannot record an admission `start_bundle_run` would have refused. The bundle
+*start* surface is armed on the owner-only Unix listener; the loopback TCP,
+in-process, and TLS transports resolve its capability key to `nullopt` and refuse
+it. Bundle *ownership* on the run read surface is separate and is enforced on
+every transport that serves `GetRun`, `WatchRun`, or `FollowRun`, including the
+ones that arm no bundle method — a transport that cannot create a bundle run can
+still read one out of the same database.
+
+The protocol client is now extracted (task 6471). `centurion::client`
+(`src/lib/client/`) is a public target with typed readiness/start/get/watch/
+cancel/interaction operations over the owner-only Unix gRPC transport, using
+`centurion.v1.RunService`/`InteractionService`'s existing canonical semantics
+unchanged. It links no daemon execution component, and
+`cmake/architecture.cmake`'s `CLIENT_LIBRARY_DIRECTORY` rule enforces that
+structurally at every configure — `tests/architecture`'s `client-to-store`/
+`-workflow`/`-model`/`-activity` cases prove the guard actually fires. Since the
+Unix listener served only `StartRun`/`GetRun`/`WatchRun` plus the bundle and
+console surfaces, `CancelRun` is now armed there too (transport exposure only,
+its existing selected-console-lineage semantics unchanged); `InteractionService`
+remains unregistered on that listener, so `answer_interaction` reports that
+absence as a fast, classified `unimplemented` rather than guessing from the
+proto declaration or hanging on an unarmed-but-registered method. `tests/client`
+drives all of this against a real listener, covering scenarios 2662-2665's
+non-console happy path, empty input, unknown/unauthorized-bundle and
+spoofed-authority refusals, and lost-acknowledgement replay/conflict identity
+through the client. Cancelling or answering an interaction for a bundle-admitted
+(console-less) run remains out of reach through any transport today — that gap
+is unchanged by this task and is called out as residual risk, not silently
+closed.
+
+The bundle lifecycle is now built, under migration 0028 and
+[ADR-0048](adr/0048-bundle-admission-lifecycle.md). `workflow_bundles` rows stay
+immutable, so everything decided after installation lives in a separate mutable
+`workflow_bundle_lifecycle` row per version: `installed`, `published`, or
+`retired`. `store::bundle_repository::publish`/`retire`/`uninstall` are the only
+writers and, like installation, are host-process capabilities no RPC reaches. A
+partial unique index makes at most one published version per name structural, so
+an upgrade's demote-and-promote commits atomically and a reader never sees two
+selections or none; rollback is publication of an older version rather than a
+reversal, and it touches no installed row, definition, admission, or run.
+Retirement is terminal at the schema and is not a deletion: a withdrawn version
+keeps every run it admitted, with its frozen source, contract, and owner, and a
+schema trigger refuses any *new* admission naming it — failing closed on a
+missing lifecycle row too. `start_bundle_run` refuses a withdrawn version earlier
+with the byte-identical non-leaking `not_found` an unknown bundle gives, and
+commits it durably like every other deterministic refusal — but only for an
+identity that has not already succeeded. Withdrawal is the first admission
+predicate that reads mutable state, so a completed start replays ahead of it,
+carrying the bundle that admitted the run rather than the one published now:
+withdrawal narrows new admission and never re-decides a committed one.
+`uninstall` retires every version of a name in one set-based update, draining
+admission while deleting nothing; an empty catalog is a valid catalog.
+`ListWorkflowBundles` excludes retired versions inside the query and reports the
+selection through an appended `WorkflowBundle.published` field, and an appended
+`StartBundleRunRequest.use_published_version` lets a start take the selection
+instead of naming a version. The capability probe now covers the lifecycle slice
+too, so a database migrated to 0027 reports the surface unsupported rather than
+advertising it and refusing every call.
+
+The on-demand shared host now has its startup half, under
+[ADR-0049](adr/0049-on-demand-shared-host-ownership.md) and `centurion::host`
+(`src/lib/host/`). One startup owner per canonical protocol/state identity holds a
+kernel-owned `flock` for its whole process lifetime, so exclusivity is decided by
+a single syscall — there is no window in which two callers both believe they may
+start — and a crashed owner frees the identity with no sweep and no timeout. The
+configuration fingerprint is checked but does not partition the identity, so two
+profiles over one database therefore contend and the loser is refused rather than
+both starting.
+Readiness is published only after the owner's launcher reports the host serving,
+into an atomically renamed owner-only endpoint record carrying the identity, the
+socket target, a per-instance identifier, the catalog digest, and the owner's
+process claim as `extension::attest_process_start` produced it. A host that
+cannot attest itself publishes **no** typed identity at all, exactly as
+`evidence_publisher::publish_process_start` does, so
+`classify_process_ownership` answers `unknown` rather than comparing two
+substituted placeholders and concluding `owned`.
+
+Stale-endpoint recovery follows from that: reclaiming a published endpoint
+requires holding the lock, which a live host is holding, so pid evidence can veto
+a reclamation but never authorize one — a recycled pid cannot displace a running
+host, and an owner that could never be attested is still recoverable rather than
+deadlocked. Holding the lock while the recorded process is *provably* still alive
+is a contradiction, so it fails closed as `indeterminate_owner` instead of
+displacing a measurably live process. The bounded readiness deadline binds
+waiters only; an overrunning owner is never abandoned, because releasing the lock
+while a half-initialized runtime holds the database is precisely how a second
+host gets started. "Another caller can recover" is therefore a property of
+publishing last: a failed launch releases ownership having published nothing. A
+live host whose profile or catalog a caller does not accept is reported and left
+running, never displaced. Idle retirement (task 6475) and drain/shutdown (task
+6476) are not built; `host::lifecycle_state` is the vocabulary they will use and
+gates nothing in `run_service` today.
+
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
 [data-model.md](data-model.md). Milestones are ordered to prove the durability
