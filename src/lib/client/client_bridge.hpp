@@ -6,7 +6,9 @@
  * generated Protobuf headers do not compile inside a C++ module unit on the pinned toolchain). `client.cpp` is
  * therefore a module implementation unit that only forwards to the plain functions declared here; `client_bridge.cpp`
  * is the plain translation unit that actually includes the generated `centurion.v1` gRPC stubs and does the real
- * work -- the same split `centurion.protocol` uses between `protocol.cpp` and `protocol_bridge.cpp`.
+ * work -- the same plain-header-crosses-the-module-boundary split `src/lib/daemon_model/model_refresh.cppm` uses
+ * with `chat_prerequisites.hpp`. `centurion.protocol`'s `protocol_bridge.cpp` exposes only `extern "C"` primitives
+ * and shares no rich C++ types, so it sidesteps this purview problem rather than solving it.
  *
  * This header `#include`s `client_types.hpp` for the plain (non-module-owned) types these declarations reference,
  * rather than relying on the includer to have imported `centurion.client` first: these `bridge::*` functions must

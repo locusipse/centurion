@@ -4,8 +4,10 @@
  *
  * Plain (non-module) translation unit: it reaches generated Protobuf/gRPC headers directly, which do not compile
  * inside a C++ module unit on the pinned toolchain (see `docs/transport.md`'s "invariant that shapes everything").
- * `client.cpp` is the module implementation unit of `centurion.client` that forwards each exported function here,
- * exactly as `centurion.protocol` splits `protocol.cpp` from `protocol_bridge.cpp`.
+ * `client.cpp` is the module implementation unit of `centurion.client` that forwards each exported function here --
+ * the same plain-header-crosses-the-module-boundary split `src/lib/daemon_model/model_refresh.cppm` uses with
+ * `chat_prerequisites.hpp`. `centurion.protocol`'s `protocol_bridge.cpp` exposes only `extern "C"` primitives and
+ * shares no rich C++ types, so it sidesteps this purview problem rather than solving it.
  * @see client_bridge.hpp
  * @see client.cpp
  * @see client.cppm
@@ -69,6 +71,11 @@ auto classify(const ::grpc::Status& status) -> error {
     code = error_code::already_exists;
     break;
   case ::grpc::StatusCode::ABORTED:
+    // The service's distinct `conflict` and `aborted` classifications both
+    // land here: `unix_listener.cpp::to_status_code` (shared by every gRPC
+    // transport) collapses them onto the same gRPC `ABORTED` status, so this
+    // client has no separate `conflict` code to report -- `aborted` is the
+    // honest, currently observable classification for both.
     code = error_code::aborted;
     break;
   case ::grpc::StatusCode::FAILED_PRECONDITION:
@@ -100,12 +107,6 @@ auto classify(const ::grpc::Status& status) -> error {
   return {.code_ = code, .message_ = status.error_message().empty() ? "gRPC call failed" : status.error_message()};
 }
 
-// Idempotency semantics distinguish a deterministic conflict from a
-// deterministic ABORTED transaction retry, but both currently map through
-// gRPC's ABORTED code on the wire; the message text carries the distinction
-// where a caller needs it. This client does not need to distinguish them
-// further today, but keeps a named seam so a future wire-level distinction
-// (a dedicated ErrorCode value) has exactly one place to widen.
 auto read_file(const std::filesystem::path& path) -> std::expected<std::string, error> {
   std::ifstream stream(path, std::ios::binary);
   if (!stream) {
@@ -459,8 +460,11 @@ auto watch_run(const endpoint& target, std::string_view run_id, std::uint64_t af
         return std::unexpected(event_type.error());
       }
       auto json = serialize_json(event);
-      if (!json)
+      if (!json) {
+        context.TryCancel();
+        static_cast<void>(reader->Finish());
         return std::unexpected(json.error());
+      }
       auto accepted = sink({.sequence_       = event.sequence(),
                             .event_type_     = std::string(*event_type),
                             .payload_json_   = std::move(*json),

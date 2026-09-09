@@ -237,6 +237,7 @@ auto local_cancel_run(const std::filesystem::path& database_path, const cs::canc
   store::workflow_repository    repository(*database);
   store::console_repository     consoles(*database);
   store::run_control_repository control_repository(*database);
+  store::bundle_repository      bundles(*database);
   store::rpc_audit_repository   audit_repository(*database);
   cs::rpc_audit_recorder        audit(audit_repository);
   // CancelRun's declared capability key (`centurion.console.run_control`) is
@@ -245,10 +246,16 @@ auto local_cancel_run(const std::filesystem::path& database_path, const cs::canc
   // This is transport exposure of an unmodified operation, not a new
   // authorization decision: the service still requires selected-console
   // lineage, so a bundle-admitted (non-console) run cannot be cancelled
-  // through this adapter any more than through any other one.
+  // through this adapter any more than through any other one. `bundles` is
+  // passed for the same reason every sibling composition here passes it --
+  // matching the composition shape, not arming a new bundle-cancel path --
+  // this task records the open question of whether cancel should ever gain
+  // one; today `admit_control`'s `authorized_control_target` join is the sole
+  // authorization check reached and does not consult it.
   cs::console_engine  engine(database_path);
   cs::console_service capability_source(engine);
-  cs::run_service     service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, &control_repository, {});
+  cs::run_service     service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, &control_repository, {}, {}, {},
+                              &bundles);
   return cs::dispatch_cancel_run(
       service, request,
       local_gate<cs::rpc_operation::cancel_run, cs::capability_probe_source::console>(

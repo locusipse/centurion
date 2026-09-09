@@ -14,6 +14,8 @@
  */
 #include "console_engine.hpp"
 #include "local_reference.hpp"
+#include "rpc_dispatch.hpp"
+#include "rpc_semantics.hpp"
 #include "run_service.hpp"
 #include "unix_listener.hpp"
 
@@ -22,6 +24,7 @@
 import centurion.async;
 import centurion.client;
 import centurion.identity;
+import centurion.notify;
 import centurion.store;
 
 #include <chrono>
@@ -480,4 +483,53 @@ TEST_CASE("probe_bundle_capability distinguishes an unarmed bundle surface from 
     // bundle surface" -- exactly the distinction this function exists to draw.
     CHECK(readiness.error().code_ == cc::error_code::unavailable);
   }
+}
+
+// `probe_bundle_capability` distinguishes "unsupported" from a bare "unavailable" by matching
+// `client_bridge.cpp`'s `bundle_capability_message` constant against the wire refusal, exactly and
+// case-for-case, with no fallback: `client_bridge.cpp:395`'s
+// `failure.message_ == bundle_capability_message` check. Neither committed listener composition this suite can
+// drive end to end actually exercises that specific wording mismatch, though: the owner-only Unix listener always
+// composes the bundle repository (SECTION "armed" above), and neither the TLS nor in-process listener routes
+// `ListWorkflowBundles` as a served method at all -- an unrouted method on a registered gRPC service never gets a
+// completion-queue `Request*` posted for it, so a call against it hangs to the client's deadline instead of
+// returning any refusal (`DEADLINE_EXCEEDED`, verified directly against a live `tls_listener` while authoring this
+// test), which would prove nothing about the message match this constant exists to keep aligned.
+//
+// So this pins the coupling at its real source instead: `centurion::service::dispatch_list_workflow_bundles`
+// (`rpc_dispatch.hpp`) is the same production capability-refusal path docs/roadmap.md's "the loopback TCP,
+// in-process, and TLS transports resolve its capability key to `nullopt`" describes -- a transport that composes no
+// bundle probe reaches it via `local_reference.cpp`'s and `tcp_listener.cpp`'s identical `rpc_gate_context` shape.
+// Driving it directly here, with a probe that resolves no key at all, reproduces byte-for-byte the wire message any
+// such transport actually sends, and asserts it against `client_bridge.cpp`'s literal: if `rpc_semantics.cpp`'s
+// wording ever changes, this fails without needing a listener that would only hang instead of refusing.
+TEST_CASE("the client's bundle-capability-refusal literal matches the service's actual wording",
+          "[client][readiness][SCN-2664]") {
+  temp_runtime runtime;
+  auto         database_path = runtime.dir / "state.db";
+  {
+    auto database = open_database(database_path);
+    migrate(database);
+  }
+  database_owner setup(database_path);
+  install_open_bundle(setup.bundles);
+  cs::run_service service(setup.workflows, {}, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, nullptr);
+  cstore::rpc_audit_repository audit_repository(setup.connection);
+  cs::rpc_audit_recorder       audit(audit_repository);
+
+  // No bundle probe composed: exactly what a transport that never arms `centurion.workflow.bundles`
+  // (`tcp_listener.cpp`'s `unrouted_on_loopback`, or a hypothetical TLS/in-process route) hands the dispatcher.
+  const cs::rpc_gate_context                  ungated{.principal_        = mapped_principal,
+                                                      .capability_probe_ = [](std::string_view) { return std::nullopt; },
+                                                      .audit_recorder_   = &audit};
+  ::centurion::v1::ListWorkflowBundlesRequest request;
+  request.mutable_page()->set_page_size(1U);
+  auto refused = cs::dispatch_list_workflow_bundles(service, request, ungated);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == cs::error_code::unavailable);
+  // The literal `client_bridge.cpp`'s anonymous-namespace `bundle_capability_message` constant hardcodes,
+  // reproduced here rather than shared by inclusion -- the client links no daemon execution component
+  // (`cmake/architecture.cmake`'s `CLIENT_LIBRARY_DIRECTORY` rule), so this comparison is the coupling's only
+  // enforcement, not a convenience shortcut around it.
+  CHECK(refused.error().message() == "required capability centurion.workflow.bundles is not advertised");
 }

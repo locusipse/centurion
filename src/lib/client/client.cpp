@@ -4,8 +4,10 @@
  *
  * This is a module implementation unit of `centurion.client`: it never includes generated Protobuf/gRPC headers
  * itself (`docs/transport.md`'s "invariant that shapes everything"), so every exported function here is a one-line
- * forward into `centurion::client::bridge`, exactly as `centurion.protocol`'s `protocol.cpp` forwards to
- * `protocol_bridge.cpp`.
+ * forward into `centurion::client::bridge`, the same plain-header-crosses-the-module-boundary split
+ * `src/lib/daemon_model/model_refresh.cppm` uses with `chat_prerequisites.hpp` -- `centurion.protocol`'s
+ * `protocol_bridge.cpp` exposes only `extern "C"` primitives and shares no rich C++ types, so it sidesteps this
+ * purview problem rather than solving it.
  *
  * `client_bridge.hpp` is `#include`d in the global module fragment below (before the `module centurion.client;`
  * line), not after it: an entity declared inside a module's purview -- exported or not -- can only be defined by a

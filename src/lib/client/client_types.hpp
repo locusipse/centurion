@@ -35,8 +35,10 @@ enum class error_code {
   invalid_argument,    /**< Usage or request content is invalid. */
   not_found,           /**< A requested durable entity does not exist, or is not visible to this principal. */
   already_exists,      /**< A requested durable identity already exists. */
-  conflict,            /**< Idempotency or optimistic expectations conflict. */
-  aborted,             /**< A retryable concurrency transaction was aborted. */
+  aborted,             /**< A retryable concurrency transaction was aborted, including an idempotency conflict --
+                            the wire collapses both onto the same gRPC `ABORTED` status
+                            (`unix_listener.cpp::to_status_code`, shared by every gRPC transport), so this client
+                            has no distinct `conflict` code to report. */
   failed_precondition, /**< The operation is unavailable in the daemon's current state. */
   resource_exhausted,  /**< A bounded request limit was exceeded. */
   unavailable,         /**< The daemon is shutting down, unavailable, or the required capability is not advertised. */
