@@ -196,7 +196,13 @@ committed under and a retry across an upgrade replays instead of surfacing as an
 idempotency conflict. A retired version refuses new admission with the
 byte-identical `not_found` an unknown bundle gives and is absent from
 `ListWorkflowBundles`, while every run it already admitted stays readable through
-`GetRun`, `WatchRun`, and `FollowRun`.
+`GetRun`, `WatchRun`, and `FollowRun`. That refusal applies only to a `request_id`
+that has not already succeeded: a completed start replays ahead of the lifecycle
+check, so withdrawing or re-selecting a version narrows *new* admission without
+stranding a caller that lost its acknowledgement and no longer knows its run id.
+The replayed response carries the bundle that **admitted** the run, not the one
+published when the retry arrived, so `run` and `bundle` in one message always name
+the same admission.
 
 **Not arming that surface is not the same as not enforcing bundle ownership**,
 and the two must not be read as one statement. Runs admitted through the Unix

@@ -107,17 +107,49 @@ exactly as before.
 A trigger on `bundle_run_admissions` refuses any insert whose bundle does not
 have a lifecycle row in `installed` or `published`. It fails closed on a *missing*
 lifecycle row too: a bundle whose lifecycle is unknown admits nothing rather than
-everything. Every other invariant on these tables is structural precisely so a
-second call site cannot weaken it (ADR-0047's own words about migration 0027);
-this one is too.
+everything. That fence is structural precisely so a second call site cannot
+weaken it (ADR-0047's own words about migration 0027).
+
+Note the exact bound on that claim. What 0028 makes structural is that an
+*admission* names a bundle whose lifecycle is `installed` or `published`. "Every
+installed bundle has a lifecycle row" is **transactional, not structural**:
+`bundle_repository::install` writes the bundle and its lifecycle row in one
+transaction, but nothing in the schema requires a `workflow_bundles` insert to
+be accompanied by one. A raw insert bypassing the repository therefore produces
+a bundle that `authorized_bundles` hides, `admission_state` reports empty for,
+and `start_bundle_run` answers `internal` on. That fails closed, which is why it
+is a bound on the claim rather than a hole in it.
 
 `run_service::start_bundle_run` refuses earlier, so a caller gets an answer rather
 than an opaque constraint failure — and it gives the **byte-identical `not_found`**
 an unknown bundle gives. Whether a host once offered a workflow is not something a
 refusal may disclose, for the same reason ADR-0047 refuses to distinguish an
-unknown bundle from an unauthorized one. The refusal is a deterministic decision
-about the request, so it commits a durable `failed` ledger row and a retry of the
-same identity replays it.
+unknown bundle from an unauthorized one. It commits a durable `failed` ledger row,
+so a retry of a *refused* identity replays that refusal rather than re-deciding it.
+
+This refusal is nonetheless unlike every other one on this path, and the
+difference is load-bearing. An empty name, an ambiguous selection, a reserved
+key, and a contract mismatch are pure functions of the request and the frozen
+bundle row, so an identity that already succeeded can never reach them. A
+withdrawal check is not: it is a decision about host state at call time, and
+without care a caller whose start succeeded, and who then lost its
+acknowledgement and retried across a retirement, would be answered `conflict`
+and could never recover its run identifier. "Every run it admitted stays
+readable" does not help a caller that does not know the run id. So
+`start_bundle_run` replays a completed identity — through
+`bundle_repository::replay_start`, a read that applies exactly the fence
+`admit_ledger` applies — **ahead of every predicate that reads the lifecycle**.
+Withdrawal narrows which starts a host admits; it never reopens one it already
+admitted. Retirement stays terminal, because nothing here un-retires anything: a
+*new* identity is still refused.
+
+A replayed response projects its bundle from the run's own
+`bundle_run_admissions` row rather than from the request's fresh resolution.
+`StartBundleRunResponse` exists to correlate a run with the bundle that admitted
+it, and `use_published_version` resolves to a different row after a rollback, so
+reusing the request's resolution would report the version published *now* beside
+a run an older or newer one admitted — two halves of one message naming
+different bundles.
 
 A bundle with **no** lifecycle row is different: that is a host defect, reported
 as `internal` and committing nothing, exactly as ADR-0047 treats a malformed

@@ -1183,6 +1183,24 @@ public:
       -> std::expected<void, error>;
 
   /**
+   * @brief Read the run that one already-committed start admitted under this identity.
+   * @param rpc_request Authenticated operation identity.
+   * @return The admitted run identifier, empty when the identity has committed no success, or a classified store error.
+   *
+   * A committed admission is never re-decided. This read runs ahead of every
+   * refusal predicate that is a function of mutable host state, so a caller that
+   * lost its acknowledgement recovers its run identifier even after the version
+   * that admitted it was withdrawn: withdrawal narrows which starts a host
+   * admits and never reopens one it already admitted. An identity recorded
+   * against a different operation or a different semantic hash conflicts here
+   * exactly as it would at admission. A committed refusal reports empty, so the
+   * refusal path replays it verbatim rather than reclassifying it here, and so
+   * does an identity malformed enough that it could never have been admitted.
+   */
+  [[nodiscard]] auto replay_start(const rpc_request_identity& rpc_request) const
+      -> std::expected<std::optional<std::string>, error>;
+
+  /**
    * @brief Read the bundle admission that authorized one run, when it has one.
    * @param run_id Workflow run identifier.
    * @return The admission, empty when the run was not bundle-admitted, or a classified store error.

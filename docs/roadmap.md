@@ -152,9 +152,13 @@ keeps every run it admitted, with its frozen source, contract, and owner, and a
 schema trigger refuses any *new* admission naming it — failing closed on a
 missing lifecycle row too. `start_bundle_run` refuses a withdrawn version earlier
 with the byte-identical non-leaking `not_found` an unknown bundle gives, and
-commits it durably like every other deterministic refusal. `uninstall` retires
-every version of a name in one set-based update, draining admission while
-deleting nothing; an empty catalog is a valid catalog.
+commits it durably like every other deterministic refusal — but only for an
+identity that has not already succeeded. Withdrawal is the first admission
+predicate that reads mutable state, so a completed start replays ahead of it,
+carrying the bundle that admitted the run rather than the one published now:
+withdrawal narrows new admission and never re-decides a committed one.
+`uninstall` retires every version of a name in one set-based update, draining
+admission while deleting nothing; an empty catalog is a valid catalog.
 `ListWorkflowBundles` excludes retired versions inside the query and reports the
 selection through an appended `WorkflowBundle.published` field, and an appended
 `StartBundleRunRequest.use_published_version` lets a start take the selection

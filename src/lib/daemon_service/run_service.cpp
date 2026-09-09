@@ -1280,6 +1280,60 @@ auto run_service::start_bundle_run(const start_bundle_run_request& request, std:
                                                             .method_         = "StartBundleRun",
                                                             .request_sha256_ = crypto::sha256_hex(semantic_request)};
 
+  // The response correlates a run with the bundle that admitted it, so both
+  // halves must be read from the run itself. Projecting the request's own
+  // resolution instead would report the version published *now* against a run a
+  // different version admitted — reachable whenever a start selecting the
+  // published version is replayed across a rollback.
+  const auto admitting_bundle = [&](std::string_view admitted_run_id) -> std::expected<::centurion::v1::WorkflowBundle, error> {
+    auto admitted = _bundle_repository->admission(admitted_run_id);
+    if (!admitted)
+      return std::unexpected(service_error(std::move(admitted.error())));
+    if (!*admitted)
+      return std::unexpected(error(error_code::internal, "bundle-admitted workflow run has no admission record"));
+    auto admitting = _bundle_repository->find_by_id((**admitted).bundle_id_);
+    if (!admitting)
+      return std::unexpected(service_error(std::move(admitting.error())));
+    if (!*admitting)
+      return std::unexpected(error(error_code::internal, "bundle admission references a missing workflow bundle"));
+    auto admitting_state = _bundle_repository->admission_state((**admitting).id_);
+    if (!admitting_state)
+      return std::unexpected(service_error(std::move(admitting_state.error())));
+    if (!*admitting_state)
+      return std::unexpected(error(error_code::internal, "host-installed bundle has no admission lifecycle record"));
+    return protobuf_bundle(**admitting, **admitting_state);
+  };
+
+  // A committed admission is never re-decided, so it replays ahead of every
+  // predicate below that reads mutable host state. The pure refusals — an empty
+  // name, an ambiguous selection, a reserved key, a contract mismatch — are
+  // functions of the request and the frozen bundle row alone, so a completed
+  // identity could never reach them; withdrawal is not, and without this a
+  // caller that lost its acknowledgement across a retirement would be answered
+  // `conflict` and could never recover the run id the ledger exists to return.
+  {
+    auto replayed = _bundle_repository->replay_start(identity);
+    if (!replayed)
+      return std::unexpected(service_error(std::move(replayed.error())));
+    if (*replayed) {
+      auto stored = _repository->run(**replayed);
+      if (!stored)
+        return std::unexpected(service_error(std::move(stored.error())));
+      if (!*stored)
+        return std::unexpected(error(error_code::internal, "durable start outcome references a missing workflow run"));
+      auto run = protobuf_run(*_repository, **stored);
+      if (!run)
+        return std::unexpected(std::move(run.error()));
+      auto replayed_bundle = admitting_bundle(**replayed);
+      if (!replayed_bundle)
+        return std::unexpected(std::move(replayed_bundle.error()));
+      start_bundle_run_response response;
+      *response.mutable_run()    = std::move(*run);
+      *response.mutable_bundle() = std::move(*replayed_bundle);
+      return response;
+    }
+  }
+
   // Every deterministic refusal below commits a durable failure under this
   // identity, so retrying the same identity and input replays exactly this
   // answer while a changed input under it conflicts.
@@ -1395,9 +1449,15 @@ auto run_service::start_bundle_run(const start_bundle_run_request& request, std:
   auto run = protobuf_run(*_repository, *created);
   if (!run)
     return std::unexpected(std::move(run.error()));
+  // Read back through the run's own admission rather than reusing `bundle`.
+  // For a freshly admitted run the two are the same row; for a run `create_run`
+  // replayed under a raced identity they are not, and the run is authoritative.
+  auto admitted_bundle = admitting_bundle(created->id_);
+  if (!admitted_bundle)
+    return std::unexpected(std::move(admitted_bundle.error()));
   start_bundle_run_response response;
   *response.mutable_run()    = std::move(*run);
-  *response.mutable_bundle() = protobuf_bundle(bundle, **state);
+  *response.mutable_bundle() = std::move(*admitted_bundle);
   return response;
 }
 

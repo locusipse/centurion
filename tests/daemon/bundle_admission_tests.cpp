@@ -712,6 +712,107 @@ TEST_CASE("a retired version refuses new admission with the answer an absent bun
   CHECK(still_startable.has_value());
 }
 
+TEST_CASE("a retirement withdraws new admission and never re-decides a start it already committed",
+          "[daemon][bundle][lifecycle][SCN-2684]") {
+  admission_workspace workspace("retired-replay");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  const auto                            installed = install_reindex_version(bundles, 1);
+  cs::run_service                       service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  const auto lost_acknowledgement = request_uuid(0x330);
+  auto       admitted = service.start_bundle_run(start_request(lost_acknowledgement, "acme.reindex", 1), host_principal);
+  INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  const auto admitted_run = admitted->run().id();
+
+  // The control: before the retirement, a retry of a lost acknowledgement
+  // replays the same run, which is the whole purpose of the durable ledger.
+  auto before = service.start_bundle_run(start_request(lost_acknowledgement, "acme.reindex", 1), host_principal);
+  INFO((before.has_value() ? std::string_view{} : before.error().message()));
+  REQUIRE(before.has_value());
+  CHECK(before->run().id() == admitted_run);
+
+  REQUIRE(bundles.retire("acme.reindex", 1, fixed_time()).has_value());
+
+  // Withdrawal narrows which starts the host admits; it does not reopen one it
+  // already admitted. A caller that lost its acknowledgement across the
+  // retirement does not know its run id, so answering `conflict` here would
+  // strand the run permanently — the exact window the ledger exists to close.
+  auto after = service.start_bundle_run(start_request(lost_acknowledgement, "acme.reindex", 1), host_principal);
+  INFO((after.has_value() ? std::string_view{} : after.error().message()));
+  REQUIRE(after.has_value());
+  CHECK(after->run().id() == admitted_run);
+  CHECK(after->run().workflow().id() == installed.definition_id_);
+
+  // The replay reports the retired version honestly rather than hiding it: the
+  // bundle that admitted this run is named, and it is no longer published.
+  CHECK(after->bundle().qualified_name() == "acme.reindex@1");
+  CHECK_FALSE(after->bundle().published());
+
+  // A *new* identity is still refused, so the replay above is a replay and not a
+  // hole in the withdrawal.
+  auto fresh = service.start_bundle_run(start_request(request_uuid(0x331), "acme.reindex", 1), host_principal);
+  REQUIRE_FALSE(fresh.has_value());
+  CHECK(fresh.error().code() == cs::error_code::not_found);
+
+  // The replays committed nothing: one run, one admission, one ledger row.
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
+}
+
+TEST_CASE("a replayed start reports the bundle that admitted the run, not the one published now",
+          "[daemon][bundle][lifecycle][SCN-2682]") {
+  admission_workspace workspace("replay-across-rollback");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  const auto                            first  = install_reindex_version(bundles, 1);
+  const auto                            second = install_reindex_version(bundles, 2);
+  cs::run_service                       service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  REQUIRE(bundles.publish("acme.reindex", 2, fixed_time()).has_value());
+  const auto lost_acknowledgement = request_uuid(0x340);
+  auto       admitted             = service.start_bundle_run(published_start_request(lost_acknowledgement), host_principal);
+  INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  const auto admitted_run = admitted->run().id();
+  CHECK(admitted->bundle().qualified_name() == "acme.reindex@2");
+  CHECK(admitted->run().workflow().id() == second.definition_id_);
+
+  // The rollback SCN-2682 covers, under a selection the replayed request did not
+  // pin: `use_published_version` resolves to a different row than it did above.
+  REQUIRE(bundles.publish("acme.reindex", 1, fixed_time()).has_value());
+  auto replayed = service.start_bundle_run(published_start_request(lost_acknowledgement), host_principal);
+  INFO((replayed.has_value() ? std::string_view{} : replayed.error().message()));
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->run().id() == admitted_run);
+
+  // Correlating run to bundle is the only thing this response is for, so the two
+  // halves must agree. Reporting the request's fresh resolution would name
+  // acme.reindex@1 beside a run acme.reindex@2 admitted and still runs.
+  CHECK(replayed->run().workflow().id() == second.definition_id_);
+  CHECK(replayed->bundle().qualified_name() == "acme.reindex@2");
+  CHECK(replayed->bundle().id() == second.id_);
+  CHECK_FALSE(replayed->bundle().published());
+
+  // The positive control: a *fresh* identity does resolve to the rolled-back
+  // selection, so the replay above is not the resolution simply being stale.
+  auto after_rollback = service.start_bundle_run(published_start_request(request_uuid(0x341)), host_principal);
+  INFO((after_rollback.has_value() ? std::string_view{} : after_rollback.error().message()));
+  REQUIRE(after_rollback.has_value());
+  CHECK(after_rollback->bundle().qualified_name() == "acme.reindex@1");
+  CHECK(after_rollback->bundle().id() == first.id_);
+  CHECK(after_rollback->bundle().published());
+  CHECK(after_rollback->run().workflow().id() == first.definition_id_);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 2);
+}
+
 TEST_CASE("uninstall drains admission and lists nothing while every durable trace of what ran is preserved",
           "[daemon][bundle][lifecycle][SCN-2683]") {
   admission_workspace workspace("uninstall");

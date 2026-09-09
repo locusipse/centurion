@@ -20876,6 +20876,65 @@ auto bundle_repository::fail_request(const rpc_request_identity& rpc_request, co
   return std::unexpected(error(error_code::invalid_state, std::format("{}\n{}", failure.error_code_, failure.error_message_)));
 }
 
+auto bundle_repository::replay_start(const rpc_request_identity& rpc_request) const
+    -> std::expected<std::optional<std::string>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot replay a bundle admission in a closed database"));
+  }
+  // An identity this malformed was never admitted, so there is nothing here to
+  // replay and nothing to classify: the refusal path owns that answer, and this
+  // read must not change which error a malformed identity gets.
+  if (rpc_request.principal_.empty() || rpc_request.api_version_.empty() || rpc_request.service_.empty() ||
+      rpc_request.method_.empty() || !is_canonical_uuid_v7(rpc_request.request_id_) ||
+      rpc_request.request_sha256_.size() != 64U || !std::ranges::all_of(rpc_request.request_sha256_, is_lower_hex)) {
+    return std::optional<std::string>{};
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT api_version, service, method, request_sha256, status, response_ref
+FROM rpc_requests WHERE principal = ?1 AND request_id = ?2
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, rpc_request.principal_, "bind bundle replay principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 2, rpc_request.request_id_, "bind bundle replay request id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<std::string>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read durable bundle admission replay"));
+  }
+  auto api     = required_text(query.get(), 0, "rpc_requests.api_version");
+  auto service = required_text(query.get(), 1, "rpc_requests.service");
+  auto method  = required_text(query.get(), 2, "rpc_requests.method");
+  auto hash    = required_text(query.get(), 3, "rpc_requests.request_sha256");
+  auto status  = required_text(query.get(), 4, "rpc_requests.status");
+  if (!api || !service || !method || !hash || !status) {
+    return std::unexpected(error(error_code::sqlite, "durable RPC request row is malformed"));
+  }
+  // Exactly the fence admit_ledger applies, so reading ahead of admission never
+  // admits an identity admission itself would refuse.
+  if (*api != rpc_request.api_version_ || *service != rpc_request.service_ || *method != rpc_request.method_ ||
+      *hash != rpc_request.request_sha256_) {
+    return std::unexpected(error(error_code::conflict, "request_id was already used for a different operation"));
+  }
+  if (*status != "completed") {
+    return std::optional<std::string>{};
+  }
+  auto response = required_text(query.get(), 5, "rpc_requests.response_ref");
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  return std::optional<std::string>(std::move(*response));
+}
+
 auto bundle_repository::admission(std::string_view run_id) const -> std::expected<std::optional<bundle_run_admission>, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot read a bundle admission from a closed database"));
