@@ -10,7 +10,7 @@ Centurion supplies generic runtime, extension, and protocol-client contracts and
 that consumer bootstrap policy is the consumer's own work.
 `docs/library-consumption.md`'s "On-demand lifecycle" section is the generic half
 Centurion still owes: *"One startup owner holds an OS-backed lock per canonical
-profile/state identity. Waiters join readiness with a bounded deadline and verify
+protocol/state identity. Waiters join readiness with a bounded deadline and verify
 protocol, configuration, and extension compatibility."*
 
 Nothing implements it today. `centurion::client::resolve_endpoint` resolves a
@@ -78,13 +78,23 @@ Two consequences follow, and they are the whole design:
   the pid safe to consult at all: pid evidence can only ever *veto* a
   reclamation, never authorize one.
 
-A third consequence is inherited rather than designed: because the lock is
-acquired before the launcher runs, decision 835's accepted TOCTOU window between
-`unix_listener::prepare_socket_path`'s liveness probe and `BuildAndStart` is no
-longer reachable by two callers that both bootstrap through `centurion::host`.
-The window is not closed — a process that constructs a `daemon::runtime`
-directly still reaches it — so this narrows the exposure rather than retiring the
-decision.
+A third consequence is inherited rather than designed, and its scope is narrower
+than it first appears. Because the lock is acquired before the launcher runs,
+decision 835's accepted TOCTOU window between
+`unix_listener::prepare_socket_path`'s liveness probe and `BuildAndStart` is not
+reachable by two callers that bootstrap through `centurion::host` **and resolve
+to the same identity**. It remains reachable otherwise, in two ways:
+
+- A process that constructs a `daemon::runtime` directly never takes the lock.
+- Two callers whose identities differ take *different* locks and never contend.
+  The socket path is a single fixed name (`runtime/centuriond-v1.sock`, see "What
+  the identity keys on" below), so nothing in this design partitions it; two
+  hosts of different identities race for that one path through decision 835's
+  window in full.
+
+So this narrows the exposure along one axis and retires nothing. What it does
+guarantee is the axis that matters most: one *database* is one identity, so two
+callers over one database cannot both open it.
 
 ### The endpoint record, and what it carries about the process
 
@@ -166,28 +176,71 @@ content. A mismatch is a refusal to join, never a reclamation: reclamation needs
 the lock, which the incompatible live host is holding. So an incompatible host is
 reported, not displaced, and no request is attached to it.
 
-Note which of those five checks can actually fire through `acquire_host`, because
-it is not obvious and it is the reason the catalog is deliberately *not* part of
-the identity. Protocol version, state digest, and profile fingerprint are inputs
-to `identity_digest`, so two callers that disagree on any of them resolve to
-different lock and record paths and never contend at all — the identity
-*partitions* the coordination namespace rather than being re-checked inside it.
-Those three checks therefore fire only against a record that was tampered with,
-hand-published, or produced by a digest collision, and they are retained as
-defense in depth rather than as the primary mechanism. The catalog digest is
-excluded from the identity precisely because it changes while a host runs, which
-makes catalog disagreement the one compatibility refusal reachable on the normal
-path. Schema version is unreachable through `acquire_host` for a third reason:
-`decode_endpoint_record` fails closed on an unknown schema, so such a record
-never becomes a candidate.
+Which of those five checks can actually fire through `acquire_host` follows
+directly from what the identity keys on, so it is worth stating outright.
+Profile fingerprint and catalog digest are the two live ones: neither is part of
+`identity_digest`, so callers that disagree on either contend for one lock, find
+each other's record, and the loser is refused. Protocol version and state digest
+*are* inputs to `identity_digest`, so callers disagreeing on them resolve to
+different lock and record paths and never contend; those two are retained as
+defense in depth against a tampered, hand-published, or colliding record rather
+than as the primary mechanism. Schema version is unreachable for a different
+reason again: `decode_endpoint_record` fails closed on an unknown schema, so such
+a record never becomes a candidate.
+
+### What the identity keys on, and what it does not
+
+`identity_digest` is keyed on `protocol_version_` and `state_digest_` only. The
+identity is a name for the *protected resource*, and the resource this design
+actually protects is the durable state.
+
+`profile_fingerprint_` is carried in the record and checked, but deliberately
+does **not** partition. Keying on it would be actively wrong: two callers holding
+different configuration profiles over one database would take different locks,
+contend over nothing, and both launch a runtime against that database — the exact
+collision in Context #1, reached through the module built to prevent it. "The
+user has two config profiles" is the ordinary way fingerprints come to differ, so
+this is not a corner. Excluded, those two callers contend for one lock; the loser
+reads the winner's record and is refused with `incompatible` and reason
+`profile_fingerprint`, which is what scenario 2668 asks for.
+
+The socket path is **not** keyed on at all, and is not derived from the identity:
+`config::load_service_plane_snapshot` and `config::client_settings` both name a
+single fixed `runtime/centuriond-v1.sock`. Two identities under one runtime
+directory therefore share one socket, and this module does not prevent two hosts
+from being configured onto one path. That boundary is accepted here rather than
+closed, on the ground that the identity keys on the database, so the surviving
+overlap is between hosts owning *different* databases — a real collision on the
+socket, but not one that can corrupt shared durable state. Deriving the socket
+path from `identity_digest` is the closure and would require the client to
+compute the identity before it can dial; it is left to a later decision.
+
+One consequence of that overlap is load-bearing for
+`verify_session_current`: because the socket is shared, a record left by a dead
+host of identity A can name a socket that a live host of identity B is now
+answering on. A liveness check that probed only the socket would call A's dead
+instance current and hand its caller a connection to B. That is why the session
+check probes A's *lock* first — a free lock proves the bound owner is gone
+regardless of who is answering the socket — and treats the socket probe as
+corroboration only.
 
 Against an established connection the guarantee is stronger than the record
 check. A Unix socket connection is bound to an inode; a replacement host that
 unlinks and rebinds the path creates a *new* inode, and existing connections stay
 with the old one and fail. A connection therefore cannot be silently redirected
 to a different instance — it can only break. `host::verify_session_current`
-re-reads the record and compares `instance_id_` so a caller that reconnects
-learns it reached a different instance instead of assuming it did not.
+serves the caller that *reconnects*, and it does not treat a matching
+`instance_id_` as evidence of life. A crashed owner never retracts its record —
+that is this design's premise — so after exactly the failure mode above, the
+record is still on disk and still matches. The check therefore asks three
+questions in order of authority: is a record published at all (absent →
+`instance_retired`), does it name the bound instance (a different one →
+`incompatible`), and is the identity's startup lock still held (free →
+`instance_retired`, because a lock held for an owner's whole lifetime and
+released by the kernel on death cannot be free while that owner lives). The
+endpoint is then probed for an answer as corroboration. The two failures are kept
+distinct because the callers differ: a replaced instance may be re-joined, while
+a retired one means this session is over.
 
 ### This coordination state is a file, not a row
 
@@ -249,7 +302,18 @@ detached child would have to transfer lock ownership to that child before
 publishing the record; that topology is not supported, and the launcher callback
 therefore runs in the owner process.
 
+The socket path and the SQLite database are shared across identities; only the
+lock and the endpoint record are partitioned by one. Since the identity keys on
+the database, two callers over one database always share a lock — but two hosts
+owning different databases can still be configured onto the one fixed socket
+path, and nothing here serializes them. Anything that later gives a host its own
+socket should derive that path from `identity_digest` and must update the client
+dial path in the same change.
+
 Task 6475 inherits `lifecycle_state` and the record's `ready_at_ms_` as the base
 for an idle policy; task 6476 inherits the ownership handle whose release is the
 only thing that ends a host's claim on the identity, and must retract the
-published record before releasing it so no waiter joins a draining host.
+published record before releasing it so no waiter joins a draining host. It also
+inherits `bootstrap_error_code::instance_retired` as the classification its
+drained callers receive from `verify_session_current` — a drain reports a
+retirement, never a `readiness_timeout`.

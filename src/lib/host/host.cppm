@@ -4,7 +4,7 @@
  *        bounded readiness, compatibility, and stale-endpoint recovery (ADR-0049, task 6474).
  *
  * `docs/library-consumption.md`'s "On-demand lifecycle" section states the contract this module
- * implements: *"One startup owner holds an OS-backed lock per canonical profile/state identity.
+ * implements: *"One startup owner holds an OS-backed lock per canonical protocol/state identity.
  * Waiters join readiness with a bounded deadline and verify protocol, configuration, and extension
  * compatibility."*
  *
@@ -72,14 +72,31 @@ enum class lifecycle_state {
 /**
  * @brief The identity two parties must agree on before one submits work to the other.
  *
- * A host serves exactly one of these. It is deliberately *not* the socket path: two hosts can be
- * configured onto one path (that is the race this module prevents), and one host's path can change
- * without its identity changing.
+ * A host serves exactly one of these, and it names the **protected resource** -- the wire contract
+ * and the durable state -- rather than the endpoint that happens to serve it. Read what that does
+ * and does not buy, because tasks 6475 and 6476 build on it and the boundary is easy to overstate.
+ *
+ * - It is **not** the socket path, and this module does **not** prevent two hosts from being
+ *   configured onto one path. The socket is a single fixed name today (`runtime/centuriond-v1.sock`,
+ *   chosen by `config::load_service_plane_snapshot` and `config::client_settings`), so every
+ *   identity under one runtime directory shares it. What the lock excludes is two hosts of *one*
+ *   identity; two hosts of *different* identities are excluded by nothing here.
+ * - Only `protocol_version_` and `state_digest_` partition the coordination namespace
+ *   (`identity_digest`). Keeping the state digest in the identity is what keeps the collision above
+ *   away from the resource that actually matters: two callers naming one database resolve to one
+ *   lock whatever else they disagree on, so they cannot both open it.
+ * - `profile_fingerprint_` is carried in the record and *checked* by `verify_compatibility`, never
+ *   used to partition. Two callers that disagree on it therefore contend for one lock, find each
+ *   other, and the loser is refused with `incompatible` -- rather than taking separate locks,
+ *   contending over nothing, and both starting a host against the same database.
+ *
+ * @see docs/adr/0049-on-demand-shared-host-ownership.md, "What the identity keys on".
  */
 struct host_identity {
   std::string protocol_version_;    /**< Wire contract, normally `canonical_protocol_version`. */
   std::string state_digest_;        /**< Digest of the canonical durable-state location. */
-  std::string profile_fingerprint_; /**< `runtime_policy::effective_configuration::fingerprint_`. */
+  std::string profile_fingerprint_; /**< `runtime_policy::effective_configuration::fingerprint_`; a compatibility check, not a
+                                       partition key. */
 
   /**
    * @brief Compare every identity component for exact equality.
@@ -104,6 +121,12 @@ struct host_identity {
 
 /**
  * @brief Reduce an identity to the stable file-name component its lock and record share.
+ *
+ * Keyed on `protocol_version_` and `state_digest_` only -- the resources exclusive startup actually
+ * protects. `profile_fingerprint_` is deliberately excluded so that callers disagreeing on it
+ * *contend* rather than partitioning into locks that never meet; the disagreement is then answered
+ * by `verify_compatibility` as an `incompatible` refusal.
+ *
  * @param identity Canonical host identity.
  * @return 32 lowercase hex characters.
  */
@@ -387,6 +410,7 @@ enum class bootstrap_role {
 /** @brief Why an on-demand bootstrap could not produce a usable host. */
 enum class bootstrap_error_code {
   readiness_timeout,     /**< A waiter's deadline elapsed before a compatible host published. */
+  instance_retired,      /**< The instance a session bound to is gone: retracted, or dead without retracting. */
   incompatible,          /**< A host is serving this identity's slot but disagrees; it was left running. */
   initialization_failed, /**< This caller owned startup and its launcher failed. */
   indeterminate_owner,   /**< Endpoint evidence contradicted itself; nothing was reclaimed. */
@@ -433,16 +457,28 @@ struct bootstrap_options {
     -> std::expected<host_session, bootstrap_error>;
 
 /**
- * @brief Re-read the published record and confirm it is still the instance a session bound to.
+ * @brief Re-read the published record and confirm the bound instance is still serving.
  *
  * A Unix socket connection is bound to an inode, so a replacement host that unlinks and rebinds the
  * path creates a new inode and existing connections break rather than being redirected. This closes
  * the remaining gap for a caller that *reconnects*: it learns it reached a different instance
  * instead of assuming it did not.
  *
+ * A matching `instance_id_` is **not** on its own evidence of life, and this must not be weakened
+ * back to one. A crashed owner never retracts its record -- that is this design's premise -- so
+ * after exactly the failure the module is built around, the record is still on disk and still
+ * matches. Liveness is therefore established the way `acquire_host` establishes it: the identity's
+ * startup lock is probed, because a lock that can be acquired proves the owner that held it for its
+ * whole lifetime is gone, and the endpoint is probed for an answer.
+ *
+ * The two failures are distinguished:
+ * - `instance_retired` -- the instance this session bound to is gone, whether it retracted its
+ *   record cleanly or died holding it.
+ * - `incompatible` -- a *different* instance now serves this identity.
+ *
  * @param layout Resolved Centurion configuration layout.
  * @param session Session to re-verify.
- * @return Empty when the same instance is still published, or a classified bounded failure.
+ * @return Empty when the bound instance is still serving, or a classified bounded failure.
  */
 [[nodiscard]] auto verify_session_current(const config::paths& layout, const host_session& session)
     -> std::expected<void, bootstrap_error>;

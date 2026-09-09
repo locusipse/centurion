@@ -16,6 +16,12 @@
  * That is asserted across the classifier's whole truth table -- so it cannot pass by always
  * answering `live_owner` -- and again end to end against a real live process whose recorded start
  * token has been mutated, which is exactly what a recycled pid looks like.
+ *
+ * The third is that a session check establishes liveness rather than comparing an identifier. Its
+ * cases are written so that everything an identifier comparison can see is held *constant* and only
+ * the lock changes: the record stays published, keeps naming the bound instance, and keeps naming a
+ * socket the case separately asserts is still answering. A check that read only the record would
+ * pass every one of them.
  * @see docs/adr/0049-on-demand-shared-host-ownership.md
  */
 #include <catch2/catch_test_macros.hpp>
@@ -136,6 +142,45 @@ auto counting_launcher(host_workspace& workspace, std::atomic<int>& launches, st
     return hst::host_launch{
         .socket_target_ = *listener, .catalog_digest_ = catalog, .idle_retirement_ms_ = hst::default_idle_retirement.count()};
   };
+}
+
+/** @brief A launcher that reports an already-open endpoint, so two hosts can be given one socket. */
+auto fixed_launcher(std::string target, std::atomic<int>& launches, std::string catalog = empty_catalog_digest())
+    -> hst::host_launcher {
+  return [target  = std::move(target), &launches,
+          catalog = std::move(catalog)](std::chrono::milliseconds) -> std::expected<hst::host_launch, std::string> {
+    launches.fetch_add(1, std::memory_order_relaxed);
+    return hst::host_launch{
+        .socket_target_ = target, .catalog_digest_ = catalog, .idle_retirement_ms_ = hst::default_idle_retirement.count()};
+  };
+}
+
+/**
+ * @brief Whether a `unix:` target has a listener answering right now.
+ *
+ * The tests own this rather than borrowing the module's private probe, because several cases below
+ * turn on the socket answering *while* the module reports the host gone. Asserting that separately
+ * is what makes those cases controls rather than restatements of the implementation.
+ */
+auto socket_answers(std::string_view target) -> bool {
+  constexpr std::string_view prefix = "unix:";
+  if (!target.starts_with(prefix)) {
+    return false;
+  }
+  const std::string path(target.substr(prefix.size()));
+  sockaddr_un       address{};
+  if (path.empty() || path.size() >= sizeof(address.sun_path)) {
+    return false;
+  }
+  const int probe = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (probe < 0) {
+    return false;
+  }
+  address.sun_family = AF_UNIX;
+  std::memcpy(static_cast<void*>(address.sun_path), path.data(), path.size());
+  const int connected = ::connect(probe, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+  ::close(probe);
+  return connected == 0;
 }
 
 /**
@@ -412,6 +457,68 @@ TEST_CASE("a live host whose catalog the caller does not accept is reported, nev
   CHECK((*untouched)->instance_id_ == owner->record_.instance_id_);
 }
 
+TEST_CASE("a caller holding a different configuration profile contends, and is refused rather than starting a second host",
+          "[host][bootstrap][SCN-2668]") {
+  host_workspace   workspace("incompatible-profile");
+  std::atomic<int> launches{0};
+  const auto       layout = workspace.layout();
+
+  // One database, two configuration profiles -- the ordinary way fingerprints come to differ.
+  const auto identity_a = sample_identity(workspace, "fingerprint-a");
+  const auto identity_b = sample_identity(workspace, "fingerprint-b");
+
+  // The fingerprint must not partition. Were it a key these two would take different locks, contend
+  // over nothing, and both open the same database: the collision this module exists to prevent,
+  // reached through the module itself.
+  const auto paths_a = hst::resolve_host_paths(layout, identity_a);
+  const auto paths_b = hst::resolve_host_paths(layout, identity_b);
+  CHECK(hst::identity_digest(identity_a) == hst::identity_digest(identity_b));
+  CHECK(paths_a.lock_ == paths_b.lock_);
+  CHECK(paths_a.endpoint_ == paths_b.endpoint_);
+
+  hst::bootstrap_options options{.layout_             = layout,
+                                 .requirement_        = {.identity_ = identity_a, .catalog_digest_ = empty_catalog_digest()},
+                                 .readiness_deadline_ = std::chrono::milliseconds{2'000},
+                                 .poll_interval_      = std::chrono::milliseconds{5},
+                                 .idle_retirement_ms_ = hst::default_idle_retirement.count()};
+
+  auto owner = hst::acquire_host(options, counting_launcher(workspace, launches));
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->role_ == hst::bootstrap_role::owner);
+
+  // The second profile reaches the live host through `acquire_host` -- not through a direct call to
+  // `verify_compatibility` -- and is told which agreement failed and why.
+  options.requirement_.identity_ = identity_b;
+  auto refused                   = hst::acquire_host(options, counting_launcher(workspace, launches));
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code_ == hst::bootstrap_error_code::incompatible);
+  REQUIRE(refused.error().incompatibility_.has_value());
+  CHECK(refused.error().incompatibility_->reason_ == hst::incompatibility_reason::profile_fingerprint);
+  CHECK(refused.error().detail_.size() <= hst::max_diagnostic_bytes);
+
+  // It is a classified refusal, not an initialization failure with a bind error inside it, and the
+  // second host was never launched -- which is the whole point, since it would have opened the same
+  // database as the first.
+  CHECK(refused.error().code_ != hst::bootstrap_error_code::initialization_failed);
+  CHECK(launches.load() == 1);
+
+  // Nothing was displaced either: the live host still holds the identity and its record stands.
+  CHECK(owner->ownership_.held());
+  auto untouched = hst::read_endpoint_record(paths_a.endpoint_);
+  REQUIRE(untouched.has_value());
+  REQUIRE(untouched->has_value());
+  CHECK((*untouched)->instance_id_ == owner->record_.instance_id_);
+
+  // Negative control. The refusal is the fingerprint's doing and not the fixture's: an agreeing
+  // caller joins the same host over the same lock, and still launches nothing.
+  options.requirement_.identity_ = identity_a;
+  auto joined                    = hst::acquire_host(options, counting_launcher(workspace, launches));
+  REQUIRE(joined.has_value());
+  CHECK(joined->role_ == hst::bootstrap_role::joined);
+  CHECK(joined->record_.instance_id_ == owner->record_.instance_id_);
+  CHECK(launches.load() == 1);
+}
+
 TEST_CASE("compatibility refuses every disagreement it is given, with bounded digest-only detail",
           "[host][bootstrap][SCN-2668]") {
   host_workspace workspace("compatibility");
@@ -677,9 +784,19 @@ TEST_CASE("negative control: the same racing harness does observe a double start
   // Deliberately the *same* check-then-launch shape `acquire_host` performs, minus the one thing
   // that makes it safe: the lock. Without this control, the case above would be measuring whether
   // eight threads happen to serialize, not whether the lock excludes them.
+  //
+  // The interleaving is forced rather than hoped for. Every thread completes its "is a host already
+  // published?" check before any thread publishes, which is exactly the window an unserialized
+  // check-then-act leaves open. Letting the threads race freely here would make the control itself
+  // timing-dependent -- it would usually observe the double start and occasionally not -- and a
+  // control that only sometimes demonstrates the failure cannot establish that the harness would
+  // catch it.
+  std::latch observed(contenders);
   const auto bypassed = [&] {
-    auto published = hst::read_endpoint_record(paths.endpoint_);
-    if (published && published->has_value()) {
+    auto       published = hst::read_endpoint_record(paths.endpoint_);
+    const bool already   = published && published->has_value();
+    observed.arrive_and_wait();
+    if (already) {
       return;
     }
     auto launcher = counting_launcher(workspace, launches);
@@ -712,9 +829,11 @@ TEST_CASE("negative control: the same racing harness does observe a double start
     }
   }
 
-  // The harness can see the failure. If this ever stops being true the exclusivity case above stops
-  // proving anything, and this control fails loudly rather than the real case passing quietly.
-  CHECK(launches.load() > 1);
+  // The harness can see the failure, and sees it deterministically: with the lock removed, every
+  // one of the eight callers starts a host. If this ever stops being true the exclusivity case
+  // above stops proving anything, and this control fails loudly rather than that case passing
+  // quietly.
+  CHECK(launches.load() == contenders);
 }
 
 TEST_CASE("the startup lock, and only the startup lock, decides whether a published endpoint may be reclaimed",
@@ -894,11 +1013,138 @@ TEST_CASE("a session learns it reached a different host instance rather than ass
   CHECK(stale.error().detail_.size() <= hst::max_diagnostic_bytes);
   CHECK(hst::verify_session_current(layout, *second).has_value());
 
-  // A retracted record is reported as no longer published rather than as still current.
+  // A retracted record is a retirement, not a timeout. Nothing was waited for and no deadline
+  // elapsed -- and task 6476's drain retracts exactly like this, so its callers must not be told
+  // they timed out.
   REQUIRE(hst::retract_endpoint_record(paths.endpoint_).has_value());
   auto gone = hst::verify_session_current(layout, *second);
   REQUIRE_FALSE(gone.has_value());
-  CHECK(gone.error().code_ == hst::bootstrap_error_code::readiness_timeout);
+  CHECK(gone.error().code_ == hst::bootstrap_error_code::instance_retired);
+  CHECK(gone.error().code_ != hst::bootstrap_error_code::readiness_timeout);
+}
+
+TEST_CASE("a session bound to a host that died without retracting is refused, not called current",
+          "[host][bootstrap][SCN-2668]") {
+  host_workspace   workspace("crashed-owner");
+  std::atomic<int> launches{0};
+  const auto       layout   = workspace.layout();
+  const auto       identity = sample_identity(workspace);
+  const auto       paths    = hst::resolve_host_paths(layout, identity);
+
+  const hst::bootstrap_options options{.layout_             = layout,
+                                       .requirement_        = {.identity_ = identity, .catalog_digest_ = empty_catalog_digest()},
+                                       .readiness_deadline_ = std::chrono::milliseconds{2'000},
+                                       .poll_interval_      = std::chrono::milliseconds{5},
+                                       .idle_retirement_ms_ = hst::default_idle_retirement.count()};
+
+  auto owner = hst::acquire_host(options, counting_launcher(workspace, launches));
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->role_ == hst::bootstrap_role::owner);
+
+  // Negative control. While the owner lives the same call must succeed, so the failure below is
+  // attributable to the one fact that changes between the two calls rather than to the fixture.
+  CHECK(hst::verify_session_current(layout, *owner).has_value());
+
+  // Crash the owner. The kernel releases an `flock` on death by any means, but nothing retracts the
+  // record -- that asymmetry is this design's own premise, and it is the failure the module exists
+  // for. Dropping the lock while leaving the record published *is* that state.
+  owner->ownership_.release();
+
+  // Everything a matching-identifier check can see is unchanged: the record is still published,
+  // still names this instance, and still names a socket that answers. A check that compared only
+  // `instance_id_` would report this dead host as current.
+  auto still = hst::read_endpoint_record(paths.endpoint_);
+  REQUIRE(still.has_value());
+  REQUIRE(still->has_value());
+  CHECK((*still)->instance_id_ == owner->record_.instance_id_);
+  CHECK(socket_answers(owner->record_.socket_target_));
+
+  auto dead = hst::verify_session_current(layout, *owner);
+  REQUIRE_FALSE(dead.has_value());
+  CHECK(dead.error().code_ == hst::bootstrap_error_code::instance_retired);
+  // Distinct from a replacement: nothing replaced this instance, so reporting `incompatible` would
+  // tell the caller to look for the host that took over, and there is none.
+  CHECK(dead.error().code_ != hst::bootstrap_error_code::incompatible);
+  CHECK(dead.error().detail_.size() <= hst::max_diagnostic_bytes);
+
+  // And the refusal is not a one-way door. Recovery here goes through the stale-endpoint
+  // classifier, and this fixture is deliberately its hardest input: the "crashed" owner's record
+  // names a pid that is genuinely still alive -- this very test process -- so a caller taking the
+  // free lock sees `owned` against a free lock, calls the contradiction `indeterminate`, and
+  // removes nothing. That is the SCN-2669 refusal, reached from here, and it clears the way the
+  // ADR says it clears.
+  auto contradicted = hst::acquire_host(options, counting_launcher(workspace, launches));
+  REQUIRE_FALSE(contradicted.has_value());
+  CHECK(contradicted.error().code_ == hst::bootstrap_error_code::indeterminate_owner);
+  CHECK(launches.load() == 1);
+
+  REQUIRE(hst::retract_endpoint_record(paths.endpoint_).has_value());
+  auto next = hst::acquire_host(options, counting_launcher(workspace, launches));
+  INFO((next.has_value() ? std::string_view{} : next.error().detail_));
+  REQUIRE(next.has_value());
+  CHECK(next->role_ == hst::bootstrap_role::owner);
+  CHECK(hst::verify_session_current(layout, *next).has_value());
+}
+
+TEST_CASE("a session is refused when another identity's host now answers its socket", "[host][bootstrap][SCN-2668]") {
+  host_workspace   workspace("shared-socket");
+  std::atomic<int> launches{0};
+  const auto       layout = workspace.layout();
+
+  // Two genuinely different identities: different durable state, so different locks and records.
+  // The socket is *not* partitioned by the identity -- it is one fixed name per runtime directory --
+  // so this gives both hosts the same `socket_target_`, which is the overlap no other case here can
+  // observe and which ADR-0049 records as an accepted boundary.
+  const auto identity_a    = sample_identity(workspace);
+  auto       identity_b    = identity_a;
+  identity_b.state_digest_ = hst::canonical_state_digest(workspace.database_path().parent_path() / "other.db");
+  REQUIRE(hst::identity_digest(identity_a) != hst::identity_digest(identity_b));
+
+  const auto paths_a = hst::resolve_host_paths(layout, identity_a);
+  const auto paths_b = hst::resolve_host_paths(layout, identity_b);
+  REQUIRE(paths_a.lock_ != paths_b.lock_);
+
+  auto shared = workspace.open_listener();
+  REQUIRE(shared.has_value());
+
+  hst::bootstrap_options options{.layout_             = layout,
+                                 .requirement_        = {.identity_ = identity_a, .catalog_digest_ = empty_catalog_digest()},
+                                 .readiness_deadline_ = std::chrono::milliseconds{2'000},
+                                 .poll_interval_      = std::chrono::milliseconds{5},
+                                 .idle_retirement_ms_ = hst::default_idle_retirement.count()};
+
+  auto session_a = hst::acquire_host(options, fixed_launcher(*shared, launches));
+  REQUIRE(session_a.has_value());
+  REQUIRE(session_a->role_ == hst::bootstrap_role::owner);
+
+  // A's host dies without retracting, and B's host comes up on the same socket. Nothing serializes
+  // these two: they hold different locks.
+  session_a->ownership_.release();
+  options.requirement_.identity_ = identity_b;
+  auto session_b                 = hst::acquire_host(options, fixed_launcher(*shared, launches));
+  REQUIRE(session_b.has_value());
+  REQUIRE(session_b->role_ == hst::bootstrap_role::owner);
+  CHECK(launches.load() == 2);
+
+  // A's stale record is still published, still names A's identity, and names a socket that answers
+  // -- answered by B. So the record check passes, `verify_compatibility` passes (the record's
+  // identity genuinely is A's), and an endpoint probe passes too. All three say "current", and a
+  // caller acting on that would dial B while believing it reached A.
+  auto stale = hst::read_endpoint_record(paths_a.endpoint_);
+  REQUIRE(stale.has_value());
+  REQUIRE(stale->has_value());
+  CHECK((*stale)->instance_id_ == session_a->record_.instance_id_);
+  CHECK((*stale)->identity_ == identity_a);
+  CHECK(hst::verify_compatibility(**stale, {.identity_ = identity_a, .catalog_digest_ = std::nullopt}).has_value());
+  CHECK(socket_answers(session_a->record_.socket_target_));
+
+  // Only the free lock distinguishes them, which is why it is the question asked first.
+  auto refused = hst::verify_session_current(layout, *session_a);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code_ == hst::bootstrap_error_code::instance_retired);
+
+  // Negative control: B, whose lock is genuinely held, is current on that same socket.
+  CHECK(hst::verify_session_current(layout, *session_b).has_value());
 }
 
 TEST_CASE("an endpoint naming a demonstrably live process while its lock is free is refused, not reclaimed",
@@ -948,19 +1194,34 @@ TEST_CASE("an endpoint naming a demonstrably live process while its lock is free
   CHECK(launches.load() == 2);
 }
 
-TEST_CASE("an identity partitions the coordination namespace, and the lock excludes within one identity",
+TEST_CASE("the identity partitions on the protected resource only, and the lock excludes within one identity",
           "[host][bootstrap][SCN-2669]") {
   host_workspace workspace("identity-partition");
   const auto     layout = workspace.layout();
 
   const auto identity_a = sample_identity(workspace, "fingerprint-a");
-  const auto identity_b = sample_identity(workspace, "fingerprint-b");
-  CHECK(hst::identity_digest(identity_a) != hst::identity_digest(identity_b));
   CHECK(hst::identity_digest(identity_a).size() == 32);
   CHECK(hst::identity_digest(identity_a) == hst::identity_digest(sample_identity(workspace, "fingerprint-a")));
 
+  // The wire contract and the durable state partition, because disagreeing on either means the two
+  // callers are not contending for one resource at all.
+  auto other_protocol              = identity_a;
+  other_protocol.protocol_version_ = "centurion.v2";
+  auto other_state                 = identity_a;
+  other_state.state_digest_        = hst::canonical_state_digest(workspace.database_path().parent_path() / "other.db");
+  CHECK(hst::identity_digest(identity_a) != hst::identity_digest(other_protocol));
+  CHECK(hst::identity_digest(identity_a) != hst::identity_digest(other_state));
+
+  // The configuration profile does not partition, deliberately. Two profiles over one database are
+  // contending for that database, so they must meet on one lock and let the loser be refused --
+  // partitioning them would let both start.
+  auto other_profile                 = identity_a;
+  other_profile.profile_fingerprint_ = "fingerprint-b";
+  CHECK(hst::identity_digest(identity_a) == hst::identity_digest(other_profile));
+  CHECK(hst::resolve_host_paths(layout, identity_a).lock_ == hst::resolve_host_paths(layout, other_profile).lock_);
+
   const auto paths_a = hst::resolve_host_paths(layout, identity_a);
-  const auto paths_b = hst::resolve_host_paths(layout, identity_b);
+  const auto paths_b = hst::resolve_host_paths(layout, other_state);
   CHECK(paths_a.lock_ != paths_b.lock_);
   CHECK(paths_a.endpoint_ != paths_b.endpoint_);
   REQUIRE((std::filesystem::create_directories(paths_a.runtime_) || std::filesystem::is_directory(paths_a.runtime_)));

@@ -14,6 +14,9 @@
  *   readiness, so between an owner taking the lock and its host serving, no record is visible for a
  *   waiter to join. The residual window between acquiring the lock and retracting is closed on the
  *   reader's side by `endpoint_answers`, which will not join a socket that does not answer.
+ * - **A matching identifier is never taken for liveness.** `verify_session_current` asks the lock
+ *   the same question `acquire_host` asks it, because a crashed owner leaves a record that still
+ *   matches. Every "is this host still there?" answer in this file traces back to the lock.
  * @see host.cppm
  * @see docs/adr/0049-on-demand-shared-host-ownership.md
  */
@@ -254,10 +257,20 @@ auto canonical_state_digest(const std::filesystem::path& database_path) -> std::
 }
 
 auto identity_digest(const host_identity& identity) -> std::string {
+  // Keyed on what exclusive startup protects, and on nothing else. The durable state is protected
+  // because it is named here; the socket is not, because it is a single fixed name shared by every
+  // identity in a runtime directory (ADR-0049, "What the identity keys on").
+  //
+  // `profile_fingerprint_` is deliberately absent. Were it a key, two callers holding different
+  // configuration profiles over one database would take *different* locks, contend over nothing,
+  // and both launch a runtime against that database -- the collision this module exists to prevent,
+  // arrived at through the module itself. Excluded, they contend for one lock, and the loser is
+  // refused by `verify_compatibility`, which is what makes that check load-bearing rather than
+  // defense in depth.
+  //
   // The separator cannot appear in a hex digest or in the canonical protocol version, so no two
   // distinct identities can produce one canonical string by shifting a boundary.
-  const auto canonical = std::format("centurion.host.v1\n{}\n{}\n{}", identity.protocol_version_, identity.state_digest_,
-                                     identity.profile_fingerprint_);
+  const auto canonical = std::format("centurion.host.v1\n{}\n{}", identity.protocol_version_, identity.state_digest_);
   return crypto::sha256_hex(canonical).substr(0, 32);
 }
 
@@ -732,8 +745,11 @@ auto verify_session_current(const config::paths& layout, const host_session& ses
     return boot_error(bootstrap_error_code::io, published.error());
   }
   if (!published->has_value()) {
-    return boot_error(bootstrap_error_code::readiness_timeout,
-                      std::format("instance {} is no longer published", abbreviate(session.record_.instance_id_)));
+    // Retracted, not timed out. Nothing was waited for and no deadline elapsed: the record was
+    // removed, which is precisely what task 6476's drain does before releasing ownership. Reporting
+    // that as `readiness_timeout` would tell every drained caller it timed out.
+    return boot_error(bootstrap_error_code::instance_retired,
+                      std::format("instance {} retracted its endpoint", abbreviate(session.record_.instance_id_)));
   }
   const auto& current = **published;
   if (current.instance_id_ != session.record_.instance_id_) {
@@ -743,6 +759,42 @@ auto verify_session_current(const config::paths& layout, const host_session& ses
                                        abbreviate(current.instance_id_), abbreviate(session.record_.instance_id_))),
         .incompatibility_ =
             incompatibility{.reason_ = incompatibility_reason::state_digest, .detail_ = "host instance was replaced"}});
+  }
+
+  // The record matching proves only that nobody *replaced* it, and that is the weakest of the three
+  // questions. A crashed owner never retracts, so after the failure this module is built around the
+  // record is still on disk and still matches -- a session bound to a host that no longer exists
+  // looks byte-for-byte like a session bound to a healthy one. Liveness must be established, not
+  // inferred from the identifier.
+  //
+  // The lock is the authoritative question, and it is asked first, exactly as `acquire_host` asks
+  // it. An owner holds it for its whole lifetime and the kernel releases it on death by any means,
+  // so acquiring it here proves the bound owner is gone. `flock` conflicts per open file
+  // description rather than per process, so this stays decisive when the caller *is* the owner: its
+  // own held descriptor refuses this second one. The probe holds the lock only from acquisition to
+  // the end of this scope; a concurrent `acquire_host` that loses to it becomes a waiter for one
+  // poll interval, which is the same thing it does when it loses to a real owner.
+  auto probe = acquire_startup_lock(paths.lock_);
+  if (!probe) {
+    return boot_error(bootstrap_error_code::io, probe.error());
+  }
+  if (probe->has_value()) {
+    return boot_error(bootstrap_error_code::instance_retired,
+                      std::format("instance {} left its endpoint published but no longer holds this identity's startup "
+                                  "lock; its host is gone",
+                                  abbreviate(session.record_.instance_id_)));
+  }
+
+  // Then the endpoint, which answers the one question the lock cannot: a process can hold the lock
+  // while its listener has stopped serving. This is corroboration, never authority -- and it is not
+  // interchangeable with the lock probe in the other direction either, because a socket that
+  // answers may be answered by a *different* identity's host. The socket path is fixed and shared
+  // across identities, so the record and the answering listener can disagree about whose they are;
+  // only the free lock above catches that.
+  if (!endpoint_answers(current.socket_target_)) {
+    return boot_error(bootstrap_error_code::instance_retired,
+                      std::format("instance {} still holds this identity but its endpoint no longer answers",
+                                  abbreviate(session.record_.instance_id_)));
   }
   return {};
 }
