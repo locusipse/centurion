@@ -608,6 +608,99 @@ TEST_CASE("bundle input crossing the JSON serialization boundary is refused for 
     no_effects();
   }
 
+  SECTION("a reserved key carrying invalid UTF-8 is refused for encoding, not echoed as a spoofed reserved key") {
+    // Regression for the review finding on task 6473: the encoding check must
+    // run *before* the reserved-key check, because `reserved_input_key`
+    // matches only a `centurion.` prefix — everything after it is an
+    // unbounded, caller-controlled, unvalidated suffix. If the reserved-key
+    // check ran first (as it did before this fix), this exact key would be
+    // echoed verbatim into a durable `invalid_argument` message, and because
+    // the key is not valid UTF-8, that message would itself fail
+    // `valid_error_options`, degrading every future replay of this identity
+    // to a permanent `internal` error instead of a stable, informative
+    // `invalid_argument` refusal. This test fails if that ordering regresses.
+    auto request = start_request(request_uuid(0x65));
+    string_field(request, "target", "index-a");
+    (*request.mutable_input()->mutable_fields())["centurion." + std::string("\xC3\x28", 2)].set_bool_value(true);
+    auto refused = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == cs::error_code::invalid_argument);
+    CHECK(refused.error().message() == "input must be valid UTF-8 with no embedded NUL bytes");
+    CHECK(refused.error().message().find("reserved key") == std::string_view::npos);
+    no_effects();
+
+    // The refusal is durable and replays the same stable answer, not a
+    // degraded one, proving the fix actually closes the stuck-state failure
+    // rather than only changing the first response.
+    auto replayed = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(replayed.has_value());
+    CHECK(replayed.error().code() == refused.error().code());
+    CHECK(replayed.error().message() == refused.error().message());
+    no_effects();
+  }
+
+  SECTION("a valid-UTF-8 reserved-key spoof still names the key, bounded to a fixed length") {
+    // Negative control for the section above: the encoding-first ordering
+    // must not silently swallow the reserved-key refusal for well-formed
+    // input. A long-but-valid key is echoed, truncated rather than rejected
+    // outright, proving the bound is on length, not on content.
+    const std::string long_suffix(500, 'z');
+    auto              request = start_request(request_uuid(0x66));
+    string_field(request, "target", "index-a");
+    (*request.mutable_input()->mutable_fields())["centurion." + long_suffix].set_bool_value(true);
+    auto refused = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == cs::error_code::invalid_argument);
+    CHECK(refused.error().message().starts_with("input must not carry the reserved key centurion."));
+    CHECK(refused.error().message().ends_with("..."));
+    CHECK(refused.error().message().size() < long_suffix.size());
+    no_effects();
+  }
+
+  SECTION("an undeclared field name is refused for the strict bundle's contract, not silently accepted") {
+    // Regression/coverage for the review finding on task 6473: the audit
+    // originally missed `check_bundle_input`'s undeclared-field refusal,
+    // which echoes a field name drawn straight from caller input with no
+    // namespace constraint at all (unlike the reserved-key check).
+    install_strict_bundle(bundles);
+    auto request = start_request(request_uuid(0x67), "acme.strict");
+    string_field(request, "target", "index-a");
+    string_field(request, "credential-leak-field", "sk-live-should-not-matter");
+    auto refused = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == cs::error_code::invalid_argument);
+    CHECK(refused.error().message() == "input field credential-leak-field is not declared by the bundle");
+    no_effects();
+  }
+
+  SECTION("an oversized undeclared field name is bounded rather than pushed past the diagnostic message cap") {
+    // Without the length bound, an oversized undeclared field name echoed
+    // verbatim risks pushing the formatted message past
+    // `error_limits::maximum_message_bytes`, which would fail
+    // `valid_error_options` and degrade the response to `internal` on every
+    // replay of this identity — the same failure class as F1, reached through
+    // the sibling predicate the original audit missed.
+    install_strict_bundle(bundles);
+    const std::string oversized_name(500, 'q');
+    auto              request = start_request(request_uuid(0x68), "acme.strict");
+    string_field(request, "target", "index-a");
+    string_field(request, oversized_name, "value");
+    auto refused = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == cs::error_code::invalid_argument);
+    CHECK(refused.error().message().starts_with("input field "));
+    CHECK(refused.error().message().ends_with("... is not declared by the bundle"));
+    CHECK(refused.error().message().size() < oversized_name.size());
+
+    // Negative control: the refusal is durable and replays identically, so
+    // the bound is applied consistently rather than only on first evaluation.
+    auto replayed = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(replayed.has_value());
+    CHECK(replayed.error().code() == refused.error().code());
+    CHECK(replayed.error().message() == refused.error().message());
+    no_effects();
+  }
+
   SECTION("an input serialized beyond the admitted byte ceiling is refused as resource_exhausted, and a fitting input at "
           "the same ceiling is admitted") {
     const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "64"}};

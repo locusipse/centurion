@@ -292,6 +292,34 @@ auto contains_unsupported_string(const ::google::protobuf::Value& value) -> bool
   std::unreachable();
 }
 
+/**
+ * @brief Maximum bytes of a caller-controlled literal this service will echo into a diagnostic.
+ *
+ * A field or key name a caller supplied is unbounded in length even once it is known to be
+ * valid UTF-8, and `error_limits::maximum_message_bytes` caps the whole formatted message: an
+ * unbounded echo can push a would-be `invalid_argument` refusal over that cap, degrading it to
+ * `internal` on construction and on every later replay of the same durable identity. Bounding
+ * the echo here keeps the refusal the caller actually earns.
+ */
+constexpr std::size_t maximum_echoed_literal_bytes = 128U;
+
+/**
+ * @brief Bound a validated UTF-8 literal for safe inclusion in a durable diagnostic message.
+ *
+ * The caller must already have confirmed `literal` is valid UTF-8 with no embedded NUL byte
+ * (`unsupported_literal_string` false) — this only bounds length, it does not re-check encoding.
+ * Truncation backs up to the last complete codepoint boundary so it can never split a multi-byte
+ * sequence and reintroduce invalid UTF-8 into the message this function is meant to keep safe.
+ */
+auto bounded_diagnostic_literal(std::string_view literal) -> std::string {
+  if (literal.size() <= maximum_echoed_literal_bytes)
+    return std::string(literal);
+  auto cut = maximum_echoed_literal_bytes;
+  while (cut > 0 && (static_cast<unsigned char>(literal[cut]) & 0xc0U) == 0x80U)
+    --cut;
+  return std::format("{}...", literal.substr(0, cut));
+}
+
 auto default_retryable(error_code code) noexcept -> bool {
   return code == error_code::aborted || code == error_code::unavailable || code == error_code::deadline_exceeded;
 }
@@ -1001,8 +1029,16 @@ auto check_bundle_input(const ::google::protobuf::Struct& contract, const ::goog
     for (const auto& [name, ignored] : input.fields()) {
       static_cast<void>(ignored);
       if (required == fields.end() || !required->second.struct_value().fields().contains(name)) {
-        return store::rpc_failure_outcome{.error_code_    = "invalid_argument",
-                                          .error_message_ = std::format("input field {} is not declared by the bundle", name)};
+        // `name` iterates the caller's own input, unlike the `required` field
+        // names above drawn from the host-installed contract, and carries no
+        // namespace constraint at all. `check_bundle_input` runs only after
+        // `contains_unsupported_string` has confirmed the whole input is valid
+        // UTF-8, so `name` is safe to echo, but it is not length-bounded — a
+        // caller can still supply an oversized undeclared field name, so the
+        // echo is bounded here for the same reason the reserved-key echo is.
+        return store::rpc_failure_outcome{
+            .error_code_    = "invalid_argument",
+            .error_message_ = std::format("input field {} is not declared by the bundle", bounded_diagnostic_literal(name))};
       }
     }
   }
@@ -1471,17 +1507,22 @@ auto run_service::start_bundle_run(const start_bundle_run_request& request, std:
     return std::unexpected(
         error(error_code::internal, std::format("host-installed bundle contract is unusable: {}", *malformed)));
   }
-  if (auto spoofed = find_reserved_key(request.input()))
-    return refuse("invalid_argument", std::format("input must not carry the reserved key {}", *spoofed));
-  if (contains_non_finite(request.input()))
-    return refuse("invalid_argument", "input numbers must be finite");
-  // Neither condition names the offending field or echoes its content: a NUL
-  // byte or an invalid encoding may be sitting inside a value a caller intended
-  // to keep secret, and the reserved-key refusal above is the only one of these
-  // predicates safe to name, because a key is host-namespace vocabulary rather
-  // than caller-controlled literal content.
+  // Encoding is checked before any predicate below is allowed to name or echo
+  // caller-supplied content. `reserved_input_key` matches on a `centurion.`
+  // *prefix*; everything after it is an arbitrary, unbounded, caller-controlled
+  // suffix, not host vocabulary — so the reserved-key refusal that names the
+  // matched key is safe to emit only once this check has already guaranteed
+  // that key is valid UTF-8 with no embedded NUL byte. (`console_session_id`,
+  // the other reserved key, is genuinely host-namespace vocabulary either way.)
+  // This predicate does not itself name an offending field or echo content, so
+  // it is safe to run first regardless of ordering among the others.
   if (contains_unsupported_string(request.input()))
     return refuse("invalid_argument", "input must be valid UTF-8 with no embedded NUL bytes");
+  if (auto spoofed = find_reserved_key(request.input()))
+    return refuse("invalid_argument",
+                  std::format("input must not carry the reserved key {}", bounded_diagnostic_literal(*spoofed)));
+  if (contains_non_finite(request.input()))
+    return refuse("invalid_argument", "input numbers must be finite");
   {
     ::google::protobuf::Struct contract;
     if (auto parsed = parse_json(bundle.identity_.input_contract_json_, contract, "parse bundle input contract"); !parsed)
