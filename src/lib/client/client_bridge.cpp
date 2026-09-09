@@ -338,8 +338,11 @@ auto start_run(const endpoint& target, const start_run_input& input) -> std::exp
   request.set_auto_resume(true);
   if (const auto parsed = ::google::protobuf::util::JsonStringToMessage(input.input_json_, request.mutable_input());
       !parsed.ok()) {
-    return std::unexpected(error{.code_    = error_code::invalid_argument,
-                                 .message_ = std::format("invalid input JSON '{}': {}", input.input_json_, parsed.message())});
+    // The rejected text is not echoed into the message: input JSON may carry a
+    // credential the caller intended to keep out of diagnostics, and a parse
+    // failure is not license to place it in one anyway.
+    return std::unexpected(
+        error{.code_ = error_code::invalid_argument, .message_ = std::format("invalid input JSON: {}", parsed.message())});
   }
   ::grpc::ClientContext context;
   set_deadline(context, target.deadline_);
@@ -365,8 +368,11 @@ auto start_bundle_run(const endpoint& target, const start_bundle_run_input& inpu
     request.set_auto_resume(*input.auto_resume_);
   if (const auto parsed = ::google::protobuf::util::JsonStringToMessage(input.input_json_, request.mutable_input());
       !parsed.ok()) {
-    return std::unexpected(error{.code_    = error_code::invalid_argument,
-                                 .message_ = std::format("invalid input JSON '{}': {}", input.input_json_, parsed.message())});
+    // The rejected text is not echoed into the message: input JSON may carry a
+    // credential the caller intended to keep out of diagnostics, and a parse
+    // failure is not license to place it in one anyway.
+    return std::unexpected(
+        error{.code_ = error_code::invalid_argument, .message_ = std::format("invalid input JSON: {}", parsed.message())});
   }
   ::grpc::ClientContext context;
   set_deadline(context, target.deadline_);

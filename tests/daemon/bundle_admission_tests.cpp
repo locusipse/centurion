@@ -418,6 +418,73 @@ TEST_CASE("missing adapter support is reported rather than guessed from the prot
   CHECK(cs::rpc_semantics(cs::rpc_operation::start_bundle_run).capability_ == cs::workflow_bundle_capability);
 }
 
+TEST_CASE("literal values with spaces, quotes, newlines, backslashes, Unicode, shell metacharacters, and an option-like "
+          "value retain their exact content across admission and durable replay",
+          "[daemon][bundle][literal-data][SCN-2685]") {
+  admission_workspace workspace("literal-fidelity");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  // Every value here is exactly the kind of literal SCN-2685 requires survive a
+  // serialization boundary unchanged: whitespace, both quote characters, a
+  // newline, a backslash, non-ASCII text, a battery of shell metacharacters,
+  // and a value that looks like a CLI flag but must remain an operand.
+  const std::vector<std::pair<std::string, std::string>> literals{
+      {"path", "/var/lib/a dir with spaces/file.txt"},
+      {"quoted", R"(she said "hello" and 'goodbye')"},
+      {"multiline", "line one\nline two\ttabbed"},
+      {"escaped", R"(C:\Users\name\AppData)"},
+      {"unicode", "héllo wörld — файл — 名前 — 🎉"},
+      {"shell", "$(rm -rf /); echo pwned && cat /etc/passwd | grep x > out.txt; `id`"},
+      {"flag_like", "--evil-flag=1"},
+  };
+  auto request = start_request(request_uuid(0x70));
+  for (const auto& [key, value] : literals) {
+    string_field(request, key, value);
+  }
+  auto started = service.start_bundle_run(request, host_principal);
+  INFO((started.has_value() ? std::string_view{} : started.error().message()));
+  REQUIRE(started.has_value());
+
+  // The assertion that fails if the serialization boundary mangles a value
+  // (over-escaping, truncation at a control character, Unicode normalization,
+  // or option-like reinterpretation): every field must compare byte-for-byte
+  // equal to what was submitted, on the response returned at admission.
+  for (const auto& [key, value] : literals) {
+    REQUIRE(started->run().input().fields().contains(key));
+    CHECK(started->run().input().fields().at(key).string_value() == value);
+  }
+
+  // The same proof holds for the durable replay, not only the first response:
+  // a lost acknowledgement must reconstruct identical content from storage.
+  auto replayed = service.start_bundle_run(request, host_principal);
+  INFO((replayed.has_value() ? std::string_view{} : replayed.error().message()));
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->run().id() == started->run().id());
+  for (const auto& [key, value] : literals) {
+    REQUIRE(replayed->run().input().fields().contains(key));
+    CHECK(replayed->run().input().fields().at(key).string_value() == value);
+  }
+
+  // Negative control: changing one byte inside an otherwise-identical
+  // shell-metacharacter-heavy payload is a genuine conflict, proving the
+  // fidelity check above is exact-equality, not a normalized or truncated
+  // comparison that would treat a mutated payload as the same request.
+  auto mutated = start_request(request_uuid(0x70));
+  for (const auto& [key, value] : literals) {
+    string_field(mutated, key, value);
+  }
+  string_field(mutated, "shell", "$(rm -rf /); echo PWNED && cat /etc/passwd | grep x > out.txt; `id`");
+  auto conflicted = service.start_bundle_run(mutated, host_principal);
+  REQUIRE_FALSE(conflicted.has_value());
+  CHECK(conflicted.error().code() == cs::error_code::conflict);
+}
+
 TEST_CASE("a lost acknowledgement replays the same run and changed input under that identity is refused",
           "[daemon][bundle][admission][SCN-2665]") {
   admission_workspace workspace("replay");
@@ -483,6 +550,143 @@ TEST_CASE("a lost acknowledgement replays the same run and changed input under t
   auto from_cursor = service.watch_run(resume, host_principal);
   REQUIRE(from_cursor.has_value());
   CHECK(from_cursor->empty());
+}
+
+TEST_CASE("bundle input crossing the JSON serialization boundary is refused for invalid UTF-8, an embedded NUL, or an "
+          "oversized payload, before any admission effect",
+          "[daemon][bundle][literal-data][SCN-2685]") {
+  admission_workspace workspace("literal-data-boundaries");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  const auto no_effects = [&] {
+    CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 0);
+    CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 0);
+  };
+
+  SECTION("invalid UTF-8 is refused without naming the field or echoing its content") {
+    auto request = start_request(request_uuid(0x60));
+    string_field(request, "target", "index-a");
+    (*request.mutable_input()->mutable_fields())["credential"].set_string_value(std::string("\xC3\x28", 2));
+    auto refused = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == cs::error_code::invalid_argument);
+    CHECK(refused.error().message() == "input must be valid UTF-8 with no embedded NUL bytes");
+    // The assertion that fails if this mechanism is reverted: a message that
+    // echoed the field name or content would contain "credential".
+    CHECK(refused.error().message().find("credential") == std::string_view::npos);
+    no_effects();
+  }
+
+  SECTION("an embedded NUL byte is refused even though it is technically valid UTF-8") {
+    auto request = start_request(request_uuid(0x61));
+    string_field(request, "target", "index-a");
+    (*request.mutable_input()->mutable_fields())["api_key"].set_string_value(std::string("sk-live\0-rest-leaked", 20));
+    auto refused = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().message() == "input must be valid UTF-8 with no embedded NUL bytes");
+    CHECK(refused.error().message().find("sk-live") == std::string_view::npos);
+    CHECK(refused.error().message().find("leaked") == std::string_view::npos);
+    no_effects();
+  }
+
+  SECTION("the refusal is durable and replays exactly, like every other deterministic refusal on this path") {
+    auto request = start_request(request_uuid(0x62));
+    string_field(request, "target", "index-a");
+    (*request.mutable_input()->mutable_fields())["value"].set_string_value(std::string("a\0b", 3));
+    auto first = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(first.has_value());
+    auto replayed = service.start_bundle_run(request, host_principal);
+    REQUIRE_FALSE(replayed.has_value());
+    CHECK(replayed.error().code() == first.error().code());
+    CHECK(replayed.error().message() == first.error().message());
+    no_effects();
+  }
+
+  SECTION("an input serialized beyond the admitted byte ceiling is refused as resource_exhausted, and a fitting input at "
+          "the same ceiling is admitted") {
+    const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "64"}};
+    const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, {});
+    REQUIRE(configuration.has_value());
+    const auto      policy = centurion::runtime_policy::policy_snapshot_json(*configuration);
+    const auto      budget = centurion::runtime_policy::budget_snapshot_json(*configuration);
+    cs::run_service bounded(
+        workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, policy, budget,
+        &bundles);
+
+    auto oversized = start_request(request_uuid(0x63));
+    string_field(oversized, "target", std::string(200, 'x'));
+    auto refused = bounded.start_bundle_run(oversized, host_principal);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == cs::error_code::resource_exhausted);
+    CHECK(refused.error().message() == "input exceeds the admitted input byte ceiling");
+    no_effects();
+
+    // Negative control: the ceiling above admits input that fits under it, so
+    // the refusal is the ceiling itself and not an unconditional reject.
+    auto fits = start_request(request_uuid(0x64));
+    string_field(fits, "target", "ok");
+    auto admitted = bounded.start_bundle_run(fits, host_principal);
+    INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+    REQUIRE(admitted.has_value());
+    CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+  }
+}
+
+TEST_CASE("a committed bundle start replays across a shrunken input ceiling and a withdrawn bundle, because every new "
+          "refusal sits after replay_start",
+          "[daemon][bundle][literal-data][positional][SCN-2685]") {
+  // This is the F1 lesson (task 6472, corrected in ADR-0048) applied to the
+  // literal-data refusals this task adds: they are placed after
+  // `replay_start`, so a completed identity is safe to replay regardless of
+  // what a newly configured host, or a withdrawn bundle, would decide about a
+  // *fresh* start under the same identity. If a future change moved either
+  // check ahead of the replay, this test would start failing.
+  admission_workspace workspace("literal-data-positional-safety");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  auto request = start_request(request_uuid(0x65));
+  string_field(request, "target", std::string(48, 'y'));
+  auto committed = service.start_bundle_run(request, host_principal);
+  INFO((committed.has_value() ? std::string_view{} : committed.error().message()));
+  REQUIRE(committed.has_value());
+  const auto run_id = committed->run().id();
+
+  // Withdraw the bundle and reconfigure a ceiling too small for this same
+  // input: a *fresh* start with either condition is refused.
+  REQUIRE(bundles.retire("acme.reindex", 1, fixed_time()).has_value());
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "16"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, {});
+  REQUIRE(configuration.has_value());
+  const auto      policy = centurion::runtime_policy::policy_snapshot_json(*configuration);
+  const auto      budget = centurion::runtime_policy::budget_snapshot_json(*configuration);
+  cs::run_service after(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, policy, budget,
+      &bundles);
+
+  auto fresh_identity = start_request(request_uuid(0x66));
+  string_field(fresh_identity, "target", std::string(48, 'y'));
+  auto refused = after.start_bundle_run(fresh_identity, host_principal);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == cs::error_code::not_found);
+
+  // The already-committed identity replays through `replay_start` before
+  // either the withdrawal or the shrunken ceiling is ever consulted.
+  auto replayed = after.start_bundle_run(request, host_principal);
+  INFO((replayed.has_value() ? std::string_view{} : replayed.error().message()));
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->run().id() == run_id);
 }
 
 TEST_CASE("a transient refusal at the admission boundary is not durable while a committed one is",

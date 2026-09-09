@@ -127,18 +127,59 @@ refusal may disclose, for the same reason ADR-0047 refuses to distinguish an
 unknown bundle from an unauthorized one. It commits a durable `failed` ledger row,
 so a retry of a *refused* identity replays that refusal rather than re-deciding it.
 
-This refusal is nonetheless unlike every other one on this path, and the
-difference is load-bearing. An empty name, an ambiguous selection, a reserved
-key, and a contract mismatch are pure functions of the request and the frozen
-bundle row, so an identity that already succeeded can never reach them. A
-withdrawal check is not: it is a decision about host state at call time, and
-without care a caller whose start succeeded, and who then lost its
-acknowledgement and retried across a retirement, would be answered `conflict`
-and could never recover its run identifier. "Every run it admitted stays
-readable" does not help a caller that does not know the run id. So
-`start_bundle_run` replays a completed identity — through
-`bundle_repository::replay_start`, a read that applies exactly the fence
-`admit_ledger` applies — **ahead of every predicate that reads the lifecycle**.
+The safety of every refusal on this path — this one included — is **positional,
+not a property of what the predicate reads**. `start_bundle_run` replays a
+completed identity — through `bundle_repository::replay_start`, a read that
+applies exactly the fence `admit_ledger` applies — **ahead of every predicate
+that decides a new refusal**. Anything placed after that replay is safe because
+a completed identity can never reach it, whatever it reads; anything placed
+before it is reachable by a caller whose start already succeeded, whatever it
+computes. Withdrawal was the refusal that first made this visible: without
+care, a caller whose start succeeded, and who then lost its acknowledgement and
+retried across a retirement, would be answered `conflict` and could never
+recover its run identifier. "Every run it admitted stays readable" does not
+help a caller that does not know the run id.
+
+It is tempting to describe the safe refusals instead as "pure functions of the
+request and the frozen bundle row" — an empty name, an ambiguous selection, a
+reserved key, a contract mismatch — and the withdrawal check as the odd one out
+because it reads mutable lifecycle state. That framing is wrong in both
+directions and must not be used to justify where a refusal is placed.
+
+It is **over-restrictive**: every one of those checks is safe purely because it
+sits after the replay, not because of what it reads. A predicate that read
+mutable state could sit there just as safely, and one already does —
+`start_bundle_run`'s incomplete-configuration check reads `_policy_snapshot`
+versus `_budget_snapshot` state *before* the replay, which is only benign
+because it commits nothing and is recoverable, unlike a withdrawal refusal that
+would be permanent.
+
+It is **wrong in the dangerous direction**: *which* frozen bundle row a "pure"
+predicate is even evaluated against is itself mutable, because bundle selection
+happens through `use_published_version` before any of "pure" checks run.
+`check_bundle_input` — offered above as the paradigm case of purity — is a
+function of the request and *whichever* row `published()` or `find()` resolved,
+and that resolution changes across a `publish` (rollback included) despite the
+request being byte-identical. A predicate that is "pure" in the sense of having
+no side effects can still answer differently for the same request depending on
+host state read moments earlier in the same call. Placed before the replay,
+such a refusal would strand a committed start exactly as an unguarded
+withdrawal check would.
+
+The two selectors also do not read the lifecycle uniformly, which is why
+correctness cannot be reasoned about read-site by read-site. A bundle row
+installed without its lifecycle row (a host defect: §"Note the exact bound on
+that claim" above) answers differently depending on how it was selected: a
+named `find(name, version)` returns the bundle row regardless of lifecycle, so
+the subsequent `admission_state` lookup finds nothing and `start_bundle_run`
+answers `internal`; `published(name)` inner-joins
+`workflow_bundle_lifecycle` in its own query, so the same lifecycle-less bundle
+is invisible to it and `start_bundle_run` answers `not_found` instead — the
+same withdrawn-bundle answer, for an unrelated reason. Both answers are
+individually correct (a lifecycle-less bundle admits nothing under either
+selector), but neither is a fact about "purity"; both are exactly the fence
+each query applies for its own reasons.
+
 Withdrawal narrows which starts a host admits; it never reopens one it already
 admitted. Retirement stays terminal, because nothing here un-retires anything: a
 *new* identity is still refused.

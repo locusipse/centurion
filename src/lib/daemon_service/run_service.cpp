@@ -254,6 +254,44 @@ auto valid_utf8(std::string_view value) noexcept -> bool {
   return true;
 }
 
+/**
+ * @brief Whether one literal string is unsupported at a serialization boundary.
+ *
+ * A NUL byte is technically a valid UTF-8 code point, so `valid_utf8` alone does
+ * not catch it; a JSON string carrying one nonetheless crosses a boundary this
+ * host cannot preserve faithfully once the value is treated as a C-style string
+ * anywhere downstream, so both conditions are rejected together.
+ */
+auto unsupported_literal_string(std::string_view value) noexcept -> bool {
+  return !valid_utf8(value) || value.contains('\0');
+}
+
+auto contains_unsupported_string(const ::google::protobuf::Value& value) -> bool;
+
+auto contains_unsupported_string(const ::google::protobuf::Struct& value) -> bool {
+  return std::ranges::any_of(value.fields(), [](const auto& field) {
+    return unsupported_literal_string(field.first) || contains_unsupported_string(field.second);
+  });
+}
+
+auto contains_unsupported_string(const ::google::protobuf::Value& value) -> bool {
+  switch (value.kind_case()) {
+  case ::google::protobuf::Value::kStringValue:
+    return unsupported_literal_string(value.string_value());
+  case ::google::protobuf::Value::kStructValue:
+    return contains_unsupported_string(value.struct_value());
+  case ::google::protobuf::Value::kListValue:
+    return std::ranges::any_of(value.list_value().values(),
+                               [](const auto& element) { return contains_unsupported_string(element); });
+  case ::google::protobuf::Value::kNullValue:
+  case ::google::protobuf::Value::kNumberValue:
+  case ::google::protobuf::Value::kBoolValue:
+  case ::google::protobuf::Value::KIND_NOT_SET:
+    return false;
+  }
+  std::unreachable();
+}
+
 auto default_retryable(error_code code) noexcept -> bool {
   return code == error_code::aborted || code == error_code::unavailable || code == error_code::deadline_exceeded;
 }
@@ -492,6 +530,24 @@ auto parse_json(std::string_view json, Message& message, std::string_view contex
     return std::unexpected(error(error_code::internal, std::format("{}: {}", context, status.message())));
   }
   return {};
+}
+
+/**
+ * @brief Read the admitted input byte ceiling from a run's own frozen budget snapshot.
+ *
+ * The ceiling is read from the exact `budget_snapshot` the caller already
+ * resolved for `create_run` rather than from a fresh policy resolution, so the
+ * oversized-input refusal applies the same admitted policy the run is about to
+ * be created under.
+ */
+auto admitted_input_byte_ceiling(std::string_view budget_snapshot_json) -> std::expected<std::size_t, error> {
+  ::google::protobuf::Struct budget;
+  if (auto parsed = parse_json(budget_snapshot_json, budget, "parse admitted budget snapshot"); !parsed)
+    return std::unexpected(std::move(parsed.error()));
+  const auto found = budget.fields().find("input_bytes");
+  if (found == budget.fields().end() || found->second.kind_case() != ::google::protobuf::Value::kNumberValue)
+    return std::unexpected(error(error_code::internal, "admitted budget snapshot has no input byte ceiling"));
+  return static_cast<std::size_t>(found->second.number_value());
 }
 
 auto protobuf_run(store::workflow_repository& repository, const store::workflow_run& run)
@@ -1158,14 +1214,35 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
     budget_snapshot = runtime_policy::budget_snapshot_json(*configuration);
   }
 
-  const auto has_non_finite_input = contains_non_finite(request.input());
-  auto       input_json           = std::string{"{}"};
-  if (!has_non_finite_input) {
+  // Every deterministic refusal below is computed eagerly, without an early
+  // return, and handed to `create_run` as a single optional outcome:
+  // `create_run` replays a completed identity before ever consulting it, so an
+  // identity that already succeeded can never be answered by a refusal computed
+  // here, regardless of whether the predicate that produced it is pure.
+  std::optional<store::rpc_failure_outcome> deterministic_failure;
+  auto                                      input_json = std::string{"{}"};
+  if (contains_non_finite(request.input())) {
+    deterministic_failure =
+        store::rpc_failure_outcome{.error_code_ = "invalid_argument", .error_message_ = "input numbers must be finite"};
+  } else if (contains_unsupported_string(request.input())) {
+    // Neither the offending field nor its content is named: a NUL byte or an
+    // invalid encoding may sit inside a value a caller intended to keep secret.
+    deterministic_failure = store::rpc_failure_outcome{.error_code_    = "invalid_argument",
+                                                       .error_message_ = "input must be valid UTF-8 with no embedded NUL bytes"};
+  } else {
     auto serialized = message_json(request.input());
     if (!serialized) {
       return std::unexpected(std::move(serialized.error()));
     }
-    input_json = std::move(*serialized);
+    input_json         = std::move(*serialized);
+    auto input_ceiling = admitted_input_byte_ceiling(budget_snapshot);
+    if (!input_ceiling) {
+      return std::unexpected(std::move(input_ceiling.error()));
+    }
+    if (input_json.size() > *input_ceiling) {
+      deterministic_failure = store::rpc_failure_outcome{.error_code_    = "resource_exhausted",
+                                                         .error_message_ = "input exceeds the admitted input byte ceiling"};
+    }
   }
   const auto                    semantic_request = canonical_start_run_request(request, auto_resume);
   const auto                    identity = store::rpc_request_identity{.principal_      = std::string(principal),
@@ -1207,9 +1284,7 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
         }
         return std::move(*started_json);
       },
-      has_non_finite_input ? std::optional<store::rpc_failure_outcome>{store::rpc_failure_outcome{
-                                 .error_code_ = "invalid_argument", .error_message_ = "input numbers must be finite"}}
-                           : std::nullopt);
+      deterministic_failure);
   if (!created) {
     return std::unexpected(translate_durable_failure(std::move(created.error())));
   }
@@ -1305,12 +1380,14 @@ auto run_service::start_bundle_run(const start_bundle_run_request& request, std:
   };
 
   // A committed admission is never re-decided, so it replays ahead of every
-  // predicate below that reads mutable host state. The pure refusals — an empty
-  // name, an ambiguous selection, a reserved key, a contract mismatch — are
-  // functions of the request and the frozen bundle row alone, so a completed
-  // identity could never reach them; withdrawal is not, and without this a
-  // caller that lost its acknowledgement across a retirement would be answered
-  // `conflict` and could never recover the run id the ledger exists to return.
+  // refusal below — every one of them, not only the ones that read mutable
+  // host state. The safety here is positional, not a property of purity: which
+  // frozen bundle row a "pure" check like check_bundle_input even runs against
+  // is itself mutable under use_published_version, so a predicate placed before
+  // this replay would be reachable by a completed identity regardless of what
+  // it reads. Without this replay, a caller that lost its acknowledgement
+  // across a retirement would be answered `conflict` and could never recover
+  // the run id the ledger exists to return. See ADR-0048's corrected framing.
   {
     auto replayed = _bundle_repository->replay_start(identity);
     if (!replayed)
@@ -1398,6 +1475,13 @@ auto run_service::start_bundle_run(const start_bundle_run_request& request, std:
     return refuse("invalid_argument", std::format("input must not carry the reserved key {}", *spoofed));
   if (contains_non_finite(request.input()))
     return refuse("invalid_argument", "input numbers must be finite");
+  // Neither condition names the offending field or echoes its content: a NUL
+  // byte or an invalid encoding may be sitting inside a value a caller intended
+  // to keep secret, and the reserved-key refusal above is the only one of these
+  // predicates safe to name, because a key is host-namespace vocabulary rather
+  // than caller-controlled literal content.
+  if (contains_unsupported_string(request.input()))
+    return refuse("invalid_argument", "input must be valid UTF-8 with no embedded NUL bytes");
   {
     ::google::protobuf::Struct contract;
     if (auto parsed = parse_json(bundle.identity_.input_contract_json_, contract, "parse bundle input contract"); !parsed)
@@ -1409,6 +1493,11 @@ auto run_service::start_bundle_run(const start_bundle_run_request& request, std:
   auto input_json = message_json(request.input());
   if (!input_json)
     return std::unexpected(std::move(input_json.error()));
+  auto input_byte_ceiling = admitted_input_byte_ceiling(budget_snapshot);
+  if (!input_byte_ceiling)
+    return std::unexpected(std::move(input_byte_ceiling.error()));
+  if (input_json->size() > *input_byte_ceiling)
+    return refuse("resource_exhausted", "input exceeds the admitted input byte ceiling");
 
   static crypto::uuid_v7_source identifiers;
   const auto                    run_id     = identifiers();

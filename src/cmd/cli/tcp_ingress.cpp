@@ -381,9 +381,12 @@ auto start_run_over_tcp(const tcp_endpoint& endpoint, const start_run_input& inp
   request.set_auto_resume(true);
   if (const auto parsed = ::google::protobuf::util::JsonStringToMessage(input.input_json_, request.mutable_input());
       !parsed.ok()) {
+    // The rejected text is not echoed into the message: input JSON may carry a
+    // credential the caller intended to keep out of diagnostics, and a parse
+    // failure is not license to place it in one anyway.
     return std::unexpected(ingress_error{
         .code_    = ingress_error_code::invalid_argument,
-        .message_ = std::format("invalid --input JSON '{}': {}", input.input_json_, parsed.message()),
+        .message_ = std::format("invalid --input JSON: {}", parsed.message()),
     });
   }
   std::string encoded;

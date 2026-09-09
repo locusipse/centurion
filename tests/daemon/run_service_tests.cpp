@@ -1403,6 +1403,149 @@ WHERE principal = 'centurion:test:nonfinite'
   sqlite3_close(raw);
 }
 
+TEST_CASE("start run rejects invalid UTF-8, an embedded NUL byte, and an oversized input before effects",
+          "[service][run][literal-data][SCN-2685]") {
+  service_workspace workspace("literal-data-boundaries");
+  auto              connection = open_database(workspace.path() / "centurion.db");
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  centurion::service::run_service service(repository, fixed_time);
+
+  const auto count_runs = [&] {
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open_v2((workspace.path() / "centurion.db").c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+    sqlite3_stmt* statement = nullptr;
+    REQUIRE(sqlite3_prepare_v2(raw, "SELECT count(*) FROM workflow_runs;", -1, &statement, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+    const auto count = sqlite3_column_int64(statement, 0);
+    REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+    REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+    return count;
+  };
+
+  SECTION("invalid UTF-8 is refused, and the offending bytes are not echoed into the refusal") {
+    auto request = start_request("01980000-0000-7000-8000-000000001030");
+    (*request.mutable_input()->mutable_fields())["secret"].set_string_value(std::string("\xC3\x28", 2));
+    const auto before  = count_runs();
+    auto       started = service.start_run(request);
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().code() == centurion::service::error_code::invalid_argument);
+    CHECK(started.error().message() == "input must be valid UTF-8 with no embedded NUL bytes");
+    // The assertion that fails if this mechanism is reverted: a message that
+    // echoed the field or its content would contain "secret" or the raw bytes.
+    CHECK(started.error().message().find("secret") == std::string_view::npos);
+    CHECK(count_runs() == before);
+  }
+
+  SECTION("an embedded NUL byte is refused, even though it is technically valid UTF-8") {
+    auto request = start_request("01980000-0000-7000-8000-000000001031");
+    (*request.mutable_input()->mutable_fields())["credential"].set_string_value(std::string("token=\0-leaked", 14));
+    const auto before  = count_runs();
+    auto       started = service.start_run(request);
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().code() == centurion::service::error_code::invalid_argument);
+    CHECK(started.error().message() == "input must be valid UTF-8 with no embedded NUL bytes");
+    CHECK(started.error().message().find("credential") == std::string_view::npos);
+    CHECK(started.error().message().find("leaked") == std::string_view::npos);
+    CHECK(count_runs() == before);
+  }
+
+  SECTION("a NUL nested inside a list value is found by the same recursive check that finds a reserved key") {
+    auto  request = start_request("01980000-0000-7000-8000-000000001032");
+    auto* values  = (*request.mutable_input()->mutable_fields())["items"].mutable_list_value();
+    values->add_values()->set_string_value("clean");
+    values->add_values()->set_string_value(std::string("dirty\0tail", 10));
+    const auto before  = count_runs();
+    auto       started = service.start_run(request);
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().message() == "input must be valid UTF-8 with no embedded NUL bytes");
+    CHECK(count_runs() == before);
+  }
+
+  SECTION("an input serialized beyond the admitted byte ceiling is refused as resource_exhausted before effects") {
+    const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "64"}};
+    const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, {});
+    REQUIRE(configuration.has_value());
+    const auto                      policy = centurion::runtime_policy::policy_snapshot_json(*configuration);
+    const auto                      budget = centurion::runtime_policy::budget_snapshot_json(*configuration);
+    centurion::service::run_service bounded(repository, fixed_time, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {},
+                                            policy, budget);
+
+    auto oversized = start_request("01980000-0000-7000-8000-000000001033");
+    (*oversized.mutable_input()->mutable_fields())["padding"].set_string_value(std::string(200, 'x'));
+    const auto before  = count_runs();
+    auto       refused = bounded.start_run(oversized);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == centurion::service::error_code::resource_exhausted);
+    CHECK(refused.error().message() == "input exceeds the admitted input byte ceiling");
+    CHECK(count_runs() == before);
+
+    // Negative control: the same 64-byte ceiling admits input that fits under
+    // it, so the refusal above is the ceiling and not an unconditional reject.
+    auto fits = start_request("01980000-0000-7000-8000-000000001034");
+    fits.mutable_input()->clear_fields();
+    (*fits.mutable_input()->mutable_fields())["g"].set_string_value("ok");
+    auto admitted = bounded.start_run(fits);
+    INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+    REQUIRE(admitted.has_value());
+    CHECK(count_runs() == before + 1);
+  }
+}
+
+TEST_CASE("a committed start replays across a shrunken input ceiling because the refusal is computed inside the same "
+          "replay-first transaction",
+          "[service][run][literal-data][positional][SCN-2685]") {
+  // This is the F1 lesson (task 6472) applied to `start_run`'s own admission
+  // path: `create_run` reads its existing ledger row before it ever consults
+  // `deterministic_failure`, so a completed identity is safe to replay
+  // regardless of what a newly configured host would decide about a *fresh*
+  // start under the same identity. If a future change moved this decision
+  // ahead of that replay, this test would start failing the moment the
+  // ceiling shrinks.
+  service_workspace workspace("literal-data-positional-safety");
+  auto              connection = open_database(workspace.path() / "centurion.db");
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+
+  auto request = start_request("01980000-0000-7000-8000-000000001035");
+  (*request.mutable_input()->mutable_fields())["payload"].set_string_value(std::string(48, 'y'));
+
+  std::string run_id;
+  {
+    centurion::service::run_service generous(repository, fixed_time);
+    auto                            started = generous.start_run(request);
+    INFO((started.has_value() ? std::string_view{} : started.error().message()));
+    REQUIRE(started.has_value());
+    run_id = started->run().id();
+  }
+
+  // A host reconfigured with a ceiling too small for this same input would
+  // refuse a *fresh* start with this identity and content.
+  const std::array profile{centurion::runtime_policy::configuration_entry{"input_bytes", "16"}};
+  const auto       configuration = centurion::runtime_policy::resolve_configuration(profile, {});
+  REQUIRE(configuration.has_value());
+  const auto policy = centurion::runtime_policy::policy_snapshot_json(*configuration);
+  const auto budget = centurion::runtime_policy::budget_snapshot_json(*configuration);
+  {
+    centurion::service::run_service shrunken(repository, fixed_time, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr,
+                                             {}, policy, budget);
+    auto                            fresh_with_new_identity = start_request("01980000-0000-7000-8000-000000001036");
+    (*fresh_with_new_identity.mutable_input()->mutable_fields())["payload"].set_string_value(std::string(48, 'y'));
+    auto refused = shrunken.start_run(fresh_with_new_identity);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == centurion::service::error_code::resource_exhausted);
+
+    // The already-committed identity above is unaffected: its replay reads the
+    // durable ledger before this instance's tiny ceiling is ever consulted.
+    auto replayed = shrunken.start_run(request);
+    INFO((replayed.has_value() ? std::string_view{} : replayed.error().message()));
+    REQUIRE(replayed.has_value());
+    CHECK(replayed->run().id() == run_id);
+  }
+}
+
 TEST_CASE("start run records one normalized durable authenticated ledger outcome", "[service][run][ledger]") {
   service_workspace workspace("durable-ledger");
   const auto        database_path = workspace.path() / "centurion.db";

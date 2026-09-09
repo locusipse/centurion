@@ -20,6 +20,7 @@
 #include "unix_listener.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <google/protobuf/util/json_util.h>
 
 import centurion.async;
 import centurion.client;
@@ -309,6 +310,82 @@ TEST_CASE("SCN-2663 empty input is accepted and a fresh follow never invents com
       stop.get_token());
   REQUIRE(watched.has_value());
   CHECK_FALSE(sink_called);
+}
+
+TEST_CASE("SCN-2685 literal values with spaces, quotes, newlines, backslashes, Unicode, and shell metacharacters retain "
+          "their exact content through the client and a durable bundle admission",
+          "[client][bundle][literal-data][SCN-2685]") {
+  client_harness harness(mapped_principal);
+  {
+    database_owner setup(harness.database_path);
+    install_open_bundle(setup.bundles);
+  }
+
+  // Hand-built JSON, the way a real caller supplies `--input`: every value
+  // below is escaped only as JSON syntax requires, never altered in content.
+  const std::string input_json = R"({)"
+                                 R"("path":"/var/lib/a dir with spaces/file.txt",)"
+                                 R"("quoted":"she said \"hello\" and 'goodbye'",)"
+                                 R"("multiline":"line one\nline two\ttabbed",)"
+                                 R"("escaped":"C:\\Users\\name\\AppData",)"
+                                 R"("unicode":"héllo wörld — файл — 名前 — 🎉",)"
+                                 R"("shell":"$(rm -rf /); echo pwned && cat /etc/passwd | grep x > out.txt; `id`",)"
+                                 R"("flag_like":"--evil-flag=1")"
+                                 R"(})";
+
+  auto started = cc::start_bundle_run(harness.endpoint,
+                                      {.bundle_name_ = "acme.client-fixture", .bundle_version_ = 1U, .input_json_ = input_json});
+  INFO((started.has_value() ? std::string{} : started.error().message_));
+  REQUIRE(started.has_value());
+
+  // The assertion that fails if the client's or the service's serialization
+  // boundary mangles a value: the durably stored, re-read JSON must contain
+  // each literal's exact decoded content. A fetch (rather than reusing the
+  // start response) proves the value survived a full round trip through
+  // storage, not merely reflection in one process's own request handling.
+  auto fetched = cc::get_run(harness.endpoint, started->run_.run_id_);
+  REQUIRE(fetched.has_value());
+  ::google::protobuf::Struct decoded;
+  REQUIRE(::google::protobuf::util::JsonStringToMessage(fetched->input_json_, &decoded).ok());
+  CHECK(decoded.fields().at("path").string_value() == "/var/lib/a dir with spaces/file.txt");
+  CHECK(decoded.fields().at("quoted").string_value() == R"(she said "hello" and 'goodbye')");
+  CHECK(decoded.fields().at("multiline").string_value() == "line one\nline two\ttabbed");
+  CHECK(decoded.fields().at("escaped").string_value() == R"(C:\Users\name\AppData)");
+  CHECK(decoded.fields().at("unicode").string_value() == "héllo wörld — файл — 名前 — 🎉");
+  CHECK(decoded.fields().at("shell").string_value() == "$(rm -rf /); echo pwned && cat /etc/passwd | grep x > out.txt; `id`");
+  // Option-like content remains a plain string value, never reinterpreted.
+  CHECK(decoded.fields().at("flag_like").string_value() == "--evil-flag=1");
+}
+
+TEST_CASE("SCN-2685 a malformed input JSON parse failure never echoes the rejected text, so a credential inside it "
+          "cannot reach a diagnostic",
+          "[client][literal-data][redaction][SCN-2685]") {
+  client_harness harness(mapped_principal);
+  {
+    database_owner setup(harness.database_path);
+    install_open_bundle(setup.bundles);
+  }
+  const std::string secret_bearing =
+      R"({"api_key":"sk-live-should-not-leak-into-any-diagnostic",)"; // deliberately truncated JSON
+
+  SECTION("start_run") {
+    auto failed = cc::start_run(harness.endpoint, {.input_json_ = secret_bearing});
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().code_ == cc::error_code::invalid_argument);
+    // The assertion that fails if this mechanism is reverted: the message
+    // would otherwise interpolate the whole rejected string via '{}'.
+    CHECK(failed.error().message_.find("sk-live-should-not-leak") == std::string::npos);
+    CHECK(failed.error().message_.find("api_key") == std::string::npos);
+  }
+
+  SECTION("start_bundle_run") {
+    auto failed = cc::start_bundle_run(
+        harness.endpoint, {.bundle_name_ = "acme.client-fixture", .bundle_version_ = 1U, .input_json_ = secret_bearing});
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().code_ == cc::error_code::invalid_argument);
+    CHECK(failed.error().message_.find("sk-live-should-not-leak") == std::string::npos);
+    CHECK(failed.error().message_.find("api_key") == std::string::npos);
+  }
 }
 
 TEST_CASE("SCN-2664 an unknown bundle and an unauthorized principal are the same non-leaking refusal",
