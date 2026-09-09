@@ -166,6 +166,37 @@ instead of naming a version. The capability probe now covers the lifecycle slice
 too, so a database migrated to 0027 reports the surface unsupported rather than
 advertising it and refusing every call.
 
+The on-demand shared host now has its startup half, under
+[ADR-0049](adr/0049-on-demand-shared-host-ownership.md) and `centurion::host`
+(`src/lib/host/`). One startup owner per canonical profile/state identity holds a
+kernel-owned `flock` for its whole process lifetime, so exclusivity is decided by
+a single syscall — there is no window in which two callers both believe they may
+start — and a crashed owner frees the identity with no sweep and no timeout.
+Readiness is published only after the owner's launcher reports the host serving,
+into an atomically renamed owner-only endpoint record carrying the identity, the
+socket target, a per-instance identifier, the catalog digest, and the owner's
+process claim as `extension::attest_process_start` produced it. A host that
+cannot attest itself publishes **no** typed identity at all, exactly as
+`evidence_publisher::publish_process_start` does, so
+`classify_process_ownership` answers `unknown` rather than comparing two
+substituted placeholders and concluding `owned`.
+
+Stale-endpoint recovery follows from that: reclaiming a published endpoint
+requires holding the lock, which a live host is holding, so pid evidence can veto
+a reclamation but never authorize one — a recycled pid cannot displace a running
+host, and an owner that could never be attested is still recoverable rather than
+deadlocked. Holding the lock while the recorded process is *provably* still alive
+is a contradiction, so it fails closed as `indeterminate_owner` instead of
+displacing a measurably live process. The bounded readiness deadline binds
+waiters only; an overrunning owner is never abandoned, because releasing the lock
+while a half-initialized runtime holds the database is precisely how a second
+host gets started. "Another caller can recover" is therefore a property of
+publishing last: a failed launch releases ownership having published nothing. A
+live host whose profile or catalog a caller does not accept is reported and left
+running, never displaced. Idle retirement (task 6475) and drain/shutdown (task
+6476) are not built; `host::lifecycle_state` is the vocabulary they will use and
+gates nothing in `run_service` today.
+
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
 [data-model.md](data-model.md). Milestones are ordered to prove the durability

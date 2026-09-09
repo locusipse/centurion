@@ -35,7 +35,7 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 | Dependency/resource packaging | Built for source consumption | `CENTURION_MIGRATIONS_PATH` selects an explicit resource directory; installed reversible migrations and the consumer fixture prove startup after the compiled fallback path is absent. FTXUI remains CLI-only, so library consumers do not compose terminal targets. A separately installed CMake package and prebuilt ABI remain deferred. |
 | Effective configuration and run budgets | Partial | `src/lib/runtime/policy.cppm` resolves closed profile/invocation precedence, exposes redacted provenance and a stable fingerprint, and `runtime_configuration` freezes the resulting canonical policy and resource ceiling on run and console admission. [ADR-0043](adr/0043-durable-run-resource-reservations.md) governs durable reservation settlement and recovery. |
 | Effectful Lua extensions | Partial | `src/lib/lua/lua.cpp`'s `durable_v3` surface resolves effect and pinned contract from registered extensions instead of a caller-controlled assertion; every surface, `durable_v3` included, still fixes one attempt and no timeout per activity. |
-| On-demand shared host | Planned | Existing continuous/once modes do not establish exclusive startup, idle retirement, or submission/drain negotiation. |
+| On-demand shared host | Partial | `src/lib/host/` and [ADR-0049](adr/0049-on-demand-shared-host-ownership.md): `centurion::host` establishes exclusive startup, ownership lifetime, bounded readiness, profile/catalog compatibility, and stale-endpoint recovery (task 6474). One owner per canonical profile/state identity holds a kernel-owned `flock` for its process lifetime, so exclusivity is one syscall and a crashed owner frees the identity with no sweep and no timeout. Readiness publishes an atomically renamed owner-only endpoint record carrying the identity, socket target, per-instance id, catalog digest, and the owner's process claim from `extension::attest_process_start`; a host that cannot attest itself publishes **no** typed identity, so `classify_process_ownership` answers `unknown` rather than matching a placeholder. Reclamation requires the lock, so pid evidence can veto but never authorize removing an endpoint, and an incompatible live host is reported rather than displaced. Idle retirement (6475) and drain/shutdown (6476) are not built; `host::lifecycle_state` is their vocabulary and gates nothing in `run_service`. |
 | Headless-agent extension | Planned | Existing model/tool loop is not a complete external agent-process adapter. |
 
 ## Architecture
@@ -94,7 +94,24 @@ changes what an already-committed run meant.
 One startup owner holds an OS-backed lock per canonical profile/state identity.
 Waiters join readiness with a bounded deadline and verify protocol, configuration,
 and extension compatibility. Readiness follows registration and required recovery.
-The lifecycle is starting -> accepting -> draining -> stopped. Admission and
+The lifecycle is starting -> accepting -> draining -> stopped.
+
+The startup half is built (`src/lib/host/`,
+[ADR-0049](adr/0049-on-demand-shared-host-ownership.md)). The lock is `flock`,
+held by the host process itself for its whole lifetime, and it is the *only*
+liveness authority: the winning caller becomes the host in its own process, so a
+bootstrap that spawned a detached child would have to transfer lock ownership to
+that child before publishing, and that topology is not supported. The bounded
+readiness deadline binds waiters and is passed into the owner's launcher rather
+than enforced against it, because abandoning a half-initialized owner means
+releasing the lock while a runtime that already opened the database is coming up.
+Recovery of an abandoned endpoint is a pure decision over three facts — whether
+this caller holds the lock, what `extension::classify_process_ownership` says
+about the recorded claim, and whether a record exists — in which a pid may veto a
+reclamation but never authorize one. `host::lifecycle_state` names the four
+states for tasks 6475 and 6476; nothing consults it in `run_service` yet, and a
+refusal that reads it must sit after `bundle_repository::replay_start` under
+[ADR-0048](adr/0048-bundle-admission-lifecycle.md)'s positional rule. Admission and
 entry into draining share a serialized decision boundary. Rejected or uncertain
 submissions retry with the same durable request ID after reconnect. A refusal at
 that boundary must therefore be transient: it commits no request-ledger row, so

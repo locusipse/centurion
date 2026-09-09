@@ -17,6 +17,10 @@ add_subdirectory(activity)
 add_subdirectory(extension)
 add_subdirectory(workflow)
 add_subdirectory(lua)
+# On-demand shared-host coordination (ADR-0049). It links centurion::extension
+# for the process attestation ADR-0046 already made public, so it is ordered
+# after that target and is host-side by construction.
+add_subdirectory(host)
 # Runtime composition is shared by the stock daemon and future integration
 # hosts. These targets must remain library-owned so the runtime never depends
 # on command application targets.
