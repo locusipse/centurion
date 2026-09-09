@@ -135,8 +135,32 @@ spoofed-authority refusals, and lost-acknowledgement replay/conflict identity
 through the client. Cancelling or answering an interaction for a bundle-admitted
 (console-less) run remains out of reach through any transport today — that gap
 is unchanged by this task and is called out as residual risk, not silently
-closed. The bundle lifecycle (upgrade, rollback, retention) is the next item in
-this milestone.
+closed.
+
+The bundle lifecycle is now built, under migration 0028 and
+[ADR-0048](adr/0048-bundle-admission-lifecycle.md). `workflow_bundles` rows stay
+immutable, so everything decided after installation lives in a separate mutable
+`workflow_bundle_lifecycle` row per version: `installed`, `published`, or
+`retired`. `store::bundle_repository::publish`/`retire`/`uninstall` are the only
+writers and, like installation, are host-process capabilities no RPC reaches. A
+partial unique index makes at most one published version per name structural, so
+an upgrade's demote-and-promote commits atomically and a reader never sees two
+selections or none; rollback is publication of an older version rather than a
+reversal, and it touches no installed row, definition, admission, or run.
+Retirement is terminal at the schema and is not a deletion: a withdrawn version
+keeps every run it admitted, with its frozen source, contract, and owner, and a
+schema trigger refuses any *new* admission naming it — failing closed on a
+missing lifecycle row too. `start_bundle_run` refuses a withdrawn version earlier
+with the byte-identical non-leaking `not_found` an unknown bundle gives, and
+commits it durably like every other deterministic refusal. `uninstall` retires
+every version of a name in one set-based update, draining admission while
+deleting nothing; an empty catalog is a valid catalog.
+`ListWorkflowBundles` excludes retired versions inside the query and reports the
+selection through an appended `WorkflowBundle.published` field, and an appended
+`StartBundleRunRequest.use_published_version` lets a start take the selection
+instead of naming a version. The capability probe now covers the lifecycle slice
+too, so a database migrated to 0027 reports the surface unsupported rather than
+advertising it and refusing every call.
 
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and

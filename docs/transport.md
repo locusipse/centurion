@@ -179,7 +179,24 @@ bundle schema, so a transport that does not compose that probe — this loopback
 listener, the in-process adapter, and the remote TLS listener — resolves the key
 to `nullopt` and refuses the operation. A client therefore learns that support is
 absent from the advertised capability set rather than inferring it from the
-Protobuf declaration.
+Protobuf declaration. The probe covers both the immutable bundle tables and the
+mutable admission lifecycle migration 0028 adds
+([ADR-0048](adr/0048-bundle-admission-lifecycle.md)): a start consults the
+lifecycle, so a database migrated to 0027 but not 0028 reports the surface
+unsupported instead of advertising it and refusing every call.
+
+Two appended fields carry that lifecycle on the wire, neither renumbering nor
+redefining anything: `WorkflowBundle.published` says whether a listed version is
+the one a start naming no version resolves to, and
+`StartBundleRunRequest.use_published_version` selects it. A request setting the
+flag must leave `bundle_version` unset — a start states one selection. The
+canonical request digest appends its published marker only when the flag is set,
+so a request written before the selector existed keeps the digest it already
+committed under and a retry across an upgrade replays instead of surfacing as an
+idempotency conflict. A retired version refuses new admission with the
+byte-identical `not_found` an unknown bundle gives and is absent from
+`ListWorkflowBundles`, while every run it already admitted stays readable through
+`GetRun`, `WatchRun`, and `FollowRun`.
 
 **Not arming that surface is not the same as not enforcing bundle ownership**,
 and the two must not be read as one statement. Runs admitted through the Unix

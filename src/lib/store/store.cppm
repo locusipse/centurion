@@ -1015,12 +1015,37 @@ export struct installed_workflow_bundle {
 };
 
 /**
+ * @brief Mutable admission lifecycle state of one installed bundle version.
+ *
+ * The immutable row says what a bundle *is*; this says whether the host still
+ * offers it. The two are separate because a bundle row can never be rewritten,
+ * so retirement and selection are state alongside it rather than columns on it.
+ */
+export enum class bundle_admission_state : std::uint8_t {
+  installed, /**< Startable by name and version, but not the name's current selection. */
+  published, /**< The single version a start selects when it names no version. */
+  retired,   /**< Admits no new run under any selector; existing runs are unaffected. */
+};
+
+/** @brief One installed bundle joined to its mutable admission lifecycle state. */
+export struct bundle_catalog_entry {
+  workflow_bundle        bundle_;  /**< The immutable installed row. */
+  bundle_admission_state state_{}; /**< Whether the host still offers it, and whether it is the name's selection. */
+};
+
+/**
  * @brief Typed access to immutable host-installed bundles and their non-console run admissions.
  *
  * Installation is a host-process capability: nothing on the service plane writes
  * these rows. Selection is by `name` and `version`, which must resolve to exactly
  * one row, so reinstalling a changed bundle under an installed name and version
  * is a refused redefinition rather than a second ambiguous row.
+ *
+ * The lifecycle operations — `publish`, `retire`, and `uninstall` — are host-process
+ * capabilities for the same reason (ADR-0048). They write the mutable
+ * `workflow_bundle_lifecycle` state that decides what still admits new runs and
+ * which version a name selects; they never rewrite an installed row, an
+ * admission, or a run.
  */
 export class bundle_repository {
   database* _database;
@@ -1065,10 +1090,82 @@ public:
    * @return Bundles ordered by name, version, and identifier, or a classified store error.
    *
    * A bundle the principal is not authorized for is absent from the page, so
-   * enumeration never discloses a bundle the caller could not start anyway.
+   * enumeration never discloses a bundle the caller could not start anyway. A
+   * retired version is absent for the same reason: the catalog is what the host
+   * still offers, and a version that admits no new run is not on offer. Its row
+   * and every run it admitted stay readable through the other accessors.
    */
   [[nodiscard]] auto authorized_bundles(std::string_view principal, std::optional<std::string_view> after_id,
-                                        std::size_t limit) const -> std::expected<std::vector<workflow_bundle>, error>;
+                                        std::size_t limit) const -> std::expected<std::vector<bundle_catalog_entry>, error>;
+
+  /**
+   * @brief Read the mutable admission lifecycle state of one installed bundle.
+   * @param id Bundle identifier.
+   * @return The state, empty when no lifecycle row exists, or a classified store error.
+   *
+   * An empty result is a host defect rather than a permission answer: every
+   * installed bundle gets a lifecycle row in its installing transaction, and the
+   * schema refuses an admission for a bundle without one.
+   */
+  [[nodiscard]] auto admission_state(std::string_view id) const -> std::expected<std::optional<bundle_admission_state>, error>;
+
+  /**
+   * @brief Resolve the version of one bundle name that a start selecting no version gets.
+   * @param name Bundle name.
+   * @return The published bundle, empty when the name publishes nothing, or a classified store error.
+   *
+   * A name with no published version resolves to nothing rather than to its
+   * greatest or most recent version: an unselected implementation is explicitly
+   * unavailable, never substituted.
+   */
+  [[nodiscard]] auto published(std::string_view name) const -> std::expected<std::optional<workflow_bundle>, error>;
+
+  /**
+   * @brief Atomically make one installed version the name's selection for new starts.
+   * @param name Bundle name.
+   * @param version Bundle version to publish.
+   * @param selected_at Decision time recorded on every row the publication touches.
+   * @return The published bundle, or a classified store error.
+   *
+   * Publication is a host-process capability, exactly as installation is: no RPC
+   * reaches it. Demotion of the previous selection and promotion of the new one
+   * commit in one transaction guarded by a partial unique index, so a name never
+   * has two published versions and never briefly has none. Publishing the
+   * already-published version is idempotent. A version that is absent or retired
+   * is refused and the previous selection is left exactly as it was, so an
+   * invalid publication never empties a working catalog.
+   */
+  auto publish(std::string_view name, std::uint64_t version, timestamp selected_at) -> std::expected<workflow_bundle, error>;
+
+  /**
+   * @brief Stop one installed version from admitting new runs, permanently.
+   * @param name Bundle name.
+   * @param version Bundle version to retire.
+   * @param retired_at Decision time.
+   * @return The retired bundle, or a classified store error.
+   *
+   * Retirement withdraws admission and nothing else. The immutable bundle row,
+   * its definition, and every `bundle_run_admissions` row referencing it are
+   * retained, so a run admitted before retirement keeps its frozen source and
+   * contract and stays readable by the principal that started it. Retiring the
+   * published version leaves the name publishing nothing. Retirement is terminal
+   * at the schema, and retiring an already-retired version is idempotent.
+   */
+  auto retire(std::string_view name, std::uint64_t version, timestamp retired_at) -> std::expected<workflow_bundle, error>;
+
+  /**
+   * @brief Retire every installed version of one bundle name in a single transaction.
+   * @param name Bundle name.
+   * @param retired_at Decision time.
+   * @return The number of versions this call retired, or a classified store error.
+   *
+   * This is uninstall: the host stops offering the workflow and stops admitting
+   * new runs of it, while every durable trace of what already ran is preserved.
+   * Nothing is deleted and no retention sweep is triggered. A name with no
+   * installed versions retires nothing and succeeds, because an empty catalog is
+   * a valid catalog.
+   */
+  auto uninstall(std::string_view name, timestamp retired_at) -> std::expected<std::size_t, error>;
 
   /**
    * @brief Commit or replay one deterministic bundle-admission refusal through the request ledger.

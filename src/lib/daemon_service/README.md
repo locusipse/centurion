@@ -77,9 +77,13 @@ makes an unknown or unmet capability a rejection rather than a default-allow.
 
 `centurion.workflow.bundles` (ADR-0047) is the newest such key and is the clean
 illustration of the rule. Its probe reads the live `workflow_bundles` schema on
-the connection the dispatch already opened, and only the owner-only Unix listener
-composes it. Every other transport therefore resolves the key to `nullopt` and
-refuses `StartBundleRun` and `ListWorkflowBundles` — which is the correct, visible
+the connection the dispatch already opened — and, since ADR-0048, the
+`workflow_bundle_lifecycle` schema beside it, because a start consults the
+lifecycle and a database migrated to 0027 but not 0028 would otherwise advertise
+the surface and then fail every call with an opaque store error. Only the
+owner-only Unix listener composes the probe. Every other transport therefore
+resolves the key to `nullopt` and refuses `StartBundleRun` and
+`ListWorkflowBundles` — which is the correct, visible
 answer for a transport that never wired the surface, and is what lets a client
 distinguish "this deployment does not serve it" from "the proto declares it".
 
@@ -139,3 +143,5 @@ slice lands — never a zero a client could mistake for something negotiable.
 - ADR-0003 — loopback TCP transport slice.
 - ADR-0004 — container-only bind opt-in.
 - ADR-0027 — why the Protobuf/plain-TU constraint outlives the gRPC move.
+- ADR-0047 — host-installed bundle admission and the `centurion.workflow.bundles` key.
+- ADR-0048 — the bundle admission lifecycle the same capability probe now covers.

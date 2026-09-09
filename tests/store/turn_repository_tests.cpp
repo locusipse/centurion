@@ -1490,6 +1490,9 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
   REQUIRE(migrations.has_value());
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
+  // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrations->revert(database) == 28);
   const auto reverted_bundle_authorization = migrations->revert(database);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -1519,7 +1522,7 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   const auto reapplied = migrations->run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 6U);
+  CHECK(*reapplied == 7U);
   auto admitted = turns.admit(request);
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());

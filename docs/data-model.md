@@ -367,6 +367,67 @@ Constraints:
   because a run admitted by a named principal cannot be re-expressed as an unowned
   baseline run without widening who may inspect it. A database that never
   installed a bundle downgrades, reapplies, and keeps every identity it had.
+- A migration 0028 insert trigger requires the named bundle to have a lifecycle
+  row in `installed` or `published`, so a withdrawn version cannot admit a new
+  run through any call site. It fails closed on a *missing* lifecycle row too.
+
+#### `workflow_bundle_lifecycle` (migration 0028 schema)
+
+Migration 0028 implements [ADR-0048](adr/0048-bundle-admission-lifecycle.md).
+`workflow_bundles` rows are immutable, so everything a host decides *after*
+installation lives here instead: one mutable row per installed bundle version.
+
+| Column | Meaning |
+|---|---|
+| `bundle_id` | Installed bundle this state describes, and the row's primary key |
+| `bundle_name` | Denormalized selector name, pinned to the bundle row by trigger |
+| `bundle_version` | Denormalized selector version, pinned the same way |
+| `admission_state` | `installed`, `published`, or `retired` |
+| `updated_at` | Time of the last lifecycle decision |
+
+`installed` is startable by `name@version` but is not the name's selection;
+`published` is additionally the single version a start naming no version resolves
+to; `retired` admits no new run under any selector and is retained forever.
+Installation writes the row in the installing transaction as `installed` —
+installing a version never silently reroutes a name's existing selection to it,
+and migration 0028's backfill publishes nothing for the same reason.
+
+`publish`, `retire`, and `uninstall` on `store::bundle_repository` are the only
+writers, and like installation they are host-process capabilities: no
+`centurion.v1` operation reaches them.
+
+Constraints and indexes:
+
+- A partial unique index `workflow_bundle_lifecycle_published_idx` on
+  `(bundle_name) where admission_state = 'published'` makes "at most one
+  published version per name" structural. `publish` demotes the current
+  selection and promotes the new one in one transaction, demote strictly first
+  because SQLite checks a unique index per statement — so a reader sees the old
+  selection or the new one, never two and never none. An invalid publication is
+  refused before anything is written, leaving the previous selection intact.
+- Insert and update triggers pin `bundle_name`/`bundle_version` to the immutable
+  row `bundle_id` names, and refuse repointing a lifecycle row at another bundle.
+  Without them a lifecycle row could publish a selector no installed bundle has.
+- An update trigger makes retirement terminal: no transition out of `retired`.
+  The withdrawal reason is not recorded, so un-retiring would be a decision made
+  without the information that motivated the original one. Rolling forward means
+  publishing a version that was never withdrawn.
+- A delete trigger refuses removal of a lifecycle row. Retirement is a state,
+  never a deletion, and deleting a row would silently return its version to
+  admitting new runs.
+- `workflow_bundle_lifecycle_name_idx` on `(bundle_name, bundle_version)` serves
+  per-name lifecycle sweeps, which is what `uninstall` is: a single set-based
+  update retiring every version of a name, so there is no window in which one
+  version of an uninstalled workflow is still startable. It deletes nothing —
+  the bundle rows, definitions, admissions, runs, and events all remain.
+- `bundle_repository::authorized_bundles` joins this table and excludes `retired`
+  inside the query rather than as a post-filter, exactly as it does for
+  authorization, so a withdrawn bundle is never read into memory.
+- Migration 0028's downgrade aborts while any version is `retired`, because
+  discarding the table would return every withdrawn version to service.
+  Publication is deliberately unguarded: it selects a version only for a start
+  that names none, and no such start exists before 0028, so losing the selection
+  withdraws nothing that was previously reachable.
 
 ### Workflow runs
 

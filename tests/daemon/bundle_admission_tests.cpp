@@ -525,3 +525,245 @@ TEST_CASE("a transient refusal at the admission boundary is not durable while a 
   CHECK(scalar(workspace.database_path(), "select count(*) from rpc_requests where status = 'completed' and response_type = "
                                           "'centurion.v1.StartBundleRunResponse'") == 1);
 }
+
+// ---------------------------------------------------------------------------
+// Admission lifecycle over the service surface (ADR-0048, migration 0028).
+// These drive the same `run_service` entry points a client reaches, so what they
+// assert is the answer a caller actually gets rather than a store return value.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/** Install one version of `acme.reindex`, each backed by its own definition so "which source ran" is observable. */
+auto install_reindex_version(centurion::store::bundle_repository& bundles, std::uint64_t version)
+    -> centurion::store::workflow_bundle {
+  auto definition     = definition_for(request_uuid(0x200 + version), "acme.reindex", std::format("return {}\n", version));
+  definition.version_ = version;
+  auto installed      = bundles.install(centurion::store::install_workflow_bundle_request{
+      .id_           = request_uuid(0x210 + version),
+      .identity_     = centurion::store::workflow_bundle_identity{.name_                  = "acme.reindex",
+                                                                  .version_               = version,
+                                                                  .input_contract_json_   = std::string(open_contract),
+                                                                  .input_contract_sha256_ = std::string(64, 'c'),
+                                                                  .authorized_principals_ = {std::string(host_principal)}},
+      .definition_   = std::move(definition),
+      .installed_at_ = fixed_time()});
+  INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
+  REQUIRE(installed.has_value());
+  return installed->bundle_;
+}
+
+/** A start that names no version and takes whichever one the host published. */
+auto published_start_request(std::string request_id, std::string_view name = "acme.reindex") -> cs::start_bundle_run_request {
+  cs::start_bundle_run_request request;
+  request.set_request_id(std::move(request_id));
+  request.set_bundle_name(std::string(name));
+  request.set_use_published_version(true);
+  return request;
+}
+
+} // namespace
+
+TEST_CASE("an upgrade publishes a new version for new starts while an existing run keeps the source it started with",
+          "[daemon][bundle][lifecycle][SCN-2682]") {
+  admission_workspace workspace("upgrade");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  const auto                            first  = install_reindex_version(bundles, 1);
+  const auto                            second = install_reindex_version(bundles, 2);
+  cs::run_service                       service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  // Nothing is published yet, so a start that names no version resolves to
+  // nothing. A missing selection is explicitly unavailable; it is never quietly
+  // served by the greatest installed version.
+  auto unselected = service.start_bundle_run(published_start_request(request_uuid(0x300)), host_principal);
+  REQUIRE_FALSE(unselected.has_value());
+  CHECK(unselected.error().code() == cs::error_code::not_found);
+
+  REQUIRE(bundles.publish("acme.reindex", 1, fixed_time()).has_value());
+  auto on_first = service.start_bundle_run(published_start_request(request_uuid(0x301)), host_principal);
+  INFO((on_first.has_value() ? std::string_view{} : on_first.error().message()));
+  REQUIRE(on_first.has_value());
+  CHECK(on_first->bundle().qualified_name() == "acme.reindex@1");
+  CHECK(on_first->bundle().published());
+  const auto old_run        = on_first->run().id();
+  const auto old_definition = on_first->run().workflow().id();
+  CHECK(old_definition == first.definition_id_);
+
+  // The upgrade.
+  REQUIRE(bundles.publish("acme.reindex", 2, fixed_time()).has_value());
+  auto on_second = service.start_bundle_run(published_start_request(request_uuid(0x302)), host_principal);
+  INFO((on_second.has_value() ? std::string_view{} : on_second.error().message()));
+  REQUIRE(on_second.has_value());
+  CHECK(on_second->bundle().qualified_name() == "acme.reindex@2");
+  CHECK(on_second->run().workflow().id() == second.definition_id_);
+
+  // The run started before the upgrade still reports the definition and contract
+  // it was admitted under. An upgrade publishes for *new* starts and rewrites
+  // nothing an existing run depends on.
+  cs::get_run_request read_old;
+  read_old.set_run_id(old_run);
+  auto old_projection = service.get_run(read_old, host_principal);
+  INFO((old_projection.has_value() ? std::string_view{} : old_projection.error().message()));
+  REQUIRE(old_projection.has_value());
+  CHECK(old_projection->run().workflow().id() == old_definition);
+
+  // Exactly one listed version of the name is the selection, and the catalog says
+  // which, so a caller does not have to infer it from version ordering.
+  cs::list_workflow_bundles_request page;
+  auto                              catalog = service.list_bundles(page, host_principal);
+  REQUIRE(catalog.has_value());
+  REQUIRE(catalog->bundles_size() == 2);
+  auto published_count = 0;
+  for (const auto& listed : catalog->bundles())
+    if (listed.published()) {
+      ++published_count;
+      CHECK(listed.qualified_name() == "acme.reindex@2");
+    }
+  CHECK(published_count == 1);
+
+  // The rollback: selecting the older compatible version returns new admission to
+  // it, and both runs above keep the identity, source, and events they had.
+  REQUIRE(bundles.publish("acme.reindex", 1, fixed_time()).has_value());
+  auto rolled_back = service.start_bundle_run(published_start_request(request_uuid(0x303)), host_principal);
+  INFO((rolled_back.has_value() ? std::string_view{} : rolled_back.error().message()));
+  REQUIRE(rolled_back.has_value());
+  CHECK(rolled_back->bundle().qualified_name() == "acme.reindex@1");
+  CHECK(rolled_back->run().workflow().id() == first.definition_id_);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 3);
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 3);
+  auto after_rollback = service.get_run(read_old, host_principal);
+  REQUIRE(after_rollback.has_value());
+  CHECK(after_rollback->run().workflow().id() == old_definition);
+
+  // A start states one selection. Naming a version *and* asking for the published
+  // one is ambiguous rather than resolved by a silent preference.
+  auto ambiguous = published_start_request(request_uuid(0x304));
+  ambiguous.set_bundle_version(2);
+  auto refused = service.start_bundle_run(ambiguous, host_principal);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == cs::error_code::invalid_argument);
+  CHECK(refused.error().message() == "bundle_version must be unset when use_published_version is set");
+}
+
+TEST_CASE("a retired version refuses new admission with the answer an absent bundle gives and keeps its existing run",
+          "[daemon][bundle][lifecycle][SCN-2684]") {
+  admission_workspace workspace("retired");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_reindex_version(bundles, 1);
+  install_reindex_version(bundles, 2);
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  auto admitted = service.start_bundle_run(start_request(request_uuid(0x310), "acme.reindex", 1), host_principal);
+  INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  const auto unfinished = admitted->run().id();
+
+  REQUIRE(bundles.retire("acme.reindex", 1, fixed_time()).has_value());
+
+  // Removal prevents new admission, and says so with the byte-identical answer an
+  // unknown bundle gives: whether a host once offered a workflow is not something
+  // a refusal may disclose.
+  auto after_removal = service.start_bundle_run(start_request(request_uuid(0x311), "acme.reindex", 1), host_principal);
+  REQUIRE_FALSE(after_removal.has_value());
+  auto never_installed = service.start_bundle_run(start_request(request_uuid(0x312), "acme.absent", 1), host_principal);
+  REQUIRE_FALSE(never_installed.has_value());
+  CHECK(after_removal.error().code() == never_installed.error().code());
+  CHECK(after_removal.error().message() == never_installed.error().message());
+
+  // The refusal is deterministic, so it is durable: retrying the same identity
+  // replays it rather than re-deciding it.
+  auto replayed = service.start_bundle_run(start_request(request_uuid(0x311), "acme.reindex", 1), host_principal);
+  REQUIRE_FALSE(replayed.has_value());
+  CHECK(replayed.error().message() == after_removal.error().message());
+
+  // The version is retained, not deleted: the run it admitted is still readable
+  // by the principal that started it, and still reports the source it started
+  // with.
+  cs::get_run_request read;
+  read.set_run_id(unfinished);
+  auto projection = service.get_run(read, host_principal);
+  INFO((projection.has_value() ? std::string_view{} : projection.error().message()));
+  REQUIRE(projection.has_value());
+  CHECK(projection->run().id() == unfinished);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundles") == 2);
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
+
+  // It is off the catalog the host still offers, while the version that was not
+  // retired remains on it — a positive control that the page did not simply
+  // become empty for an unrelated reason.
+  cs::list_workflow_bundles_request page;
+  auto                              catalog = service.list_bundles(page, host_principal);
+  REQUIRE(catalog.has_value());
+  REQUIRE(catalog->bundles_size() == 1);
+  CHECK(catalog->bundles(0).qualified_name() == "acme.reindex@2");
+
+  // The version that was not retired still admits new runs through the identical
+  // call, so the refusal above is the withdrawal and not a broken start path.
+  auto still_startable = service.start_bundle_run(start_request(request_uuid(0x313), "acme.reindex", 2), host_principal);
+  INFO((still_startable.has_value() ? std::string_view{} : still_startable.error().message()));
+  CHECK(still_startable.has_value());
+}
+
+TEST_CASE("uninstall drains admission and lists nothing while every durable trace of what ran is preserved",
+          "[daemon][bundle][lifecycle][SCN-2683]") {
+  admission_workspace workspace("uninstall");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  cs::run_service                       service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+
+  // An empty installed catalog is valid and lists no workflows.
+  cs::list_workflow_bundles_request page;
+  auto                              empty = service.list_bundles(page, host_principal);
+  INFO((empty.has_value() ? std::string_view{} : empty.error().message()));
+  REQUIRE(empty.has_value());
+  CHECK(empty->bundles_size() == 0);
+
+  install_reindex_version(bundles, 1);
+  install_reindex_version(bundles, 2);
+  REQUIRE(bundles.publish("acme.reindex", 2, fixed_time()).has_value());
+  auto admitted = service.start_bundle_run(published_start_request(request_uuid(0x320)), host_principal);
+  INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  const auto in_flight = admitted->run().id();
+
+  auto drained = bundles.uninstall("acme.reindex", fixed_time());
+  REQUIRE(drained.has_value());
+  CHECK(*drained == 2);
+
+  // Drained: the catalog is empty again, and no selector admits a new run.
+  auto after = service.list_bundles(page, host_principal);
+  REQUIRE(after.has_value());
+  CHECK(after->bundles_size() == 0);
+  auto by_published = service.start_bundle_run(published_start_request(request_uuid(0x321)), host_principal);
+  REQUIRE_FALSE(by_published.has_value());
+  CHECK(by_published.error().code() == cs::error_code::not_found);
+  auto by_version = service.start_bundle_run(start_request(request_uuid(0x322), "acme.reindex", 2), host_principal);
+  REQUIRE_FALSE(by_version.has_value());
+  CHECK(by_version.error().code() == cs::error_code::not_found);
+
+  // Preserved: the run admitted before the uninstall is still readable and every
+  // durable row is still there. Uninstall drains the host; it is not a retention
+  // sweep, and nothing about it removes history or evidence.
+  cs::get_run_request read;
+  read.set_run_id(in_flight);
+  auto projection = service.get_run(read, host_principal);
+  INFO((projection.has_value() ? std::string_view{} : projection.error().message()));
+  REQUIRE(projection.has_value());
+  CHECK(projection->run().id() == in_flight);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundles") == 2);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_definitions") == 2);
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_events") >= 1);
+}

@@ -363,7 +363,7 @@ public:
    * The call creates no console session and can never produce a console-linked
    * run: the schema refuses a console link on a bundle-admitted run in both
    * directions. Every deterministic refusal of a well-formed identified request
-   * — an unknown bundle, an unauthorized principal, an input the bundle does not
+   * — an unknown bundle, a retired one, an unauthorized principal, an input the bundle does not
    * accept, or an input carrying a reserved key — is committed to the request
    * ledger, so a retry of the same identity replays it and a changed input under
    * that identity conflicts.
@@ -375,7 +375,10 @@ public:
    * @brief List the host-installed bundles one authenticated principal may start.
    * @param request Versioned Protobuf request carrying an optional bounded page.
    * @param principal Authenticated caller principal.
-   * @return The authorized page, or a classified service failure. A bundle the
+   * @return The authorized page, or a classified service failure. A retired
+   *         version is absent from the page: the catalog is what the host still
+   *         offers, and an uninstalled workflow lists nothing while every run it
+   *         admitted stays readable. A bundle the
    *         principal cannot start is absent rather than reported as forbidden.
    */
   [[nodiscard]] auto list_bundles(const list_workflow_bundles_request& request,

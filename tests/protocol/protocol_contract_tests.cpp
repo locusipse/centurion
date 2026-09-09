@@ -388,6 +388,12 @@ TEST_CASE("RunService preserves its original methods and adds operational contro
   CHECK(field_number(centurion::v1::StartBundleRunResponse::descriptor(), "run") == 1);
   CHECK(field_number(centurion::v1::StartBundleRunResponse::descriptor(), "bundle") == 2);
   CHECK(field_number(centurion::v1::WorkflowBundle::descriptor(), "qualified_name") == 4);
+  // ADR-0048's lifecycle fields are appended, never renumbered: the mutable
+  // selection is a new field on WorkflowBundle, and a start selecting the
+  // published version says so explicitly instead of giving a bundle_version this
+  // package already refuses a second meaning.
+  CHECK(field_number(centurion::v1::WorkflowBundle::descriptor(), "published") == 8);
+  CHECK(field_number(centurion::v1::StartBundleRunRequest::descriptor(), "use_published_version") == 6);
   CHECK(field_number(centurion::v1::ListWorkflowBundlesRequest::descriptor(), "page") == 1);
   CHECK(field_number(centurion::v1::ListWorkflowBundlesResponse::descriptor(), "page") == 2);
 

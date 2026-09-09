@@ -542,3 +542,171 @@ TEST_CASE("the client's bundle-capability-refusal literal matches the service's 
   // this file's own copy of the literal against `client_bridge.cpp`'s.
   CHECK(refused.error().message() == "required capability centurion.workflow.bundles is not advertised");
 }
+
+// ---------------------------------------------------------------------------
+// Admission lifecycle through the extracted client (ADR-0048). Everything below
+// travels the real owner-only Unix transport, so what it asserts is what a
+// consuming product observes rather than what a repository returns in-process.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/** Install one version of `acme.client-fixture`, each backed by its own definition. */
+auto install_fixture_version(cstore::bundle_repository& bundles, std::uint64_t version) -> cstore::workflow_bundle {
+  auto definition =
+      workflow_definition_for(request_uuid(0x40 + version), "acme.client-fixture", std::format("return {}\n", version));
+  definition.version_ = version;
+  auto installed      = bundles.install(cstore::install_workflow_bundle_request{
+      .id_           = request_uuid(0x50 + version),
+      .identity_     = cstore::workflow_bundle_identity{.name_                  = "acme.client-fixture",
+                                                        .version_               = version,
+                                                        .input_contract_json_   = std::string(open_contract),
+                                                        .input_contract_sha256_ = std::string(64, 'c'),
+                                                        .authorized_principals_ = {std::string(mapped_principal)}},
+      .definition_   = std::move(definition),
+      .installed_at_ = fixed_time(),
+  });
+  INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
+  REQUIRE(installed.has_value());
+  return installed->bundle_;
+}
+
+} // namespace
+
+TEST_CASE("SCN-2682 a client sees an upgrade take new starts while its earlier run keeps the version that admitted it",
+          "[client][bundle][lifecycle][SCN-2682]") {
+  client_harness harness(mapped_principal);
+  std::string    first_definition;
+  std::string    second_definition;
+  {
+    database_owner setup(harness.database_path);
+    first_definition  = install_fixture_version(setup.bundles, 1).definition_id_;
+    second_definition = install_fixture_version(setup.bundles, 2).definition_id_;
+    REQUIRE(setup.bundles.publish("acme.client-fixture", 1, fixed_time()).has_value());
+  }
+
+  // The catalog names the selection rather than leaving the client to guess it
+  // from version ordering.
+  auto listed = cc::list_workflow_bundles(harness.endpoint, {});
+  INFO((listed.has_value() ? std::string{} : listed.error().message_));
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->bundles_.size() == 2);
+  for (const auto& entry : listed->bundles_)
+    CHECK(entry.published_ == (entry.version_ == 1U));
+
+  auto on_first = cc::start_bundle_run(
+      harness.endpoint,
+      {.bundle_name_ = "acme.client-fixture", .use_published_version_ = true, .input_json_ = R"({"target":"reindex"})"});
+  INFO((on_first.has_value() ? std::string{} : on_first.error().message_));
+  REQUIRE(on_first.has_value());
+  CHECK(on_first->bundle_.version_ == 1U);
+  CHECK(on_first->bundle_.published_);
+  const auto old_run = on_first->run_.run_id_;
+
+  {
+    database_owner upgrade(harness.database_path);
+    REQUIRE(upgrade.bundles.publish("acme.client-fixture", 2, fixed_time()).has_value());
+  }
+  auto on_second = cc::start_bundle_run(
+      harness.endpoint,
+      {.bundle_name_ = "acme.client-fixture", .use_published_version_ = true, .input_json_ = R"({"target":"reindex"})"});
+  INFO((on_second.has_value() ? std::string{} : on_second.error().message_));
+  REQUIRE(on_second.has_value());
+  CHECK(on_second->bundle_.version_ == 2U);
+  CHECK(on_second->run_.run_id_ != old_run);
+  CHECK(first_definition != second_definition);
+
+  // The run started before the upgrade is untouched by it: same identity, still
+  // readable, still the run the older version admitted.
+  auto old_projection = cc::get_run(harness.endpoint, old_run);
+  INFO((old_projection.has_value() ? std::string{} : old_projection.error().message_));
+  REQUIRE(old_projection.has_value());
+  CHECK(old_projection->run_id_ == old_run);
+
+  // The rollback: an older compatible version is selected again and takes new
+  // admission, while both earlier runs stay exactly as they were.
+  {
+    database_owner rollback(harness.database_path);
+    REQUIRE(rollback.bundles.publish("acme.client-fixture", 1, fixed_time()).has_value());
+  }
+  auto rolled_back = cc::start_bundle_run(
+      harness.endpoint,
+      {.bundle_name_ = "acme.client-fixture", .use_published_version_ = true, .input_json_ = R"({"target":"reindex"})"});
+  INFO((rolled_back.has_value() ? std::string{} : rolled_back.error().message_));
+  REQUIRE(rolled_back.has_value());
+  CHECK(rolled_back->bundle_.version_ == 1U);
+  CHECK(cc::get_run(harness.endpoint, on_second->run_.run_id_).has_value());
+  CHECK(cc::get_run(harness.endpoint, old_run).has_value());
+}
+
+TEST_CASE("SCN-2683/2684 a client sees a withdrawn version leave the catalog while the run it admitted stays retrievable",
+          "[client][bundle][lifecycle][SCN-2684]") {
+  client_harness harness(mapped_principal);
+  {
+    database_owner setup(harness.database_path);
+    install_fixture_version(setup.bundles, 1);
+    install_fixture_version(setup.bundles, 2);
+  }
+
+  auto admitted =
+      cc::start_bundle_run(harness.endpoint, {.bundle_name_ = "acme.client-fixture", .bundle_version_ = 1U, .input_json_ = "{}"});
+  INFO((admitted.has_value() ? std::string{} : admitted.error().message_));
+  REQUIRE(admitted.has_value());
+  const auto referenced_run = admitted->run_.run_id_;
+
+  {
+    database_owner removal(harness.database_path);
+    REQUIRE(removal.bundles.retire("acme.client-fixture", 1, fixed_time()).has_value());
+  }
+
+  // Removal prevents new admission, with the byte-identical answer a version the
+  // host never installed produces.
+  auto refused =
+      cc::start_bundle_run(harness.endpoint, {.bundle_name_ = "acme.client-fixture", .bundle_version_ = 1U, .input_json_ = "{}"});
+  REQUIRE_FALSE(refused.has_value());
+  auto never_existed =
+      cc::start_bundle_run(harness.endpoint, {.bundle_name_ = "acme.client-fixture", .bundle_version_ = 9U, .input_json_ = "{}"});
+  REQUIRE_FALSE(never_existed.has_value());
+  CHECK(refused.error().code_ == never_existed.error().code_);
+  CHECK(refused.error().message_ == never_existed.error().message_);
+
+  // Retained: the run the withdrawn version admitted is still readable by the
+  // principal that started it.
+  auto retrievable = cc::get_run(harness.endpoint, referenced_run);
+  INFO((retrievable.has_value() ? std::string{} : retrievable.error().message_));
+  REQUIRE(retrievable.has_value());
+  CHECK(retrievable->run_id_ == referenced_run);
+
+  // Positive control: the version that was not withdrawn is still listed and
+  // still startable, so the refusal above is the withdrawal rather than a broken
+  // transport or an empty database.
+  auto listed = cc::list_workflow_bundles(harness.endpoint, {});
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->bundles_.size() == 1);
+  CHECK(listed->bundles_.front().version_ == 2U);
+  CHECK(
+      cc::start_bundle_run(harness.endpoint, {.bundle_name_ = "acme.client-fixture", .bundle_version_ = 2U, .input_json_ = "{}"})
+          .has_value());
+
+  // Uninstall drains what is left: an empty catalog is valid, nothing admits a
+  // new run, and every run already admitted stays retrievable.
+  {
+    database_owner drain(harness.database_path);
+    auto           drained = drain.bundles.uninstall("acme.client-fixture", fixed_time());
+    REQUIRE(drained.has_value());
+    CHECK(*drained == 1);
+  }
+  auto emptied = cc::list_workflow_bundles(harness.endpoint, {});
+  REQUIRE(emptied.has_value());
+  CHECK(emptied->bundles_.empty());
+  CHECK_FALSE(
+      cc::start_bundle_run(harness.endpoint, {.bundle_name_ = "acme.client-fixture", .bundle_version_ = 2U, .input_json_ = "{}"})
+          .has_value());
+  CHECK(cc::get_run(harness.endpoint, referenced_run).has_value());
+
+  // The capability stays armed through all of it: an uninstalled catalog is an
+  // empty catalog, never an absent surface.
+  auto readiness = cc::probe_bundle_capability(harness.endpoint);
+  REQUIRE(readiness.has_value());
+  CHECK(*readiness == cc::capability_readiness::ready);
+}

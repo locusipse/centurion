@@ -19993,6 +19993,35 @@ constexpr std::string_view bundle_columns =
     "id, bundle_name, bundle_version, qualified_name, definition_id, "
     "input_contract_json, input_contract_sha256, authorized_principals_json, installed_at";
 
+/** The same projection qualified for a join, where `bundle_name` and `bundle_version` are otherwise ambiguous. */
+constexpr std::string_view qualified_bundle_columns =
+    "workflow_bundles.id, workflow_bundles.bundle_name, workflow_bundles.bundle_version, workflow_bundles.qualified_name, "
+    "workflow_bundles.definition_id, workflow_bundles.input_contract_json, workflow_bundles.input_contract_sha256, "
+    "workflow_bundles.authorized_principals_json, workflow_bundles.installed_at";
+
+/** The durable spelling of one admission lifecycle state, which is the only vocabulary the schema check admits. */
+constexpr auto admission_state_name(bundle_admission_state state) noexcept -> std::string_view {
+  switch (state) {
+  case bundle_admission_state::installed:
+    return "installed";
+  case bundle_admission_state::published:
+    return "published";
+  case bundle_admission_state::retired:
+    return "retired";
+  }
+  std::unreachable();
+}
+
+auto parse_admission_state(std::string_view value) -> std::expected<bundle_admission_state, error> {
+  if (value == "installed")
+    return bundle_admission_state::installed;
+  if (value == "published")
+    return bundle_admission_state::published;
+  if (value == "retired")
+    return bundle_admission_state::retired;
+  return std::unexpected(error(error_code::sqlite, "workflow bundle lifecycle row carries an unknown admission state"));
+}
+
 constexpr auto is_lowercase_sha256(std::string_view value) noexcept -> bool {
   return value.size() == 64U && std::ranges::all_of(value, [](char character) {
            return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
@@ -20182,6 +20211,87 @@ INSERT INTO workflow_definitions (
   return {};
 }
 
+/** Resolve one installed bundle by its `name`/`version` selector on an already-open connection. */
+auto read_bundle_by_selector(sqlite3* connection, std::string_view name, std::int64_t version)
+    -> std::expected<std::optional<workflow_bundle>, error> {
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT {} FROM workflow_bundles WHERE bundle_name = ?1 AND bundle_version = ?2",
+                                                bundle_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, name, "bind bundle selector name"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, version) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind bundle selector version"));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workflow_bundle>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read workflow bundle by selector"));
+  }
+  auto record = read_bundle_row(connection, query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_bundle>{std::move(*record)};
+}
+
+/** Read one bundle's mutable lifecycle state on an already-open connection. */
+auto read_admission_state(sqlite3* connection, std::string_view id)
+    -> std::expected<std::optional<bundle_admission_state>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT admission_state FROM workflow_bundle_lifecycle WHERE bundle_id = ?1");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind bundle lifecycle id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<bundle_admission_state>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read workflow bundle lifecycle state"));
+  }
+  auto value = required_text(query.get(), 0, "workflow_bundle_lifecycle.admission_state");
+  if (!value) {
+    return std::unexpected(std::move(value.error()));
+  }
+  auto parsed = parse_admission_state(*value);
+  if (!parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  return std::optional<bundle_admission_state>{*parsed};
+}
+
+/** Move one bundle's lifecycle row to @p state, reporting how many rows the update actually changed. */
+auto write_admission_state(sqlite3* connection, std::string_view id, bundle_admission_state state, timestamp updated_at)
+    -> std::expected<int, error> {
+  statement update;
+  if (auto prepared = update.prepare(
+          connection, "UPDATE workflow_bundle_lifecycle SET admission_state = ?1, updated_at = ?2 WHERE bundle_id = ?3");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 1, admission_state_name(state), "bind bundle lifecycle state"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 3, id, "bind bundle lifecycle id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(updated_at)) != SQLITE_OK ||
+      sqlite3_step(update.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "update workflow bundle lifecycle state"));
+  }
+  return sqlite3_changes(connection);
+}
+
 } // namespace
 
 bundle_repository::bundle_repository(database& target) noexcept : _database(&target) {
@@ -20347,6 +20457,38 @@ INSERT INTO workflow_bundles (
     return std::unexpected(std::move(failure));
   }
 
+  // Every installed bundle gets its lifecycle row in the installing transaction,
+  // so a bundle can never exist in a state where nothing decides whether it
+  // admits new runs. It starts merely `installed`: publication is a decision the
+  // host makes explicitly, and installing a new version must not silently
+  // reroute the name's existing selection to it.
+  {
+    statement lifecycle;
+    if (auto prepared = lifecycle.prepare(connection, R"sql(
+INSERT INTO workflow_bundle_lifecycle (bundle_id, bundle_name, bundle_version, admission_state, updated_at)
+VALUES (?1, ?2, ?3, 'installed', ?4)
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, lifecycle.get(), 1, request.id_, "bind bundle lifecycle id"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_text(connection, lifecycle.get(), 2, identity.name_, "bind bundle lifecycle name"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(lifecycle.get(), 3, *version) != SQLITE_OK ||
+        sqlite3_bind_int64(lifecycle.get(), 4, to_milliseconds(request.installed_at_)) != SQLITE_OK ||
+        sqlite3_step(lifecycle.get()) != SQLITE_DONE) {
+      auto failure = constraint_error(connection, "insert workflow bundle lifecycle row");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+
   auto installed = workflow_bundle{
       .id_             = request.id_,
       .identity_       = identity,
@@ -20432,7 +20574,7 @@ auto bundle_repository::find_by_id(std::string_view id) const -> std::expected<s
 }
 
 auto bundle_repository::authorized_bundles(std::string_view principal, std::optional<std::string_view> after_id,
-                                           std::size_t limit) const -> std::expected<std::vector<workflow_bundle>, error> {
+                                           std::size_t limit) const -> std::expected<std::vector<bundle_catalog_entry>, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot read workflow bundles from a closed database"));
   }
@@ -20444,21 +20586,25 @@ auto bundle_repository::authorized_bundles(std::string_view principal, std::opti
   }
   auto*     connection = _database->_impl->connection;
   statement query;
-  // Authorization is part of the query, not a post-filter, so an unauthorized
-  // bundle is never read into memory and can never leak through a later change
-  // to how the page is projected.
+  // Authorization and withdrawal are both part of the query, not a post-filter,
+  // so neither an unauthorized nor a retired bundle is ever read into memory and
+  // neither can leak through a later change to how the page is projected. The
+  // join is inner on purpose: a bundle whose lifecycle row is missing is off the
+  // catalog, matching the schema fence that refuses to admit a run under it.
   const auto sql = std::format(R"sql(
-SELECT {}
+SELECT {}, workflow_bundle_lifecycle.admission_state
 FROM workflow_bundles
+JOIN workflow_bundle_lifecycle ON workflow_bundle_lifecycle.bundle_id = workflow_bundles.id
 WHERE EXISTS (
     SELECT 1 FROM json_each(workflow_bundles.authorized_principals_json)
     WHERE json_each.value = ?1
   )
+  AND workflow_bundle_lifecycle.admission_state <> 'retired'
   AND (?2 IS NULL OR workflow_bundles.id > ?2)
 ORDER BY workflow_bundles.bundle_name ASC, workflow_bundles.bundle_version ASC, workflow_bundles.id ASC
 LIMIT ?3
 )sql",
-                               bundle_columns);
+                               qualified_bundle_columns);
   if (auto prepared = query.prepare(connection, sql); !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }
@@ -20475,7 +20621,7 @@ LIMIT ?3
   if (sqlite3_bind_int64(query.get(), 3, static_cast<std::int64_t>(limit)) != SQLITE_OK) {
     return std::unexpected(sqlite_error(connection, "bind bundle page limit"));
   }
-  std::vector<workflow_bundle> bundles;
+  std::vector<bundle_catalog_entry> bundles;
   while (true) {
     const auto step = sqlite3_step(query.get());
     if (step == SQLITE_DONE) {
@@ -20488,9 +20634,220 @@ LIMIT ?3
     if (!record) {
       return std::unexpected(std::move(record.error()));
     }
-    bundles.push_back(std::move(*record));
+    auto state_text = required_text(query.get(), 9, "workflow_bundle_lifecycle.admission_state");
+    if (!state_text) {
+      return std::unexpected(std::move(state_text.error()));
+    }
+    auto state = parse_admission_state(*state_text);
+    if (!state) {
+      return std::unexpected(std::move(state.error()));
+    }
+    bundles.push_back(bundle_catalog_entry{.bundle_ = std::move(*record), .state_ = *state});
   }
   return bundles;
+}
+
+auto bundle_repository::admission_state(std::string_view id) const
+    -> std::expected<std::optional<bundle_admission_state>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a workflow bundle lifecycle from a closed database"));
+  }
+  return read_admission_state(_database->_impl->connection, id);
+}
+
+auto bundle_repository::published(std::string_view name) const -> std::expected<std::optional<workflow_bundle>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a workflow bundle from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  // The partial unique index makes this at most one row, so the selection is a
+  // lookup rather than a ranking. A name that publishes nothing resolves to
+  // nothing: no greatest-version fallback substitutes an implementation the host
+  // did not select.
+  const auto sql = std::format(R"sql(
+SELECT {}
+FROM workflow_bundles
+JOIN workflow_bundle_lifecycle ON workflow_bundle_lifecycle.bundle_id = workflow_bundles.id
+WHERE workflow_bundle_lifecycle.bundle_name = ?1 AND workflow_bundle_lifecycle.admission_state = 'published'
+)sql",
+                               qualified_bundle_columns);
+  if (auto prepared = query.prepare(connection, sql); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, name, "bind published bundle name"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workflow_bundle>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read published workflow bundle"));
+  }
+  auto record = read_bundle_row(connection, query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_bundle>{std::move(*record)};
+}
+
+auto bundle_repository::publish(std::string_view name, std::uint64_t version, timestamp selected_at)
+    -> std::expected<workflow_bundle, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot publish a workflow bundle into a closed database"));
+  }
+  auto bounded_version = sqlite_integer(version, "workflow bundle version");
+  if (!bounded_version) {
+    return std::unexpected(std::move(bounded_version.error()));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin workflow bundle publication"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto target = read_bundle_by_selector(connection, name, *bounded_version);
+  if (!target) {
+    return std::unexpected(std::move(target.error()));
+  }
+  // Refused before anything is written, so an invalid publication leaves the
+  // previous selection exactly as it was rather than emptying the catalog first
+  // and discovering the target is unusable second.
+  if (!*target) {
+    return std::unexpected(error(error_code::not_found, "no workflow bundle is installed under that name and version"));
+  }
+  auto state = read_admission_state(connection, (**target).id_);
+  if (!state) {
+    return std::unexpected(std::move(state.error()));
+  }
+  if (!*state) {
+    return std::unexpected(error(error_code::sqlite, "installed workflow bundle has no admission lifecycle row"));
+  }
+  if (**state == bundle_admission_state::retired) {
+    return std::unexpected(error(error_code::invalid_state, "a retired workflow bundle cannot be published"));
+  }
+  if (**state == bundle_admission_state::published) {
+    if (auto committed = transaction.commit("commit idempotent workflow bundle publication"); !committed) {
+      return std::unexpected(std::move(committed.error()));
+    }
+    return std::move(**target);
+  }
+
+  // Demotion strictly precedes promotion: the partial unique index is checked
+  // per statement, so the reverse order would refuse the promotion instead of
+  // swapping the selection. One transaction covers both, so a reader sees the old
+  // selection or the new one and never two of them or none.
+  {
+    statement demote;
+    if (auto prepared = demote.prepare(connection, R"sql(
+UPDATE workflow_bundle_lifecycle SET admission_state = 'installed', updated_at = ?1
+WHERE bundle_name = ?2 AND admission_state = 'published'
+)sql");
+        !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, demote.get(), 2, name, "bind demoted bundle name"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(demote.get(), 1, to_milliseconds(selected_at)) != SQLITE_OK ||
+        sqlite3_step(demote.get()) != SQLITE_DONE) {
+      return std::unexpected(constraint_error(connection, "demote the previously published workflow bundle"));
+    }
+  }
+  auto promoted = write_admission_state(connection, (**target).id_, bundle_admission_state::published, selected_at);
+  if (!promoted) {
+    return std::unexpected(std::move(promoted.error()));
+  }
+  if (*promoted != 1) {
+    return std::unexpected(error(error_code::sqlite, "workflow bundle publication updated no lifecycle row"));
+  }
+  if (auto committed = transaction.commit("commit workflow bundle publication"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return std::move(**target);
+}
+
+auto bundle_repository::retire(std::string_view name, std::uint64_t version, timestamp retired_at)
+    -> std::expected<workflow_bundle, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot retire a workflow bundle in a closed database"));
+  }
+  auto bounded_version = sqlite_integer(version, "workflow bundle version");
+  if (!bounded_version) {
+    return std::unexpected(std::move(bounded_version.error()));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin workflow bundle retirement"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto target = read_bundle_by_selector(connection, name, *bounded_version);
+  if (!target) {
+    return std::unexpected(std::move(target.error()));
+  }
+  if (!*target) {
+    return std::unexpected(error(error_code::not_found, "no workflow bundle is installed under that name and version"));
+  }
+  auto state = read_admission_state(connection, (**target).id_);
+  if (!state) {
+    return std::unexpected(std::move(state.error()));
+  }
+  if (!*state) {
+    return std::unexpected(error(error_code::sqlite, "installed workflow bundle has no admission lifecycle row"));
+  }
+  // Retirement is terminal, so retiring twice is the same answer rather than an
+  // error a converging host would have to special-case.
+  if (**state != bundle_admission_state::retired) {
+    auto retired = write_admission_state(connection, (**target).id_, bundle_admission_state::retired, retired_at);
+    if (!retired) {
+      return std::unexpected(std::move(retired.error()));
+    }
+    if (*retired != 1) {
+      return std::unexpected(error(error_code::sqlite, "workflow bundle retirement updated no lifecycle row"));
+    }
+  }
+  if (auto committed = transaction.commit("commit workflow bundle retirement"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return std::move(**target);
+}
+
+auto bundle_repository::uninstall(std::string_view name, timestamp retired_at) -> std::expected<std::size_t, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot uninstall a workflow bundle in a closed database"));
+  }
+  if (name.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "a workflow bundle name is required"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin workflow bundle uninstallation"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  // A set-based update, so every version of the name stops admitting new runs at
+  // the same instant: there is no window in which one version of an uninstalled
+  // workflow is still startable. Nothing is deleted — this drains admission and
+  // retains every row that records what already ran.
+  statement retire_all;
+  if (auto prepared = retire_all.prepare(connection, R"sql(
+UPDATE workflow_bundle_lifecycle SET admission_state = 'retired', updated_at = ?1
+WHERE bundle_name = ?2 AND admission_state <> 'retired'
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, retire_all.get(), 2, name, "bind uninstalled bundle name"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(retire_all.get(), 1, to_milliseconds(retired_at)) != SQLITE_OK ||
+      sqlite3_step(retire_all.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "retire every version of a workflow bundle"));
+  }
+  const auto retired = sqlite3_changes(connection);
+  if (auto committed = transaction.commit("commit workflow bundle uninstallation"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return static_cast<std::size_t>(retired);
 }
 
 auto bundle_repository::fail_request(const rpc_request_identity& rpc_request, const rpc_failure_outcome& failure,

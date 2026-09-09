@@ -261,6 +261,11 @@ values ('01990000-0000-7000-8000-000000009080', '{}',
 // A bundle-admitted run carries no console link — the schema fences the two
 // admission paths against each other — so the console gate cannot cover this run.
 // Only a non-null bundle repository on the listener's run_service can.
+//
+// The lifecycle row is part of what `install` would have written (migration 0028):
+// the admission fence fails closed on a bundle whose lifecycle is unknown, so a
+// bundle seeded without one would admit nothing and this case would be refused by
+// the wrong rule.
 auto admit_run_to_foreign_bundle(const std::filesystem::path& path, std::string_view run_id) -> void {
   sqlite3* raw = nullptr;
   REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
@@ -270,6 +275,8 @@ insert into workflow_bundles (id, bundle_name, bundle_version, qualified_name, d
 values ('01990000-0000-7000-8000-000000009090', 'acme.foreign', 1, 'acme.foreign@1', '{}',
         '{{"schema_version":1,"required":{{}},"additional_properties":true}}',
         '{}', '["principal:operator"]', 1);
+insert into workflow_bundle_lifecycle (bundle_id, bundle_name, bundle_version, admission_state, updated_at)
+values ('01990000-0000-7000-8000-000000009090', 'acme.foreign', 1, 'published', 1);
 insert into rpc_requests (request_id, principal, api_version, service, method, request_sha256, status, created_at)
 values ('01990000-0000-7000-8000-000000009091', 'principal:operator', 'centurion.v1',
         'centurion.v1.RunService', 'StartBundleRun', '{}', 'running', 1);

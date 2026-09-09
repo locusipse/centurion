@@ -144,6 +144,14 @@ auto canonical_start_bundle_run_request(const start_bundle_run_request& request,
   std::string canonical;
   append_canonical_component(canonical, request.bundle_name());
   std::format_to(std::back_inserter(canonical), "{}:", request.bundle_version());
+  // Appended only for a published-version selection, so a request written before
+  // that selector existed keeps the digest it already committed under and a
+  // retry across an upgrade replays rather than conflicting. The two selections
+  // stay distinguishable regardless, because a published selection requires an
+  // unset bundle_version and a named one requires a non-zero version.
+  if (request.use_published_version()) {
+    canonical += "published:";
+  }
   canonical.push_back(auto_resume ? 't' : 'f');
   append_canonical_struct(canonical, request.input());
   return canonical;
@@ -891,7 +899,8 @@ auto translate_durable_failure(store::error durable) -> error {
   return failure;
 }
 
-auto protobuf_bundle(const store::workflow_bundle& bundle) -> ::centurion::v1::WorkflowBundle {
+auto protobuf_bundle(const store::workflow_bundle& bundle, store::bundle_admission_state state)
+    -> ::centurion::v1::WorkflowBundle {
   ::centurion::v1::WorkflowBundle result;
   result.set_id(bundle.id_);
   result.set_name(bundle.identity_.name_);
@@ -900,6 +909,7 @@ auto protobuf_bundle(const store::workflow_bundle& bundle) -> ::centurion::v1::W
   result.set_workflow_definition_id(bundle.definition_id_);
   result.set_input_contract_sha256(bundle.identity_.input_contract_sha256_);
   *result.mutable_installed_at() = protobuf_timestamp(bundle.installed_at_);
+  result.set_published(state == store::bundle_admission_state::published);
   return result;
 }
 
@@ -1283,20 +1293,45 @@ auto run_service::start_bundle_run(const start_bundle_run_request& request, std:
 
   if (request.bundle_name().empty())
     return refuse("invalid_argument", "bundle_name is required");
-  if (request.bundle_version() == 0U)
+  // A start states exactly one selection. Naming a version and asking for the
+  // published one at the same time is ambiguous, and silently preferring either
+  // would let a caller believe it pinned a version it did not.
+  if (request.use_published_version() && request.bundle_version() != 0U)
+    return refuse("invalid_argument", "bundle_version must be unset when use_published_version is set");
+  if (!request.use_published_version() && request.bundle_version() == 0U)
     return refuse("invalid_argument", "bundle_version must be greater than zero");
 
-  auto resolved = _bundle_repository->find(request.bundle_name(), request.bundle_version());
+  auto resolved = request.use_published_version() ? _bundle_repository->published(request.bundle_name())
+                                                  : _bundle_repository->find(request.bundle_name(), request.bundle_version());
   if (!resolved)
     return std::unexpected(service_error(std::move(resolved.error())));
   // An unknown bundle and one the caller may not start are the same answer, so a
   // start can never be used to discover which bundles a host installed. This is
-  // the same rule authorize_run_lineage applies to a run identifier.
+  // the same rule authorize_run_lineage applies to a run identifier. A name that
+  // publishes no version resolves to nothing and lands here too: an unselected
+  // workflow is explicitly unavailable rather than served by some other version.
   const auto authorized =
       *resolved && std::ranges::contains((**resolved).identity_.authorized_principals_, std::string(principal));
   if (!authorized)
     return refuse("not_found", "host-installed workflow bundle does not exist");
   const auto& bundle = **resolved;
+
+  // Withdrawal is the same non-leaking answer as absence, for the same reason:
+  // whether a host once offered a bundle is not something a refusal may disclose.
+  // The schema refuses the admission row too, but a caller must get this answer
+  // rather than an opaque constraint failure, and it must be durable so a lost
+  // acknowledgement replays the refusal instead of re-deciding it.
+  auto state = _bundle_repository->admission_state(bundle.id_);
+  if (!state)
+    return std::unexpected(service_error(std::move(state.error())));
+  if (!*state) {
+    // No lifecycle row is a host defect, not a caller error: it commits nothing,
+    // exactly as a malformed host-installed contract does, so repairing it does
+    // not have to shake off a durable refusal the host caused.
+    return std::unexpected(error(error_code::internal, "host-installed bundle has no admission lifecycle record"));
+  }
+  if (**state == store::bundle_admission_state::retired)
+    return refuse("not_found", "host-installed workflow bundle does not exist");
 
   if (auto malformed = validate_bundle_input_contract(bundle.identity_.input_contract_json_)) {
     // The contract is host-installed, so a malformed one is a host defect rather
@@ -1362,7 +1397,7 @@ auto run_service::start_bundle_run(const start_bundle_run_request& request, std:
     return std::unexpected(std::move(run.error()));
   start_bundle_run_response response;
   *response.mutable_run()    = std::move(*run);
-  *response.mutable_bundle() = protobuf_bundle(bundle);
+  *response.mutable_bundle() = protobuf_bundle(bundle, **state);
   return response;
 }
 
@@ -1389,10 +1424,10 @@ auto run_service::list_bundles(const list_workflow_bundles_request& request, std
   const auto                     has_more = bundles->size() > page_size;
   if (has_more)
     bundles->resize(page_size);
-  for (const auto& bundle : *bundles)
-    *response.add_bundles() = protobuf_bundle(bundle);
+  for (const auto& entry : *bundles)
+    *response.add_bundles() = protobuf_bundle(entry.bundle_, entry.state_);
   if (has_more && !bundles->empty())
-    response.mutable_page()->set_next_page_token(bundles->back().id_);
+    response.mutable_page()->set_next_page_token(bundles->back().bundle_.id_);
   return response;
 }
 

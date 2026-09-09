@@ -19,7 +19,12 @@ auto bundle_schema_ready(const store::bundle_repository& bundles) -> bool {
   // A primary-key read that matches nothing still prepares and steps against the
   // live `workflow_bundles` table, so a database migrated before the bundle slice
   // landed reports unready rather than advertising a surface every call refuses.
-  return bundles.find_by_id({}).has_value();
+  //
+  // The lifecycle slice is probed too, and not as a detail: admission consults it
+  // on every start, so a database migrated to the bundle tables but not to the
+  // lifecycle table would advertise the surface and then fail every start with an
+  // opaque store error. Both halves of what the surface needs, or neither.
+  return bundles.find_by_id({}).has_value() && bundles.admission_state({}).has_value();
 }
 
 auto bundle_capability_probe(const store::bundle_repository& bundles)

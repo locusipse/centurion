@@ -32,7 +32,9 @@ namespace centurion::service {
  * This is the operational axis, evaluated exactly as the workspace readiness
  * probes evaluate theirs: a database migrated before the bundle slice landed
  * answers `false` and the surface fails closed, rather than every call failing
- * later with an opaque store error.
+ * later with an opaque store error. Both the immutable bundle tables and the
+ * mutable admission lifecycle the surface consults must be queryable, because a
+ * start that cannot resolve a bundle's lifecycle refuses it.
  */
 [[nodiscard]] auto bundle_schema_ready(const store::bundle_repository& bundles) -> bool;
 

@@ -125,10 +125,13 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 27U);
+  CHECK(*applied == 28U);
 
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
+  // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrations.revert(connection) == 28);
   REQUIRE(**migrations.revert(connection) == 27);
   REQUIRE(**migrations.revert(connection) == 26);
   REQUIRE(**migrations.revert(connection) == 25);
@@ -244,10 +247,13 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 20U);
+  CHECK(*reapplied_registry == 21U);
 
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
+  // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrations.revert(connection) == 28);
   REQUIRE(**migrations.revert(connection) == 27);
   REQUIRE(**migrations.revert(connection) == 26);
   REQUIRE(**migrations.revert(connection) == 25);
@@ -354,10 +360,13 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 23U);
+  CHECK(*reapplied == 24U);
 
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
+  // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrations.revert(connection) == 28);
   REQUIRE(**migrations.revert(connection) == 27);
   REQUIRE(**migrations.revert(connection) == 26);
   REQUIRE(**migrations.revert(connection) == 25);
@@ -386,6 +395,9 @@ TEST_CASE("workflow context migration preserves populated agent lineage across u
   REQUIRE(migrations.run(connection).has_value());
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
+  // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrations.revert(connection) == 28);
   auto reverted_bundle_authorization = migrations.revert(connection);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -505,9 +517,12 @@ insert into model_attempts (
   auto upgraded = migrations.run(connection);
   INFO((upgraded.has_value() ? std::string_view{} : upgraded.error().message()));
   REQUIRE(upgraded.has_value());
-  REQUIRE(*upgraded == 14U);
+  REQUIRE(*upgraded == 15U);
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
+  // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrations.revert(connection) == 28);
   REQUIRE(**migrations.revert(connection) == 27);
   REQUIRE(**migrations.revert(connection) == 26);
   REQUIRE(**migrations.revert(connection) == 25);
@@ -560,7 +575,7 @@ insert into model_attempts (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 14U);
+  CHECK(*reapplied == 15U);
 }
 
 TEST_CASE(
@@ -701,6 +716,9 @@ TEST_CASE("workflow context rejects reserved identity and official digest paired
   REQUIRE(migrations.run(connection).has_value());
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
+  // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrations.revert(connection) == 28);
   auto reverted_bundle_authorization = migrations.revert(connection);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -800,7 +818,7 @@ insert into activities (
   }
   auto reapplied = migrations.run(connection);
   REQUIRE(reapplied.has_value());
-  REQUIRE(*reapplied == 14U);
+  REQUIRE(*reapplied == 15U);
 
   centurion::store::console_repository repository(connection);
   auto                                 prepared = repository.prepare_agent_context({

@@ -103,12 +103,15 @@ struct bundle_snapshot {
   std::string   qualified_name_;         /**< `name@version` selector. */
   std::string   workflow_definition_id_; /**< Frozen workflow definition the bundle starts. */
   std::string   input_contract_sha256_;  /**< Digest of the bundle's declared input contract. */
+  bool          published_{};            /**< Whether this is the version a start selecting no version resolves to. */
 };
 
 /** @brief Parameters for starting a host-installed bundle through `StartBundleRun`, without a console session. */
 struct start_bundle_run_input {
-  std::string                bundle_name_;      /**< Selected bundle name. */
-  std::uint64_t              bundle_version_{}; /**< Selected bundle version. */
+  std::string   bundle_name_;      /**< Selected bundle name. */
+  std::uint64_t bundle_version_{}; /**< Selected bundle version; leave zero when selecting the published one. */
+  /** Select whichever version the host published instead of naming one; refused together with a non-zero version. */
+  bool                       use_published_version_{};
   std::string                input_json_{"{}"}; /**< Canonical JSON object supplied as workflow input. */
   std::optional<std::string> request_id_{};     /**< Empty generates a fresh UUIDv7 idempotency key. */
   std::optional<bool>        auto_resume_{};    /**< Optional auto-resume override. */

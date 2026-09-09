@@ -220,7 +220,8 @@ auto to_bundle_snapshot(const ::centurion::v1::WorkflowBundle& bundle) -> bundle
                          .version_                = bundle.version(),
                          .qualified_name_         = bundle.qualified_name(),
                          .workflow_definition_id_ = bundle.workflow_definition_id(),
-                         .input_contract_sha256_  = bundle.input_contract_sha256()};
+                         .input_contract_sha256_  = bundle.input_contract_sha256(),
+                         .published_              = bundle.published()};
 }
 
 auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::expected<std::string_view, error> {
@@ -359,6 +360,7 @@ auto start_bundle_run(const endpoint& target, const start_bundle_run_input& inpu
   request.set_request_id(next_request_id(input.request_id_));
   request.set_bundle_name(input.bundle_name_);
   request.set_bundle_version(input.bundle_version_);
+  request.set_use_published_version(input.use_published_version_);
   if (input.auto_resume_)
     request.set_auto_resume(*input.auto_resume_);
   if (const auto parsed = ::google::protobuf::util::JsonStringToMessage(input.input_json_, request.mutable_input());

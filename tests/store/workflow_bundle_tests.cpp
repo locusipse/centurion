@@ -217,7 +217,7 @@ TEST_CASE("authorized enumeration excludes a bundle the principal cannot start",
   INFO((visible.has_value() ? std::string_view{} : visible.error().message()));
   REQUIRE(visible.has_value());
   REQUIRE(visible->size() == 1);
-  CHECK(visible->front().identity_.name_ == "acme.reindex");
+  CHECK(visible->front().bundle_.identity_.name_ == "acme.reindex");
 
   auto stranger = bundles.authorized_bundles("centurion:host:z", std::nullopt, 10);
   REQUIRE(stranger.has_value());
@@ -345,9 +345,17 @@ TEST_CASE("populated bundle history survives a migration 0026 roundtrip and bloc
     REQUIRE(migrations.run(connection).has_value());
     centurion::store::bundle_repository bundles(connection);
     REQUIRE(bundles.install(install_request(bundle_uuid(0x80), reindex_identity(), reindex_definition())).has_value());
-    // Step past 0027 first, which drops only a trigger and refuses nothing.
-    // Prepended rather than renumbered: renumbering would put 0027's clean
-    // downgrade under test instead of 0026's refusal.
+    // Step past 0028 first, which drops the lifecycle slice and refuses nothing
+    // while no version has been withdrawn. Prepended rather than renumbered:
+    // incrementing an existing step would silently shorten this ladder by one
+    // while still passing, and renumbering would put a clean downgrade under test
+    // instead of 0026's refusal.
+    auto stepped_past_lifecycle = migrations.revert(connection);
+    INFO((stepped_past_lifecycle.has_value() ? std::string_view{} : stepped_past_lifecycle.error().message()));
+    REQUIRE(stepped_past_lifecycle.has_value());
+    REQUIRE(stepped_past_lifecycle->has_value());
+    CHECK(**stepped_past_lifecycle == 28);
+    // Then past 0027, which drops only a trigger and refuses nothing.
     auto stepped_past_authorization = migrations.revert(connection);
     REQUIRE(stepped_past_authorization.has_value());
     REQUIRE(stepped_past_authorization->has_value());
@@ -365,6 +373,11 @@ TEST_CASE("populated bundle history survives a migration 0026 roundtrip and bloc
   // every identity it had.
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  auto reverted_bundle_lifecycle = migrations.revert(connection);
+  INFO((reverted_bundle_lifecycle.has_value() ? std::string_view{} : reverted_bundle_lifecycle.error().message()));
+  REQUIRE(reverted_bundle_lifecycle.has_value());
+  REQUIRE(reverted_bundle_lifecycle->has_value());
+  CHECK(**reverted_bundle_lifecycle == 28);
   auto reverted_bundle_authorization = migrations.revert(connection);
   INFO((reverted_bundle_authorization.has_value() ? std::string_view{} : reverted_bundle_authorization.error().message()));
   REQUIRE(reverted_bundle_authorization.has_value());
@@ -553,4 +566,367 @@ TEST_CASE("a bundle admission is refused for a principal the bundle does not aut
   raw_ok(workspace.database_path(),
          admission_insert(bundle_uuid(0xb6), installed->bundle_.id_, "centurion:host:a", bundle_uuid(0xb8)));
   CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
+}
+
+// ---------------------------------------------------------------------------
+// Mutable admission lifecycle (ADR-0048, migration 0028). The rows above are
+// immutable, so publication and retirement are state alongside them: these cases
+// assert that the state decides what admits new runs and that it never rewrites
+// what already ran.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/** A second version of the same bundle name, backed by its own definition so "which source ran" is observable. */
+auto versioned_definition(std::uint64_t version, std::string id) -> centurion::store::workflow_definition {
+  auto definition           = reindex_definition(std::move(id), std::format("return function() return {} end", version));
+  definition.version_       = version;
+  definition.source_sha256_ = std::format("{:0>64}", version); // Distinct per version, so a reused definition would be visible.
+  return definition;
+}
+
+auto install_version(centurion::store::bundle_repository& bundles, std::uint64_t version, std::uint64_t bundle_id_value,
+                     std::uint64_t definition_id_value) -> centurion::store::workflow_bundle {
+  auto identity     = reindex_identity();
+  identity.version_ = version;
+  auto installed    = bundles.install(
+      install_request(bundle_uuid(bundle_id_value), identity, versioned_definition(version, bundle_uuid(definition_id_value))));
+  INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
+  REQUIRE(installed.has_value());
+  return installed->bundle_;
+}
+
+auto lifecycle_state(const std::filesystem::path& path, std::string_view bundle_id) -> std::string {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query{};
+  REQUIRE(sqlite3_prepare_v2(connection, "select admission_state from workflow_bundle_lifecycle where bundle_id = ?1", -1, &query,
+                             nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(query, 1, bundle_id.data(), static_cast<int>(bundle_id.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+  std::string state;
+  if (sqlite3_step(query) == SQLITE_ROW) {
+    const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(query, 0));
+    state            = text == nullptr ? std::string{} : std::string(text);
+  }
+  sqlite3_finalize(query);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return state;
+}
+
+} // namespace
+
+TEST_CASE("publishing selects one version for new starts and rolling back rewrites no history",
+          "[store][bundle][lifecycle][SCN-2682]") {
+  bundle_workspace workspace("publish");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository bundles(connection);
+
+  const auto first  = install_version(bundles, 1, 0xc0, 0xc1);
+  const auto second = install_version(bundles, 2, 0xc2, 0xc3);
+  // Installation is not publication: a newly installed version does not silently
+  // take over the name's selection, so an upgrade is a decision rather than a
+  // side effect of deploying a binary that happens to install one more bundle.
+  auto unselected = bundles.published("acme.reindex");
+  REQUIRE(unselected.has_value());
+  CHECK_FALSE(unselected->has_value());
+
+  auto upgraded = bundles.publish("acme.reindex", 1, bundle_time(1));
+  INFO((upgraded.has_value() ? std::string_view{} : upgraded.error().message()));
+  REQUIRE(upgraded.has_value());
+  auto selected = bundles.published("acme.reindex");
+  REQUIRE(selected.has_value());
+  REQUIRE(selected->has_value());
+  CHECK((*selected)->id_ == first.id_);
+
+  // The upgrade. Publishing v2 demotes v1 in the same transaction, so the name
+  // never has two selections and never has none.
+  REQUIRE(bundles.publish("acme.reindex", 2, bundle_time(2)).has_value());
+  auto after_upgrade = bundles.published("acme.reindex");
+  REQUIRE(after_upgrade.has_value());
+  REQUIRE(after_upgrade->has_value());
+  CHECK((*after_upgrade)->id_ == second.id_);
+  // v1's frozen source is untouched by the upgrade, which is what lets a run
+  // already admitted under it keep replaying the implementation it started with.
+  CHECK((*after_upgrade)->definition_id_ != first.definition_id_);
+
+  // The rollback: selecting the older compatible version again. It is a new
+  // selection, not a reversal — nothing about either installed row changes.
+  REQUIRE(bundles.publish("acme.reindex", 1, bundle_time(3)).has_value());
+  auto rolled_back = bundles.published("acme.reindex");
+  REQUIRE(rolled_back.has_value());
+  REQUIRE(rolled_back->has_value());
+  CHECK((*rolled_back)->id_ == first.id_);
+  CHECK(lifecycle_state(workspace.database_path(), second.id_) == "installed");
+
+  // Publishing the already-published version is idempotent, so a host that
+  // converges on a desired selection at every startup writes no churn.
+  REQUIRE(bundles.publish("acme.reindex", 1, bundle_time(4)).has_value());
+  CHECK(lifecycle_state(workspace.database_path(), first.id_) == "published");
+
+  // No history was rewritten by any of it: both immutable rows and both
+  // definitions are exactly as installed.
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundles") == 2);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_definitions") == 2);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundle_lifecycle") == 2);
+  REQUIRE(connection.close().has_value());
+
+  // NEGATIVE CONTROL for atomicity. Publication is a demote plus a promote, and a
+  // reader must never observe both versions selected. That is guaranteed by the
+  // partial unique index rather than by the order of two statements, so the index
+  // is asserted directly: with it reverted, the write below would succeed and
+  // `published()` would resolve a name to two different versions.
+  CHECK(raw_failure(
+            workspace.database_path(),
+            std::format("update workflow_bundle_lifecycle set admission_state = 'published' where bundle_id = '{}'", second.id_))
+            .contains("UNIQUE constraint failed"));
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundle_lifecycle where admission_state = 'published'") ==
+        1);
+}
+
+TEST_CASE("an invalid publication leaves the previous selection intact", "[store][bundle][lifecycle][SCN-2684]") {
+  bundle_workspace workspace("invalid-publication");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository bundles(connection);
+  const auto                          first  = install_version(bundles, 1, 0xd0, 0xd1);
+  const auto                          second = install_version(bundles, 2, 0xd2, 0xd3);
+  REQUIRE(bundles.publish("acme.reindex", 1, bundle_time(1)).has_value());
+
+  // A version nobody installed. The implementation is missing, so it is refused
+  // outright rather than substituted by the nearest version that does exist.
+  auto absent = bundles.publish("acme.reindex", 7, bundle_time(2));
+  REQUIRE_FALSE(absent.has_value());
+  CHECK(absent.error().code() == centurion::store::error_code::not_found);
+  auto unknown_name = bundles.publish("acme.absent", 1, bundle_time(2));
+  REQUIRE_FALSE(unknown_name.has_value());
+  CHECK(unknown_name.error().code() == centurion::store::error_code::not_found);
+
+  // A withdrawn version cannot be brought back by publishing it.
+  REQUIRE(bundles.retire("acme.reindex", 2, bundle_time(3)).has_value());
+  auto retired = bundles.publish("acme.reindex", 2, bundle_time(4));
+  REQUIRE_FALSE(retired.has_value());
+  CHECK(retired.error().code() == centurion::store::error_code::invalid_state);
+
+  // After all three refusals the catalog still selects exactly what it selected
+  // before them: a failed publication demotes nothing, so it can never leave a
+  // name publishing nothing.
+  auto still_selected = bundles.published("acme.reindex");
+  REQUIRE(still_selected.has_value());
+  REQUIRE(still_selected->has_value());
+  CHECK((*still_selected)->id_ == first.id_);
+  CHECK(lifecycle_state(workspace.database_path(), first.id_) == "published");
+  CHECK(lifecycle_state(workspace.database_path(), second.id_) == "retired");
+
+  // Positive control: the same call publishes a version that is installed and not
+  // retired, so the three refusals above are the rules under test rather than a
+  // publication path this case could never have made succeed.
+  const auto third = install_version(bundles, 3, 0xd4, 0xd5);
+  REQUIRE(bundles.publish("acme.reindex", 3, bundle_time(5)).has_value());
+  auto promoted = bundles.published("acme.reindex");
+  REQUIRE(promoted.has_value());
+  REQUIRE(promoted->has_value());
+  CHECK((*promoted)->id_ == third.id_);
+}
+
+TEST_CASE("a retired version admits no new run and is retained for the runs it already admitted",
+          "[store][bundle][lifecycle][SCN-2684]") {
+  bundle_workspace workspace("retire");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  const auto                            first  = install_version(bundles, 1, 0xe0, 0xe1);
+  const auto                            second = install_version(bundles, 2, 0xe2, 0xe3);
+
+  // One unfinished run admitted under v1, through the same durable path admission
+  // uses, so what retention has to preserve is a real admission rather than a row
+  // this case invented.
+  REQUIRE(workflows
+              .create_run(plain_run(bundle_uuid(0xe4), first.definition_id_, bundle_uuid(0xe5), 0),
+                          ledger_identity("centurion:host:a", bundle_uuid(0xe6), 'd'), {}, std::nullopt,
+                          centurion::store::new_bundle_admission{.bundle_id_ = first.id_, .principal_ = "centurion:host:a"})
+              .has_value());
+
+  REQUIRE(bundles.retire("acme.reindex", 1, bundle_time(1)).has_value());
+
+  // Retained: the frozen row, the definition it starts, and the admission that
+  // authorizes the unfinished run all still resolve after the withdrawal.
+  auto retained = bundles.find("acme.reindex", 1);
+  REQUIRE(retained.has_value());
+  REQUIRE(retained->has_value());
+  CHECK((*retained)->definition_id_ == first.definition_id_);
+  auto admission = bundles.admission(bundle_uuid(0xe4));
+  REQUIRE(admission.has_value());
+  REQUIRE(admission->has_value());
+  CHECK((*admission)->bundle_id_ == first.id_);
+
+  // Withdrawn: it is off the catalog the host still offers, while the version
+  // that was not retired stays on it.
+  auto catalog = bundles.authorized_bundles("centurion:host:a", std::nullopt, 10);
+  REQUIRE(catalog.has_value());
+  REQUIRE(catalog->size() == 1);
+  CHECK(catalog->front().bundle_.id_ == second.id_);
+
+  // Retiring twice is the same answer, so a converging host need not remember
+  // whether it already withdrew a version.
+  REQUIRE(bundles.retire("acme.reindex", 1, bundle_time(2)).has_value());
+  REQUIRE(connection.close().has_value());
+
+  // NEGATIVE CONTROL for retention. Retention is only meaningful if withdrawal
+  // actually stopped something: this asserts that a *new* admission under the
+  // retired version is refused at the schema, where no call site can route around
+  // it. Revert the trigger and this insert succeeds — and the retention checks
+  // above would then be passing against a bundle that never stopped admitting.
+  auto                                  reopened = open_database(workspace.database_path());
+  centurion::store::workflow_repository more_runs(reopened);
+  REQUIRE(more_runs
+              .create_run(plain_run(bundle_uuid(0xe7), first.definition_id_, bundle_uuid(0xe8), 10),
+                          ledger_identity("centurion:host:a", bundle_uuid(0xe9), 'e'), {}, std::nullopt)
+              .has_value());
+  REQUIRE(more_runs
+              .create_run(plain_run(bundle_uuid(0xea), second.definition_id_, bundle_uuid(0xeb), 20),
+                          ledger_identity("centurion:host:a", bundle_uuid(0xec), 'f'), {}, std::nullopt)
+              .has_value());
+  REQUIRE(reopened.close().has_value());
+  CHECK(raw_failure(workspace.database_path(),
+                    admission_insert(bundle_uuid(0xe7), first.id_, "centurion:host:a", bundle_uuid(0xe9))) ==
+        "a bundle run admission requires a bundle that still admits new runs");
+
+  // Positive control: the identical insert against the version that was not
+  // retired is admitted, so the refusal above is the withdrawal fence and not a
+  // setup defect that would refuse any admission this case could construct.
+  raw_ok(workspace.database_path(), admission_insert(bundle_uuid(0xea), second.id_, "centurion:host:a", bundle_uuid(0xec)));
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 2);
+
+  // Withdrawal is terminal and is never a deletion, so no later write can quietly
+  // return the version to service or erase the fact that it was withdrawn.
+  CHECK(raw_failure(workspace.database_path(),
+                    std::format("update workflow_bundle_lifecycle set admission_state = 'installed' where bundle_id = '{}'",
+                                first.id_)) == "a retired workflow bundle cannot admit new runs again");
+  CHECK(raw_failure(workspace.database_path(), "delete from workflow_bundle_lifecycle") ==
+        "workflow bundle lifecycle rows are not deleted");
+}
+
+TEST_CASE("uninstall drains admission for every version while preserving durable state", "[store][bundle][lifecycle][SCN-2683]") {
+  bundle_workspace workspace("uninstall");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+
+  // An empty installed catalog is a valid state, not a degraded one.
+  auto empty = bundles.authorized_bundles("centurion:host:a", std::nullopt, 10);
+  REQUIRE(empty.has_value());
+  CHECK(empty->empty());
+  auto nothing_published = bundles.published("acme.reindex");
+  REQUIRE(nothing_published.has_value());
+  CHECK_FALSE(nothing_published->has_value());
+
+  const auto first  = install_version(bundles, 1, 0xf0, 0xf1);
+  const auto second = install_version(bundles, 2, 0xf2, 0xf3);
+  REQUIRE(bundles.publish("acme.reindex", 2, bundle_time(1)).has_value());
+  REQUIRE(workflows
+              .create_run(plain_run(bundle_uuid(0xf4), second.definition_id_, bundle_uuid(0xf5), 0),
+                          ledger_identity("centurion:host:a", bundle_uuid(0xf6), 'd'), {}, std::nullopt,
+                          centurion::store::new_bundle_admission{.bundle_id_ = second.id_, .principal_ = "centurion:host:a"})
+              .has_value());
+
+  auto drained = bundles.uninstall("acme.reindex", bundle_time(2));
+  INFO((drained.has_value() ? std::string_view{} : drained.error().message()));
+  REQUIRE(drained.has_value());
+  CHECK(*drained == 2);
+
+  // Drained: nothing of that name admits a new run, and the name selects nothing.
+  auto after = bundles.authorized_bundles("centurion:host:a", std::nullopt, 10);
+  REQUIRE(after.has_value());
+  CHECK(after->empty());
+  auto unpublished = bundles.published("acme.reindex");
+  REQUIRE(unpublished.has_value());
+  CHECK_FALSE(unpublished->has_value());
+  CHECK(lifecycle_state(workspace.database_path(), first.id_) == "retired");
+  CHECK(lifecycle_state(workspace.database_path(), second.id_) == "retired");
+
+  // Preserved: uninstall deleted nothing. No sweep removed a bundle row, a
+  // definition, an admission, a run, or its events.
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundles") == 2);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_definitions") == 2);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundle_lifecycle") == 2);
+  CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_events") >= 1);
+  auto surviving_admission = bundles.admission(bundle_uuid(0xf4));
+  REQUIRE(surviving_admission.has_value());
+  CHECK(surviving_admission->has_value());
+
+  // Uninstalling again drains nothing and is not an error: an uninstalled name is
+  // an empty catalog, which is valid.
+  auto again = bundles.uninstall("acme.reindex", bundle_time(3));
+  REQUIRE(again.has_value());
+  CHECK(*again == 0);
+  // A name that was never installed is the same answer, for the same reason.
+  auto unknown = bundles.uninstall("acme.absent", bundle_time(3));
+  REQUIRE(unknown.has_value());
+  CHECK(*unknown == 0);
+}
+
+TEST_CASE("a converged reinstall does not return a withdrawn bundle to service", "[store][bundle][lifecycle][SCN-2684]") {
+  bundle_workspace workspace("reinstall-after-retire");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository bundles(connection);
+  const auto                          installed = install_version(bundles, 1, 0x100, 0x101);
+  REQUIRE(bundles.retire("acme.reindex", 1, bundle_time(1)).has_value());
+
+  // A host restart reinstalls the identical bundle. Installation is idempotent on
+  // the frozen tuple, and it must stay idempotent about the lifecycle too: a
+  // restart is not an operator decision to re-offer something an operator
+  // withdrew.
+  auto identity     = reindex_identity();
+  identity.version_ = 1;
+  auto reinstalled  = bundles.install(install_request(bundle_uuid(0x102), identity, versioned_definition(1, bundle_uuid(0x103))));
+  INFO((reinstalled.has_value() ? std::string_view{} : reinstalled.error().message()));
+  REQUIRE(reinstalled.has_value());
+  CHECK(reinstalled->reinstalled_);
+  CHECK(reinstalled->bundle_.id_ == installed.id_);
+
+  auto state = bundles.admission_state(installed.id_);
+  REQUIRE(state.has_value());
+  REQUIRE(state->has_value());
+  CHECK(**state == centurion::store::bundle_admission_state::retired);
+  auto catalog = bundles.authorized_bundles("centurion:host:a", std::nullopt, 10);
+  REQUIRE(catalog.has_value());
+  CHECK(catalog->empty());
+}
+
+TEST_CASE("migration 0028 refuses a downgrade that would return a withdrawn bundle to service",
+          "[store][bundle][lifecycle][migration][SCN-2684]") {
+  bundle_workspace workspace("lifecycle-downgrade");
+  auto             migrations = load_migrations();
+  auto             connection = open_database(workspace.database_path());
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository bundles(connection);
+  REQUIRE(install_version(bundles, 1, 0x110, 0x111).id_ == bundle_uuid(0x110));
+
+  // Positive control first: with nothing withdrawn the downgrade is clean, so the
+  // refusal below is the guard rather than a down migration that never works.
+  auto clean = migrations.revert(connection);
+  INFO((clean.has_value() ? std::string_view{} : clean.error().message()));
+  REQUIRE(clean.has_value());
+  REQUIRE(clean->has_value());
+  CHECK(**clean == 28);
+  REQUIRE(migrations.run(connection).has_value());
+
+  // Retirement is the one fact this migration adds that narrows what may be
+  // started, so discarding it would silently re-admit a version an operator
+  // withdrew. The downgrade aborts instead.
+  REQUIRE(bundles.retire("acme.reindex", 1, bundle_time(1)).has_value());
+  auto refused = migrations.revert(connection);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundle_lifecycle") == 1);
 }

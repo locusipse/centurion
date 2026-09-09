@@ -165,6 +165,10 @@ message WorkflowBundle {
   string workflow_definition_id = 5;
   string input_contract_sha256 = 6;
   google.protobuf.Timestamp installed_at = 7;
+  // Whether this version is the one a start selecting no version resolves to.
+  // Mutable host lifecycle state, not part of the frozen immutable row: at most
+  // one listed version of a name carries it, and a name may publish none.
+  bool published = 8;
 }
 
 // StartBundleRunRequest starts one host-installed bundle without a console
@@ -175,6 +179,11 @@ message StartBundleRunRequest {
   uint64 bundle_version = 3;
   google.protobuf.Struct input = 4;
   optional bool auto_resume = 5;
+  // Select the published version of bundle_name instead of naming one. It is an
+  // explicit field rather than a reserved bundle_version value so that no value
+  // this package already refuses acquires a new meaning. Setting it together
+  // with a non-zero bundle_version is refused: a start states one selection.
+  bool use_published_version = 6;
 }
 
 // StartBundleRunResponse contains the newly admitted or replayed run together
