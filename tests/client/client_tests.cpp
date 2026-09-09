@@ -386,14 +386,15 @@ TEST_CASE("SCN-2665 a lost acknowledgement replays the same run and a changed in
                                                                .input_json_     = R"({"target":"something-else"})",
                                                                .request_id_     = request_id});
     REQUIRE_FALSE(conflicting.has_value());
-    // The wire collapses the service's distinct `conflict` and `aborted`
-    // classifications onto the same gRPC ABORTED status
-    // (`unix_listener.cpp::to_status_code`, shared by every gRPC transport),
-    // so `aborted` -- not a dedicated `conflict` -- is the honest, currently
-    // observable client-side code for this refusal. This is a pre-existing
-    // transport property, not something this task's client extraction
-    // introduces or should paper over; see the report's residual risk.
-    CHECK(conflicting.error().code_ == cc::error_code::aborted);
+    // The gRPC *status code* collapses the service's distinct `conflict` and
+    // `aborted` classifications onto the same `ABORTED` value, but the
+    // listener also serializes the service's `ErrorDetail` (with its own
+    // `code`) into `grpc::Status::error_details()`; `classify()` decodes it,
+    // so this idempotency conflict comes back as the dedicated, never-retry
+    // `error_code::conflict`, not the retryable `aborted`. Reverting the
+    // `classify()` decode step in `client_bridge.cpp` collapses this
+    // assertion back to `error_code::aborted` and fails it.
+    CHECK(conflicting.error().code_ == cc::error_code::conflict);
   }
 
   SECTION("stream reconnect resumes strictly after the last accepted cursor") {
@@ -487,7 +488,7 @@ TEST_CASE("probe_bundle_capability distinguishes an unarmed bundle surface from 
 
 // `probe_bundle_capability` distinguishes "unsupported" from a bare "unavailable" by matching
 // `client_bridge.cpp`'s `bundle_capability_message` constant against the wire refusal, exactly and
-// case-for-case, with no fallback: `client_bridge.cpp:395`'s
+// case-for-case, with no fallback: `client_bridge.cpp`'s
 // `failure.message_ == bundle_capability_message` check. Neither committed listener composition this suite can
 // drive end to end actually exercises that specific wording mismatch, though: the owner-only Unix listener always
 // composes the bundle repository (SECTION "armed" above), and neither the TLS nor in-process listener routes
@@ -501,8 +502,10 @@ TEST_CASE("probe_bundle_capability distinguishes an unarmed bundle surface from 
 // in-process, and TLS transports resolve its capability key to `nullopt`" describes -- a transport that composes no
 // bundle probe reaches it via `local_reference.cpp`'s and `tcp_listener.cpp`'s identical `rpc_gate_context` shape.
 // Driving it directly here, with a probe that resolves no key at all, reproduces byte-for-byte the wire message any
-// such transport actually sends, and asserts it against `client_bridge.cpp`'s literal: if `rpc_semantics.cpp`'s
-// wording ever changes, this fails without needing a listener that would only hang instead of refusing.
+// such transport actually sends, and asserts it against a third copy of `client_bridge.cpp`'s literal (that
+// constant is `constexpr` in an anonymous namespace, so it has internal linkage and cannot be referenced from this
+// translation unit): if `rpc_semantics.cpp`'s wording ever changes, this fails without needing a listener that
+// would only hang instead of refusing.
 TEST_CASE("the client's bundle-capability-refusal literal matches the service's actual wording",
           "[client][readiness][SCN-2664]") {
   temp_runtime runtime;
@@ -517,8 +520,11 @@ TEST_CASE("the client's bundle-capability-refusal literal matches the service's 
   cstore::rpc_audit_repository audit_repository(setup.connection);
   cs::rpc_audit_recorder       audit(audit_repository);
 
-  // No bundle probe composed: exactly what a transport that never arms `centurion.workflow.bundles`
-  // (`tcp_listener.cpp`'s `unrouted_on_loopback`, or a hypothetical TLS/in-process route) hands the dispatcher.
+  // A probe that resolves no key at all (returns `nullopt`), not the absence of a probe: exactly what a transport
+  // that never arms `centurion.workflow.bundles` (`tcp_listener.cpp`'s `unrouted_on_loopback`, or a hypothetical
+  // TLS/in-process route) hands the dispatcher. The distinction matters -- `authorize_rpc_capability` returns
+  // success on a genuinely absent probe (no probe composed at all), so only a probe that resolves and comes back
+  // empty reaches this refusal.
   const cs::rpc_gate_context                  ungated{.principal_        = mapped_principal,
                                                       .capability_probe_ = [](std::string_view) { return std::nullopt; },
                                                       .audit_recorder_   = &audit};
@@ -527,9 +533,12 @@ TEST_CASE("the client's bundle-capability-refusal literal matches the service's 
   auto refused = cs::dispatch_list_workflow_bundles(service, request, ungated);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().code() == cs::error_code::unavailable);
-  // The literal `client_bridge.cpp`'s anonymous-namespace `bundle_capability_message` constant hardcodes,
-  // reproduced here rather than shared by inclusion -- the client links no daemon execution component
-  // (`cmake/architecture.cmake`'s `CLIENT_LIBRARY_DIRECTORY` rule), so this comparison is the coupling's only
-  // enforcement, not a convenience shortcut around it.
+  // A third copy of the literal `client_bridge.cpp`'s anonymous-namespace `bundle_capability_message` constant
+  // hardcodes, reproduced here rather than shared by inclusion: that constant is `constexpr` in an anonymous
+  // namespace and so has internal linkage, not shareable across translation units regardless of what links what --
+  // it is this internal linkage, not `CLIENT_LIBRARY_DIRECTORY`'s link-dependency rule, that is the actual barrier
+  // (this test target links both `centurion::client` and `centurion::daemon_service`). This test therefore catches
+  // drift in the dominant direction, service wording changing out from under the client's literal, but not drift of
+  // this file's own copy of the literal against `client_bridge.cpp`'s.
   CHECK(refused.error().message() == "required capability centurion.workflow.bundles is not advertised");
 }

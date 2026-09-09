@@ -35,10 +35,16 @@ enum class error_code {
   invalid_argument,    /**< Usage or request content is invalid. */
   not_found,           /**< A requested durable entity does not exist, or is not visible to this principal. */
   already_exists,      /**< A requested durable identity already exists. */
-  aborted,             /**< A retryable concurrency transaction was aborted, including an idempotency conflict --
-                            the wire collapses both onto the same gRPC `ABORTED` status
-                            (`unix_listener.cpp::to_status_code`, shared by every gRPC transport), so this client
-                            has no distinct `conflict` code to report. */
+  conflict,            /**< An idempotency identity was reused with changed input (ADR-0047) -- deterministic and
+                            durable, never retryable with the same input: a caller MUST NOT retry on this code.
+                            The gRPC status *code* collapses this onto the same `ABORTED` value as `aborted` (see
+                            `aborted` below); this client recovers the distinction from `ErrorDetail.code` carried
+                            in `grpc::Status::error_details()`, which `classify()` decodes. */
+  aborted,             /**< A retryable concurrency transaction was aborted. Note: on `start_run`/`start_bundle_run`,
+                            a caller must NOT treat every `aborted` as unconditionally retryable by assuming it is
+                            never an idempotency conflict -- `classify()` reports `conflict` (not `aborted`) whenever
+                            the decoded `ErrorDetail.code` says so; `aborted` here is reported only when the detail
+                            was absent, unparseable, or genuinely `ERROR_CODE_ABORTED`. */
   failed_precondition, /**< The operation is unavailable in the daemon's current state. */
   resource_exhausted,  /**< A bounded request limit was exceeded. */
   unavailable,         /**< The daemon is shutting down, unavailable, or the required capability is not advertised. */

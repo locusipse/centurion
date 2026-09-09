@@ -14,6 +14,7 @@
  */
 #include "client_bridge.hpp"
 
+#include "centurion/v1/common.pb.h"
 #include "centurion/v1/interaction.grpc.pb.h"
 #include "centurion/v1/run.grpc.pb.h"
 
@@ -71,11 +72,15 @@ auto classify(const ::grpc::Status& status) -> error {
     code = error_code::already_exists;
     break;
   case ::grpc::StatusCode::ABORTED:
-    // The service's distinct `conflict` and `aborted` classifications both
-    // land here: `unix_listener.cpp::to_status_code` (shared by every gRPC
-    // transport) collapses them onto the same gRPC `ABORTED` status, so this
-    // client has no separate `conflict` code to report -- `aborted` is the
-    // honest, currently observable classification for both.
+    // The gRPC status *code* collapses the service's distinct `conflict` and
+    // `aborted` classifications onto the same `ABORTED` value
+    // (`unix_listener.cpp::to_status_code` and its per-transport copies --
+    // see `tls_listener.cpp` and `inprocess_server.cpp` -- none of them
+    // encode the distinction into the status code itself). The distinction
+    // is not lost on the wire, though: every listener also serializes the
+    // service's `ErrorDetail` (with its own `code` and `retryable` fields)
+    // into `grpc::Status::error_details()`. Decode it below so `conflict`
+    // (never retryable) is not merged into `aborted` (retryable).
     code = error_code::aborted;
     break;
   case ::grpc::StatusCode::FAILED_PRECONDITION:
@@ -103,6 +108,18 @@ auto classify(const ::grpc::Status& status) -> error {
     break;
   default:
     break;
+  }
+  if (code == error_code::aborted) {
+    // Recover the `conflict` vs. `aborted` distinction the gRPC status code
+    // discards: every listener (`unix_listener.cpp`, `tls_listener.cpp`,
+    // `inprocess_server.cpp`) serializes the service's `ErrorDetail` into
+    // `error_details()`. A conflict is never retryable with the same input
+    // (ADR-0047); only report it as such when the detail actually says so --
+    // an absent or unparseable detail leaves `aborted`, the honest fallback.
+    if (::centurion::v1::ErrorDetail detail;
+        detail.ParseFromString(status.error_details()) && detail.code() == ::centurion::v1::ERROR_CODE_CONFLICT) {
+      code = error_code::conflict;
+    }
   }
   return {.code_ = code, .message_ = status.error_message().empty() ? "gRPC call failed" : status.error_message()};
 }

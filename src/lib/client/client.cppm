@@ -65,12 +65,14 @@ auto resolve_endpoint(std::optional<std::filesystem::path> config_directory_over
  * @param input Definition selection, canonical JSON input, and idempotency key.
  * @return The admitted or replayed run, or a classified failure.
  * @note Retrying with the same `request_id_` and input replays the same run; a
- *       changed input under that identity is refused as `error_code::aborted`
- *       -- the wire collapses the service's distinct `conflict` and `aborted`
- *       classifications onto the same gRPC `ABORTED` status
- *       (`unix_listener.cpp::to_status_code`, shared by every gRPC
- *       transport), so `aborted` is the honest, currently observable code
- *       for this refusal.
+ *       changed input under that identity is refused as
+ *       `error_code::conflict` -- never retryable with that input. The gRPC
+ *       *status code* collapses `conflict` and `aborted` onto the same
+ *       `ABORTED` value, but `ErrorDetail.code` and `ErrorDetail.retryable`
+ *       carried on the wire (`grpc::Status::error_details()`) retain the
+ *       distinction, and `classify()` decodes it; a caller sees the honest
+ *       `aborted` only when the detail is absent or genuinely
+ *       `ERROR_CODE_ABORTED`.
  */
 auto start_run(const endpoint& target, const start_run_input& input) -> std::expected<run_snapshot, error>;
 
@@ -84,11 +86,11 @@ auto start_run(const endpoint& target, const start_run_input& input) -> std::exp
  * and the same input replays the identical run and bundle. Retrying with the
  * same `request_id_` and *changed* input is refused, rather than silently
  * starting a different run under the same identity (ADR-0047's
- * idempotency-conflict rule) -- as `error_code::aborted`: the wire collapses
- * the service's distinct `conflict` and `aborted` classifications onto the
- * same gRPC `ABORTED` status (`unix_listener.cpp::to_status_code`, shared by
- * every gRPC transport), so `aborted` is the honest, currently observable
- * client-side code for this refusal.
+ * idempotency-conflict rule) -- as `error_code::conflict`, which is never
+ * retryable with that input. The gRPC *status code* collapses `conflict`
+ * and `aborted` onto the same `ABORTED` value, but the distinction survives
+ * on the wire in `ErrorDetail.code`/`ErrorDetail.retryable`
+ * (`grpc::Status::error_details()`), which `classify()` decodes.
  *
  * @note This call is refused `error_code::unavailable` on a transport that has
  *       not armed the `centurion.workflow.bundles` capability -- see

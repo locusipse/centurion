@@ -6,9 +6,12 @@
 #
 # One scenario additionally drives `centurion::service::dispatch_list_workflow_bundles`
 # directly (the same production capability-refusal path a transport that never
-# arms `centurion.workflow.bundles` reaches) to pin client_bridge.cpp's
-# `bundle_capability_message` constant against `rpc_semantics.cpp`'s actual
-# wording, rather than asserting the two literals agree by inspection alone.
+# arms `centurion.workflow.bundles` reaches) to pin a third copy of the literal
+# client_bridge.cpp's `bundle_capability_message` constant hardcodes against
+# `rpc_semantics.cpp`'s actual wording. `bundle_capability_message` is
+# `constexpr` in an anonymous namespace (internal linkage), so this test
+# cannot reference it directly; it catches service-side wording drift, the
+# dominant direction, but not drift of its own copy against the client's.
 
 add_executable(centurion_client_tests client_tests.cpp)
 
