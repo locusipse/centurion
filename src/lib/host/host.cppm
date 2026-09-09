@@ -468,8 +468,9 @@ struct bootstrap_options {
  * back to one. A crashed owner never retracts its record -- that is this design's premise -- so
  * after exactly the failure the module is built around, the record is still on disk and still
  * matches. Liveness is therefore established the way `acquire_host` establishes it: the identity's
- * startup lock is probed, because a lock that can be acquired proves the owner that held it for its
- * whole lifetime is gone, and the endpoint is probed for an answer.
+ * startup lock is probed, because a lock found free proves the owner that held it for its whole
+ * lifetime is gone, and the endpoint is probed for an answer. The lock probe is a *shared* request:
+ * two callers asking about one dead owner at the same instant must not mistake each other for it.
  *
  * The two failures are distinguished:
  * - `instance_retired` -- the instance this session bound to is gone, whether it retracted its

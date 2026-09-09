@@ -224,6 +224,21 @@ check probes A's *lock* first — a free lock proves the bound owner is gone
 regardless of who is answering the socket — and treats the socket probe as
 corroboration only.
 
+One further consequence of the shared socket is a residual window in
+`acquire_host`, recorded here rather than closed. A waiter reaches the join path
+only because the identity's lock was contended, which normally proves a live
+owner; it then probes the socket solely to avoid joining a record a new owner has
+not yet retracted. The liveness probe in `verify_session_current` takes a shared
+lock, so while one is in flight the identity's lock reads as contended even
+though its owner is dead. A caller entering `acquire_host` at that instant can
+therefore see a dead host's record, find the shared socket answered by a
+*different* identity's host, and join it. It requires the shared-socket overlap,
+a crashed owner, and a concurrent session check, and it is the same false
+liveness the session check exists to prevent — arriving through the probe that
+prevents it. Deriving the socket path from `identity_digest`, already named above
+as this boundary's closure, closes this too, which is the reason to prefer that
+closure over narrowing the probe.
+
 Against an established connection the guarantee is stronger than the record
 check. A Unix socket connection is bound to an inode; a replacement host that
 unlinks and rebinds the path creates a *new* inode, and existing connections stay
@@ -237,8 +252,13 @@ questions in order of authority: is a record published at all (absent →
 `instance_retired`), does it name the bound instance (a different one →
 `incompatible`), and is the identity's startup lock still held (free →
 `instance_retired`, because a lock held for an owner's whole lifetime and
-released by the kernel on death cannot be free while that owner lives). The
-endpoint is then probed for an answer as corroboration. The two failures are kept
+released by the kernel on death cannot be free while that owner lives). That
+third question is asked with a *shared* `flock` request rather than by attempting
+the exclusive lock: an exclusive probe conflicts with another probe, so two
+callers asking about one dead owner at the same instant would see each other and
+report it alive. Shared requests are compatible with one another and
+incompatible with the owner's `LOCK_EX`, which is exactly the question being
+asked. The endpoint is then probed for an answer as corroboration. The two failures are kept
 distinct because the callers differ: a replaced instance may be re-joined, while
 a retired one means this session is over.
 

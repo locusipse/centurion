@@ -25,6 +25,8 @@
  * @see docs/adr/0049-on-demand-shared-host-ownership.md
  */
 #include <catch2/catch_test_macros.hpp>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -182,6 +184,39 @@ auto socket_answers(std::string_view target) -> bool {
   ::close(probe);
   return connected == 0;
 }
+
+/**
+ * @brief Hold a *shared* `flock` on a path, exactly as a concurrent liveness probe holds one.
+ *
+ * This is what makes the shared-probe requirement testable deterministically rather than by hoping
+ * threads overlap: an implementation that probed exclusively would conflict with this lock and
+ * conclude that a dead owner is alive.
+ */
+class shared_lock_guard {
+  int _descriptor{-1};
+
+public:
+  explicit shared_lock_guard(const std::filesystem::path& path)
+      : _descriptor(::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)) {
+    if (_descriptor >= 0 && ::flock(_descriptor, LOCK_SH | LOCK_NB) != 0) {
+      ::close(_descriptor);
+      _descriptor = -1;
+    }
+  }
+
+  ~shared_lock_guard() {
+    if (_descriptor >= 0) {
+      ::close(_descriptor);
+    }
+  }
+
+  shared_lock_guard(const shared_lock_guard&)                    = delete;
+  auto operator=(const shared_lock_guard&) -> shared_lock_guard& = delete;
+
+  [[nodiscard]] auto held() const -> bool {
+    return _descriptor >= 0;
+  }
+};
 
 /**
  * @brief Strict UTF-8 validator, so a truncation claim is checked rather than assumed.
@@ -1084,6 +1119,66 @@ TEST_CASE("a session bound to a host that died without retracting is refused, no
   REQUIRE(next.has_value());
   CHECK(next->role_ == hst::bootstrap_role::owner);
   CHECK(hst::verify_session_current(layout, *next).has_value());
+}
+
+TEST_CASE("concurrent session checks against one dead owner do not mistake each other for it",
+          "[host][bootstrap][concurrency][SCN-2668]") {
+  constexpr int probers = 32;
+
+  host_workspace   workspace("concurrent-session-check");
+  std::atomic<int> launches{0};
+  const auto       layout   = workspace.layout();
+  const auto       identity = sample_identity(workspace);
+
+  const hst::bootstrap_options options{.layout_             = layout,
+                                       .requirement_        = {.identity_ = identity, .catalog_digest_ = empty_catalog_digest()},
+                                       .readiness_deadline_ = std::chrono::milliseconds{2'000},
+                                       .poll_interval_      = std::chrono::milliseconds{5},
+                                       .idle_retirement_ms_ = hst::default_idle_retirement.count()};
+
+  auto owner = hst::acquire_host(options, counting_launcher(workspace, launches));
+  REQUIRE(owner.has_value());
+  owner->ownership_.release(); // Crashed: record published, lock free, listener still answering.
+
+  // Asking the lock "is anyone holding this?" must not be asked by trying to hold it exclusively.
+  // These callers doing that would contend with *each other*, and every one that lost would read
+  // their own contention as the dead owner still being alive -- then find the socket answering and
+  // report a dead host current. The probe is therefore a shared request, which conflicts with the
+  // owner's exclusive lock and not with another probe.
+  std::latch                ready(probers);
+  std::mutex                guard;
+  std::vector<int>          codes;
+  std::vector<std::jthread> threads;
+  threads.reserve(probers);
+  for (int index = 0; index < probers; ++index) {
+    threads.emplace_back([&] {
+      ready.arrive_and_wait();
+      const auto outcome = hst::verify_session_current(layout, *owner);
+      // Collected by value: a Catch2 assertion off the main thread aborts the process.
+      const std::scoped_lock held(guard);
+      codes.push_back(outcome.has_value() ? -1 : static_cast<int>(outcome.error().code_));
+    });
+  }
+  threads.clear();
+
+  REQUIRE(codes.size() == static_cast<std::size_t>(probers));
+  CHECK(
+      std::ranges::all_of(codes, [](int code) { return code == static_cast<int>(hst::bootstrap_error_code::instance_retired); }));
+
+  // The thread race above can only *happen* to overlap, so it detects an exclusive probe
+  // probabilistically. This is the deterministic form of the same claim: stand in for one
+  // concurrent prober by holding the shared lock such a prober holds, and call the check once. A
+  // shared probe is compatible with this lock and still reports the dead owner gone; an exclusive
+  // probe conflicts with it, concludes the owner is alive, finds the socket answering, and reports
+  // this dead host current.
+  const auto              paths = hst::resolve_host_paths(layout, identity);
+  const shared_lock_guard concurrent_prober(paths.lock_);
+  REQUIRE(concurrent_prober.held());
+  CHECK(socket_answers(owner->record_.socket_target_));
+
+  auto alongside = hst::verify_session_current(layout, *owner);
+  REQUIRE_FALSE(alongside.has_value());
+  CHECK(alongside.error().code_ == hst::bootstrap_error_code::instance_retired);
 }
 
 TEST_CASE("a session is refused when another identity's host now answers its socket", "[host][bootstrap][SCN-2668]") {

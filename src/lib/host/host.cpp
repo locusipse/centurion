@@ -238,6 +238,33 @@ auto endpoint_answers(std::string_view socket_target) -> bool {
   return connected == 0;
 }
 
+/**
+ * @brief Whether some process still holds a host identity's exclusive startup lock.
+ *
+ * Asked with a *shared* request rather than by attempting the exclusive lock, and the difference is
+ * load-bearing. An exclusive probe conflicts with another exclusive probe, so two callers asking
+ * this question about the same dead owner at the same moment would see *each other* and one would
+ * report the owner alive. Shared requests are compatible with one another and incompatible with the
+ * owner's `LOCK_EX`, which is precisely the question: is anyone holding this exclusively? The lock
+ * is dropped by closing the descriptor before returning, so the probe never delays a real owner.
+ *
+ * @param lock_path Per-identity lock file.
+ * @return Whether the lock is held, or a redacted I/O failure.
+ */
+auto identity_lock_is_held(const std::filesystem::path& lock_path) -> std::expected<bool, std::string> {
+  const int descriptor = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR);
+  if (descriptor < 0) {
+    return std::unexpected(std::format("failed to open {}: {}", lock_path.string(), std::strerror(errno)));
+  }
+  const bool acquired = ::flock(descriptor, LOCK_SH | LOCK_NB) == 0;
+  const int  reason   = errno;
+  ::close(descriptor);
+  if (!acquired && reason != EWOULDBLOCK) {
+    return std::unexpected(std::format("failed to probe {}: {}", lock_path.string(), std::strerror(reason)));
+  }
+  return !acquired;
+}
+
 auto operation_key_for(const host_endpoint_record& record) -> std::string {
   return std::format("host:{}", record.instance_id_);
 }
@@ -769,16 +796,15 @@ auto verify_session_current(const config::paths& layout, const host_session& ses
   //
   // The lock is the authoritative question, and it is asked first, exactly as `acquire_host` asks
   // it. An owner holds it for its whole lifetime and the kernel releases it on death by any means,
-  // so acquiring it here proves the bound owner is gone. `flock` conflicts per open file
-  // description rather than per process, so this stays decisive when the caller *is* the owner: its
-  // own held descriptor refuses this second one. The probe holds the lock only from acquisition to
-  // the end of this scope; a concurrent `acquire_host` that loses to it becomes a waiter for one
-  // poll interval, which is the same thing it does when it loses to a real owner.
-  auto probe = acquire_startup_lock(paths.lock_);
-  if (!probe) {
-    return boot_error(bootstrap_error_code::io, probe.error());
+  // so finding it free proves the bound owner is gone. `flock` conflicts per open file description
+  // rather than per process, so this stays decisive when the caller *is* the owner: its own held
+  // descriptor refuses the probe. The probe is shared rather than exclusive so that two callers
+  // asking about one dead owner at the same moment cannot mistake each other for it.
+  const auto held = identity_lock_is_held(paths.lock_);
+  if (!held) {
+    return boot_error(bootstrap_error_code::io, held.error());
   }
-  if (probe->has_value()) {
+  if (!*held) {
     return boot_error(bootstrap_error_code::instance_retired,
                       std::format("instance {} left its endpoint published but no longer holds this identity's startup "
                                   "lock; its host is gone",
