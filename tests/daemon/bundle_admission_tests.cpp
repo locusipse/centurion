@@ -14,10 +14,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+import centurion.host;
 import centurion.notify;
 import centurion.runtime.policy;
 import centurion.store;
 
+#include <atomic>
 #include <chrono>
 #include <expected>
 #include <filesystem>
@@ -27,6 +29,7 @@ import centurion.store;
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1164,4 +1167,213 @@ TEST_CASE("uninstall drains admission and lists nothing while every durable trac
   CHECK(scalar(workspace.database_path(), "select count(*) from bundle_run_admissions") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from workflow_events") >= 1);
+}
+
+// ---------------------------------------------------------------------------
+// Admission serialized against host draining (ADR-0050, task 6475, SCN-2671).
+//
+// These drive the real `centurion::host::admission_gate` through `run_service`'s
+// admission path rather than a stand-in probe, because the property under test
+// is where the refusal *sits* relative to `replay_start` and how long the lease
+// is *held* relative to the durable write. Both are integration facts.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("a start arriving after draining begins is refused transiently and admitted by the next host",
+          "[daemon][bundle][admission][retirement][SCN-2671]") {
+  admission_workspace workspace("drain-refusal");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+
+  centurion::host::liveness_registry registry;
+  centurion::host::admission_gate    gate;
+  REQUIRE(gate.open(registry).has_value());
+  const cs::admission_probe probe = [&gate] { return gate.admit(); };
+
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles,
+      probe);
+
+  gate.begin_drain();
+  REQUIRE(gate.state() == centurion::host::lifecycle_state::draining);
+
+  auto request = start_request(request_uuid(0x70));
+  string_field(request, "target", "index-drain");
+  auto refused = service.start_bundle_run(request, host_principal);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == cs::error_code::unavailable);
+
+  // The refusal must leave no durable trace at all, or the retry below would replay the refusal
+  // instead of being admitted, and an acknowledged submission would have been lost to a transition.
+  CHECK(scalar(workspace.database_path(), "select count(*) from rpc_requests") == 0);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 0);
+
+  // Scenario 2671's second branch: retried under the *same* identity against a host that accepts,
+  // and admitted exactly once.
+  centurion::host::admission_gate successor;
+  REQUIRE(successor.open(registry).has_value());
+  cs::run_service next(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles,
+      [&successor] { return successor.admit(); });
+
+  auto admitted = next.start_bundle_run(request, host_principal);
+  INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+
+  auto again = next.start_bundle_run(request, host_principal);
+  REQUIRE(again.has_value());
+  CHECK(again->run().id() == admitted->run().id());
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+}
+
+TEST_CASE("a submission already committed still replays while its host drains",
+          "[daemon][bundle][admission][retirement][SCN-2671]") {
+  // This is the assertion that pins the drain refusal's *position*. It sits after
+  // `replay_start`, so a caller whose start already committed and whose acknowledgement was lost
+  // still gets its run id back even from a draining host. Moving the refusal above the replay --
+  // which is the obvious place to put it -- turns this into `unavailable` and permanently costs
+  // that caller the run id the request ledger exists to return. Scenario 2671's first branch:
+  // durably accepted and *retained*.
+  admission_workspace workspace("drain-replay");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+
+  centurion::host::liveness_registry registry;
+  centurion::host::admission_gate    gate;
+  REQUIRE(gate.open(registry).has_value());
+
+  cs::run_service service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles,
+      [&gate] { return gate.admit(); });
+
+  auto request = start_request(request_uuid(0x71));
+  string_field(request, "target", "index-committed");
+  auto admitted = service.start_bundle_run(request, host_principal);
+  INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  const auto run_id = admitted->run().id();
+
+  gate.begin_drain();
+  REQUIRE(gate.state() == centurion::host::lifecycle_state::draining);
+  REQUIRE(gate.admit() == nullptr);
+
+  auto replayed = service.start_bundle_run(request, host_principal);
+  INFO((replayed.has_value() ? std::string_view{} : replayed.error().message()));
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->run().id() == run_id);
+
+  // A *fresh* identity against the same draining host is still refused, so the replay above is a
+  // property of the position rather than of the gate having been forgotten.
+  auto fresh = start_request(request_uuid(0x72));
+  string_field(fresh, "target", "index-fresh");
+  auto denied = service.start_bundle_run(fresh, host_principal);
+  REQUIRE_FALSE(denied.has_value());
+  CHECK(denied.error().code() == cs::error_code::unavailable);
+
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from rpc_requests") == 1);
+}
+
+TEST_CASE("draining does not complete until an admitted submission's durable write has landed",
+          "[daemon][bundle][admission][retirement][SCN-2671]") {
+  // ADR-0050: "the lease is held **across the durable write**, not probed and dropped. That is the
+  // entire difference from a flag." This is the test that fails if that stops being true.
+  //
+  // An earlier version of it blocked *inside the probe*. That version held its own lease for the
+  // whole of the block, so it only ever showed "a drain waits while some lease exists" -- it
+  // survived brace-scoping `lease` in `run_service::start_bundle_run` so it is released the instant
+  // the probe returns, which is precisely the probe-and-drop mutant the claim excludes. The probe
+  // here is therefore the bare `gate.admit()`, and nothing the test does extends the lease's life;
+  // only the service can.
+  //
+  // Two assertions carry the property, and each fails under that mutant:
+  //
+  //  1. The *clock* blocks instead. `run_service` reads `_clock()` once on this path, at the last
+  //     point before `create_run` opens its `BEGIN IMMEDIATE`, so parking there puts the submission
+  //     between the probe returning and the row committing. A drain that has already completed at
+  //     that instant proves the service is no longer holding the lease it was handed.
+  //  2. The drainer samples `workflow_runs` the moment `begin_drain` returns, and requires the row
+  //     to be there. Correct code releases the lease only after `create_run` has committed, so the
+  //     write is visible; under probe-and-drop the drain returns while the submitter is still
+  //     parked ahead of its write and sees nothing. That is the "across the durable write" half,
+  //     measured from the drain's side rather than the submission's -- the drain's own return is
+  //     the observation point, which is the thing ADR-0050 makes a claim about.
+  admission_workspace workspace("drain-inflight");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+  install_open_bundle(bundles);
+
+  centurion::host::liveness_registry registry;
+  centurion::host::admission_gate    gate;
+  REQUIRE(gate.open(registry).has_value());
+
+  std::atomic<bool> write_pending{false};
+  std::atomic<bool> may_write{false};
+
+  cs::run_service service(
+      workflows,
+      [&] {
+        write_pending.store(true, std::memory_order_release);
+        while (!may_write.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+        return fixed_time();
+      },
+      nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles, [&gate] { return gate.admit(); });
+
+  auto request = start_request(request_uuid(0x73));
+  string_field(request, "target", "index-inflight");
+
+  std::atomic<bool> submitted{false};
+  std::jthread      submitter([&] {
+    auto result = service.start_bundle_run(request, host_principal);
+    submitted.store(result.has_value(), std::memory_order_release);
+  });
+
+  while (!write_pending.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  std::atomic<bool>      drained{false};
+  std::atomic<long long> runs_visible_at_drain{-1};
+  std::jthread           drainer([&] {
+    gate.begin_drain();
+    // Read before publishing `drained`, so this is what the database looked like at the moment the
+    // host was entitled to call itself quiesced -- not at some later point the test chose.
+    runs_visible_at_drain.store(static_cast<long long>(scalar(workspace.database_path(), "select count(*) from workflow_runs")),
+                                std::memory_order_relaxed);
+    drained.store(true, std::memory_order_release);
+  });
+
+  // Assertion 1. Sampled rather than slept on, so this does not pass merely because the drain
+  // thread had not been scheduled yet.
+  for (int attempt = 0; attempt < 50 && !drained.load(std::memory_order_acquire); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{2});
+  }
+  CHECK_FALSE(drained.load(std::memory_order_acquire));
+  // ... and the transition really did happen, so the drain is blocked on the lease rather than
+  // simply not started: a *fresh* submission is already being refused.
+  CHECK(gate.state() == centurion::host::lifecycle_state::draining);
+  CHECK(gate.admit() == nullptr);
+
+  may_write.store(true, std::memory_order_release);
+  submitter.join();
+  drainer.join();
+
+  CHECK(submitted.load(std::memory_order_acquire));
+  CHECK(drained.load(std::memory_order_acquire));
+  CHECK(gate.in_flight() == 0);
+  // Assertion 2.
+  CHECK(runs_visible_at_drain.load(std::memory_order_relaxed) == 1);
+  // The acknowledged submission is durable, and it landed before the host considered itself
+  // quiesced -- which is exactly "no acknowledged submission disappears".
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_runs") == 1);
 }

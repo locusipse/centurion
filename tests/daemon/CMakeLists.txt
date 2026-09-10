@@ -118,14 +118,18 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_bundle_admission_tests
-  PRIVATE centurion::daemon_service centurion::daemon_model centurion::notify centurion::runtime_policy centurion::store
-          centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
+  # centurion::host supplies the real `admission_gate` the drain cases drive; the
+  # gate is what serializes admission against draining (ADR-0050), and a stand-in
+  # probe would prove nothing about where the refusal sits or how long its lease
+  # is held.
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::host centurion::notify centurion::runtime_policy
+          centurion::store centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)
 
 catch_discover_tests(
   centurion_bundle_admission_tests
   TEST_PREFIX "centurion.daemon.bundle."
-  PROPERTIES LABELS "daemon;bundle;service;unit")
+  PROPERTIES LABELS "daemon;bundle;service;retirement;unit")
 
 add_executable(centurion_bounded_stream_tests bounded_stream_tests.cpp)
 

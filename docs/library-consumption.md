@@ -35,7 +35,7 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 | Dependency/resource packaging | Built for source consumption | `CENTURION_MIGRATIONS_PATH` selects an explicit resource directory; installed reversible migrations and the consumer fixture prove startup after the compiled fallback path is absent. FTXUI remains CLI-only, so library consumers do not compose terminal targets. A separately installed CMake package and prebuilt ABI remain deferred. |
 | Effective configuration and run budgets | Partial | `src/lib/runtime/policy.cppm` resolves closed profile/invocation precedence, exposes redacted provenance and a stable fingerprint, and `runtime_configuration` freezes the resulting canonical policy and resource ceiling on run and console admission. [ADR-0043](adr/0043-durable-run-resource-reservations.md) governs durable reservation settlement and recovery. |
 | Effectful Lua extensions | Partial | `src/lib/lua/lua.cpp`'s `durable_v3` surface resolves effect and pinned contract from registered extensions instead of a caller-controlled assertion; every surface, `durable_v3` included, still fixes one attempt and no timeout per activity. |
-| On-demand shared host | Partial | `src/lib/host/` and [ADR-0049](adr/0049-on-demand-shared-host-ownership.md): `centurion::host` establishes exclusive startup, ownership lifetime, bounded readiness, profile/catalog compatibility, and stale-endpoint recovery (task 6474). One owner per canonical protocol/state identity holds a kernel-owned `flock` for its process lifetime, so exclusivity is one syscall and a crashed owner frees the identity with no sweep and no timeout. The identity keys on the resource exclusive startup protects, so one database is one lock: the configuration fingerprint is checked but does not partition, and two profiles over one database therefore contend and the loser is refused rather than both starting. The socket path is a single fixed name shared by every identity and is deliberately not partitioned — an accepted boundary recorded in ADR-0049. Readiness publishes an atomically renamed owner-only endpoint record carrying the identity, socket target, per-instance id, catalog digest, and the owner's process claim from `extension::attest_process_start`; a host that cannot attest itself publishes **no** typed identity, so `classify_process_ownership` answers `unknown` rather than matching a placeholder. Reclamation requires the lock, so pid evidence can veto but never authorize removing an endpoint, and an incompatible live host is reported rather than displaced. `host::verify_session_current` re-establishes liveness through the lock rather than trusting a matching instance id, because a crashed owner never retracts its record; it separates `instance_retired` (the bound instance is gone) from `incompatible` (a different instance replaced it). Idle retirement (6475) and drain/shutdown (6476) are not built; `host::lifecycle_state` is their vocabulary and gates nothing in `run_service`. |
+| On-demand shared host | Partial | `src/lib/host/` and [ADR-0049](adr/0049-on-demand-shared-host-ownership.md): `centurion::host` establishes exclusive startup, ownership lifetime, bounded readiness, profile/catalog compatibility, and stale-endpoint recovery (task 6474). One owner per canonical protocol/state identity holds a kernel-owned `flock` for its process lifetime, so exclusivity is one syscall and a crashed owner frees the identity with no sweep and no timeout. The identity keys on the resource exclusive startup protects, so one database is one lock: the configuration fingerprint is checked but does not partition, and two profiles over one database therefore contend and the loser is refused rather than both starting. The socket path is a single fixed name shared by every identity and is deliberately not partitioned — an accepted boundary recorded in ADR-0049. Readiness publishes an atomically renamed owner-only endpoint record carrying the identity, socket target, per-instance id, catalog digest, and the owner's process claim from `extension::attest_process_start`; a host that cannot attest itself publishes **no** typed identity, so `classify_process_ownership` answers `unknown` rather than matching a placeholder. Reclamation requires the lock, so pid evidence can veto but never authorize removing an endpoint, and an incompatible live host is reported rather than displaced. `host::verify_session_current` re-establishes liveness through the lock rather than trusting a matching instance id, because a crashed owner never retracts its record; it separates `instance_retired` (the bound instance is gone) from `incompatible` (a different instance replaced it). Idle retirement (6475, [ADR-0050](adr/0050-host-retirement-and-admission-drain-serialization.md)) and bounded shutdown (6476, [ADR-0051](adr/0051-bounded-shutdown-and-the-independent-force-deadline.md)) are built; `host::lifecycle_state` is load-bearing rather than vocabulary. Admission is serialized against draining by a lease the durable write holds; a second `quiescence_lease` class extends the drain over the durable writes the Unix listener serves that take no admission lease, taken at the transport edge for the whole of every mutating call because a wait -- unlike a decision -- need only strictly enclose the write; run pause/resume, interaction answers, everything else `tcp_listener` serves, and bundle installs remain uncovered and are named as gaps with their remedies in ADR-0051. `drain_for` bounds the wait and stops nothing on a timeout, and `shutdown_host` derives its outcome from that drain rather than assigning one, so bounded termination cannot claim success. A `force_deadline_watchdog` independent by construction -- its own thread, its own mutex, no reference to anything destructible -- enforces the process deadline while a non-yielding handler holds the runtime executor, and ends the process rather than a handler. |
 | Headless-agent extension | Planned | Existing model/tool loop is not a complete external agent-process adapter. |
 
 ## Architecture
@@ -108,25 +108,135 @@ releasing the lock while a runtime that already opened the database is coming up
 Recovery of an abandoned endpoint is a pure decision over three facts — whether
 this caller holds the lock, what `extension::classify_process_ownership` says
 about the recorded claim, and whether a record exists — in which a pid may veto a
-reclamation but never authorize one. `host::lifecycle_state` names the four
-states for tasks 6475 and 6476; nothing consults it in `run_service` yet, and a
-refusal that reads it must sit after `bundle_repository::replay_start` under
-[ADR-0048](adr/0048-bundle-admission-lifecycle.md)'s positional rule. Admission and
-entry into draining share a serialized decision boundary. Rejected or uncertain
-submissions retry with the same durable request ID after reconnect. A refusal at
-that boundary must therefore be transient: it commits no request-ledger row, so
-the same identity is still usable once a host accepts again. Only a deterministic
-decision about a request — an unknown or unauthorized bundle, or an input the
-bundle does not accept — is durable
+reclamation but never authorize one. The retirement half is built too (`src/lib/host/retirement.cppm`,
+[ADR-0050](adr/0050-host-retirement-and-admission-drain-serialization.md)), and
+`host::lifecycle_state` is now load-bearing rather than vocabulary.
+
+Admission and entry into draining share a serialized decision boundary, and it is
+serialized by a **lease** rather than by a flag a caller reads:
+`admission_gate::admit` hands one back and `begin_drain` does not return until
+every lease taken before the transition has been released. The lease is held
+across the durable write, so there is no branch in which a submission commits
+into a host that has finished draining. A submission at that boundary is
+therefore either durably committed, or refused transiently — the refusal commits
+no request-ledger row, so the same durable request ID is admitted exactly once
+against the next host that accepts. Returning from `begin_drain` proves no
+admitted *submission* is in flight, which is narrower than "no durable write":
+resumes, interaction answers, run control, console starts and bundle installs
+take no lease, and bounding those belongs to the shutdown sequence (task 6476).
+Only a deterministic decision about a request — an unknown or unauthorized
+bundle, or an input the bundle does not accept — is durable
 ([ADR-0047](adr/0047-host-installed-bundle-admission.md)).
 
-An idle timer is configurable; 60 seconds is a proposed initial default.
-Runnable work, active effects, and unresolved reconciliation keep the host alive.
-Durably parked user interactions may survive shutdown. Retry timers keep the
-initial host alive until due; shutdown across autonomous timers requires a real
-external wake mechanism. Client disconnection is not workflow cancellation.
-Shutdown drains owned work under explicit limits; forced termination records no
-invented success and leaves uncertain effects for recovery.
+Under [ADR-0048](adr/0048-bundle-admission-lifecycle.md)'s positional rule the
+`StartBundleRun` refusal sits *after* `bundle_repository::replay_start`, which
+buys more than safety: a caller whose start already committed still replays and
+still recovers its run id even while the host drains, and only a genuinely fresh
+submission is refused. `StartRun` performs no in-service replay — `create_run`
+replays inside its own transaction — so its refusal is necessarily ahead of the
+ledger; ADR-0050 records that asymmetry, its bounded cost, and its closure.
+
+An idle timer is configurable; 60 seconds is the default
+(`host::default_idle_retirement`). Retirement is a conjunction: runnable work,
+unresolved reconciliation, an armed retry timer, and any integration liveness
+hold each defer it, and the configured grace is checked **last** — so a zero
+grace retires only after safe idle rather than immediately. A run waiting on a
+pending retry is covered by the *runnable-work* conjunct rather than the timer
+one: retry timers are per activity, so such a run sits in `waiting_activity`,
+and `run_status::waiting_retry` is currently written by no production path
+([ADR-0050](adr/0050-host-retirement-and-admission-drain-serialization.md)). The
+retirement decision is also not re-observed after draining begins; the run a
+submission commits in that window is durable and is picked up by the next host
+rather than lost, and closing the window structurally is task 6476's. Durably
+parked user interactions survive retirement and retain nothing on their own; a
+later answer resumes them on whichever host is running then. An integration that
+genuinely needs the host to stay takes a `liveness_hold`, and
+`admission_gate::open` refuses to leave `starting` until every required hold is
+re-established, so a restart cannot admit work before it is equipped to run it.
+An explicit shutdown proceeds through every hold. Client disconnection is not
+workflow cancellation, and a passive watcher retains nothing: retirement
+evidence is read from `non_terminal_runs`, which a follow stream never writes
+to, so completed history cannot keep a host alive either. `client::watch_run`'s
+durable cursor (above) resumes strictly after the last accepted sequence across
+a retirement.
+
+Retirement itself is ordered, and `retire_host` takes the session by value so the
+order cannot be reversed by a caller: drain, retract the endpoint record, stop
+serving, release ownership, terminate. Ownership is released explicitly and before
+the terminate hook, because a host that stops serving but does not exit still
+holds its `flock` and would strand the identity. Shutdown across autonomous timers
+still requires a real external wake mechanism and is deferred.
+
+An **explicit shutdown** (`host::shutdown_host`,
+[ADR-0051](adr/0051-bounded-shutdown-and-the-independent-force-deadline.md)) runs
+under two separate deadlines, enforced by two things that share nothing. The
+graceful deadline (30 seconds by default) bounds a *wait* performed by the
+shutting-down thread; the force deadline adds the force-stop grace (5 seconds by
+default) and bounds the *process*.
+
+Because cancelling a native in-process handler is cooperative and no library can
+make a C++ method return, the drain is bounded and its timeout stops, clears, and
+assumes nothing: the gate stays `draining`, the leases stay outstanding, and the
+report says what could not be waited out. `shutdown_host` derives its outcome from
+that drain rather than assigning one, so **bounded termination cannot claim
+success** and `retirement_report` stays empty on the forced path. Returning from
+`begin_drain` proves no admitted *submission* is in flight; the durable writes that
+take no admission lease are covered by a second `quiescence_lease` class, taken at
+the transport edge for the whole of every mutating call. An in-flight write that
+took its lease commits and is waited for; one that had not is refused transiently,
+writes nothing, and is admitted exactly once against the next host.
+
+That covers the five mutating methods the owner-only Unix listener serves — run
+cancellation and the four console mutations — and no more. The rest of ADR-0050's
+list is still uncovered, and each gap is named with a remedy rather than left as
+an accident. Bundle installation takes no transport lease because no RPC installs
+a bundle; a host that wants its installs waited for takes `enter_write` itself
+around them. Pausing and resuming a run, answering an interaction, and every other
+mutation `tcp_listener` serves are uncovered because that transport takes neither
+probe — it received no ADR-0050 admission wiring either — so covering them means
+giving it both, which is tracked as task 6720. Nothing regresses meanwhile: the
+shipped daemon composition sets neither probe on either transport, so the probes
+matter only to the embedded host compositions that supply them.
+
+The process deadline belongs to a `force_deadline_watchdog` that the process host
+owns and that is independent of the runtime executor by construction: its own
+thread, its own mutex and condition variable, no pointer to any handler, listener,
+executor, gate, or store, and a single action contracted to end the process
+immediately. It is armed *before* cooperative stop is requested, so a shutdown whose
+first step calls into a handler that never returns is still bounded, and it
+terminates the process rather than an individual handler — a graceful teardown at
+the force deadline would unwind objects a running thread is still executing in. It
+must outlive the `shutdown_host` call, because on the forced path it is what ends
+the process afterwards.
+
+A forced shutdown retracts its endpoint record, so no further caller joins, and
+then deliberately does *not* stop serving, terminate, or release ownership: the
+socket is still bound, and a released lock advertising a still-answering host is
+ADR-0049's `indeterminate` state. The session is leaked so its destructor cannot
+release it either, and the kernel frees the `flock` and the socket together when
+the watchdog ends the process. Forced exit interrupts every run in that host and
+records no outcome for any of them, so recovery classifies each interrupted
+attempt from its own committed evidence and reconciles surviving descendants
+rather than assuming a killed host killed its subprocess tree.
+
+Cancellation moves the authoritative fence *before* the drain, not after it. Once
+it has landed the activity is terminal, so a handler that outlives the shutdown can
+admit **no new effect** — a late intent or checkpoint is refused `conflict`
+([ADR-0046](adr/0046-effect-evidence-admission-and-outcome-identity.md)) — while
+evidence of what already ran is still committed, so an uncertain surviving effect
+stays visible for reconciliation instead of vanishing with the host that observed
+it. What defeats the late *response* is the separate **acceptance** fence:
+`accept_reconciled_outcome` refuses the proof whoever presents it, so the cancelled
+run keeps its terminal outcome and its empty result. Publishing proof of what ran
+and being allowed to act on it are two different fences, and only the second
+decides what the run may do. Finally, ADR-0050's un-rechecked
+retirement window is closed by *reporting* rather than by reversing: durable
+evidence is re-observed after the drain and returned as `unresolved_work` — how
+many runs were still non-terminal, how many were durably parked, how many
+activities need reconciliation, and the distinct roots of the interrupted forest,
+so descendants are accounted for from durable state rather than from the live
+bookkeeping a forced exit destroys. An observation that fails reports *unknown*,
+never *none*.
 
 ### Client and local transport
 

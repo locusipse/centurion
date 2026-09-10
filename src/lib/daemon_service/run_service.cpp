@@ -1104,11 +1104,12 @@ auto error::detail() const -> error_detail {
 run_service::run_service(store::workflow_repository& repository, clock_source clock, notify::run_notifier* notifier,
                          std::chrono::milliseconds poll_interval, store::console_repository* console_repository,
                          store::run_control_repository* control_repository, run_control_signal control_signal,
-                         std::string policy_snapshot, std::string budget_snapshot, store::bundle_repository* bundle_repository)
+                         std::string policy_snapshot, std::string budget_snapshot, store::bundle_repository* bundle_repository,
+                         admission_probe admission)
     : _repository(std::addressof(repository)), _console_repository(console_repository), _control_repository(control_repository),
       _bundle_repository(bundle_repository), _clock(std::move(clock)), _notifier(notifier), _poll_interval(poll_interval),
       _control_signal(std::move(control_signal)), _policy_snapshot(std::move(policy_snapshot)),
-      _budget_snapshot(std::move(budget_snapshot)) {
+      _budget_snapshot(std::move(budget_snapshot)), _admission(std::move(admission)) {
   if (!_clock) {
     _clock = [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); };
   }
@@ -1237,6 +1238,25 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
   if (principal.empty()) {
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   }
+  // The same drain refusal as `start_bundle_run`, but necessarily ahead of the
+  // ledger rather than behind it: this method performs no in-service replay —
+  // `create_run` replays the identity inside its own `BEGIN IMMEDIATE` — so
+  // there is no position here that is both after the replay and before the
+  // commit. ADR-0050 records that asymmetry and its cost, which is bounded: the
+  // refusal writes nothing, so a caller whose start already committed is
+  // answered `unavailable` instead of its run id and recovers that run id by
+  // retrying the identical identity against the next host, which replays it.
+  // What ADR-0048 forbids in this position is a *durable* refusal, which would
+  // commit a failure under an identity that had already succeeded and strand it
+  // permanently. `create_run`'s `deterministic_failure` is exactly that durable
+  // route and is therefore the wrong one for a transient drain.
+  admission_lease lease;
+  if (_admission) {
+    lease = _admission();
+    if (!lease)
+      return std::unexpected(error(error_code::unavailable, "host is draining and is not accepting new runs"));
+  }
+
   const auto auto_resume = request.has_auto_resume() ? request.auto_resume() : true;
   if (_policy_snapshot.empty() != _budget_snapshot.empty())
     return std::unexpected(error(error_code::invalid_argument, "run admission configuration is incomplete"));
@@ -1445,6 +1465,31 @@ auto run_service::start_bundle_run(const start_bundle_run_request& request, std:
       *response.mutable_bundle() = std::move(*replayed_bundle);
       return response;
     }
+  }
+
+  // A drain-aware refusal, and the only refusal here that reads mutable host
+  // state. Its position is the safety property (ADR-0048, ADR-0049, ADR-0050):
+  // it sits *after* `replay_start` above, so a submission that already
+  // committed still replays and still gets its run id back even while this host
+  // drains — losing an acknowledgement must never cost a caller the run the
+  // ledger exists to return. Only a *fresh* submission reaches this line and is
+  // refused.
+  //
+  // The refusal is deliberately non-durable: nothing is written to the ledger,
+  // so the identical request identity is admitted exactly once against the next
+  // host that accepts. `unavailable` is the same transient vocabulary the
+  // missing-bundle-authority refusal above already uses.
+  //
+  // The lease is held for the rest of this function rather than probed and
+  // dropped. `admission_gate::begin_drain` does not return while a lease is
+  // outstanding, so a submission holding one commits durably *before* the host
+  // can consider itself quiesced. A boolean probe would leave exactly the
+  // window this exists to close.
+  admission_lease lease;
+  if (_admission) {
+    lease = _admission();
+    if (!lease)
+      return std::unexpected(error(error_code::unavailable, "host is draining and is not accepting new runs"));
   }
 
   // Every deterministic refusal below commits a durable failure under this

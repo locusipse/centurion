@@ -94,7 +94,7 @@ auto local_gate(std::string_view principal, cs::rpc_audit_recorder& audit, std::
 
 auto local_start_run(const std::filesystem::path& database_path, const cs::start_run_request& request, std::string_view principal,
                      std::span<const std::string> authorization_scopes, cs::audit_transport transport,
-                     std::string policy_snapshot, std::string budget_snapshot)
+                     std::string policy_snapshot, std::string budget_snapshot, cs::admission_probe admission)
     -> std::expected<cs::start_run_response, cs::error> {
   auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
   if (!database) {
@@ -106,7 +106,7 @@ auto local_start_run(const std::filesystem::path& database_path, const cs::start
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
   cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, nullptr, {},
-                                      std::move(policy_snapshot), std::move(budget_snapshot), &bundles);
+                                      std::move(policy_snapshot), std::move(budget_snapshot), &bundles, std::move(admission));
   return cs::dispatch_start_run(service, request,
                                 local_gate<cs::rpc_operation::start_run, cs::capability_probe_source::none>(
                                     principal, audit, authorization_scopes, transport));
@@ -189,8 +189,8 @@ auto local_follow_run(const std::filesystem::path& database_path, const cs::watc
 
 auto local_start_bundle_run(const std::filesystem::path& database_path, const cs::start_bundle_run_request& request,
                             std::string_view principal, std::span<const std::string> authorization_scopes,
-                            cs::audit_transport transport, std::string policy_snapshot, std::string budget_snapshot)
-    -> std::expected<cs::start_bundle_run_response, cs::error> {
+                            cs::audit_transport transport, std::string policy_snapshot, std::string budget_snapshot,
+                            cs::admission_probe admission) -> std::expected<cs::start_bundle_run_response, cs::error> {
   auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
   if (!database) {
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
@@ -201,7 +201,7 @@ auto local_start_bundle_run(const std::filesystem::path& database_path, const cs
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
   cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, nullptr, {},
-                                      std::move(policy_snapshot), std::move(budget_snapshot), &bundles);
+                                      std::move(policy_snapshot), std::move(budget_snapshot), &bundles, std::move(admission));
   return cs::dispatch_start_bundle_run(
       service, request,
       local_gate<cs::rpc_operation::start_bundle_run, cs::capability_probe_source::bundle>(

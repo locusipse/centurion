@@ -32,6 +32,7 @@ target_sources(
          BASE_DIRS
          "${CMAKE_CURRENT_SOURCE_DIR}"
          FILES
+         admission.hpp
          agent_service.hpp
          artifact_readiness.hpp
          artifact_reconcile.hpp

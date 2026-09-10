@@ -193,6 +193,18 @@ auto writer_saturated_outcome() -> gate_outcome {
   return failure_outcome(cs::error(cs::error_code::resource_exhausted, "serialized writer queue is saturated"));
 }
 
+/**
+ * @brief The refusal a mutating call gets once the owning host has stopped accepting (ADR-0051).
+ *
+ * Transient and durably silent: nothing is written, so the identical operation is retried against
+ * the next host and resolves from the same durable state. That is what lets this sit at the very
+ * top of a handler without violating ADR-0048's positional rule -- the rule forbids a *durable*
+ * refusal ahead of a replay, and this commits nothing to refuse with.
+ */
+auto draining_outcome() -> gate_outcome {
+  return failure_outcome(cs::error(cs::error_code::unavailable, "host is draining and is not accepting new durable writes"));
+}
+
 // ---------------------------------------------------------------------------
 // Owner-only + stale-socket bind-time recovery (ADR-0032 "Transport parity,
 // identity, and secure configuration" + decision 835). These operate purely on
@@ -410,7 +422,7 @@ struct unix_listener::impl {
         cfg_.writer_executor_,
         [this, &request, &response] {
           auto result = local_start_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_, cs::audit_transport::unix,
-                                        cfg_.policy_snapshot_, cfg_.budget_snapshot_);
+                                        cfg_.policy_snapshot_, cfg_.budget_snapshot_, cfg_.admission_);
           if (!result) {
             return failure_outcome(result.error());
           }
@@ -446,8 +458,9 @@ struct unix_listener::impl {
     const gate_outcome outcome = co_await blocking_invoke(
         cfg_.writer_executor_,
         [this, &request, &response] {
-          auto result = local_start_bundle_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_,
-                                               cs::audit_transport::unix, cfg_.policy_snapshot_, cfg_.budget_snapshot_);
+          auto result =
+              local_start_bundle_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_, cs::audit_transport::unix,
+                                     cfg_.policy_snapshot_, cfg_.budget_snapshot_, cfg_.admission_);
           if (!result) {
             return failure_outcome(result.error());
           }
@@ -551,17 +564,33 @@ struct unix_listener::impl {
     // CancelRun is a mutation: its durable commit runs on the daemon's
     // serialized writer queue (ADR-0032), never on the multi-threaded blocking
     // pool.
-    const gate_outcome outcome = co_await blocking_invoke(
-        cfg_.writer_executor_,
-        [this, &request, &response] {
-          auto result = local_cancel_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_, cs::audit_transport::unix);
-          if (!result) {
-            return failure_outcome(result.error());
-          }
-          response = std::move(*result);
-          return success_outcome();
-        },
-        writer_saturated_outcome());
+    // The quiescence lease is taken *before* the write is dispatched and lives in this coroutine
+    // frame across the `co_await`, so the owning host's bounded drain does not return while this
+    // call's durable commit is still running (ADR-0051). Refused only once the host has stopped
+    // accepting, and the refusal writes nothing.
+    cs::quiescence_lease quiescence;
+    if (cfg_.quiescence_) {
+      quiescence = cfg_.quiescence_();
+    }
+    // Lazily: the refusal allocates a message, and the admitted path -- every call on a host that is
+    // still accepting -- must not pay for an error it will never send.
+    gate_outcome outcome;
+    if (cfg_.quiescence_ && !quiescence) {
+      outcome = draining_outcome();
+    } else {
+      outcome = co_await blocking_invoke(
+          cfg_.writer_executor_,
+          [this, &request, &response] {
+            auto result =
+                local_cancel_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_, cs::audit_transport::unix);
+            if (!result) {
+              return failure_outcome(result.error());
+            }
+            response = std::move(*result);
+            return success_outcome();
+          },
+          writer_saturated_outcome());
+    }
     auto finish = adapter_->begin_operation();
     if (!finish) {
       co_return;
@@ -746,17 +775,32 @@ struct unix_listener::impl {
     ::centurion::v1::CreateConsoleSessionResponse response;
     // CreateConsoleSession is a mutation: its durable commit runs on the daemon's
     // serialized writer queue (ADR-0032), never on the multi-threaded blocking pool.
-    const gate_outcome outcome = co_await blocking_invoke(
-        cfg_.writer_executor_,
-        [this, &request, &response] {
-          auto result = local_create_console(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
-          if (!result) {
-            return failure_outcome(result.error());
-          }
-          response = std::move(*result);
-          return success_outcome();
-        },
-        writer_saturated_outcome());
+    // The quiescence lease is taken *before* the write is dispatched and lives in this coroutine
+    // frame across the `co_await`, so the owning host's bounded drain does not return while this
+    // call's durable commit is still running (ADR-0051). Refused only once the host has stopped
+    // accepting, and the refusal writes nothing.
+    cs::quiescence_lease quiescence;
+    if (cfg_.quiescence_) {
+      quiescence = cfg_.quiescence_();
+    }
+    // Lazily: the refusal allocates a message, and the admitted path -- every call on a host that is
+    // still accepting -- must not pay for an error it will never send.
+    gate_outcome outcome;
+    if (cfg_.quiescence_ && !quiescence) {
+      outcome = draining_outcome();
+    } else {
+      outcome = co_await blocking_invoke(
+          cfg_.writer_executor_,
+          [this, &request, &response] {
+            auto result = local_create_console(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+            if (!result) {
+              return failure_outcome(result.error());
+            }
+            response = std::move(*result);
+            return success_outcome();
+          },
+          writer_saturated_outcome());
+    }
     auto finish = adapter_->begin_operation();
     if (!finish) {
       co_return;
@@ -785,17 +829,32 @@ struct unix_listener::impl {
     // serialized writer queue (ADR-0032), never on the multi-threaded blocking pool.
     // Serializing here is what makes concurrent submissions against one console
     // produce gapless, strictly ordered entry sequences.
-    const gate_outcome outcome = co_await blocking_invoke(
-        cfg_.writer_executor_,
-        [this, &request, &response] {
-          auto result = local_submit_console(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
-          if (!result) {
-            return failure_outcome(result.error());
-          }
-          response = std::move(*result);
-          return success_outcome();
-        },
-        writer_saturated_outcome());
+    // The quiescence lease is taken *before* the write is dispatched and lives in this coroutine
+    // frame across the `co_await`, so the owning host's bounded drain does not return while this
+    // call's durable commit is still running (ADR-0051). Refused only once the host has stopped
+    // accepting, and the refusal writes nothing.
+    cs::quiescence_lease quiescence;
+    if (cfg_.quiescence_) {
+      quiescence = cfg_.quiescence_();
+    }
+    // Lazily: the refusal allocates a message, and the admitted path -- every call on a host that is
+    // still accepting -- must not pay for an error it will never send.
+    gate_outcome outcome;
+    if (cfg_.quiescence_ && !quiescence) {
+      outcome = draining_outcome();
+    } else {
+      outcome = co_await blocking_invoke(
+          cfg_.writer_executor_,
+          [this, &request, &response] {
+            auto result = local_submit_console(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+            if (!result) {
+              return failure_outcome(result.error());
+            }
+            response = std::move(*result);
+            return success_outcome();
+          },
+          writer_saturated_outcome());
+    }
     auto finish = adapter_->begin_operation();
     if (!finish) {
       co_return;
@@ -822,17 +881,32 @@ struct unix_listener::impl {
     ::centurion::v1::CloseConsoleSessionResponse response;
     // CloseConsoleSession is a mutation: its durable commit runs on the daemon's
     // serialized writer queue (ADR-0032), never on the multi-threaded blocking pool.
-    const gate_outcome outcome = co_await blocking_invoke(
-        cfg_.writer_executor_,
-        [this, &request, &response] {
-          auto result = local_close_console(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
-          if (!result) {
-            return failure_outcome(result.error());
-          }
-          response = std::move(*result);
-          return success_outcome();
-        },
-        writer_saturated_outcome());
+    // The quiescence lease is taken *before* the write is dispatched and lives in this coroutine
+    // frame across the `co_await`, so the owning host's bounded drain does not return while this
+    // call's durable commit is still running (ADR-0051). Refused only once the host has stopped
+    // accepting, and the refusal writes nothing.
+    cs::quiescence_lease quiescence;
+    if (cfg_.quiescence_) {
+      quiescence = cfg_.quiescence_();
+    }
+    // Lazily: the refusal allocates a message, and the admitted path -- every call on a host that is
+    // still accepting -- must not pay for an error it will never send.
+    gate_outcome outcome;
+    if (cfg_.quiescence_ && !quiescence) {
+      outcome = draining_outcome();
+    } else {
+      outcome = co_await blocking_invoke(
+          cfg_.writer_executor_,
+          [this, &request, &response] {
+            auto result = local_close_console(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+            if (!result) {
+              return failure_outcome(result.error());
+            }
+            response = std::move(*result);
+            return success_outcome();
+          },
+          writer_saturated_outcome());
+    }
     auto finish = adapter_->begin_operation();
     if (!finish) {
       co_return;
@@ -859,17 +933,32 @@ struct unix_listener::impl {
     ::centurion::v1::SelectConsoleModelResponse response;
     // SelectConsoleModel is a mutation: its durable commit runs on the daemon's
     // serialized writer queue (ADR-0032), never on the multi-threaded blocking pool.
-    const gate_outcome outcome = co_await blocking_invoke(
-        cfg_.writer_executor_,
-        [this, &request, &response] {
-          auto result = local_select_console_model(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
-          if (!result) {
-            return failure_outcome(result.error());
-          }
-          response = std::move(*result);
-          return success_outcome();
-        },
-        writer_saturated_outcome());
+    // The quiescence lease is taken *before* the write is dispatched and lives in this coroutine
+    // frame across the `co_await`, so the owning host's bounded drain does not return while this
+    // call's durable commit is still running (ADR-0051). Refused only once the host has stopped
+    // accepting, and the refusal writes nothing.
+    cs::quiescence_lease quiescence;
+    if (cfg_.quiescence_) {
+      quiescence = cfg_.quiescence_();
+    }
+    // Lazily: the refusal allocates a message, and the admitted path -- every call on a host that is
+    // still accepting -- must not pay for an error it will never send.
+    gate_outcome outcome;
+    if (cfg_.quiescence_ && !quiescence) {
+      outcome = draining_outcome();
+    } else {
+      outcome = co_await blocking_invoke(
+          cfg_.writer_executor_,
+          [this, &request, &response] {
+            auto result = local_select_console_model(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
+            if (!result) {
+              return failure_outcome(result.error());
+            }
+            response = std::move(*result);
+            return success_outcome();
+          },
+          writer_saturated_outcome());
+    }
     auto finish = adapter_->begin_operation();
     if (!finish) {
       co_return;

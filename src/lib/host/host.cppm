@@ -24,14 +24,19 @@
  * publishes a record with *no* typed identity, so `classify_process_ownership` answers `unknown`
  * instead of comparing two substituted placeholders and concluding `owned`.
  *
- * This module owns startup only. Idle retirement is task 6475 and drain/shutdown is task 6476;
- * `lifecycle_state` is the vocabulary they build on and gates nothing in `run_service` today.
+ * This interface unit owns startup. Retirement -- admission serialized against draining, integration
+ * liveness holds, the idle decision, and the ordered `retire_host` sequence below -- lives in the
+ * `:retirement` partition (ADR-0050, task 6475), which is also where `lifecycle_state` now lives
+ * because that decision is what made it load-bearing. Drain and shutdown remain task 6476.
  * @see docs/adr/0049-on-demand-shared-host-ownership.md
+ * @see docs/adr/0050-host-retirement-and-admission-drain-serialization.md
  * @see docs/adr/0046-effect-evidence-admission-and-outcome-identity.md
  * @see docs/library-consumption.md
  * @see host.cpp
  */
 export module centurion.host;
+
+export import :retirement;
 
 import centurion.config;
 import centurion.extension;
@@ -46,28 +51,8 @@ inline constexpr std::uint32_t endpoint_record_schema_version = 1U;
 /** @brief Canonical wire-contract identity every party to a host must agree on. */
 inline constexpr std::string_view canonical_protocol_version = "centurion.v1";
 
-/** @brief Proposed initial idle-retirement default (`docs/library-consumption.md`); task 6475 acts on it. */
-inline constexpr std::chrono::milliseconds default_idle_retirement{60'000};
-
 /** @brief Fixed byte ceiling on a diagnostic detail, so no diagnostic can be grown by its input. */
 inline constexpr std::size_t max_diagnostic_bytes = 240U;
-
-/**
- * @brief The lifecycle a host moves through (`docs/library-consumption.md`, "On-demand lifecycle").
- *
- * Declared here so tasks 6475 and 6476 share one vocabulary. Nothing in `run_service` consults it
- * today. When one of them adds a refusal that reads this state, ADR-0048's positional rule binds:
- * the refusal must sit *after* `bundle_repository::replay_start`, or be supplied through
- * `create_run`'s `deterministic_failure` parameter, which is consulted after the replay inside the
- * same `BEGIN IMMEDIATE`. A mutable-state refusal placed ahead of the replay permanently strands a
- * caller whose start already committed.
- */
-enum class lifecycle_state {
-  starting,  /**< Initializing; not yet published, and no caller may join. */
-  accepting, /**< Ready and published; joins and submissions are admitted. */
-  draining,  /**< Retracted; owned work finishes but no new caller joins (task 6476). */
-  stopped,   /**< Released; the identity is free for the next startup owner. */
-};
 
 /**
  * @brief The identity two parties must agree on before one submits work to the other.
@@ -515,5 +500,380 @@ struct bootstrap_options {
  * @return Empty on success or when nothing was published, or a redacted I/O failure.
  */
 [[nodiscard]] auto retract_endpoint_record(const std::filesystem::path& endpoint_path) -> std::expected<void, std::string>;
+
+/**
+ * @brief One ordered step of the retirement sequence, recorded so the order can be asserted.
+ *
+ * The order is the safety property, not a convenience: ADR-0049 requires that a host retract its
+ * endpoint record *before* releasing ownership, because the reverse leaves a published record
+ * naming a live process against a free lock, which `classify_stale_endpoint` reports as
+ * `indeterminate` and refuses to reclaim.
+ */
+enum class retirement_step {
+  drained,            /**< Admission closed and every admitted submission finished. */
+  retracted,          /**< The endpoint record was removed, so no further caller joins. */
+  stopped_serving,    /**< The listener was closed, so the socket path no longer answers. */
+  released_ownership, /**< The startup lock was released, freeing the identity. */
+  terminated,         /**< The process was ended. */
+};
+
+/**
+ * @brief Actions the retirement sequence needs from its embedding host.
+ *
+ * Both are supplied rather than defaulted because neither can be performed by this library: it
+ * composes no runtime and owns no `main`.
+ */
+struct retirement_hooks {
+  std::function<void()> stop_serving_; /**< Close the listener and unbind the socket. Required. */
+  std::function<void()> terminate_;    /**< End the process. Required; see `retire_host`. */
+};
+
+/**
+ * @brief What the retirement sequence actually did, in the order it did it.
+ *
+ * `steps_` records only steps that *happened*: a step absent from it did not run, and an optional
+ * step that failed is never listed. Each optional step also carries its own flag, so a caller does
+ * not have to search the vector, and `detail_` accumulates **every** failure rather than keeping
+ * only the first -- a retraction failure must not mask the fact that no stop-serving hook ran and
+ * the socket may still be answering. The byte cap is shared evenly across the failures rather than
+ * spent first-come, so a diagnostic that embeds an unbounded path cannot crowd the others out.
+ */
+struct retirement_report {
+  std::vector<retirement_step> steps_;                /**< Steps that ran, in execution order; an absent step did not run. */
+  bool                         retracted_{};          /**< Whether the endpoint record was actually removed. */
+  bool                         stopped_serving_{};    /**< Whether the stop-serving hook ran, so the socket no longer answers. */
+  bool                         ownership_released_{}; /**< Whether the identity was freed. */
+  bool                         terminated_{};         /**< Whether the process end hook ran. */
+  std::string detail_; /**< Bounded diagnostic, `; `-joined across every failure, each given an equal share of the cap; empty on a
+                          clean retirement. */
+};
+
+/**
+ * @brief Retire this host: stop admitting, retract, stop serving, release the identity, and exit.
+ *
+ * Takes the session **by value** so the `startup_lock` it carries is destroyed here rather than
+ * left to a caller who might drop it at the wrong moment. That is what makes ADR-0049's ordering
+ * rule structural: retraction happens inside this function, ahead of the destruction that frees the
+ * lock, and there is no arrangement of caller code that can reverse the two.
+ *
+ * ADR-0049's first constraint is the one this function exists to honor: **a host that stops serving
+ * but does not exit still holds its `flock`**, so the identity stays claimed against a host that no
+ * longer serves. Two things answer that here. Ownership is released explicitly and before
+ * `terminate_` runs, so even a caller whose terminator does nothing has freed the identity rather
+ * than stranding it; and `stop_serving_` runs before that release, so the socket is unbound before
+ * the lock a replacement host will take is available -- a released lock never advertises a host
+ * that is still answering.
+ *
+ * An empty `terminate_` is a contract violation rather than a defaulted convenience: the sequence
+ * still runs and still frees the identity, but the report says `terminated_ == false` and carries a
+ * detail, so a composition that forgot to exit is visible instead of silently becoming a host that
+ * serves nothing. The same is true of an empty `stop_serving_` and of a retraction that fails: each
+ * omission is reported in its own flag and appends its own diagnostic, so neither can hide the
+ * other and `steps_` never claims a step that did not run.
+ *
+ * The drain this begins with waits for admitted *submissions*, not for every durable write in the
+ * process -- resumes, interaction answers, run control, console starts and bundle installs take no
+ * lease. Bounding those is task 6476's; nothing here should be read as having waited for them.
+ *
+ * @param gate Gate to drain; it is left `stopped`.
+ * @param session Session whose ownership is being given up; consumed.
+ * @param endpoint_path Record path published for this identity.
+ * @param hooks Embedding-host actions.
+ * @return What was done, in order.
+ */
+[[nodiscard]] auto retire_host(admission_gate& gate, host_session session, const std::filesystem::path& endpoint_path,
+                               const retirement_hooks& hooks) -> retirement_report;
+
+// ---------------------------------------------------------------------------
+// Bounded shutdown (ADR-0051, task 6476)
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief The two deadlines an explicit shutdown is bounded by.
+ *
+ * Defaults match `docs/library-consumption.md`'s stated policy and
+ * `runtime::policy`'s `graceful_shutdown_` / `force_stop_grace_`. They are separate numbers because
+ * they bound different things and are enforced by different mechanisms: the graceful deadline
+ * bounds a *cooperative* wait performed by the shutting-down thread, and the force deadline bounds
+ * the *process*, enforced by a watchdog that shares nothing with it.
+ */
+struct shutdown_policy {
+  std::chrono::milliseconds graceful_{30'000};   /**< How long owned work is given to finish after cancellation is requested. */
+  std::chrono::milliseconds force_grace_{5'000}; /**< Additional grace after the graceful deadline before the process is ended. */
+};
+
+/**
+ * @brief Durable work this host is leaving behind, re-observed after the drain.
+ *
+ * ADR-0050 records that the retirement decision is taken *before* the drain and never re-checked, so
+ * a submission admitted in the window between them is committed and then abandoned. For an explicit
+ * shutdown re-checking cannot change the answer -- the operator asked the host to stop, and
+ * `classify_retirement` answers `retire` unconditionally for `shutdown_requested_` -- so the closure
+ * this decision takes is the other one ADR-0050 offers: the evidence is **re-observed after the
+ * drain** and reported. That is what turns the window from silent loss into a recorded handover, and
+ * it is what scenario 2673 means by "reopening shows incomplete effects and reconciliation
+ * requirements, and descendants are accounted for".
+ *
+ * Every count here is read from durable state, never from what this process happened to remember.
+ * Descendants need no separate query because a descendant *is* a run: `non_terminal_runs` enumerates
+ * the whole forest, and `root_run_ids_` records which trees they belong to, so a reader can tell a
+ * partially-interrupted tree from an untouched one without trusting a live process's bookkeeping.
+ */
+struct unresolved_work {
+  bool        observed_{};          /**< Whether the durable re-observation succeeded. `false` means *unknown*, never *none*. */
+  std::size_t non_terminal_runs_{}; /**< Runs, at any depth, that were still non-terminal when the host stopped. */
+  std::size_t parked_runs_{};       /**< Of those, runs durably awaiting an operator or an explicit resume. */
+  std::size_t reconciliation_required_{}; /**< Activities whose effect outcome is uncertain and must be reconciled. */
+  std::vector<std::string>
+              root_run_ids_; /**< Distinct roots of the interrupted forest, sorted; bounded by `max_reported_roots`. */
+  std::string detail_;       /**< Bounded reason the observation failed, empty when it succeeded. */
+};
+
+/** @brief Cap on how many distinct root run ids `unresolved_work` reports, so a report cannot be grown by its input. */
+inline constexpr std::size_t max_reported_roots = 16U;
+
+/**
+ * @brief Re-read the durable work a stopping host is leaving behind.
+ *
+ * Deliberately a free function over repositories rather than a member of anything: a composition
+ * binds it into `shutdown_hooks::observe_unresolved_`, and a composition whose store is already
+ * closed simply supplies no hook and gets `observed_ == false`, which reports *unknown* rather than
+ * an invented *none*.
+ *
+ * @param repository Durable workflow repository.
+ * @param activities Durable activity repository consulted for outstanding reconciliation.
+ * @return What remains, or a redacted store failure.
+ */
+[[nodiscard]] auto observe_unresolved_work(const store::workflow_repository& repository,
+                                           const store::activity_repository& activities)
+    -> std::expected<unresolved_work, std::string>;
+
+/**
+ * @brief A process deadline enforced by a thread that shares nothing with the runtime executor.
+ *
+ * Scenario 2677 is the reason this type exists and the reason it is this shape. When one native
+ * handler blocks the runtime executor, everything scheduled on that executor -- including any
+ * deadline the runtime might have armed for itself -- stops running too, so a deadline that lives
+ * anywhere the handler can block is not a deadline at all. Independence here is structural, and it
+ * rests on four properties that are each cheap to verify by reading:
+ *
+ * - The wait runs on **its own `std::thread`**, created by `arm` and posted to no executor.
+ * - It blocks on **its own mutex and condition variable**, which are private to this object and are
+ *   taken only by `arm`, `disarm`, and the watchdog thread. No handler, gate, store, or listener
+ *   can hold either, so no handler can delay the wake.
+ * - It holds **no pointer to any handler, listener, executor, or gate**. It therefore cannot
+ *   destroy a live handler object even by accident -- there is nothing reachable from it to destroy.
+ * - Firing is exactly one call to the supplied action, which is contracted to end the **process**.
+ *   ADR-0051 requires that action to be an immediate process end (`_exit` or a signal) rather than a
+ *   graceful teardown, precisely because a graceful teardown would run destructors of objects a
+ *   blocked handler is still executing inside. The watchdog terminates the process, never a
+ *   handler.
+ *
+ * A watchdog that has fired is not re-armable; construct another. Destruction disarms and joins, so
+ * an embedding host that returns from a *successful* shutdown never leaves a thread behind.
+ */
+class force_deadline_watchdog {
+  struct shared_state {
+    mutable std::mutex                    mutex_;
+    std::condition_variable               wake_;
+    bool                                  disarmed_{};
+    bool                                  fired_{};
+    std::chrono::steady_clock::time_point deadline_{};
+    std::function<void()>                 force_terminate_;
+  };
+
+  std::shared_ptr<shared_state> _state;
+  std::thread                   _thread;
+
+public:
+  /** @brief Construct a disarmed watchdog. */
+  force_deadline_watchdog() = default;
+
+  /** @brief Disarm and join. A watchdog that already fired has ended the process, so this is a no-op there. */
+  ~force_deadline_watchdog();
+
+  force_deadline_watchdog(const force_deadline_watchdog&)                    = delete;
+  auto operator=(const force_deadline_watchdog&) -> force_deadline_watchdog& = delete;
+  force_deadline_watchdog(force_deadline_watchdog&&)                         = delete;
+  auto operator=(force_deadline_watchdog&&) -> force_deadline_watchdog&      = delete;
+
+  /**
+   * @brief Start the deadline.
+   *
+   * Armed *before* the graceful drain rather than after it, so a shutdown whose very first
+   * cooperative step blocks -- a `request_stop_` that calls into a handler which never returns -- is
+   * still bounded. A watchdog armed after the drain would never be armed at all in exactly the case
+   * it exists for.
+   *
+   * @param after Time from now until the process deadline; a non-positive value fires immediately.
+   * @param force_terminate Action that ends the process without running destructors. Ignored when empty,
+   *        which leaves the watchdog inert and reportable rather than silently pretending to bound anything.
+   * @return Empty on success, or a reason this watchdog could not be armed.
+   */
+  auto arm(std::chrono::milliseconds after, std::function<void()> force_terminate) -> std::expected<void, std::string>;
+
+  /** @brief Cancel the deadline. Idempotent, and safe after firing. */
+  void disarm();
+
+  /** @brief Whether a deadline is running and has not yet fired or been disarmed. @return `true` while pending. */
+  [[nodiscard]] auto pending() const -> bool;
+
+  /** @brief Whether the deadline elapsed and the terminate action ran. @return `true` once fired. */
+  [[nodiscard]] auto fired() const -> bool;
+
+  /**
+   * @brief Wait, bounded, for the deadline to fire. A test seam; production arms and walks away.
+   * @param bound How long to wait.
+   * @return `true` if the watchdog fired within the bound.
+   */
+  [[nodiscard]] auto wait_for_fire(std::chrono::milliseconds bound) const -> bool;
+};
+
+/** @brief Actions a bounded shutdown needs from its embedding host. */
+struct shutdown_hooks {
+  /**
+   * @brief Request cooperative cancellation of everything this host owns.
+   *
+   * This is where the durable fence moves (scenario 2661) -- but not the fence a first reading
+   * expects, and the difference is worth stating on the surface a consumer reads.
+   * `activity_repository::cancel` moves *neither* the lease generation nor the
+   * `cancellation_generation`, so a handler that outlives the cancel still presents a fence that
+   * matches and its late record is published **`admitted`**, not `documentary`; a `documentary`
+   * disposition comes from a generation that genuinely moved, such as a re-leased attempt after
+   * recovery. What actually stops the late handler is ADR-0046's terminal-status test: on a
+   * cancelled activity a fresh `intent` or `checkpoint` is refused whatever the generations say,
+   * while the terminal `evidence` of what already ran still commits and stays visible for
+   * reconciliation. Reviving the run is refused one fence further on --
+   * `accept_reconciled_outcome` is gated on `reconciliation_required` and on the owning run's
+   * cancellation generation -- so proving what happened never changes what the run may do.
+   *
+   * Required; a shutdown that drains without first asking anything to stop is waiting for work that
+   * has no reason to end.
+   */
+  std::function<void()> request_stop_;
+  std::function<void()> stop_serving_; /**< Close the listener and unbind the socket. Run only on the drained path. */
+  std::function<void()> terminate_;    /**< Graceful process end. Run only on the drained path. */
+  /**
+   * @brief End the process immediately, without running destructors.
+   *
+   * Handed to the watchdog and to nothing else. It must not be a graceful teardown: at the force
+   * deadline a native handler is by definition still inside a live handler object, and unwinding
+   * through the objects it is executing in is a use-after-free rather than a shutdown.
+   */
+  std::function<void()> force_terminate_;
+  /** @brief Re-read the durable work being left behind. Empty reports *unknown*; see `unresolved_work`. */
+  std::function<std::expected<unresolved_work, std::string>()> observe_unresolved_;
+};
+
+/** @brief How a bounded shutdown ended. */
+enum class shutdown_outcome {
+  drained, /**< Every lease was released within the graceful deadline and the ordered retirement ran to completion. */
+  forced,  /**< The graceful deadline elapsed with work in flight. No success is claimed for anything. */
+};
+
+/**
+ * @brief Render a shutdown outcome as its stable lower-case name.
+ * @param outcome Outcome to name.
+ * @return Stable diagnostic name.
+ */
+[[nodiscard]] auto shutdown_outcome_name(shutdown_outcome outcome) -> std::string_view;
+
+/**
+ * @brief What a bounded shutdown actually did, and what it could not finish.
+ *
+ * `outcome_` is *derived* from `drain_.outcome_` rather than set independently, so there is no
+ * arrangement of this code in which a timed-out drain reports `drained`. That is the whole of
+ * scenario 2673's "bounded termination does not claim success": the report cannot claim it, because
+ * the claim is not a field anyone assigns.
+ */
+struct shutdown_report {
+  shutdown_outcome outcome_{};        /**< Derived from the drain; never assigned independently. */
+  bool             stop_requested_{}; /**< Whether cooperative cancellation was actually requested. */
+  drain_result     drain_{};          /**< What the bounded drain observed. */
+  bool             retracted_{};      /**< Whether the endpoint record was removed, so no further caller joins. */
+  bool             watchdog_armed_{}; /**< Whether the independent process deadline is running. */
+  unresolved_work  unresolved_{};     /**< Durable work re-observed after the drain. */
+  /**
+   * @brief The ordered retirement, populated **only** on the drained path.
+   *
+   * Empty `steps_` on a forced shutdown is the point rather than an omission: `retire_host` stops
+   * serving, releases ownership and terminates, and none of those may run while a handler is still
+   * executing. A forced shutdown that filled this in would be claiming a sequence it did not
+   * perform.
+   */
+  retirement_report retirement_{};
+  std::string       detail_; /**< Bounded diagnostic, `; `-joined across every failure; empty on a clean shutdown. */
+};
+
+/**
+ * @brief Shut this host down under explicit limits, claiming nothing it did not achieve.
+ *
+ * The sequence, and why each step sits where it does:
+ *
+ * 1. **Arm the watchdog** for `graceful_ + force_grace_`. First, so every step below is inside the
+ *    process deadline -- including step 2, which calls into caller code that may itself block.
+ * 2. **Request cooperative stop.** Native handler cancellation is cooperative and a library cannot
+ *    make an in-process method return; this asks, and moves the authoritative cancellation fence.
+ * 3. **Drain, bounded** by `graceful_`.
+ * 4. **Re-observe durable work**, closing ADR-0050's un-rechecked window by reporting rather than by
+ *    reversing a decision the operator already made.
+ * 5. Then the paths diverge, and the divergence is the safety property:
+ *
+ * On **`quiesced`**: nothing this host admitted is still running, so `retire_host` runs unchanged --
+ * retract, stop serving, release ownership, terminate -- and the watchdog is disarmed. This is the
+ * only path that claims success, and it claims exactly what `retirement_report` says it did.
+ *
+ * On **`timed_out`**: a handler is still executing, and the only correct actions are the ones that
+ * touch nothing it is inside of. The record is retracted, so no further caller joins a host that is
+ * about to die. Then this function **stops**:
+ *
+ * - `stop_serving_` is **not** run. Closing the listener destroys objects an in-flight call may
+ *   still be executing inside.
+ * - Ownership is **not** released, and the session is deliberately leaked so its destructor cannot
+ *   release it either. ADR-0049's rule is that a released lock must never advertise a host that is
+ *   still answering; on this path the socket is still bound, so releasing the claim would publish a
+ *   free identity against a live process -- the `indeterminate` state that refuses to resolve
+ *   itself. The kernel releases both the `flock` and the socket when the watchdog ends the process,
+ *   which is the one release that cannot be misordered.
+ * - `terminate_` is **not** run, because a graceful terminator unwinds the process the same way
+ *   `stop_serving_` unwinds the listener. The armed watchdog owns the ending from here.
+ *
+ * Forced exit interrupts every run in this host. Nothing about them is recorded as succeeded,
+ * failed, or cancelled by this function: each is left in the durable status it was in, so recovery
+ * classifies every interrupted attempt from its own committed evidence (ADR-0046) and a surviving
+ * external descendant is reconciled rather than assumed dead.
+ *
+ * @param gate Gate to drain.
+ * @param session Session whose ownership is being given up; consumed, and released only on the drained path.
+ * @param endpoint_path Record path published for this identity.
+ * @param hooks Embedding-host actions.
+ * @param policy Graceful and force deadlines.
+ * @param watchdog Caller-owned process deadline. It must outlive this call, because on the forced
+ *        path it is what ends the process *after* this function has returned.
+ * @return What was done and what was left.
+ */
+[[nodiscard]] auto shutdown_host(admission_gate& gate, host_session session, const std::filesystem::path& endpoint_path,
+                                 const shutdown_hooks& hooks, const shutdown_policy& policy, force_deadline_watchdog& watchdog)
+    -> shutdown_report;
+
+} // namespace centurion::host
+
+// Not exported: module linkage only, so `host.cpp` and `retirement.cpp` -- both implementation
+// units of this primary module -- share one UTF-8-safe truncation instead of each hand-rolling it.
+// A consumer importing `centurion.host` cannot name this.
+namespace centurion::host {
+
+/**
+ * @brief Truncate `text` to at most `limit` bytes without ever splitting a UTF-8 sequence.
+ *
+ * Backs off from `limit` only while the first *dropped* byte is a continuation byte, which is
+ * exactly when the cut would land inside a multi-byte character. Any diagnostic detail that may
+ * carry non-ASCII text -- a filesystem path, in particular -- must route through this rather than
+ * `std::string::resize`, which cuts at a raw byte offset and can hand back invalid UTF-8.
+ * @param text Candidate diagnostic text; consumed.
+ * @param limit Maximum byte length of the result.
+ * @return `text`, truncated to at most `limit` bytes on a UTF-8 character boundary.
+ */
+[[nodiscard]] auto bounded(std::string text, std::size_t limit) -> std::string;
 
 } // namespace centurion::host

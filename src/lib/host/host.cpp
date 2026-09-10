@@ -37,6 +37,24 @@ import etc.json;
 import std;
 
 namespace centurion::host {
+
+// Declared with module linkage in `host.cppm` so `retirement.cpp` shares this implementation
+// instead of re-deriving its own UTF-8-safe truncation.
+auto bounded(std::string text, std::size_t limit) -> std::string {
+  if (text.size() <= limit) {
+    return text;
+  }
+  // Never split a UTF-8 sequence, and never trim a byte more than necessary: back off only while
+  // the first *dropped* byte is a continuation byte, which is exactly when the cut lands inside a
+  // multi-byte character.
+  std::size_t cut = limit;
+  while (cut > 0U && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U) {
+    --cut;
+  }
+  text.resize(cut);
+  return text;
+}
+
 namespace {
 
 constexpr std::size_t      max_record_bytes = 64U * 1024U;
@@ -44,18 +62,9 @@ constexpr std::string_view record_context   = "host endpoint record";
 
 /** @brief Truncate a diagnostic to the fixed ceiling so no input can grow a formatted message. */
 auto bounded(std::string text) -> std::string {
-  if (text.size() <= max_diagnostic_bytes) {
-    return text;
-  }
-  // Never split a UTF-8 sequence, and never trim a byte more than necessary: back off only while
-  // the first *dropped* byte is a continuation byte, which is exactly when the cut lands inside a
-  // multi-byte character.
-  std::size_t cut = max_diagnostic_bytes;
-  while (cut > 0U && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U) {
-    --cut;
-  }
-  text.resize(cut);
-  return text;
+  // Qualified: the two-argument overload is declared in the enclosing namespace, and unqualified
+  // lookup would otherwise stop at this anonymous-namespace name before ever considering it.
+  return centurion::host::bounded(std::move(text), max_diagnostic_bytes);
 }
 
 /** @brief Show only a digest's leading characters, so a diagnostic never carries a whole identity. */

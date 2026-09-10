@@ -51,12 +51,16 @@ namespace centurion::daemon {
  * @param request Canonical StartRun request.
  * @param principal Explicit authenticated principal mapped from the local listener policy.
  * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param admission Optional drain-aware admission probe threaded from the host that owns this
+ *                  process's lifecycle. Empty admits everything, which is what a composition with
+ *                  no host lifecycle to drain requires.
  * @return The validated StartRun response, or the first canonical gate/service failure.
  */
 [[nodiscard]] auto local_start_run(const std::filesystem::path& database_path, const service::start_run_request& request,
                                    std::string_view principal, std::span<const std::string> authorization_scopes,
                                    service::audit_transport transport = service::audit_transport::unix,
-                                   std::string policy_snapshot = {}, std::string budget_snapshot = {})
+                                   std::string policy_snapshot = {}, std::string budget_snapshot = {},
+                                   service::admission_probe admission = {})
     -> std::expected<service::start_run_response, service::error>;
 
 /**
@@ -119,13 +123,16 @@ namespace centurion::daemon {
  * @param transport Normalized ingress transport recorded in the durable RPC audit.
  * @param policy_snapshot Frozen effective policy admitted with the run.
  * @param budget_snapshot Frozen effective budgets admitted with the run.
+ * @param admission Optional drain-aware admission probe threaded from the host that owns this
+ *                  process's lifecycle. Empty admits everything, which is what a composition with
+ *                  no host lifecycle to drain requires.
  * @return The admitted or replayed run with its bundle, or the first canonical gate/service failure.
  */
-[[nodiscard]] auto local_start_bundle_run(const std::filesystem::path&             database_path,
-                                          const service::start_bundle_run_request& request, std::string_view principal,
-                                          std::span<const std::string> authorization_scopes,
-                                          service::audit_transport     transport = service::audit_transport::unix,
-                                          std::string policy_snapshot = {}, std::string budget_snapshot = {})
+[[nodiscard]] auto
+local_start_bundle_run(const std::filesystem::path& database_path, const service::start_bundle_run_request& request,
+                       std::string_view principal, std::span<const std::string> authorization_scopes,
+                       service::audit_transport transport = service::audit_transport::unix, std::string policy_snapshot = {},
+                       std::string budget_snapshot = {}, service::admission_probe admission = {})
     -> std::expected<service::start_bundle_run_response, service::error>;
 
 /**

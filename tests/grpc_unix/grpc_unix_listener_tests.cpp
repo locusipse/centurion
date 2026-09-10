@@ -231,6 +231,10 @@ auto migrate(cstore::database& connection) -> void {
 auto scalar(const std::filesystem::path& path, std::string_view sql) -> std::int64_t {
   sqlite3* connection{};
   REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  // A reader that races the listener's own writer must wait rather than answer `SQLITE_BUSY`: a
+  // test asserting "nothing was committed" that fails on a lock is measuring contention, not the
+  // property. Callers that read while an RPC is still in flight depend on this.
+  REQUIRE(sqlite3_busy_timeout(connection, 5'000) == SQLITE_OK);
   sqlite3_stmt* statement{};
   REQUIRE(sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK);
   REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
@@ -1715,6 +1719,145 @@ TEST_CASE("unix listener fails SelectConsoleModel with resource exhaustion when 
   ::centurion::v1::GetConsoleModelSelectionResponse after_response;
   REQUIRE(consoles->GetConsoleModelSelection(&after_context, current_request, &after_response).ok());
   CHECK(after_response.selection().revision() == expected_revision);
+}
+
+// ADR-0051 — the second lease class, asserted at the layer that takes it.
+//
+// Everything else asserting `quiescence_lease` asserts it at the `admission_gate`,
+// one layer below the transport code that actually calls the probe. This drives a
+// real mutating RPC over the socket with a counting probe installed and covers both
+// arms of the wiring:
+//
+//   * lease taken -> the call commits, and the lease is still held when the durable
+//     write is already visible (read from the deleter, so "the lease encloses the
+//     write" is measured rather than assumed);
+//   * probe refuses -> the call answers `UNAVAILABLE`, issues no lease, and is
+//     durably silent: nothing reaches the serialized writer queue, no row lands in
+//     `console_sessions`/`console_entries`, and no ledger entry is admitted.
+//
+// Reverting any of the five wirings fails this: with the probe never called the
+// lease counters stay zero and the draining arm commits with `OK`.
+TEST_CASE("unix listener holds a quiescence lease across a mutating call and refuses one once the host drains",
+          "[grpc][unix][console][quiescence][writer]") {
+  temp_runtime runtime;
+  const auto   database_path = runtime.dir / "state.db";
+  seed_database(database_path);
+  const std::vector<std::string> scopes{"centurion.local.v1"};
+
+  // A console the refused SubmitConsoleInput can name, committed directly rather
+  // than over the socket so the probe counts below describe only the served calls.
+  ::centurion::v1::CreateConsoleSessionRequest seed_request;
+  seed_request.set_request_id("01990000-0000-7000-8000-0000000001a0");
+  auto seeded = cdaemon::local_create_console(database_path, seed_request, mapped_principal, scopes);
+  INFO((seeded.has_value() ? std::string_view{} : seeded.error().message()));
+  REQUIRE(seeded.has_value());
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  counting_writer_executor  writer;
+  cs::console_engine        consoles_engine(database_path);
+
+  // Declared before the listener so every lease the listener still owns is destroyed
+  // while these are alive: the listener is torn down first at end of scope.
+  std::atomic_bool          draining{false};
+  std::atomic<std::size_t>  leases_issued{0};
+  std::atomic<std::size_t>  leases_live{0};
+  std::atomic<std::int64_t> sessions_seen_at_release{-1};
+
+  const auto probe = [&]() -> cs::quiescence_lease {
+    if (draining.load(std::memory_order_acquire)) {
+      return nullptr; // the host has stopped accepting durable writes
+    }
+    leases_issued.fetch_add(1, std::memory_order_acq_rel);
+    leases_live.fetch_add(1, std::memory_order_acq_rel);
+    auto* token = new int{1}; // a non-null token: an engaged lease must convert to `true`
+    return cs::quiescence_lease(token, [&, token](void*) {
+      // Read at *release*, which is the whole assertion: a lease that enclosed the
+      // write sees the committed row, and one released before dispatch would not.
+      sessions_seen_at_release.store(scalar(database_path, "SELECT count(*) FROM console_sessions;"), std::memory_order_release);
+      leases_live.fetch_sub(1, std::memory_order_acq_rel);
+      delete token;
+    });
+  };
+
+  auto listener_created = cdaemon::unix_listener::create({
+      .socket_            = runtime.socket(),
+      .principal_         = std::string(mapped_principal),
+      .scopes_            = {"centurion.local.v1"},
+      .database_path_     = database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
+      .console_engine_    = &consoles_engine,
+      .quiescence_        = probe,
+  });
+  INFO((listener_created.has_value() ? std::string{} : listener_created.error()));
+  REQUIRE(listener_created.has_value());
+  auto listener = std::move(*listener_created);
+  auto channel =
+      grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
+  auto consoles = ::centurion::v1::ConsoleService::NewStub(channel);
+
+  const auto sessions_before = scalar(database_path, "SELECT count(*) FROM console_sessions;");
+  const auto entries_before  = scalar(database_path, "SELECT count(*) FROM console_entries;");
+
+  // --- accepting: the lease is taken, the write commits, the lease outlives it ---
+  ::centurion::v1::CreateConsoleSessionRequest create_request;
+  create_request.set_request_id("01990000-0000-7000-8000-0000000001a1");
+  create_request.set_title("leased");
+  grpc::ClientContext                           create_context;
+  ::centurion::v1::CreateConsoleSessionResponse create_response;
+  const auto create_status = consoles->CreateConsoleSession(&create_context, create_request, &create_response);
+  INFO(create_status.error_message());
+  REQUIRE(create_status.ok());
+  CHECK_FALSE(create_response.session().id().empty());
+  CHECK(leases_issued.load() == 1);
+  CHECK(scalar(database_path, "SELECT count(*) FROM console_sessions;") == sessions_before + 1);
+
+  // The lease is released when the handler's coroutine frame is destroyed, which is
+  // after the response is on the wire: poll rather than race the client.
+  const auto released_by = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+  while (leases_live.load() != 0 && std::chrono::steady_clock::now() < released_by) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+  }
+  CHECK(leases_live.load() == 0);
+  CHECK(sessions_seen_at_release.load() == sessions_before + 1);
+
+  // --- draining: refused, no lease issued, and durably silent ---
+  draining.store(true, std::memory_order_release);
+  const auto sessions_admitted = scalar(database_path, "SELECT count(*) FROM console_sessions;");
+  const auto ledger_admitted   = scalar(database_path, "SELECT count(*) FROM rpc_requests;");
+  const auto posts_admitted    = writer.posts();
+
+  ::centurion::v1::CreateConsoleSessionRequest refused_create;
+  refused_create.set_request_id("01990000-0000-7000-8000-0000000001a2");
+  grpc::ClientContext                           refused_create_context;
+  ::centurion::v1::CreateConsoleSessionResponse refused_create_response;
+  const auto                                    refused_create_status =
+      consoles->CreateConsoleSession(&refused_create_context, refused_create, &refused_create_response);
+  REQUIRE_FALSE(refused_create_status.ok());
+  CHECK(refused_create_status.error_code() == grpc::StatusCode::UNAVAILABLE);
+
+  ::centurion::v1::SubmitConsoleInputRequest refused_submit;
+  refused_submit.set_request_id("01990000-0000-7000-8000-0000000001a3");
+  refused_submit.set_console_session_id(seeded->session().id());
+  refused_submit.set_input("/models list");
+  grpc::ClientContext                         refused_submit_context;
+  ::centurion::v1::SubmitConsoleInputResponse refused_submit_response;
+  const auto                                  refused_submit_status =
+      consoles->SubmitConsoleInput(&refused_submit_context, refused_submit, &refused_submit_response);
+  REQUIRE_FALSE(refused_submit_status.ok());
+  CHECK(refused_submit_status.error_code() == grpc::StatusCode::UNAVAILABLE);
+
+  // No second lease was ever issued, nothing was dispatched to the serialized
+  // writer queue, and no durable row or ledger admission moved. "Durably silent" is
+  // what lets the identical call be retried against the next host.
+  CHECK(leases_issued.load() == 1);
+  CHECK(leases_live.load() == 0);
+  CHECK(writer.posts() == posts_admitted);
+  CHECK(scalar(database_path, "SELECT count(*) FROM console_sessions;") == sessions_admitted);
+  CHECK(scalar(database_path, "SELECT count(*) FROM console_entries;") == entries_before);
+  CHECK(scalar(database_path, "SELECT count(*) FROM rpc_requests;") == ledger_admitted);
 }
 
 // Scenario (test spec 567): "Edge — concurrent mutations serialize on the writer

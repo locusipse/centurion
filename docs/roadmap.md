@@ -196,9 +196,55 @@ while a half-initialized runtime holds the database is precisely how a second
 host gets started. "Another caller can recover" is therefore a property of
 publishing last: a failed launch releases ownership having published nothing. A
 live host whose profile or catalog a caller does not accept is reported and left
-running, never displaced. Idle retirement (task 6475) and drain/shutdown (task
-6476) are not built; `host::lifecycle_state` is the vocabulary they will use and
-gates nothing in `run_service` today.
+running, never displaced. Idle retirement (task 6475) is now built
+([ADR-0050](adr/0050-host-retirement-and-admission-drain-serialization.md)) and
+`host::lifecycle_state` is load-bearing rather than vocabulary. Admission is
+serialized against draining by a lease the durable write holds — not by a flag a
+caller reads — so a submission at the boundary is either durably committed or
+refused transiently and retryable under the same request identity; the
+`StartBundleRun` refusal sits after `replay_start`, so a start that already
+committed still replays while its host drains. Retirement is a conjunction in
+which runnable work, unresolved reconciliation, an armed retry timer, and any
+integration liveness hold each defer it and the configured grace is checked last,
+so a zero grace still retires only after safe idle; a run waiting on a pending
+retry is covered by the runnable-work conjunct, because retry timers are per
+activity and `run_status::waiting_retry` is written by no production path. Durably
+parked interactions and passive watchers retain nothing, and evidence is read from
+`non_terminal_runs` so completed history cannot keep a host alive. `retire_host`
+owns the session by value, which makes ADR-0049's retract-before-release ordering
+structural rather than conventional, and its report now records only the steps
+that ran and accumulates every failure. Bounded shutdown (task 6476) is now built
+too ([ADR-0051](adr/0051-bounded-shutdown-and-the-independent-force-deadline.md)).
+The durable writes that take no admission lease are bounded by a *second* lease
+class rather than by reading the first one more strongly: `admission_gate::admit`
+is a decision and stays at the durable boundary, while `enter_write` is only a
+wait and is taken at the transport edge for the whole of every mutating call, so
+an in-flight run-cancellation or console commit is waited for and one that had not
+started is refused transiently. Coverage is the five mutating methods the Unix
+listener serves; run pause/resume, interaction answers, the rest of what
+`tcp_listener` serves, and bundle installs stay uncovered and are named as gaps
+with their remedies in ADR-0051. `drain_for` bounds the wait and, on a timeout,
+stops and clears nothing; `shutdown_host` *derives* its outcome from that drain
+rather than assigning one, so bounded termination cannot claim success. The
+process deadline belongs to a watchdog that is independent by construction — its
+own thread, its own mutex, and no reference to anything destructible — so it fires
+while a non-yielding native handler still holds the runtime executor, and it ends
+the process rather than a handler. A forced shutdown retracts its endpoint record
+and then deliberately does not stop serving, terminate, or release the `flock`,
+leaking the session so the kernel frees the claim and the still-bound socket
+together. Cancellation moves the authoritative fence *before* the drain, so a
+handler that outlives the shutdown can admit no new effect, while the evidence of
+what already ran is still recorded and visible for reconciliation; the separate
+acceptance fence is what refuses the late response, so the cancelled run keeps its
+terminal outcome. ADR-0050's un-rechecked window is closed
+by re-observing durable evidence after the drain and reporting what is left —
+including the roots of the interrupted forest, so descendants are accounted for
+from durable state rather than from a live process's own bookkeeping — rather than
+by making a one-way state machine two-way. Reading `durable_timers` for the
+pending-retry set is deliberately still open (task 6700-series follow-up): the
+retention *outcome* is already correct through the runnable-work conjunct, and
+observing it directly needs a new `store` query that belongs with the idle
+decision rather than with the shutdown sequence.
 
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and

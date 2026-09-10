@@ -9,6 +9,8 @@
  */
 #pragma once
 
+#include "admission.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <expected>
@@ -104,6 +106,17 @@ public:
     std::size_t subscriber_bytes_{8U * 1024U * 1024U}; /**< Per-subscriber queued serialized-byte ceiling for served streams. */
     std::size_t max_inflight_{256};                    /**< Bounded concurrently admitted completion records. */
     std::chrono::milliseconds drain_deadline_{5000};   /**< Time active RPC coroutines are given to finish at shutdown. */
+    service::admission_probe  admission_{}; /**< Drain-aware admission probe supplied by the host that owns this process's
+                                               lifecycle (ADR-0050). Empty admits every start, which is correct for a listener
+                                               with no host lifecycle to drain. */
+    service::quiescence_probe
+        quiescence_{}; /**< Drain-aware probe for durable writes against *existing* state, which take no
+                          admission lease because none of them is a new submission (ADR-0051). Covers
+                          exactly the five mutating methods *this* transport registers -- `CancelRun`,
+                          `CreateConsoleSession`, `SubmitConsoleInput`, `CloseConsoleSession`,
+                          `SelectConsoleModel`. It does not reach `PauseRun`, `ResumeRun` or `AnswerInteraction`,
+                          which this listener does not serve; those are `tcp_listener` methods and that
+                          transport takes no probe of either class yet. Empty permits every write. */
   };
 
   /**

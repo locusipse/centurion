@@ -4,9 +4,20 @@
 # and that a live owner survives reused-pid evidence -- cannot be established
 # against mocks, and each carries a control that fails when the mechanism is
 # removed.
-add_executable(centurion_host_tests host_bootstrap_tests.cpp)
+#
+# The retirement suite (task 6475, ADR-0050) is here for the same reason: its
+# admission/drain race and its retract-before-release ordering are properties of
+# real threads and a real lock file, and each likewise carries a control.
+# The shutdown suite (task 6476, ADR-0051) joins them for the same reason again: a bounded drain,
+# a deadline that must fire while a real thread is blocked, and a forced path that must leave a real
+# `flock` held are all properties of real threads, real files, and real durable state. Each of its
+# three claims carries a control that fails when the mechanism is removed.
+add_executable(centurion_host_tests host_bootstrap_tests.cpp host_retirement_tests.cpp host_shutdown_tests.cpp)
 
 set_target_properties(centurion_host_tests PROPERTIES CXX_MODULE_STD ON)
+
+# The retirement suite reads real durable evidence, so it needs the migration set.
+target_compile_definitions(centurion_host_tests PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
 
 target_link_libraries(
   centurion_host_tests
@@ -16,4 +27,4 @@ target_link_libraries(
 catch_discover_tests(
   centurion_host_tests
   TEST_PREFIX "centurion.host."
-  PROPERTIES LABELS "host;bootstrap;concurrency;unit")
+  PROPERTIES LABELS "host;bootstrap;retirement;shutdown;concurrency;unit")

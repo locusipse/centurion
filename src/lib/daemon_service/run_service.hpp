@@ -9,6 +9,8 @@
  */
 #pragma once
 
+#include "admission.hpp"
+
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <chrono>
@@ -259,6 +261,7 @@ class run_service {
   run_control_signal             _control_signal;
   std::string                    _policy_snapshot;
   std::string                    _budget_snapshot;
+  admission_probe                _admission;
 
   /**
    * @brief Authorize one run-scoped watch/follow call against console lineage.
@@ -352,7 +355,7 @@ public:
                        store::console_repository*     console_repository = nullptr,
                        store::run_control_repository* control_repository = nullptr, run_control_signal control_signal = {},
                        std::string policy_snapshot = {}, std::string budget_snapshot = {},
-                       store::bundle_repository* bundle_repository = nullptr);
+                       store::bundle_repository* bundle_repository = nullptr, admission_probe admission = {});
 
   /**
    * @brief Idempotently admit or replay one non-console start of a host-installed bundle.
