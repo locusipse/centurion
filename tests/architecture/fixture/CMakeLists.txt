@@ -13,3 +13,8 @@ centurion_assert_target_architecture(
   CLIENT_LIBRARY_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/client"
   CLIENT_EXECUTION_TARGETS centurion_store centurion_workflow centurion_model
                            centurion_activity)
+
+centurion_assert_link_closure_excludes(
+  RULE "integration-facing target depends on the host retirement library"
+  TARGETS liveness_surface_tests
+  FORBIDDEN centurion_host)

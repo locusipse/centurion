@@ -18,7 +18,8 @@ small lifecycle API to `main.cpp`. `../main.cpp` is the only daemon TU that is
 Production consumers see `engine.cppm`'s `transport_config` struct (resolved
 loopback TCP listener policy), `runtime_configuration`, the `run_mode` enum,
 and the `runtime` lifecycle facade (`initialize()` /
-`running()` / `shutdown()`), plus the edge-only `migrate_database()` operation.
+`running()` / `shutdown()` / `liveness()`), plus the edge-only
+`migrate_database()` operation and the `:liveness` partition's hold surface.
 The separately exported `engine_test_config` is a test-only injection seam; it
 is deliberately not part of production invocation configuration or command
 policy. Everything else — including the daemon-private `engine` class `runtime`
@@ -56,12 +57,18 @@ storing the resource ceiling.
 | `engine-error.cppm` | `:error` partition — the classified engine error. |
 | `engine-support.cppm` | `:support` partition — shared helpers (e.g. `utc_now`). |
 | `engine-supervision.cppm` | `:supervision` partition — `recover_workflows`, `reconcile_run_controls`, supervisor drivers. |
+| `engine-liveness.cppm` | `:liveness` partition — the integration liveness-hold surface. The one partition re-exported to consumers, and deliberately host-free: every hold is erased behind `std::shared_ptr<void>`, so `centurion::runtime` needs no link edge to `centurion::host` and ADR-0053's choice of composition site stays open. |
 | `engine.cpp` | The single implementation unit. `engine::initialize()` / `shutdown()` and the `runtime` facade that wraps them live here — the whole wiring. |
 | `policy.cppm`, `policy.cpp` | Public closed configuration resolution and in-memory shared run-budget reservations, independent of daemon composition. |
 
 Partitions are importable **only from inside `centurion.daemon`**, so `:core`
 and `:error` are unreachable to consumers by the language rules, not by
-build-system convention (see `CMakeLists.txt`).
+build-system convention (see `CMakeLists.txt`). `:liveness` is the deliberate
+exception: `engine.cppm` re-exports it, because the liveness surface is
+consumer-facing API. It stays in a partition rather than in `engine.cppm` so the
+host-free rule is legible in one file -- it imports `std` and nothing else, and
+`centurion_assert_link_closure_excludes` fails the build if that ever stops
+being true of the integration-facing target.
 
 ## The load-bearing part
 

@@ -23,6 +23,9 @@ elseif(CASE MATCHES "^cli-to-(store|workflow|model|activity)$")
   set(execution_target "centurion_${CMAKE_MATCH_1}")
   set(expected_diagnostic
       "CLI target depends on daemon execution component: cli_client -> cli_bridge -> ${execution_target}")
+elseif(CASE STREQUAL "liveness-to-host")
+  set(expected_diagnostic
+      "integration-facing target depends on the host retirement library: liveness_surface_tests -> liveness_bridge -> centurion_host")
 elseif(CASE MATCHES "^client-to-(store|workflow|model|activity)$")
   set(execution_target "centurion_${CMAKE_MATCH_1}")
   set(expected_diagnostic

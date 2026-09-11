@@ -18,6 +18,13 @@ export module centurion.daemon;
 import :core;
 import :error;
 
+// The liveness surface is the one partition consumers *do* see. It carries no
+// host type at all -- every hold is erased behind `std::shared_ptr<void>` -- so
+// exporting it hands a registered integration the acquire/release/report edge
+// without `centurion::runtime` acquiring a link edge to `centurion::host`, and
+// without pre-empting ADR-0053's choice of which target composes the lifecycle.
+export import :liveness;
+
 import centurion.config;
 import centurion.daemon.model;
 import centurion.extension;
@@ -104,13 +111,28 @@ export struct runtime_configuration {
    * additive -- it never changes what a `lua-5.5`, `-v1`, or `-v2` definition means.
    */
   std::shared_ptr<extension::registry> extensions_{};
-  run_mode                             mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
-  std::size_t                          max_activity_concurrency_{4}; /**< Logical activity admission bound. */
-  std::size_t                          max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
-  std::chrono::milliseconds            activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
-  std::chrono::milliseconds            workflow_poll_interval_{250}; /**< Durable workflow-supervisor polling interval. */
-  std::chrono::milliseconds            console_projection_poll_interval_{250}; /**< Console projection polling interval. */
-  std::stop_token                      shutdown_token_{};   /**< Cancellation token; the process edge (main.cpp) supplies one
+  /**
+   * The integration liveness-hold surface, bound by the composition root to the
+   * `host::liveness_registry` it owns and shared with this runtime for the runtime's lifetime --
+   * the same ownership shape ADR-0052 fixed for `extensions_` and Planar decision 1094 restates for
+   * the host lifecycle objects.
+   *
+   * Leaving it unset is the stock composition: `runtime::liveness()` hands back an empty share and
+   * nothing can take a hold. Setting it is additive -- a hold defers *idle* retirement only and
+   * changes nothing about how work is admitted, evaluated or drained.
+   *
+   * Which target constructs the registry behind it is ADR-0053's question, not this field's. The
+   * field is deliberately expressed in types `centurion::runtime` owns, so either answer stays
+   * available.
+   */
+  std::shared_ptr<liveness_holds> liveness_holds_{};
+  run_mode                        mode_{run_mode::continuous};            /**< Invocation lifecycle mode. */
+  std::size_t                     max_activity_concurrency_{4};           /**< Logical activity admission bound. */
+  std::size_t                     max_workflow_concurrency_{1};           /**< Workflow evaluation admission bound. */
+  std::chrono::milliseconds       activity_poll_interval_{250};           /**< Durable supervisor polling interval. */
+  std::chrono::milliseconds       workflow_poll_interval_{250};           /**< Durable workflow-supervisor polling interval. */
+  std::chrono::milliseconds       console_projection_poll_interval_{250}; /**< Console projection polling interval. */
+  std::stop_token                 shutdown_token_{};        /**< Cancellation token; the process edge (main.cpp) supplies one
                                                                   derived from its `std::stop_source` in continuous mode, embedded
                                                                   and test callers may supply their own, and this library never
                                                                   installs a signal handler of its own. */
@@ -184,6 +206,17 @@ public:
    * @return Success, or a human-readable shutdown failure.
    */
   auto shutdown() -> std::expected<void, std::string>;
+
+  /**
+   * @brief The configured integration liveness-hold surface.
+   *
+   * The share is taken at construction and kept for this runtime's whole lifetime, so it survives
+   * `initialize()` consuming the rest of the configuration and remains valid for a hold taken
+   * before or after the engine exists.
+   *
+   * @return The configured surface, or an empty share when none was configured.
+   */
+  [[nodiscard]] auto liveness() const -> const std::shared_ptr<liveness_holds>&;
 };
 
 } // namespace centurion::daemon

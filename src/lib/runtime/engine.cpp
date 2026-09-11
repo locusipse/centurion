@@ -3253,10 +3253,16 @@ class runtime::state {
   runtime_configuration   _configuration;
   engine_test_config      _test_configuration;
   std::unique_ptr<engine> _engine;
+  // The liveness share is copied out of the configuration rather than read back from it:
+  // `initialize()` moves the configuration into `engine_configuration`, so anything left behind is
+  // a moved-from husk. Holding the share here is also what decision 1094 asks for -- the runtime
+  // consumes a share of the registry the composition root owns, for the runtime's whole lifetime.
+  std::shared_ptr<liveness_holds> _liveness;
 
 public:
   state(runtime_configuration configuration, engine_test_config test_configuration)
-      : _configuration(std::move(configuration)), _test_configuration(std::move(test_configuration)) {
+      : _configuration(std::move(configuration)), _test_configuration(std::move(test_configuration)),
+        _liveness(_configuration.liveness_holds_) {
   }
 };
 
@@ -3295,6 +3301,10 @@ auto runtime::initialize() -> std::expected<void, std::string> {
 
 auto runtime::running() const -> bool {
   return _state->_engine && _state->_engine->running();
+}
+
+auto runtime::liveness() const -> const std::shared_ptr<liveness_holds>& {
+  return _state->_liveness;
 }
 
 auto runtime::shutdown() -> std::expected<void, std::string> {
