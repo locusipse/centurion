@@ -25,3 +25,20 @@ add_test(
     -P "${CMAKE_CURRENT_SOURCE_DIR}/verify_installed_migrations.cmake")
 set_tests_properties(centurion.install.reversible-migrations
                      PROPERTIES LABELS "architecture;cmake;install;migration")
+
+# The ADR ratification convention (docs/adr/README.md) is checkable: the check
+# verifies that every ADR's acceptance record is internally coherent and
+# indexed. Its companion self-test replays the same rule engine over synthetic
+# ADRs with exactly asserted findings, so a rule that stops firing fails here
+# rather than passing quietly.
+add_test(NAME centurion.docs.adr-ratification
+         COMMAND sh "${CMAKE_SOURCE_DIR}/scripts/check-adr-ratification.sh")
+set_tests_properties(centurion.docs.adr-ratification
+                     PROPERTIES LABELS "architecture;docs;adr")
+
+add_test(
+  NAME centurion.docs.adr-ratification.self-test
+  COMMAND sh "${CMAKE_SOURCE_DIR}/scripts/check-adr-ratification.sh"
+          --self-test)
+set_tests_properties(centurion.docs.adr-ratification.self-test
+                     PROPERTIES LABELS "architecture;docs;adr")

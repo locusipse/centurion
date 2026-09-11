@@ -12,6 +12,9 @@ reader can distinguish "deliberate contract" from "incidental implementation."
 - **Status:** `proposed` → `accepted`, or `superseded by NNNN`. An accepted ADR
   is immutable; to change a decision, write a new ADR that supersedes it and
   update both files' status lines.
+- **Ratification:** from ADR-0053 onward, the header records who *accepted* the
+  decision separately from who *wrote* it, and says in one word whether the two
+  are the same identity. See [Ratification](#ratification) below.
 - **When required:** changes to the durability/replay model, SQLite schema
   architectural invariants, the `centurion.v1` wire contract, the
   coroutine/executor/store concurrency topology, the Lua host surface or
@@ -19,7 +22,70 @@ reader can distinguish "deliberate contract" from "incidental implementation."
   outside the vendoring convention.
 - **Gap closure:** closing a P0 gap in [../gap-analysis.md](../gap-analysis.md)
   requires an accepted ADR linked from the gap register.
-- **Index:** add every new ADR to the index below in the same commit.
+- **Index:** add every new ADR to the index below in the same commit. From
+  ADR-0053 onward the index entry's parenthetical names the ratification —
+  `(accepted; ratified by <accepter>)` or `(accepted; self-accepted)` — so the
+  index answers the same question the file does without opening it.
+
+## Ratification
+
+An ADR's status word says a decision *was* accepted. It does not say by whom,
+and until ADR-0053 nothing in the file did. Git authorship cannot supply the
+missing half: every commit in this repository is authored by the operator
+regardless of which agent drafted the text, so the commit record shows the same
+name for a decision an agent accepted itself and one an operator ratified. That
+is why the record has to live in the file.
+
+Five header fields carry it, from ADR-0053 onward:
+
+- **`Author`** — who drafted the decision: the agent or person who wrote the
+  context, decision and consequences, with the task that produced it.
+- **`Accepted-by`** — who ratified it: the identity that read the decision and
+  its alternatives and committed the project to it. When nobody other than the
+  author did so, this repeats the author verbatim; it is never left blank and
+  never names a placeholder.
+- **`Accepted-on`** — the date of that ratification, which is not necessarily
+  the date the decision was drafted and must not precede it.
+- **`Ratification`** — one of `independent`, `self`, or `pending`, stating in a
+  single word what `Author` and `Accepted-by` show. The redundancy is the
+  point: a skimming reader gets the answer without comparing two names, and a
+  false claim has to be made twice, consistently.
+- **`Ratification-evidence`** — required when `Ratification: independent`, and
+  omitted otherwise: a reference a reader can go and check — a Planar
+  `decision:NNN` or `task:NNN`, a review, a commit.
+
+A `proposed` ADR is not yet ratified: `Ratification: pending`, with
+`Accepted-by` and `Accepted-on` both literally `pending`. Ratifying it is the
+same edit that moves it to `accepted`, and for a decision that gates
+implementation, that edit lands before implementation begins.
+
+**What this does and does not establish.** A reader can tell a ratified ADR
+from a self-accepted one by reading the file alone: the two identity fields
+differ, and the `Ratification` word says which case it is. The claim is
+*attributable and falsifiable* — a named accepter, a date, and an external
+reference that either exists and says what it should or does not — but it is
+not proved. A determined author can write a false name. The convention makes
+that a specific assertion someone can be held to, in place of today's silence;
+it is not an authorization control.
+
+`scripts/check-adr-ratification.sh` enforces the mechanical half — every field
+present, the declared word consistent with the identity fields, `independent`
+carrying evidence, dates coherent with each other and with the commit that
+introduced the file, and every ADR present in the index. It runs as the
+`centurion.docs.adr-ratification` ctest test, alongside
+`centurion.docs.adr-ratification.self-test`, which replays the rule engine over
+synthetic ADRs whose expected findings are asserted exactly, so a rule that
+stops firing fails the build rather than passing quietly. The check verifies
+coherence, never truth: it cannot know whether the named accepter ratified
+anything.
+
+**ADR-0001 through ADR-0052 carry no ratification record and are not amended to
+add one.** Accepted ADRs are immutable, and backfilling a field whose value
+nobody can now establish would manufacture evidence rather than record it. Read
+them as *unevidenced*: the file asserts neither independent ratification nor
+self-acceptance, and no inference either way is available. An older decision
+gains a ratification record only when a superseding ADR written under this
+convention restates it.
 
 ## Template
 
@@ -28,6 +94,11 @@ reader can distinguish "deliberate contract" from "incidental implementation."
 
 - Status: proposed | accepted | superseded by NNNN
 - Date: YYYY-MM-DD
+- Author: <who drafted this — agent or person> (task:NNNN)
+- Accepted-by: <who ratified it, or the author verbatim when nobody else did>
+- Accepted-on: YYYY-MM-DD
+- Ratification: independent | self | pending
+- Ratification-evidence: <decision:NNN | task:NNN | commit — required when independent>
 
 ## Context
 
