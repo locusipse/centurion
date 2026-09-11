@@ -24,8 +24,11 @@ reader can distinguish "deliberate contract" from "incidental implementation."
   requires an accepted ADR linked from the gap register.
 - **Index:** add every new ADR to the index below in the same commit. From
   ADR-0053 onward the index entry's parenthetical names the ratification —
-  `(accepted; ratified by <accepter>)` or `(accepted; self-accepted)` — so the
-  index answers the same question the file does without opening it.
+  `(accepted; ratified by <accepter>)`, `(accepted; self-accepted)`, or
+  `(proposed; ratification pending)` while it is still unratified — so the
+  index answers the same question the file does without opening it. The
+  parenthetical is checked against the file's own header, not merely required
+  to exist.
 
 ## Ratification
 
@@ -55,9 +58,14 @@ Five header fields carry it, from ADR-0053 onward:
   `decision:NNN` or `task:NNN`, a review, a commit.
 
 A `proposed` ADR is not yet ratified: `Ratification: pending`, with
-`Accepted-by` and `Accepted-on` both literally `pending`. Ratifying it is the
-same edit that moves it to `accepted`, and for a decision that gates
-implementation, that edit lands before implementation begins.
+`Accepted-by` and `Accepted-on` both literally `pending`, and an index entry
+reading `(proposed; ratification pending)`. Ratifying it is the same edit that
+moves it to `accepted`, and for a decision that gates implementation, that edit
+lands before implementation begins. That ratifying edit is normally a *later*
+commit than the one that introduced the file — proposing a decision and
+committing the project to it are different acts, and the interval between them
+is where review happens. Nothing here requires an ADR to be authored, ratified
+and indexed in one commit.
 
 **What this does and does not establish.** A reader can tell a ratified ADR
 from a self-accepted one by reading the file alone: the two identity fields
@@ -70,14 +78,22 @@ it is not an authorization control.
 
 `scripts/check-adr-ratification.sh` enforces the mechanical half — every field
 present, the declared word consistent with the identity fields, `independent`
-carrying evidence, dates coherent with each other and with the commit that
-introduced the file, and every ADR present in the index. It runs as the
-`centurion.docs.adr-ratification` ctest test, alongside
-`centurion.docs.adr-ratification.self-test`, which replays the rule engine over
-synthetic ADRs whose expected findings are asserted exactly, so a rule that
-stops firing fails the build rather than passing quietly. The check verifies
-coherence, never truth: it cannot know whether the named accepter ratified
-anything.
+carrying evidence, `Accepted-on` no earlier than `Date` and no later than the
+commit that recorded the acceptance, and every ADR indexed under a
+parenthetical that repeats the file's own answer. The date rule deliberately
+takes the *accepting* commit as its boundary and not the commit that introduced
+the file: a rule aimed at the introducing commit would reject the two-step flow
+above, leaving a back-dated `Accepted-on` as the only way to satisfy it — which
+would make falsifying the one field this convention exists to make attributable
+the path of least resistance. It runs as the `centurion.docs.adr-ratification`
+ctest test, alongside `centurion.docs.adr-ratification.self-test`, which
+replays the rule engine over synthetic ADRs whose expected findings are
+asserted exactly — one negative control per rule, including a fixture per
+required field — and then runs the check's own main path over those fixtures
+twice, asserting that a violating tree exits non-zero and a clean one exits
+zero. A rule that stops firing, or a failure path that stops failing, fails the
+build rather than passing quietly. The check verifies coherence, never truth:
+it cannot know whether the named accepter ratified anything.
 
 **ADR-0001 through ADR-0052 carry no ratification record and are not amended to
 add one.** Accepted ADRs are immutable, and backfilling a field whose value
