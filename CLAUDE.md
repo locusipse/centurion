@@ -15,6 +15,8 @@ authoritative for its column.
 | Product intent, goals, user journeys, success criteria      | [docs/product-spec.md](docs/product-spec.md) |
 | Runtime architecture, component boundaries, invariants      | [docs/tech-spec.md](docs/tech-spec.md)       |
 | Workflow replay engine (definitions, runs, evaluators, control) | [docs/workflow-engine.md](docs/workflow-engine.md) |
+| Library consumption — runtime/extension/client boundaries, consumer acceptance | [docs/library-consumption.md](docs/library-consumption.md) |
+| Integrating Centurion as a library — consuming the source, authoring an extension, installing a bundle, upgrade and recovery | [docs/consumer-integration.md](docs/consumer-integration.md) |
 | Daemon internal layout — where components live, layering, invariants | [src/cmd/daemon/README.md](src/cmd/daemon/README.md) |
 | Daemon transport — wire protocol, framing, auth, threading, streaming | [docs/transport.md](docs/transport.md)       |
 | SQLite entities, columns, state machines, transaction rules | [docs/data-model.md](docs/data-model.md)     |

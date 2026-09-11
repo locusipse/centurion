@@ -20,8 +20,8 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -148,6 +148,57 @@ struct run_event {
 
 /** @brief Sink invoked once per committed event; rejecting an event stops the follow with that failure. */
 using run_event_sink = std::function<std::expected<void, error>(const run_event&)>;
+
+/**
+ * @brief One armed cancellation registration; destroying it disarms.
+ *
+ * Exists so `client_bridge.cpp` -- a plain translation unit by necessity, because generated Protobuf/gRPC headers
+ * do not compile inside a module unit -- never instantiates `std::stop_callback` itself. That matters beyond
+ * tidiness: on the pinned Linux toolchain the libc++ machinery a `std::stop_callback` instantiation reaches
+ * (`__atomic_unique_lock::__set_locked_bit`, a `_LIBCPP_HIDE_FROM_ABI static constexpr` member that lives in no
+ * libc++ library) was *referenced* by that plain translation unit without being *emitted* by it, leaving
+ * `libcenturion_client.a` with an undefined symbol. Every in-tree executable resolved it by accident, because it
+ * also linked `centurion::runtime`, `centurion::async` or another Centurion archive that does emit it -- but a
+ * consumer that links `centurion::client` alone, which is exactly what this target's boundary promises, could not
+ * link at all. `tests/source_consumer/extension_fixture/` is the only link in the repository that exercises that
+ * promise, and it is how this was found.
+ * @see client.cpp
+ */
+class cancellation_registration {
+public:
+  cancellation_registration()                                                    = default;
+  virtual ~cancellation_registration()                                           = default;
+  cancellation_registration(const cancellation_registration&)                    = delete;
+  cancellation_registration(cancellation_registration&&)                         = delete;
+  auto operator=(const cancellation_registration&) -> cancellation_registration& = delete;
+  auto operator=(cancellation_registration&&) -> cancellation_registration&      = delete;
+};
+
+/**
+ * @brief The caller's cancellation signal, as the plain translation unit sees it.
+ *
+ * `centurion.client`'s exported `watch_run` still takes a `std::stop_token`; `client.cpp` adapts it to this
+ * interface, so the `std::stop_callback` is instantiated in a module implementation unit instead.
+ */
+class cancellation_source {
+public:
+  cancellation_source()                                              = default;
+  virtual ~cancellation_source()                                     = default;
+  cancellation_source(const cancellation_source&)                    = delete;
+  cancellation_source(cancellation_source&&)                         = delete;
+  auto operator=(const cancellation_source&) -> cancellation_source& = delete;
+  auto operator=(cancellation_source&&) -> cancellation_source&      = delete;
+
+  /** @brief Report whether cancellation has already been requested. */
+  [[nodiscard]] virtual auto stop_requested() const -> bool = 0;
+
+  /**
+   * @brief Arm @p action for as long as the returned registration lives.
+   * @param action Invoked once if cancellation is requested while armed, on the requesting thread.
+   * @return Registration whose destruction disarms @p action, exactly as a scoped `std::stop_callback` would.
+   */
+  [[nodiscard]] virtual auto on_stop(std::function<void()> action) const -> std::unique_ptr<cancellation_registration> = 0;
+};
 
 /** @brief Parameters for `CancelRun` through selected-console lineage. */
 struct cancel_run_input {

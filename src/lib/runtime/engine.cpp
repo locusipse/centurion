@@ -2670,13 +2670,73 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       std::make_unique<workspace_read_runtime>(*runtime._blocking_executor, [](const workspace_read_telemetry& event) {
         etc::log::info("workspace_read {}", workspace_read_telemetry_json(event));
       });
-  auto activity_worker = activity::activity_worker::create(*runtime._activities, *runtime._registry,
-                                                           activity::worker_config{
-                                                               .worker_id_          = "centuriond-local",
-                                                               .lease_duration_     = std::chrono::seconds(30),
-                                                               .heartbeat_interval_ = std::chrono::seconds(10),
-                                                           },
-                                                           utc_now, [&runtime] { return runtime._identifiers(); });
+  // Consumer-registered extension contracts (ADR-0052). This is the whole of the runtime's part in
+  // library consumption's extension story: adapt what the *host* registered into the activity registry
+  // this runtime already owns, persist each frozen contract tuple, register the contract-resolving Lua
+  // surface, and narrow the worker's claim filter to what this host can actually resolve.
+  //
+  // Every step is gated on the host having supplied a registry. With none supplied the stock daemon's
+  // composition is unchanged: no adapted registration, no `lua-5.5-v3` evaluator, and an unset claim
+  // filter that claims every contract exactly as before.
+  std::optional<std::vector<std::string>> resolvable_contracts;
+  if (configuration.extensions_) {
+    const auto& extensions = *configuration.extensions_;
+    // Record before adapting: a claim filter and a `durable_v3` scheduling decision both name durable
+    // contract *row ids*, so the rows must exist before either can refer to them.
+    auto contract_ids = extension::record_contract_ids(
+        extensions, *runtime._activities, [&runtime] { return runtime._identifiers(); }, utc_now());
+    if (!contract_ids) {
+      return std::unexpected(
+          error(error_code::registration, std::format("record extension contracts: {}", contract_ids.error().message())));
+    }
+    resolvable_contracts.emplace();
+    resolvable_contracts->reserve(contract_ids->size());
+    for (const auto& [qualified_name, contract_id] : *contract_ids) {
+      auto adapted = extensions.adapt(qualified_name);
+      if (!adapted) {
+        return std::unexpected(
+            error(error_code::registration, std::format("adapt extension {}: {}", qualified_name, adapted.error().message())));
+      }
+      if (auto extension_registered = runtime._registry->register_activity(std::move(*adapted)); !extension_registered) {
+        return std::unexpected(error(error_code::registration, std::format("register extension {}: {}", qualified_name,
+                                                                           extension_registered.error().message())));
+      }
+      resolvable_contracts->push_back(contract_id);
+    }
+    // The resolver holds a reference to the registry, and the evaluator holds the resolver, so the
+    // registry must outlive both. `runtime._configuration` owns a share of it for the engine's lifetime.
+    auto contract_evaluator =
+        lua::make_evaluator(lua::host_api::durable_v3, lua::make_contract_resolver(extensions, *contract_ids));
+    if (!contract_evaluator) {
+      return std::unexpected(error(error_code::registration,
+                                   std::format("register contract-resolving Lua evaluator: {}", contract_evaluator.error())));
+    }
+    if (auto evaluator_registered = runtime._evaluators->register_evaluator(workflow::evaluator_registration{
+            .engine_version_ = std::string(lua::engine_version(lua::host_api::durable_v3)),
+            .handler_        = std::move(*contract_evaluator),
+        });
+        !evaluator_registered) {
+      return std::unexpected(error(error_code::registration, std::string(evaluator_registered.error().message())));
+    }
+    etc::log::info("Composed {} registered extension contract(s) and the lua-5.5-v3 host surface", resolvable_contracts->size());
+  }
+
+  auto activity_worker = activity::activity_worker::create(
+      *runtime._activities, *runtime._registry,
+      activity::worker_config{
+          .worker_id_          = "centuriond-local",
+          .lease_duration_     = std::chrono::seconds(30),
+          .heartbeat_interval_ = std::chrono::seconds(10),
+          // A host that registered extensions claims only the pinned contracts it can resolve, so an
+          // activity pinned to a contract this host does not implement is never claimed, leased,
+          // dispatched, or failed (ADR-0044). A legacy activity that pinned no contract stays claimable
+          // either way -- the durable filter is `contract_id IS NULL OR contract_id IN (...)`.
+          .resolvable_contracts_ =
+              resolvable_contracts
+                  ? std::function<std::vector<std::string>()>{[contracts = *resolvable_contracts] { return contracts; }}
+                  : std::function<std::vector<std::string>()>{},
+      },
+      utc_now, [&runtime] { return runtime._identifiers(); });
   if (!activity_worker) {
     return std::unexpected(error(error_code::execution, std::string(activity_worker.error().message())));
   }
@@ -3125,6 +3185,7 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
                              const runtime_policy::effective_configuration& policy) -> engine_configuration {
   return engine_configuration{
       .database_factory_                 = std::move(configuration.database_factory_),
+      .extensions_                       = std::move(configuration.extensions_),
       .mode_                             = to_engine_mode(configuration.mode_),
       .activity_supervisor_              = {.max_concurrency_ = configuration.max_activity_concurrency_,
                                             .poll_interval_   = configuration.activity_poll_interval_},

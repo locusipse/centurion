@@ -29,7 +29,6 @@
 #include <google/protobuf/util/json_util.h>
 #include <grpcpp/grpcpp.h>
 #include <optional>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -440,7 +439,7 @@ auto get_run(const endpoint& target, std::string_view run_id) -> std::expected<r
 }
 
 auto watch_run(const endpoint& target, std::string_view run_id, std::uint64_t after_sequence, const run_event_sink& sink,
-               std::stop_token stop) -> std::expected<void, error> {
+               const cancellation_source& stop) -> std::expected<void, error> {
   std::uint64_t cursor                    = after_sequence;
   std::size_t   failures_without_progress = 0U;
   while (true) {
@@ -457,7 +456,10 @@ auto watch_run(const endpoint& target, std::string_view run_id, std::uint64_t af
     request.set_include_keepalives(true);
     ::grpc::ClientContext context;
     set_deadline(context, target.deadline_);
-    std::stop_callback                cancel(stop, [&context] { context.TryCancel(); });
+    // Armed and disarmed at exactly the scope the former `std::stop_callback` occupied: one registration per
+    // reconnect attempt, bound to that attempt's context. See `cancellation_source` for why the callback itself
+    // is instantiated in `client.cpp` rather than here.
+    const auto                        cancel = stop.on_stop([&context] { context.TryCancel(); });
     auto                              reader = stub->WatchRun(&context, request);
     ::centurion::v1::WatchRunResponse response;
     bool                              made_progress = false;

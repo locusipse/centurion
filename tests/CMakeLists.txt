@@ -83,6 +83,13 @@ if(TARGET centurion_runtime)
   add_subdirectory(source_consumer)
 endif()
 
+# Consumer acceptance (task 6478) drives `centurion::client` against both a bare
+# owner-only Unix listener and a real runtime composed with a consumer-owned
+# extension registry, so it needs the daemon Unix adapter and the runtime.
+if(TARGET centurion_runtime AND TARGET centurion_daemon_grpc_unix)
+  add_subdirectory(consumer)
+endif()
+
 if(TARGET centurion_cli_app AND TARGET centurion_daemon_service)
   add_subdirectory(cli)
 endif()

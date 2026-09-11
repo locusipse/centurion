@@ -15,6 +15,11 @@ policy, signal handlers, and exit policy.
 This document owns integration boundaries and delivery gates. Workflow replay
 semantics remain in [workflow-engine.md](workflow-engine.md); runtime architecture
 in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
+The consumer-facing *procedure* those boundaries imply — prerequisites, source
+consumption, extension authoring, bundle installation, runtime configuration,
+upgrade, and recovery — is [consumer-integration.md](consumer-integration.md);
+this document stays the authority on what is public, what is built, and what is
+open, and the guide links here rather than restating it.
 
 ## Implementation status
 
@@ -29,13 +34,15 @@ in [tech-spec.md](tech-spec.md); wire authority in [transport.md](transport.md).
 | Durable workflow execution | Built | `src/lib/workflow/`, `src/lib/lua/`, and existing workflow tests provide the execution authority that the runtime composes. |
 | Consumer-selected workflow admission | Built | Migration 0026 and [ADR-0047](adr/0047-host-installed-bundle-admission.md): immutable `workflow_bundles` rows are installed by the host process through `store::bundle_repository::install` — no RPC installs one — and `RunService.StartBundleRun` / `ListWorkflowBundles` admit and enumerate them behind the `centurion.workflow.bundles` capability key. A start names `name@version` rather than an opaque definition identifier; an unknown bundle and an unauthorized principal return the byte-identical non-leaking refusal; caller input is checked against the bundle's declared input contract and may not carry a reserved `centurion.`-prefixed or `console_session_id` key at any depth. `bundle_run_admissions` gives a non-console run an owner, so `GetRun`/`WatchRun`/`follow_run` project another principal's run as absent, and schema triggers make a bundle admission and a console link mutually exclusive in both directions. Every deterministic refusal commits a `failed` ledger row so a lost acknowledgement replays it, while a transient refusal commits nothing so a submission refused at the accepting-to-draining boundary stays retryable under the same identity. |
 | Bundle admission lifecycle | Built | Migration 0028 and [ADR-0048](adr/0048-bundle-admission-lifecycle.md): a separate mutable `workflow_bundle_lifecycle` row per installed version (`installed`/`published`/`retired`) alongside the immutable bundle rows, written only by `store::bundle_repository::publish`/`retire`/`uninstall`, which are host-process capabilities exactly as installation is. A partial unique index makes at most one published version per name structural, so an upgrade's demote-and-promote is atomic and an invalid publication leaves the previous selection intact; rollback is publication of an older version rather than a reversal and rewrites no installed row, definition, admission, or run. Retirement is terminal at the schema and is never a deletion: a schema trigger refuses any new admission naming a withdrawn version (failing closed on a missing lifecycle row too) while every run it already admitted keeps its frozen source, contract, and owner and stays readable. `uninstall` retires every version of a name in one set-based update, draining admission without deleting anything, and an empty catalog is valid. `ListWorkflowBundles` excludes retired versions inside the query and reports the selection through the appended `WorkflowBundle.published`; the appended `StartBundleRunRequest.use_published_version` starts whatever the host published. `start_bundle_run` refuses a withdrawn version with the byte-identical non-leaking `not_found` an unknown bundle gives, durably. |
-| Reusable protocol client | Built | `centurion::client` (`src/lib/client/`, task 6471) is a public library target exposing typed `resolve_endpoint`/`start_run`/`start_bundle_run`/`list_workflow_bundles`/`probe_bundle_capability`/`get_run`/`watch_run`/`cancel_run`/`answer_interaction` operations over the owner-only Unix gRPC transport, reusing `RunService`/`InteractionService`'s existing canonical semantics unchanged. It links no execution component (no `centurion::store`, `centurion::workflow`, `centurion::model`, `centurion::activity`, or `centurion::extension`); `cmake/architecture.cmake`'s `CLIENT_LIBRARY_DIRECTORY` rule enforces that structurally at every configure. `CancelRun` is now armed on the Unix listener (transport exposure only); `InteractionService` is not registered there, so `answer_interaction` reports that absence as a classified `unimplemented` rather than a hang or a guess. `src/cmd/cli/` retains its own gRPC ingress for the CLI's existing `run start`/`show`/`watch` commands; wiring the CLI onto this shared client is follow-up work, not required for the library-consumption boundary itself. |
+| Reusable protocol client | Built | `centurion::client` (`src/lib/client/`, task 6471; standalone-linkability fixed under task 6477) is a public library target exposing typed `resolve_endpoint`/`start_run`/`start_bundle_run`/`list_workflow_bundles`/`probe_bundle_capability`/`get_run`/`watch_run`/`cancel_run`/`answer_interaction` operations over the owner-only Unix gRPC transport, reusing `RunService`/`InteractionService`'s existing canonical semantics unchanged. It links no execution component (no `centurion::store`, `centurion::workflow`, `centurion::model`, `centurion::activity`, or `centurion::extension`); `cmake/architecture.cmake`'s `CLIENT_LIBRARY_DIRECTORY` rule enforces that structurally at every configure. `CancelRun` is now armed on the Unix listener (transport exposure only); `InteractionService` is not registered there, so `answer_interaction` reports that absence as a classified `unimplemented` rather than a hang or a guess. `src/cmd/cli/` retains its own gRPC ingress for the CLI's existing `run start`/`show`/`watch` commands; wiring the CLI onto this shared client is follow-up work, not required for the library-consumption boundary itself. The target's archive is now *standalone*-linkable, which it previously was not: `client_bridge.cpp` is a plain translation unit by necessity (generated Protobuf/gRPC headers do not compile inside a module unit), and instantiating `std::stop_callback` there left `libcenturion_client.a` referencing libc++'s `__atomic_unique_lock::__set_locked_bit` -- a `_LIBCPP_HIDE_FROM_ABI static constexpr` member present in no libc++ library -- without emitting it. Every in-tree executable resolved that by accident, because each also links `centurion::runtime`, `centurion::async` or another archive that does emit it; a consumer linking only `centurion::client`, which is precisely what this target promises, could not link on the pinned Linux toolchain at all. The `cancellation_source`/`cancellation_registration` seam (`client_types.hpp`) moves the `std::stop_callback` into `client.cpp`, the module implementation unit, leaving cancellation scoping per reconnect attempt exactly as it was. There is no consumer-side remedy for the original defect -- no flag and no library supplies that entity -- so it had to be fixed on the target rather than documented as a precondition. An audit of every `libcenturion_*.a` for undefined libc++ symbols that are neither self-defined nor defined by any libc++ library found the same latent defect in exactly three further archives -- `centurion::daemon_grpc_inprocess`, `centurion::daemon_grpc_tls` and `centurion::daemon_grpc_unix`, all plain-TU gRPC adapters. None is consumer-facing and nothing links any of them alone, so nothing fails today; they are tracked as task 6725. Every other Centurion archive, `centurion::daemon_grpc` included, is self-contained. |
 | Literal-data serialization/process boundaries | Built | `start_run` and `start_bundle_run` (`src/lib/daemon_service/run_service.cpp`) refuse input carrying invalid UTF-8 or an embedded NUL byte anywhere in a `Struct` (keys or nested values), and refuse input whose canonical JSON exceeds the run's own admitted `input_bytes` ceiling — both before any run or admission effect commits, and neither ever names the offending field or echoes its content, so a credential inside a *rejected value* is not placed in a diagnostic. `start_bundle_run` additionally names two caller-controlled *field names* in a durable refusal — a spoofed reserved key and a bundle-undeclared field — after confirming (in that order) the whole input is valid UTF-8 with no embedded NUL, and bounds the echoed name to a fixed byte length so an oversized name cannot itself push the formatted diagnostic over the canonical message-byte cap. For `start_bundle_run`, both refusals sit after `bundle_repository::replay_start` (ADR-0048's corrected, positional framing of task 6472's F1 lesson), so a caller whose start already succeeded replays it regardless of a subsequently shrunken ceiling or a withdrawn bundle. `centurion::client`'s `start_run`/`start_bundle_run` (`src/lib/client/client_bridge.cpp`) and the CLI's gRPC/TCP ingress no longer interpolate a rejected input JSON string into a parse-failure message. No shell or subprocess boundary exists anywhere in `src/lib`/`src/cmd` to interpolate literal data into; the vendored CLI argument parser (`etc::argpcli`) already treats `--` as end-of-options, so an option-like filename argument is never misparsed as a flag. |
 | Library-only runtime build | Built | `centurion::runtime` is source-consumable through `add_subdirectory()` with both stock command targets disabled; `tests/source_consumer/` configures, builds, starts, and drains that separate consumer. |
+| Independent-consumer acceptance | Built | `tests/source_consumer/extension_fixture/` (task 6477, scenario 2687) is a separate consumer superproject that builds a thin host on `centurion::runtime`/`centurion::extension`/`centurion::store`, implements `extension::activity_handler` itself, installs and publishes a `lua-5.5-v3` bundle, serves the owner-only Unix listener, and spawns a genuinely separate caller process linking only `centurion::client` that starts the bundle and validates a result only the consumer's handler produces. The staged Centurion checkout is deleted before either process runs, migrations come from an installed prefix, and a negative case proves the command-application-private `centurion.daemon.config` is unreachable -- matching the compiler's diagnostic on the module name with a right boundary, because a bare substring match also accepts a mistyped `centurion.daemon.configX` and so would pass for the very fixture bug it exists to exclude. `tests/runtime/extension_composition_tests.cpp` carries the same composition's fast in-tree controls, so the regression guard on a public configuration field does not depend on a scenario that rebuilds Centurion: an unset field leaves the run untouched, a registry implementing a different contract registers `lua-5.5-v3` and durably refuses the run, and a registry implementing the named one completes it with a consumer-produced payload. `tests/consumer/` (task 6478, scenarios 2687/2688/2689/2690) carries the remaining consumer acceptance, driven through `centurion::client` against a real owner-only Unix listener and, where execution matters, a real `daemon::runtime` composed with a consumer-owned registry. It is in-tree for the same reason the composition controls are: none of these properties needs a second Centurion build to be true, and the whole suite costs about 40 s against the out-of-tree scenario's ~375 s. **Reconnect**: a consumer that has accepted sequences up to *N* resumes strictly after *N* -- asserted as an exact sequence vector, so a duplicate and a gap are both failures -- across a listener generation destroyed mid-stream and re-created on the same socket path, which is the only shape ADR-0049 permits, and `watch_run` spans that break internally as well as under caller-driven resumption. **Cancellation**: stopping a follow ends the observation within milliseconds of a 30 s deadline and leaves the run at exactly the status and durable head it had, which is the first real exercise of task 6477's `cancellation_source`/`cancellation_registration` seam through a consumer; cancelling the run itself, through selected-console lineage, keeps its empty result and fences a late completion out of both the projection and the replayable history. **Crash recovery**: a host `SIGKILL`ed with an attempt claimed and no result accepted leaves a consumer a run that is neither completed nor failed nor cancelled, with both terminal payload fields empty and no terminal event invented, while the same request identity still replays the same run -- and the same reopened surface does report a terminal decision once one is genuinely committed, so that silence is information rather than an artifact. **Liveness holds**: the retirement decision is taken over real `observe_retirement_evidence` with a consumer-held hold, an explicit shutdown proceeds through it, and destruction alone releases it; a host killed between two sequential activities is resumed by a second host that dispatches the outstanding activity and not the committed one. **Validated results**: a `result_nullable_` contract's `null` result completes and replays, the identical handler under a non-nullable contract is refused `invalid_result`, and a handler returning no result at all is refused `invalid_handler_result` even under the permissive contract -- three spellings, so "an absent required result is a schema failure rather than equivalent success" is not satisfied by one boolean flip. Two consumer-facing defects this suite surfaced -- a run's failure reason reaching no client surface, and a result's JSON not being byte-stable across reads -- are recorded under "Client and local transport" below rather than fixed here. Where host-installed bundle admission sits relative to the runtime boundary is task 6723's. |
 | Dependency/resource packaging | Built for source consumption | `CENTURION_MIGRATIONS_PATH` selects an explicit resource directory; installed reversible migrations and the consumer fixture prove startup after the compiled fallback path is absent. FTXUI remains CLI-only, so library consumers do not compose terminal targets. A separately installed CMake package and prebuilt ABI remain deferred. |
 | Effective configuration and run budgets | Partial | `src/lib/runtime/policy.cppm` resolves closed profile/invocation precedence, exposes redacted provenance and a stable fingerprint, and `runtime_configuration` freezes the resulting canonical policy and resource ceiling on run and console admission. [ADR-0043](adr/0043-durable-run-resource-reservations.md) governs durable reservation settlement and recovery. |
 | Effectful Lua extensions | Partial | `src/lib/lua/lua.cpp`'s `durable_v3` surface resolves effect and pinned contract from registered extensions instead of a caller-controlled assertion; every surface, `durable_v3` included, still fixes one attempt and no timeout per activity. |
 | On-demand shared host | Partial | `src/lib/host/` and [ADR-0049](adr/0049-on-demand-shared-host-ownership.md): `centurion::host` establishes exclusive startup, ownership lifetime, bounded readiness, profile/catalog compatibility, and stale-endpoint recovery (task 6474). One owner per canonical protocol/state identity holds a kernel-owned `flock` for its process lifetime, so exclusivity is one syscall and a crashed owner frees the identity with no sweep and no timeout. The identity keys on the resource exclusive startup protects, so one database is one lock: the configuration fingerprint is checked but does not partition, and two profiles over one database therefore contend and the loser is refused rather than both starting. The socket path is a single fixed name shared by every identity and is deliberately not partitioned — an accepted boundary recorded in ADR-0049. Readiness publishes an atomically renamed owner-only endpoint record carrying the identity, socket target, per-instance id, catalog digest, and the owner's process claim from `extension::attest_process_start`; a host that cannot attest itself publishes **no** typed identity, so `classify_process_ownership` answers `unknown` rather than matching a placeholder. Reclamation requires the lock, so pid evidence can veto but never authorize removing an endpoint, and an incompatible live host is reported rather than displaced. `host::verify_session_current` re-establishes liveness through the lock rather than trusting a matching instance id, because a crashed owner never retracts its record; it separates `instance_retired` (the bound instance is gone) from `incompatible` (a different instance replaced it). Idle retirement (6475, [ADR-0050](adr/0050-host-retirement-and-admission-drain-serialization.md)) and bounded shutdown (6476, [ADR-0051](adr/0051-bounded-shutdown-and-the-independent-force-deadline.md)) are built; `host::lifecycle_state` is load-bearing rather than vocabulary. Admission is serialized against draining by a lease the durable write holds; a second `quiescence_lease` class extends the drain over the durable writes the Unix listener serves that take no admission lease, taken at the transport edge for the whole of every mutating call because a wait -- unlike a decision -- need only strictly enclose the write; run pause/resume, interaction answers, everything else `tcp_listener` serves, and bundle installs remain uncovered and are named as gaps with their remedies in ADR-0051. `drain_for` bounds the wait and stops nothing on a timeout, and `shutdown_host` derives its outcome from that drain rather than assigning one, so bounded termination cannot claim success. A `force_deadline_watchdog` independent by construction -- its own thread, its own mutex, no reference to anything destructible -- enforces the process deadline while a non-yielding handler holds the runtime executor, and ends the process rather than a handler. |
+| Consumer integration guidance | Built | [consumer-integration.md](consumer-integration.md) (task 6479): the published journey — pinned source consumption, the four consumer-facing targets, extension authoring, host-installed bundles, runtime configuration, upgrade and rollback, and what a consumer may and may not conclude after a crash. Every command in it was executed from an empty directory against a fresh clone, and it names the open gaps (6723, 6728, 6729, 6730, console-less cancellation, the coupled transport gate) rather than describing a surface that does not exist. Consumer workflow conversion and external coordination are explained there as consumer-owned work and are implemented nowhere in this delivery. |
 | Headless-agent extension | Planned | Existing model/tool loop is not a complete external agent-process adapter. |
 
 ## Architecture
@@ -88,6 +95,25 @@ continue emitting exactly what they always have. A replayed `durable_v3`
 activity command reuses the contract already recorded for it instead of
 re-resolving, so an extension uninstalled or redefined since scheduling never
 changes what an already-committed run meant.
+
+Composition is the *host's*, not the runtime's
+([ADR-0052](adr/0052-host-composed-extension-runtime.md), task 6477). The host
+builds an `extension::registry`, registers its descriptors and factories against
+an executor it owns, authorizes them, and hands the runtime a share of that
+ownership through `runtime_configuration::extensions_`. The runtime then records
+each frozen contract tuple, adapts and registers every authorized name into the
+`activity_registry` it already dispatches from, registers the `lua-5.5-v3`
+evaluator resolving against that registry, and narrows the activity worker's
+`resolvable_contracts_` to exactly the recorded rows.
+
+Ownership sits with the host because ADR-0051 puts the supervision boundary
+there: a factory, its executor, and everything it captures must outlive an
+attempt that survives a bounded shutdown, which the runtime is specifically
+required not to destroy. `lua-5.5-v3` is registered *only* when a registry is
+supplied, because a host advertising a contract-resolving surface that can
+dispatch nothing turns "this host does not speak that version" into "this host
+speaks it and refuses everything". With the field unset the composition is
+byte-for-byte the stock daemon's.
 
 ### On-demand lifecycle
 
@@ -272,6 +298,33 @@ console session, a bundle-admitted (console-less) run cannot be cancelled or
 answered through any transport today; this is an unresolved consumer-facing gap
 this task surfaced but did not close (see the open questions below).
 
+Two further consumer-facing gaps were surfaced by task 6478's acceptance suite
+(`tests/consumer/`) and are recorded rather than closed, because each changes
+what every client observes and so belongs in its own decision:
+
+- **A run's failure reason does not reach any client surface.** `workflow.cpp`
+  commits a terminal `workflow.failed` payload spelling the code the store's way
+  (`"code":"failed_precondition"`, `"internal"`, `"lua_runtime_error"`), but
+  `run_service` parses that payload into `ErrorDetail`, whose `code` is an enum
+  with `ERROR_CODE_*` JSON names, under `JsonParseOptions::ignore_unknown_fields`
+  — so the unrecognized value is dropped rather than rejected. The event reaches
+  the wire as `failed: { error: {} }`, and `GetRun`'s projected `error_json_` is
+  a bare `{}` as well. A consumer therefore learns *that* a run failed and
+  nothing about why, even though the classification is durably recorded on both
+  the event and the attempt row. The neighbouring activity path does not have
+  this problem: `activity.cpp::failed_payload` writes `protobuf_error_code(...)`,
+  which is `ERROR_CODE_*`. `tests/consumer/consumer_recovery_tests.cpp` asserts
+  the classification on the durable payload for exactly this reason, with the
+  cause named at the assertion.
+- **A result's JSON is not byte-stable across reads.** Every JSON result a
+  consumer can read — `run_snapshot::result_json_` and a terminal event's
+  payload alike — is re-serialized from a `google.protobuf.Struct` on the way
+  out, and a Protobuf map has no defined JSON key order. Two reads of one
+  unchanged durable value can therefore differ in key order, and the acceptance
+  suite observed both surfaces doing it. "Replays it exactly" (scenario 2690)
+  holds for the *value*, not for the bytes: a consumer must not hash, diff, or
+  byte-compare a result projection.
+
 `cmake/architecture.cmake`'s `CLIENT_LIBRARY_DIRECTORY` rule makes
 `centurion::client`'s freedom from execution dependencies a structural,
 configure-time property rather than an incidental one: it walks the target's
@@ -293,6 +346,36 @@ by requiring the original source checkout at runtime.
 
 A separately installed CMake package and prebuilt ABI distribution are later
 packaging options; first prove source consumption in an independent build.
+
+Centurion installs **no** library targets and defines **no** export set: the only
+`install()` rules are the reversible migrations and the two stock command
+binaries. That is the accepted position, not an oversight — source consumption
+with an explicit resource directory is the decision, and an installed CMake
+package is deferred behind it. An independent consumer therefore names
+`centurion::runtime`, `centurion::extension`, `centurion::client` and
+`centurion::store` after `add_subdirectory()`, and the acceptance fixture asserts
+its own executables' transitive link closures rather than assuming them.
+
+Two gaps between "public runtime/client/extension targets" and the surface a
+host actually needs are open, both surfaced by task 6477 and neither closed by
+it:
+
+- **Bundle installation needs a fourth target.** Installing, publishing,
+  retiring, and uninstalling a bundle is a host-process capability with no RPC
+  ([ADR-0047](adr/0047-host-installed-bundle-admission.md)), and today it is
+  reachable only through `store::bundle_repository` — that is, through
+  `centurion::store`, an execution component the client target is structurally
+  forbidden to link. A host must link it; a narrow host-side admission surface
+  on `centurion::runtime`, or a formal declaration that `centurion::store` is
+  part of the consumer-facing set, would close this. It is a decision about
+  where bundle installation sits relative to the runtime lifecycle, so it
+  belongs in its own task, tracked as task 6723.
+- **The owner-only Unix listener cannot be started alone.** `engine::start_transport`
+  gates it on `transport_.enabled_ && !service_plane_.local_.socket_.empty()`,
+  and that same flag hard-requires a resolved port and bearer token and starts
+  the loopback TCP adapter. A consumer that wants only the owner-only local
+  socket must therefore also open a TCP listener. Splitting the gate would change
+  what the stock daemon composes, so it is deliberately not done here.
 
 ## Delivery milestones
 
@@ -326,6 +409,14 @@ packaging options; first prove source consumption in an independent build.
    extension host, and a fixture workflow establish the generic runtime,
    registration, and client contracts. Gate: the fixture proves the documented
    Centurion behavior without consumer product code or state.
+   The happy path is built (task 6477): a fresh build on public targets, a
+   consumer-owned abstract-interface implementation, and a fixture bundle
+   executed through a separate host and protocol client. Reconnect,
+   cancellation, crash recovery, liveness holds, and validated result evidence
+   are built (task 6478) in `tests/consumer/`, in-tree against a real listener
+   and a real runtime; see the Independent-consumer acceptance row above.
+   The consumer-facing procedure these fixtures demonstrate is published as
+   [consumer-integration.md](consumer-integration.md) (task 6479).
 
 Milestones 2 and 3 establish library consumption. Milestones 4–6 establish the
 remaining generic Centurion contracts; consumer integration is separate work.
@@ -393,6 +484,7 @@ runs proceed.
 
 ## Cross-references
 
+- [Consumer integration guide](consumer-integration.md)
 - [ADR index](adr/README.md)
 - [Daemon composition map](../src/cmd/daemon/README.md)
 - [Data model](data-model.md)

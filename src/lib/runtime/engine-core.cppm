@@ -14,6 +14,7 @@ import :error;
 import centurion.config;
 import centurion.daemon.model;
 import centurion.activity;
+import centurion.extension;
 import centurion.store;
 import centurion.workflow;
 
@@ -70,8 +71,10 @@ export struct engine_test_configuration {
 
 /** @brief Daemon-private configuration consumed by the engine composition root. */
 export struct engine_configuration {
-  std::shared_ptr<database_connection_factory> database_factory_{};            /**< Edge-injected SQLite connection factory. */
-  engine_mode                                  mode_{engine_mode::continuous}; /**< Engine lifecycle mode. */
+  std::shared_ptr<database_connection_factory> database_factory_{}; /**< Edge-injected SQLite connection factory. */
+  std::shared_ptr<extension::registry> extensions_{}; /**< Host-owned extension registry composed into activity dispatch and
+                                                         `lua-5.5-v3` (ADR-0052); unset is the stock daemon composition. */
+  engine_mode                 mode_{engine_mode::continuous};                          /**< Engine lifecycle mode. */
   activity::supervisor_config activity_supervisor_{4, std::chrono::milliseconds(250)}; /**< Activity admission policy. */
   workflow::supervisor_config workflow_supervisor_{
       1, std::chrono::milliseconds(250), nullptr, {}};                   /**< Workflow admission policy. */

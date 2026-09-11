@@ -20,6 +20,7 @@ import :error;
 
 import centurion.config;
 import centurion.daemon.model;
+import centurion.extension;
 import centurion.runtime.policy;
 import centurion.store;
 import std;
@@ -89,13 +90,27 @@ export struct runtime_configuration {
       invocation_configuration_{}; /**< Explicit settings that override the profile. */
   std::shared_ptr<database_connection_factory>
       database_factory_{}; /**< Optional edge-prepared factory; when absent the lifecycle facade prepares the default factory. */
-  run_mode                  mode_{run_mode::continuous};            /**< Invocation lifecycle mode. */
-  std::size_t               max_activity_concurrency_{4};           /**< Logical activity admission bound. */
-  std::size_t               max_workflow_concurrency_{1};           /**< Workflow evaluation admission bound. */
-  std::chrono::milliseconds activity_poll_interval_{250};           /**< Durable supervisor polling interval. */
-  std::chrono::milliseconds workflow_poll_interval_{250};           /**< Durable workflow-supervisor polling interval. */
-  std::chrono::milliseconds console_projection_poll_interval_{250}; /**< Console projection polling interval. */
-  std::stop_token           shutdown_token_{};              /**< Cancellation token; the process edge (main.cpp) supplies one
+  /**
+   * Consumer-registered extension contracts, composed into this runtime's activity dispatch and its
+   * contract-resolving Lua surface (`lua-5.5-v3`).
+   *
+   * The registry is built and owned by the *host*, not by the runtime: an extension's factory is bound at
+   * registration to an executor the host supplies, so the host -- which owns process lifetime and the
+   * supervision boundary ADR-0051 assigns to it -- also owns the objects a handler's owned work outlives.
+   * The runtime holds a share of that ownership for its own lifetime and never mutates the registry.
+   *
+   * Leaving this unset is the stock daemon's composition: no extension contract is adapted, `lua-5.5-v3`
+   * is not registered, and the activity worker claims every contract exactly as before. Setting it is
+   * additive -- it never changes what a `lua-5.5`, `-v1`, or `-v2` definition means.
+   */
+  std::shared_ptr<extension::registry> extensions_{};
+  run_mode                             mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
+  std::size_t                          max_activity_concurrency_{4}; /**< Logical activity admission bound. */
+  std::size_t                          max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
+  std::chrono::milliseconds            activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
+  std::chrono::milliseconds            workflow_poll_interval_{250}; /**< Durable workflow-supervisor polling interval. */
+  std::chrono::milliseconds            console_projection_poll_interval_{250}; /**< Console projection polling interval. */
+  std::stop_token                      shutdown_token_{};   /**< Cancellation token; the process edge (main.cpp) supplies one
                                                                   derived from its `std::stop_source` in continuous mode, embedded
                                                                   and test callers may supply their own, and this library never
                                                                   installs a signal handler of its own. */

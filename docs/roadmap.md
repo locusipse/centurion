@@ -2,6 +2,32 @@
 
 ## Status
 
+The library-consumption independent-consumer slice now reaches the public
+extension contract from outside this repository. `runtime_configuration::extensions_`
+([ADR-0052](adr/0052-host-composed-extension-runtime.md)) lets a host compose an
+`extension::registry` it owns into the runtime's activity dispatch and its
+contract-resolving `lua-5.5-v3` surface, narrowing the activity worker's claim
+filter to exactly the contracts that host can resolve; with the field unset the
+stock daemon composes byte-for-byte what it always did, and no older Lua surface
+changes meaning. `tests/source_consumer/extension_fixture/` proves the happy path
+of scenario 2687 end to end from a build with no runtime access to this
+checkout: a thin host on public targets registering its own
+`extension::activity_handler`, and a separate caller process linking only
+`centurion::client` that starts a published bundle and validates a result only
+that handler produces. Reconnect, cancellation, crash recovery, liveness holds
+and validated result evidence are now built too (task 6478): `tests/consumer/`
+drives all four through `centurion::client` against a real owner-only Unix
+listener and a real runtime composed with a consumer-owned registry, in-tree, so
+the regression guard on each does not depend on a scenario that rebuilds
+Centurion. Four consumer-surface gaps remain, all recorded in
+[library-consumption.md](library-consumption.md): bundle installation still
+requires `centurion::store` (task 6723); the owner-only Unix listener still
+cannot be started without the loopback TCP adapter; a bundle-admitted run still
+cannot be cancelled or answered through any transport, because both operations
+require a selected console session; and a run's terminal failure reason reaches
+no client surface at all, because the committed payload spells the code the
+store's way while the wire message expects the Protobuf enum name.
+
 The library-consumption configuration slice now resolves closed selected-profile
 and invocation settings at the public runtime boundary, records redacted
 provenance and a stable fingerprint, and freezes its canonical policy and
