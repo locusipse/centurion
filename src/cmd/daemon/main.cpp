@@ -24,12 +24,16 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 import centurion.config;
 import centurion.daemon;
 import centurion.daemon.config;
 import centurion.daemon.healthcheck;
+import centurion.daemon.lifecycle;
+import centurion.host;
+import centurion.runtime.policy;
 import etc.log;
 import centurion.protocol;
 import std;
@@ -291,23 +295,190 @@ auto main(int argc, char** argv) -> int {
   // leave the runtime with its original, unhooked values.
   auto runtime_configuration = daemon::config_policy::to_runtime_configuration(std::move(invocation->configuration_));
 
+  // The effective policy is resolved once, here, because three different
+  // consumers need pieces of it before the engine exists: the host identity
+  // needs the fingerprint, the retirement decision needs the idle grace, and
+  // the bounded shutdown needs both deadlines. `runtime::initialize` resolves
+  // the same two tiers again for its own snapshots; resolution is a pure
+  // function of those spans, so the two answers are the same answer.
+  const auto policy = runtime_policy::resolve_configuration(runtime_configuration.profile_configuration_,
+                                                            runtime_configuration.invocation_configuration_);
+  if (!policy) {
+    etc::log::error("centuriond failed: runtime configuration is invalid: {}", policy.error());
+    return 1;
+  }
+
+  // The host lifecycle is composed here (ADR-0053) and only for a process that
+  // is actually acting as a host: a continuous invocation serving the
+  // owner-only local socket, which is the socket the endpoint record names.
+  // `once` and `migrate_only` own no identity to lock and publish nothing, and
+  // gating them would refuse work for a transition that cannot occur.
+  const auto socket_path  = runtime_configuration.service_plane_.local_.socket_;
+  const bool compose_host = mode == daemon::run_mode::continuous && runtime_configuration.transport_.enabled_ &&
+                            !socket_path.empty() && runtime_configuration.service_plane_.local_.enabled_;
+  std::unique_ptr<daemon::host_lifecycle> lifecycle;
+  if (compose_host) {
+    const auto layout = cfg::resolve_paths();
+    if (!layout) {
+      etc::log::error("centuriond failed: resolve ~/.centurion layout: {}", layout.error().message());
+      return 1;
+    }
+    auto composed = daemon::host_lifecycle::create(daemon::lifecycle_options{
+        .layout_              = *layout,
+        .database_path_       = runtime_configuration.database_path_,
+        .socket_path_         = socket_path,
+        .profile_fingerprint_ = policy->fingerprint_,
+        .required_holds_      = {},
+        .idle_grace_          = policy->idle_grace_,
+        .graceful_            = policy->graceful_shutdown_,
+        .force_grace_         = policy->force_stop_grace_,
+    });
+    if (!composed) {
+      etc::log::error("centuriond failed: compose host lifecycle: {}", composed.error());
+      return 1;
+    }
+    lifecycle = std::move(*composed);
+    // The runtime consumes shares of what this process owns (ADR-0052's shape,
+    // Planar decision 1094). Set before the configuration is moved into the
+    // runtime, or the runtime receives a moved-from husk.
+    runtime_configuration.liveness_holds_   = lifecycle->holds();
+    runtime_configuration.admission_probe_  = lifecycle->admission();
+    runtime_configuration.quiescence_probe_ = lifecycle->quiescence();
+  }
+
   // main.cpp owns the daemon's lifetime loop (tech-spec 524 §1): construct
   // and initialize the engine through the exposed lifecycle facade, block on
   // the condition variable above instead of polling, then shut down. No
   // library free function owns a blocking loop.
   daemon::runtime runtime(std::move(runtime_configuration));
-  if (auto initialized = runtime.initialize(); !initialized) {
-    etc::log::error("centuriond failed: {}", initialized.error());
+
+  if (!lifecycle) {
+    if (auto initialized = runtime.initialize(); !initialized) {
+      etc::log::error("centuriond failed: {}", initialized.error());
+      return 1;
+    }
+    if (mode == daemon::run_mode::continuous) {
+      std::unique_lock<std::mutex> lock(lifecycle_mutex);
+      lifecycle_condition.wait(lock, [&] { return stop_source.stop_requested() || !runtime.running(); });
+    }
+    if (auto stopped = runtime.shutdown(); !stopped) {
+      etc::log::error("centuriond failed: {}", stopped.error());
+      return 1;
+    }
+    etc::log::info("centuriond stopped cleanly");
+    return 0;
+  }
+
+  // Exactly one caller among any number racing on this identity becomes the
+  // owner; the launcher runs only in that role. Initialization is *inside* the
+  // launcher on purpose: `acquire_host` publishes the readiness record only
+  // after the launcher returns, so no waiter can join a host whose transport is
+  // still coming up (ADR-0049).
+  if (auto acquired = lifecycle->acquire([&](std::chrono::milliseconds) -> std::expected<host::host_launch, std::string> {
+        if (auto initialized = runtime.initialize(); !initialized) {
+          return std::unexpected(initialized.error());
+        }
+        return host::host_launch{
+            .socket_target_  = std::format("unix:{}", socket_path.string()),
+            .catalog_digest_ = host::catalog_digest({}),
+            // Deliberately empty: this launcher applies exactly the policy it
+            // was asked for, so it reports no override and `acquire_host`
+            // publishes `bootstrap_options::idle_retirement_ms_`. Reporting a
+            // number here would republish a default as though it were a
+            // decision, which is the trap task 6740 exists to close.
+            .idle_retirement_ms_ = std::nullopt,
+        };
+      });
+      !acquired) {
+    etc::log::error("centuriond failed: acquire host: {}", acquired.error().detail_);
     return 1;
   }
-  if (mode == daemon::run_mode::continuous) {
+  if (lifecycle->role() == host::bootstrap_role::joined) {
+    etc::log::info("centuriond: a compatible host already serves this identity at {}; nothing to do",
+                   lifecycle->record().socket_target_);
+    return 0;
+  }
+
+  // Admission opens last, and refuses while any required hold is still missing
+  // (ADR-0050). Until it does, the listeners are up and every submission is
+  // refused transiently, which is what makes the ordering observable rather
+  // than merely asserted.
+  if (auto opened = lifecycle->open_admission(); !opened) {
+    etc::log::error("centuriond failed: admission refused to open: {}", opened.error());
+    return 1;
+  }
+  const auto applied_grace = lifecycle->applied_idle_grace();
+  etc::log::info("centuriond accepting on {} (idle retirement {}ms, published and applied)", lifecycle->record().socket_target_,
+                 applied_grace.count());
+
+  auto exit_reason = daemon::lifecycle_exit::stop_requested;
+  {
     std::unique_lock<std::mutex> lock(lifecycle_mutex);
-    lifecycle_condition.wait(lock, [&] { return stop_source.stop_requested() || !runtime.running(); });
+    for (;;) {
+      lifecycle_condition.wait_for(lock, std::chrono::milliseconds(100),
+                                   [&] { return stop_source.stop_requested() || !runtime.running(); });
+      if (stop_source.stop_requested()) {
+        exit_reason = daemon::lifecycle_exit::stop_requested;
+        break;
+      }
+      if (!runtime.running()) {
+        exit_reason = daemon::lifecycle_exit::supervisors_terminal;
+        break;
+      }
+      // Taken without the lifetime mutex held: the decision reads durable state
+      // and must not block a signal-driven wake behind a database query.
+      lock.unlock();
+      const auto decision = lifecycle->classify(runtime, std::chrono::steady_clock::now());
+      lock.lock();
+      if (!decision) {
+        etc::log::warn("centuriond: retirement evidence unavailable, staying alive: {}", decision.error());
+        continue;
+      }
+      if (*decision == host::retirement_decision::retire) {
+        exit_reason = daemon::lifecycle_exit::idle_retirement;
+        break;
+      }
+    }
   }
-  if (auto stopped = runtime.shutdown(); !stopped) {
-    etc::log::error("centuriond failed: {}", stopped.error());
-    return 1;
+  etc::log::info("centuriond stopping: {}", daemon::lifecycle_exit_name(exit_reason));
+
+  bool       stopped_serving = false;
+  const auto report          = lifecycle->shutdown(host::shutdown_hooks{
+      .request_stop_ = [&] { stop_source.request_stop(); },
+      .stop_serving_ =
+          [&] {
+            if (auto stopped = runtime.shutdown(); !stopped) {
+              etc::log::error("centuriond failed: {}", stopped.error());
+            }
+            stopped_serving = true;
+          },
+      .terminate_          = [] { /* the process ends by returning from main; see below. */ },
+      .force_terminate_    = [] { ::_exit(70); },
+      .observe_unresolved_ = [&] { return daemon::host_lifecycle::observe_unresolved(runtime); },
+  });
+
+  if (report.outcome_ == host::shutdown_outcome::forced) {
+    etc::log::error("centuriond did not drain within {}ms; the force deadline owns the ending: {}",
+                    policy->graceful_shutdown_.count(), report.detail_);
+    // Returning here would unwind the runtime a handler is still executing
+    // inside, which is the use-after-free ADR-0051's forced path exists to
+    // avoid. The armed watchdog ends this process; this loop only declines to
+    // beat it to it.
+    for (;;) {
+      struct ::timespec pause{.tv_sec = 3600, .tv_nsec = 0};
+      ::nanosleep(&pause, nullptr);
+    }
   }
-  etc::log::info("centuriond stopped cleanly");
+
+  if (!stopped_serving) {
+    if (auto stopped = runtime.shutdown(); !stopped) {
+      etc::log::error("centuriond failed: {}", stopped.error());
+      return 1;
+    }
+  }
+  if (!report.detail_.empty()) {
+    etc::log::warn("centuriond shutdown detail: {}", report.detail_);
+  }
+  etc::log::info("centuriond stopped cleanly ({})", host::shutdown_outcome_name(report.outcome_));
   return 0;
 }

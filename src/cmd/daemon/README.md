@@ -18,7 +18,8 @@ libraries below.
 
 | Path | Library / unit | Owns |
 |------|----------------|------|
-| `main.cpp` | `centuriond` exe | Process entry: healthcheck, lifecycle loop, signals. |
+| `main.cpp` | `centuriond` exe | Process entry: healthcheck, lifecycle loop, signals, exit policy. |
+| `lifecycle.cppm`, `lifecycle.cpp` | `centurion::daemon_lifecycle` (`centurion.daemon.lifecycle`) | The composed host lifecycle (ADR-0053): the admission gate, the liveness registry, the force-deadline watchdog, the idle-retirement decision, and the bounded shutdown. **This target carries the only production link edge to `centurion::host`.** A library rather than code in `main.cpp` so tests can link it. |
 | `config.cppm` | (module, owned by the exe) | Command-line schema + effective invocation resolution. Composition-root policy; nothing else links it. |
 | `config/` | `centurion::daemon_workspace_tool_config` (`centurion.daemon.workspace_tool_config`) | The workspace-tool configuration entries, their GAP-011 reload classification (declared as data only — the daemon has no reload path, so nothing enforces it at runtime), the typed projection, and the redacted diagnostic. A library rather than part of `config.cppm` so a test target can link it. |
 | [`../../lib/runtime/`](../../lib/runtime/) | `centurion::runtime` (`centurion.daemon`) | The reusable composition root and lifecycle API. Production injects `runtime_configuration`; tests alone inject exported `engine_test_config`. See its [README](../../lib/runtime/README.md). |
@@ -32,15 +33,38 @@ on it, the reusable runtime composes both, and the entry point sees only that ru
 
 ```
 main.cpp ──▶ runtime (centurion::runtime) ──▶ model (daemon_model) ──▶ service (daemon_service)
-                     └───────────────────────────────────────▶ service
+        │            └───────────────────────────────────────▶ service
+        └──▶ daemon_lifecycle (centurion::daemon_lifecycle) ──▶ host (centurion::host)
 ```
 
-`main.cpp` links **only** `centurion::runtime`, so it sees just the runtime's
-lifecycle API — never a store, service, or transport type. Its production
-boundary is `runtime_configuration`; `engine_test_config` is an exported,
-test-only injection seam and is not command policy. The terminal CLI
-(`src/cmd/cli/`) does not link any of these; it reaches the daemon only through
-the `centurion.v1` Protobuf contract (ADR-0010).
+`main.cpp` sees the runtime's lifecycle API and nothing below it — never a
+store, service, or transport type. Its production boundary into the runtime is
+`runtime_configuration`; `engine_test_config` is an exported, test-only
+injection seam and is not command policy. The terminal CLI (`src/cmd/cli/`) does
+not link any of these; it reaches the daemon only through the `centurion.v1`
+Protobuf contract (ADR-0010).
+
+**ADR-0053 widened that boundary deliberately, and this is the record of it.**
+Until M6, `main.cpp` linked `centurion::runtime` alone. It now also links
+`centurion::daemon_lifecycle`, which links `centurion::host`. The reason is that
+ADR-0051 assigns the force deadline — an immediate `_exit` — and ADR-0049
+assigns the per-identity `flock` and the published pid record to the *process
+host*, not to a library its consumer embedded.
+[`docs/library-consumption.md`](../../../docs/library-consumption.md) states the
+same boundary from the consumer's side: "Embedded consumers must supply
+equivalent process supervision if they require a hard bound." So
+`centurion::runtime` composes none of it and acquires no link edge to
+`centurion::host` — enforced, not observed, by
+`centurion_assert_link_closure_excludes` in `tests/runtime/CMakeLists.txt`, with
+`tests/architecture`'s `liveness-to-host`, `client-to-host` and `cli-to-host`
+cases as its positive controls.
+
+What crosses back into the runtime is composed of `std` types only: a share of
+the liveness surface (`runtime_configuration::liveness_holds_`) and two erased
+probes (`admission_probe_`, `quiescence_probe_`). **An unset probe permits
+everything**, which is the contract every embedded, test and CLI composition
+relies on: a composition owning no host lifecycle has no transition to be gated
+for.
 
 ## Reading order
 

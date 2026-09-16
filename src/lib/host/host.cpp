@@ -736,7 +736,12 @@ auto acquire_host(const bootstrap_options& options, const host_launcher& launche
           .attestation_detail_ = bounded(attestation.detail_),
           .catalog_digest_     = launched->catalog_digest_,
           .ready_at_ms_        = now_epoch_ms(),
-          .idle_retirement_ms_ = launched->idle_retirement_ms_,
+          // The caller's option is the policy, and the launcher overrides it only by saying so
+          // explicitly. Reading the launch value unconditionally -- which is what this line did
+          // before task 6740 -- meant `bootstrap_options::idle_retirement_ms_` was read by nothing,
+          // so a caller that configured a grace published the launcher's default instead and the
+          // record named a policy the host was not applying.
+          .idle_retirement_ms_ = launched->idle_retirement_ms_.value_or(options.idle_retirement_ms_),
       };
       if (const auto write = publish_endpoint_record(paths.endpoint_, record); !write) {
         return boot_error(bootstrap_error_code::io, write.error());

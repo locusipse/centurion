@@ -84,7 +84,8 @@ TEST_CASE("a hold taken through the surface is counted by the built host registr
   auto held = surface.acquire(first_run, "coordinator");
   REQUIRE(held.has_value());
 
-  const auto composed = std::format("{}{}{}", first_run, cd::liveness_key_separator, "coordinator");
+  const auto composed =
+      std::format("{}{}{}{}", cd::liveness_composed_prefix, first_run, cd::liveness_key_separator, "coordinator");
   CHECK(registry->count() == 1);
   CHECK(registry->holds(composed));
   CHECK(registry->held_names() == std::vector<std::string>{composed});

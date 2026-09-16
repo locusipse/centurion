@@ -2880,6 +2880,18 @@ auto engine::wire_supervisors(state& runtime) -> std::expected<void, error> {
   return {};
 }
 
+// The composition seam `runtime_configuration` publishes and the seam the listeners consume are
+// required to be *one* type, not two that happen to be convertible. `centurion::runtime` cannot
+// name `service::admission_probe` in a public module interface -- `admission.hpp` belongs to a
+// privately linked library -- so the public alias is spelled in `std` terms, and this is what keeps
+// the two spellings honest. A change to either shape fails the build here, at the only place that
+// converts between them, rather than leaving the daemon quietly composing a probe the listeners no
+// longer read (ADR-0053).
+static_assert(std::is_same_v<admission_probe, service::admission_probe>,
+              "runtime_configuration::admission_probe_ must be the same type the listeners take");
+static_assert(std::is_same_v<quiescence_probe, service::quiescence_probe>,
+              "runtime_configuration::quiescence_probe_ must be the same type the listeners take");
+
 auto engine::start_transport(state& runtime) -> std::expected<void, error> {
   if (runtime._configuration.test_.on_phase_enter_) {
     runtime._configuration.test_.on_phase_enter_("start_transport");
@@ -2974,6 +2986,13 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
           .subscriber_bytes_ = limits.subscriber_bytes_,
           .max_inflight_     = limits.concurrent_rpcs_,
           .drain_deadline_   = limits.shutdown_drain_,
+          // The composition root's gate, reaching the one transport that has the fields today
+          // (ADR-0053). Both probes are forwarded or neither is: a listener that took only one
+          // would drain against half a boundary. Copies rather than moves because
+          // `start_transport` may compose several listeners from the same configuration, and the
+          // remaining three take these in tasks 6742 and 6743.
+          .admission_  = configuration.admission_probe_,
+          .quiescence_ = configuration.quiescence_probe_,
       });
       if (!local) {
         return std::unexpected(
@@ -3186,6 +3205,8 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
   return engine_configuration{
       .database_factory_                 = std::move(configuration.database_factory_),
       .extensions_                       = std::move(configuration.extensions_),
+      .admission_probe_                  = std::move(configuration.admission_probe_),
+      .quiescence_probe_                 = std::move(configuration.quiescence_probe_),
       .mode_                             = to_engine_mode(configuration.mode_),
       .activity_supervisor_              = {.max_concurrency_ = configuration.max_activity_concurrency_,
                                             .poll_interval_   = configuration.activity_poll_interval_},
@@ -3239,6 +3260,14 @@ auto migrate_database(std::filesystem::path database_path, std::filesystem::path
   }
   etc::log::info("SQLite ready at {} ({} migration(s) applied)", database_path.string(), *migrated);
   return {};
+}
+
+auto engine::workflows() const -> const store::workflow_repository* {
+  return _state->_workflows.get();
+}
+
+auto engine::activities() const -> const store::activity_repository* {
+  return _state->_activities.get();
 }
 
 // `runtime::state` is a daemon-private pimpl that owns exactly one `engine`
@@ -3305,6 +3334,25 @@ auto runtime::running() const -> bool {
 
 auto runtime::liveness() const -> const std::shared_ptr<liveness_holds>& {
   return _state->_liveness;
+}
+
+auto runtime::observe_durable(const durable_evidence_visitor& visitor) const -> bool {
+  if (!visitor || !_state->_engine) {
+    return false;
+  }
+  const auto* workflows  = _state->_engine->workflows();
+  const auto* activities = _state->_engine->activities();
+  // Checked, not assumed. The two repositories are built in different initialization phases --
+  // `build_repositories` and `register_activities` -- so a runtime observed between them has one
+  // and not the other, and a visitor invoked with `*activities` there would bind a reference to
+  // null. Refusing reports *unknown*, which every caller of this already distinguishes from *none*:
+  // `host::observe_retirement_evidence` is simply not called, so no retirement decision is taken,
+  // and `host::shutdown_host` records `unresolved_.observed_ == false`.
+  if (workflows == nullptr || activities == nullptr) {
+    return false;
+  }
+  visitor(*workflows, *activities);
+  return true;
 }
 
 auto runtime::shutdown() -> std::expected<void, std::string> {

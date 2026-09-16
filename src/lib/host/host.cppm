@@ -370,9 +370,21 @@ struct host_paths {
  * no runtime: it does not construct `daemon::runtime`, open a database, or arm a listener.
  */
 struct host_launch {
-  std::string  socket_target_;                                       /**< Canonical `unix:/absolute/path` target now serving. */
-  std::string  catalog_digest_;                                      /**< Catalog digest observed at readiness. */
-  std::int64_t idle_retirement_ms_{default_idle_retirement.count()}; /**< Idle policy the host will apply (task 6475). */
+  std::string socket_target_;  /**< Canonical `unix:/absolute/path` target now serving. */
+  std::string catalog_digest_; /**< Catalog digest observed at readiness. */
+  /**
+   * @brief Idle policy the launcher actually applies, when it differs from the one it was asked for.
+   *
+   * Engaged only by a launcher that resolved a *different* policy than
+   * `bootstrap_options::idle_retirement_ms_` asked for; empty means "the option, unchanged", which
+   * is what `acquire_host` then publishes. It is an option rather than a defaulted number because
+   * the two are not distinguishable otherwise, and the trap that cost this milestone a scenario is
+   * exactly that indistinguishability: a defaulted 60000 read as a deliberate 60000 silently
+   * overwrote a caller's configured policy, so the record advertised a grace no part of the process
+   * was applying (task 6740, scenario 2912). With the option engaged or empty, the published value
+   * is always the applied one and the record can be asserted against directly.
+   */
+  std::optional<std::int64_t> idle_retirement_ms_{};
 };
 
 /**
@@ -422,7 +434,15 @@ struct bootstrap_options {
   host_requirement          requirement_;                /**< Identity and catalog the caller requires. */
   std::chrono::milliseconds readiness_deadline_{30'000}; /**< Bound on *waiting* for another caller's host. */
   std::chrono::milliseconds poll_interval_{25};          /**< Waiter poll cadence. */
-  std::int64_t              idle_retirement_ms_{default_idle_retirement.count()}; /**< Idle policy to publish (task 6475). */
+  /**
+   * @brief Idle policy this host applies, and therefore the one it publishes.
+   *
+   * Read by `acquire_host` and carried onto the published record unless the launcher reports a
+   * different applied policy in `host_launch::idle_retirement_ms_`. Before task 6740 this field was
+   * read by nothing at all and the record carried the launch value instead, so a caller that set
+   * this published a policy it was not applying.
+   */
+  std::int64_t idle_retirement_ms_{default_idle_retirement.count()};
 };
 
 /**

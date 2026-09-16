@@ -45,6 +45,37 @@ import std;
 
 namespace centurion::daemon {
 
+/**
+ * @brief Erased drain-aware admission probe, identical to `service::admission_probe`.
+ *
+ * It lives in this partition, beside the liveness surface, because the two are halves of one thing:
+ * everything a composition root hands the runtime so the runtime can take part in a host lifecycle
+ * it does not own. The partition's defining property is what makes it the right home -- it imports
+ * `std` alone, so every type on this seam is spelled in `std` terms and `centurion::runtime`
+ * acquires no link edge from carrying them.
+ *
+ * Spelled here rather than imported from `src/lib/daemon_service/admission.hpp` because that header
+ * is private to `centurion::daemon_service`, which `centurion::runtime` links privately -- a public
+ * configuration field may not name it. The two aliases are the same type, and `engine.cpp`
+ * static-asserts that rather than trusting this comment, so a change to either shape fails the
+ * build at the one place that converts between them instead of quietly becoming a second seam.
+ *
+ * **An empty probe admits everything.** That is the contract every embedded, test and CLI
+ * composition relies on, not an accident of `std::function`'s empty state: a composition owning no
+ * host lifecycle has no transition to be gated for.
+ */
+export using admission_probe = std::function<std::shared_ptr<void>()>;
+
+/**
+ * @brief Erased drain-aware durable-write probe, identical to `service::quiescence_probe`.
+ *
+ * Same erased type and same empty-is-permissive contract as `admission_probe`, for a different
+ * question: an admission lease is a *decision*, taken at the durable boundary under the mutex that
+ * moves the lifecycle state, while this is a *wait*, taken anywhere that strictly encloses the
+ * write (ADR-0051).
+ */
+export using quiescence_probe = std::function<std::shared_ptr<void>()>;
+
 /** @brief Byte ceiling on a caller-supplied liveness label. */
 export inline constexpr std::size_t max_liveness_label_bytes = 64;
 
@@ -58,6 +89,20 @@ export inline constexpr std::size_t max_liveness_run_id_bytes = 64;
  * is unambiguously the separator and a key parses back to exactly the pair it was built from.
  */
 export inline constexpr char liveness_key_separator = '/';
+
+/**
+ * @brief Marker byte every composed registry name begins with.
+ *
+ * Excluded from `is_permitted_liveness_byte`'s charset, so no run id and no caller label can
+ * produce it and no *composed* key can be mistaken for a plain one. It exists for the converse
+ * hazard, which the separator alone could not close (task 6751): `admission_gate`'s required-holds
+ * barrier counts plain integration names that never pass this surface's validation, so a required
+ * hold named `acme/worker` used to split on its first `/` and be reported as run `acme` -- a run id
+ * that does not exist and that nobody asked for. Marking composed keys *structurally* rather than
+ * searching for a separator makes that attribution impossible to forge: a name is composed only
+ * when this surface composed it.
+ */
+export inline constexpr char liveness_composed_prefix = '@';
 
 /**
  * @brief Whether one byte may appear in a run id or a caller label.
@@ -117,7 +162,7 @@ export [[nodiscard]] inline auto liveness_hold_key(std::string_view run_id, std:
   if (auto checked = validate_liveness_component(label, "label", max_liveness_label_bytes); !checked) {
     return std::unexpected(std::move(checked.error()));
   }
-  return std::format("{}{}{}", run_id, liveness_key_separator, label);
+  return std::format("{}{}{}{}", liveness_composed_prefix, run_id, liveness_key_separator, label);
 }
 
 /**
@@ -166,11 +211,28 @@ export struct liveness_status {
  * @return The pair, or a name with an empty `run_id_` when `key` was not composed by this surface.
  */
 export [[nodiscard]] inline auto parse_liveness_hold_key(std::string_view key) -> liveness_hold_name {
-  const auto separator = key.find(liveness_key_separator);
-  if (separator == std::string_view::npos) {
-    return liveness_hold_name{.run_id_ = {}, .label_ = std::string(key)};
+  // Reported whole, with an empty `run_id_`, unless this surface can prove it composed the name.
+  // The proof is three conjuncts and every one of them is needed: the marker byte, which no
+  // component can contain; exactly one separator, which no component can contain either; and both
+  // components passing the very validation `liveness_hold_key` applied on the way in. A name that
+  // fails any of them is a foreign registry name -- a required hold, most likely -- and attributing
+  // it to a run would invent a run id (task 6751).
+  const auto uncomposed = [key] { return liveness_hold_name{.run_id_ = {}, .label_ = std::string(key)}; };
+  if (key.empty() || key.front() != liveness_composed_prefix) {
+    return uncomposed();
   }
-  return liveness_hold_name{.run_id_ = std::string(key.substr(0, separator)), .label_ = std::string(key.substr(separator + 1))};
+  const auto body      = key.substr(1);
+  const auto separator = body.find(liveness_key_separator);
+  if (separator == std::string_view::npos) {
+    return uncomposed();
+  }
+  const auto run_id = body.substr(0, separator);
+  const auto label  = body.substr(separator + 1);
+  if (!validate_liveness_component(run_id, "run id", max_liveness_run_id_bytes) ||
+      !validate_liveness_component(label, "label", max_liveness_label_bytes)) {
+    return uncomposed();
+  }
+  return liveness_hold_name{.run_id_ = std::string(run_id), .label_ = std::string(label)};
 }
 
 /**

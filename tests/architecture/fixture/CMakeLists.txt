@@ -18,3 +18,18 @@ centurion_assert_link_closure_excludes(
   RULE "integration-facing target depends on the host retirement library"
   TARGETS liveness_surface_tests
   FORBIDDEN centurion_host)
+
+# ADR-0053's controls. The forbidden edge is wired one hop away in each case, so
+# each proves the guard walks a closure rather than only a direct link, and each
+# names a target that exists in the fixture -- a guard that passes because it
+# resolved no target is not evidence, which is the failure mode a typo'd module
+# name produced before.
+centurion_assert_link_closure_excludes(
+  RULE "protocol-client target depends on the host lifecycle library"
+  TARGETS centurion_client
+  FORBIDDEN centurion_host)
+
+centurion_assert_link_closure_excludes(
+  RULE "CLI target depends on the host lifecycle library"
+  TARGETS centurion-cli
+  FORBIDDEN centurion_host)

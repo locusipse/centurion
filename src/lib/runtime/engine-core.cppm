@@ -10,6 +10,9 @@
 export module centurion.daemon:core;
 
 import :error;
+// The host-lifecycle composition seam: `admission_probe` and `quiescence_probe`, spelled in `std`
+// terms so carrying them costs this partition no link edge (ADR-0053).
+import :liveness;
 
 import centurion.config;
 import centurion.daemon.model;
@@ -74,6 +77,10 @@ export struct engine_configuration {
   std::shared_ptr<database_connection_factory> database_factory_{}; /**< Edge-injected SQLite connection factory. */
   std::shared_ptr<extension::registry> extensions_{}; /**< Host-owned extension registry composed into activity dispatch and
                                                          `lua-5.5-v3` (ADR-0052); unset is the stock daemon composition. */
+  admission_probe
+      admission_probe_{}; /**< Host-owned drain-aware admission probe (ADR-0050, ADR-0053); unset admits everything. */
+  quiescence_probe
+      quiescence_probe_{}; /**< Host-owned drain-aware durable-write probe (ADR-0051, ADR-0053); unset permits everything. */
   engine_mode                 mode_{engine_mode::continuous};                          /**< Engine lifecycle mode. */
   activity::supervisor_config activity_supervisor_{4, std::chrono::milliseconds(250)}; /**< Activity admission policy. */
   workflow::supervisor_config workflow_supervisor_{
@@ -160,6 +167,18 @@ public:
    * @post All owned runtime state is released, including when a supervisor reports an error.
    */
   auto shutdown() -> std::expected<void, error>;
+
+  /**
+   * @brief The durable workflow repository, or `nullptr` before `build_repositories` has run.
+   * @return Borrowed repository, valid until `shutdown()`.
+   */
+  [[nodiscard]] auto workflows() const -> const store::workflow_repository*;
+
+  /**
+   * @brief The durable activity repository, or `nullptr` before `register_activities` has run.
+   * @return Borrowed repository, valid until `shutdown()`.
+   */
+  [[nodiscard]] auto activities() const -> const store::activity_repository*;
 
 private:
   // Ordered initialization phases (tech-spec 524 §2). `initialize()` runs them in

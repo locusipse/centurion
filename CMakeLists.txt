@@ -274,6 +274,40 @@ add_subdirectory(src/lib)
 add_subdirectory(src/cmd)
 
 include(cmake/architecture.cmake)
+# ADR-0053 gives `centurion::host` its first production consumer, so the library
+# is no longer reachable only from tests and the claim that it stays host-side
+# needs enforcing rather than observing. The host library links
+# `centurion::extension` deliberately (ADR-0046's process attestation), which is
+# itself a declared client-execution target, so an edge from the CLI or the
+# protocol client to the host would drag a daemon execution component into a
+# client -- exactly what ADR-0042 forbids. The rule above would catch that only
+# through the `extension` hop; naming the host library directly makes the
+# diagnostic say what actually went wrong. `tests/architecture`'s
+# `client-to-host` and `cli-to-host` cases are its positive controls.
+#
+# Asserted BEFORE the ADR-0010 rule deliberately. On the real target graph the
+# ADR-0010 rule would also reject the edge, but only through the `extension`
+# hop, and the diagnostic would name a dependency the author never wrote. First
+# failure wins, so ordering is what decides which diagnostic an author reads.
+centurion_assert_link_closure_excludes(
+  RULE "protocol-client target depends on the host lifecycle library"
+  TARGETS centurion_client
+  FORBIDDEN centurion::host)
+
+# Gated on the option that *builds* the target, never on `if(TARGET ...)`. The
+# difference matters: a `if(TARGET)` guard silently skips the rule the day the
+# target is renamed, which is exactly the "passes because it resolved nothing"
+# failure this milestone is guarding against. Keyed to the option, a configure
+# that builds the CLI always runs the rule, and the function's own missing-target
+# FATAL_ERROR fires if the name ever stops resolving. The protocol client is not
+# gated because nothing turns it off.
+if(CENTURION_BUILD_CLI)
+  centurion_assert_link_closure_excludes(
+    RULE "CLI target depends on the host lifecycle library"
+    TARGETS centurion-cli
+    FORBIDDEN centurion::host)
+endif()
+
 centurion_assert_target_architecture(
   SHARED_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/lib"
   CLI_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/cmd/cli"
@@ -281,6 +315,7 @@ centurion_assert_target_architecture(
   CLIENT_LIBRARY_DIRECTORY "${CENTURION_SOURCE_ROOT}/src/lib/client"
   CLIENT_EXECUTION_TARGETS centurion::store centurion::workflow
                            centurion::model centurion::activity centurion::extension)
+
 
 if(BUILD_TESTING)
   add_subdirectory(tests)

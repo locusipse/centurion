@@ -297,11 +297,12 @@ TEST_CASE("a hostile run id is refused on the same terms as a label", "[runtime]
 }
 
 TEST_CASE("a composed key parses back to exactly the pair it was built from", "[runtime][liveness][SCN-2908]") {
-  // The status report reconstructs the pair by splitting at the first separator. That is only
-  // unambiguous because neither component may contain one, which the validation above enforces.
+  // A composed key carries a marker byte the charset excludes, then the pair. The status report
+  // reconstructs the pair only from a key that carries that marker *and* whose components pass the
+  // same validation they passed on the way in.
   const auto key = cd::liveness_hold_key(first_run, "acme.worker:1");
   REQUIRE(key.has_value());
-  CHECK(*key == std::format("{}{}{}", first_run, cd::liveness_key_separator, "acme.worker:1"));
+  CHECK(*key == std::format("{}{}{}{}", cd::liveness_composed_prefix, first_run, cd::liveness_key_separator, "acme.worker:1"));
 
   const auto parsed = cd::parse_liveness_hold_key(*key);
   CHECK(parsed.run_id_ == first_run);
@@ -313,6 +314,35 @@ TEST_CASE("a composed key parses back to exactly the pair it was built from", "[
   const auto foreign = cd::parse_liveness_hold_key("required-fixture");
   CHECK(foreign.run_id_.empty());
   CHECK(foreign.label_ == "required-fixture");
+}
+
+TEST_CASE("a foreign required-hold name cannot forge a run attribution", "[runtime][liveness][SCN-2908]") {
+  // Task 6751. `admission_gate`'s required-holds barrier counts plain names that never pass this
+  // surface's validation -- they are handed to the gate by whoever builds it. While a composed key
+  // was recognised by searching for the first separator, a required hold named `acme/worker` parsed
+  // as run `acme`, label `worker`, and the status report named a run id that does not exist and
+  // that nobody asked for.
+  //
+  // Reverting `parse_liveness_hold_key` to a separator search makes this case fail: `run_id_`
+  // becomes "acme" and `label_` becomes "worker".
+  const auto forged = cd::parse_liveness_hold_key("acme/worker");
+  CHECK(forged.run_id_.empty());
+  CHECK(forged.label_ == "acme/worker");
+
+  // The marker alone is not enough either: a foreign name that happens to begin with it, or one
+  // whose components would never have been accepted, is still not this surface's.
+  const auto marked = cd::parse_liveness_hold_key(std::format("{}acme/wor ker", cd::liveness_composed_prefix));
+  CHECK(marked.run_id_.empty());
+  CHECK(marked.label_ == std::format("{}acme/wor ker", cd::liveness_composed_prefix));
+
+  const auto unseparated = cd::parse_liveness_hold_key(std::format("{}acme", cd::liveness_composed_prefix));
+  CHECK(unseparated.run_id_.empty());
+  CHECK(unseparated.label_ == std::format("{}acme", cd::liveness_composed_prefix));
+
+  // And the marker byte itself is outside the permitted charset, so no run id and no label can
+  // introduce one: a composed key is the only key that can carry it in the leading position.
+  CHECK_FALSE(cd::is_permitted_liveness_byte(cd::liveness_composed_prefix));
+  CHECK_FALSE(cd::liveness_hold_key(first_run, std::format("{}worker", cd::liveness_composed_prefix)).has_value());
 }
 
 TEST_CASE("the surface a runtime was configured with is the one it hands back", "[runtime][liveness][SCN-2906]") {
