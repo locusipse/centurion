@@ -201,14 +201,29 @@ auto resolve_configuration(std::span<const configuration_entry> profile, std::sp
   return result;
 }
 
+auto configuration_source_name(configuration_source source) -> std::string_view {
+  switch (source) {
+  case configuration_source::defaults:
+    return "defaults";
+  case configuration_source::profile:
+    return "profile";
+  case configuration_source::invocation:
+    return "invocation";
+  }
+  return "defaults";
+}
+
+auto configuration_provenance_of(const effective_configuration& configuration, std::string_view key) -> configuration_source {
+  const auto found = std::ranges::find_if(configuration.provenance_, [key](const auto& item) { return item.key_ == key; });
+  return found == configuration.provenance_.end() ? configuration_source::defaults : found->source_;
+}
+
 auto policy_snapshot_json(const effective_configuration& configuration) -> std::string {
   std::string provenance;
   for (const auto& item : configuration.provenance_) {
     if (!provenance.empty())
       provenance.push_back(',');
-    const auto source = item.source_ == configuration_source::defaults  ? "defaults"
-                        : item.source_ == configuration_source::profile ? "profile"
-                                                                        : "invocation";
+    const auto source = configuration_source_name(item.source_);
     std::format_to(std::back_inserter(provenance), R"json("{}":"{}")json", item.key_, source);
   }
   return std::format(

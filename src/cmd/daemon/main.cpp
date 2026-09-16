@@ -235,6 +235,36 @@ auto main(int argc, char** argv) -> int {
   // handlers.
   const auto mode = invocation->configuration_.mode_;
 
+  // The effective policy is resolved once, here, above every mode branch,
+  // because four different consumers need pieces of it and one of them --
+  // the startup line below -- must answer for `--migrate-only` too. The host
+  // identity needs the fingerprint, the retirement decision needs the idle
+  // grace, and the bounded shutdown needs both deadlines. `runtime::initialize`
+  // resolves the same two tiers again for its own snapshots; resolution is a
+  // pure function of those spans, so the two answers are the same answer.
+  //
+  // A failure here is not reachable through `load_invocation`, which resolves
+  // the same two spans and refuses an invalid policy with exit 2. It is checked
+  // rather than asserted because the spans are data: an embedded composition
+  // root that assembles them itself reaches this line without passing through
+  // that edge.
+  const auto policy = runtime_policy::resolve_configuration(invocation->configuration_.profile_configuration_,
+                                                            invocation->configuration_.invocation_configuration_);
+  if (!policy) {
+    etc::log::error("centuriond failed: runtime configuration is invalid: {}", policy.error());
+    return 1;
+  }
+
+  // Observable before any run exists (scenario 2918, US8). The fingerprint is
+  // the identity component `verify_compatibility` refuses a mismatched joiner
+  // on, and the provenance is what distinguishes "this operator chose 60s" from
+  // "nobody chose anything". Neither can disclose a secret: `api_key` and
+  // `credential` are excluded from both the provenance list and the canonical
+  // string the fingerprint digests.
+  etc::log::info("centuriond effective configuration: fingerprint {}, idle_grace {}ms (provenance {})", policy->fingerprint_,
+                 policy->idle_grace_.count(),
+                 runtime_policy::configuration_source_name(runtime_policy::configuration_provenance_of(*policy, "idle_grace")));
+
   if (mode == daemon::run_mode::migrate_only) {
     auto runtime_configuration = daemon::config_policy::to_runtime_configuration(std::move(invocation->configuration_));
     if (auto migrated = daemon::migrate_database(std::move(runtime_configuration.database_path_),
@@ -294,19 +324,6 @@ auto main(int argc, char** argv) -> int {
   // the invocation's strings and callback, so mutating it afterwards would
   // leave the runtime with its original, unhooked values.
   auto runtime_configuration = daemon::config_policy::to_runtime_configuration(std::move(invocation->configuration_));
-
-  // The effective policy is resolved once, here, because three different
-  // consumers need pieces of it before the engine exists: the host identity
-  // needs the fingerprint, the retirement decision needs the idle grace, and
-  // the bounded shutdown needs both deadlines. `runtime::initialize` resolves
-  // the same two tiers again for its own snapshots; resolution is a pure
-  // function of those spans, so the two answers are the same answer.
-  const auto policy = runtime_policy::resolve_configuration(runtime_configuration.profile_configuration_,
-                                                            runtime_configuration.invocation_configuration_);
-  if (!policy) {
-    etc::log::error("centuriond failed: runtime configuration is invalid: {}", policy.error());
-    return 1;
-  }
 
   // The host lifecycle is composed here (ADR-0053) and only for a process that
   // is actually acting as a host: a continuous invocation serving the

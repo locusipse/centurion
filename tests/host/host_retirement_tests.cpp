@@ -31,6 +31,7 @@
 
 import centurion.config;
 import centurion.host;
+import centurion.runtime.policy;
 import centurion.store;
 import std;
 
@@ -379,6 +380,74 @@ TEST_CASE("a host that finds no runs is not kept alive by history", "[host][reti
 
   // Scenario 2670: the final runnable activity has completed, and the host retires.
   auto settled = ch::observe_retirement_evidence(repository, activities, idle_evidence());
+  REQUIRE(settled.has_value());
+  CHECK_FALSE(settled->runnable_work_);
+  CHECK(ch::classify_retirement(*settled) == ch::retirement_decision::retire);
+}
+
+TEST_CASE("a configured zero idle grace retires only once a real run reaches a terminal state",
+          "[host][retirement][configuration][SCN-2914]") {
+  // Scenario 2914. The grace here is not a literal: it is resolved from the
+  // closed configuration tiers by the same `resolve_configuration` the daemon
+  // edge now feeds, so this asserts what an operator who writes
+  // `{"idle_grace":"0ms"}` actually gets. Two distinct things have to hold, and
+  // a test that constructed `milliseconds::zero()` directly would establish
+  // neither.
+  //
+  // First, that zero survives configuration at all. `parse_unsigned` rejects a
+  // zero count, and `idle_grace` is the only key parsed with `allow_zero` -- so
+  // "0ms" reaching the resolver as a value rather than as a refusal is a
+  // property of that one flag, and deleting it fails the REQUIRE below.
+  const auto configured = centurion::runtime_policy::resolve_configuration(
+      std::array{centurion::runtime_policy::configuration_entry{.key_ = "idle_grace", .value_ = "0ms"}},
+      std::span<const centurion::runtime_policy::configuration_entry>{});
+  INFO((configured.has_value() ? std::string{} : configured.error()));
+  REQUIRE(configured.has_value());
+  REQUIRE(configured->idle_grace_ == std::chrono::milliseconds::zero());
+
+  // And it is `profile`, not `defaults`: a configured zero is distinguishable
+  // from an unconfigured host, which is what stops "retire immediately" from
+  // being what every stock daemon silently asks for.
+  CHECK(centurion::runtime_policy::configuration_provenance_of(*configured, "idle_grace") ==
+        centurion::runtime_policy::configuration_source::profile);
+
+  // Second, that a zero grace is still the *last* conjunct. The evidence is read
+  // from real durable state rather than constructed, because the conjunct that
+  // must veto here -- `runnable_work_` -- is one an observer has to actually
+  // look for.
+  retirement_workspace workspace("configured-zero-grace");
+  auto                 connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::workflow_repository repository(connection);
+  centurion::store::activity_repository activities(connection);
+  REQUIRE(repository.insert_definition(sample_definition()).has_value());
+  REQUIRE(repository.create_run(sample_run()).has_value());
+  REQUIRE(repository
+              .transition_run(transition_to(run_status::pending, 1, run_status::runnable, "01980000-0000-7000-8000-000000000040",
+                                            "workflow.runnable", 2))
+              .has_value());
+
+  auto evidence        = idle_evidence();
+  evidence.idle_grace_ = configured->idle_grace_;
+  evidence.idle_for_   = std::chrono::milliseconds::zero();
+
+  auto executing = ch::observe_retirement_evidence(repository, activities, evidence);
+  REQUIRE(executing.has_value());
+  CHECK(executing->runnable_work_);
+  CHECK(ch::classify_retirement(*executing) == ch::retirement_decision::active_work);
+
+  // Once the run is terminal and nothing else retains the host, the zero grace
+  // adds no further delay of its own.
+  REQUIRE(repository
+              .transition_run(transition_to(run_status::runnable, 2, run_status::running, "01980000-0000-7000-8000-000000000041",
+                                            "workflow.running", 3))
+              .has_value());
+  REQUIRE(repository
+              .transition_run(transition_to(run_status::running, 3, run_status::completed, "01980000-0000-7000-8000-000000000042",
+                                            "workflow.completed", 4))
+              .has_value());
+
+  auto settled = ch::observe_retirement_evidence(repository, activities, evidence);
   REQUIRE(settled.has_value());
   CHECK_FALSE(settled->runnable_work_);
   CHECK(ch::classify_retirement(*settled) == ch::retirement_decision::retire);

@@ -300,12 +300,28 @@ not. And a fully idle daemon, which previously issued no durable queries at all,
 now runs two per poll interval forever, one of them scaling with the number of
 live runs, because an idle host cannot discover that it is idle without asking;
 the cadence is one second by default and an explicit stop is not bounded by it.
-Three things in this area remain open and are named rather than implied:
+The idle grace an operator gets is now the one they configured (task 6741).
+`runtime_configuration::{profile,invocation}_configuration_` -- the two spans
+`runtime_policy::resolve_configuration` reads, which no composition in the tree
+populated -- are populated at the daemon's invocation edge from the same
+GAP-011 tiers every other daemon key resolves through: the `~/.centurion/config`
+file maps onto the policy's *profile* tier, the `CENTURION_IDLE_GRACE`
+environment variable and any future flag onto its *invocation* tier, and an
+unset key emits no entry at all, so "not configured" stays distinguishable from
+"configured to the default". The key is the policy's existing closed
+`idle_grace`, not a second spelling of it. A consequence worth stating: the
+effective-configuration fingerprint carried by the host identity was a constant
+over compiled defaults in every stock daemon ever started and is now genuinely
+variable, which makes the `incompatible` exit above reachable rather than
+latent -- two daemons over one database whose configured graces differ contend
+for one lock and the loser is refused with exit 1 instead of joining.
+
+Two things in this area remain open and are named rather than implied:
 only `unix_listener` has probe fields, so `tcp_listener`, `tls_listener` and
-`inprocess_server` stay unleased until tasks 6742 and 6743; nothing populates
-`runtime_configuration::{profile,invocation}_configuration_`, so the grace a
-stock daemon applies is still the compiled 60-second default until task 6741;
-and the poll interval is not operator-configurable for the same reason.
+`inprocess_server` stay unleased until tasks 6742 and 6743; and the poll
+interval is still compiled rather than operator-configurable (task 6799 --
+it is not one of the eleven keys `runtime_policy` declares closed, so exposing
+it is a decision about that closed set rather than one more schema entry).
 
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and

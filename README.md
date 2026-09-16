@@ -602,7 +602,7 @@ compatible thereafter, and holds five entries:
 
 | Path                    | Contents                                                                 | Written by |
 |--------------------------|---------------------------------------------------------------------------|------------|
-| `~/.centurion/config`    | A JSON object of settings. The daemon accepts `port` (1-65535), `database`, `migrations`, `listen`, `max_activities`, and `max_workflows` — each also overridable by the matching `CENTURION_<KEY>` environment variable and its CLI flag — plus the nested `workspace.tools.*` keys below, which have an environment override but no flag. Those are the keys of the schema declared in its composition root. The CLI reads only `port`. Absent → built-in defaults apply; malformed JSON, an invalid value, or (for the daemon) an unknown key is a hard error, never a silent fallback. The resulting diagnostic names at most a declared key and never the file's path, its contents, or the rejected value. | The operator (optional) |
+| `~/.centurion/config`    | A JSON object of settings. The daemon accepts `port` (1-65535), `database`, `migrations`, `listen`, `max_activities`, and `max_workflows` — each also overridable by the matching `CENTURION_<KEY>` environment variable and its CLI flag — plus `idle_grace` and the nested `workspace.tools.*` keys below, which have an environment override but no flag. Those are the keys of the schema declared in its composition root. The CLI reads only `port`. Absent → built-in defaults apply; malformed JSON, an invalid value, or (for the daemon) an unknown key is a hard error, never a silent fallback. The resulting diagnostic names at most a declared key and never the file's path, its contents, or the rejected value. | The operator (optional) |
 | `~/.centurion/client.json` | Optional closed version-1 CLI/TUI endpoint profile. `transport` is `loopback`, `unix`, or `tls`; Unix accepts only a canonical `unix:/absolute/socket-path` target and otherwise uses the absolute `centuriond-v1.sock` path beneath this configuration root's `runtime/`, so insecure profiles cannot name network authorities. TLS requires a target plus absolute readable `trust_roots`, client `certificate`, and client `private_key` references. `deadline_ms` is bounded to 1–300000. Absence preserves loopback compatibility. Run start/show/watch use configured Unix or mutual-TLS gRPC with deadlines, cancellation, and progress-aware cursor resumption. REPL/TUI fail closed on gRPC until those listeners expose their required unary ConsoleService operations. `ArtifactService` is a daemon-served surface only; the CLI carries no client-side artifact surface on any transport. The client never substitutes local execution or filesystem authority. | The operator (optional) |
 | `~/.centurion/token`     | The daemon's loopback bearer token: 64 lowercase hex characters, owner-only (`0600`) permissions. | The daemon on native first use; the installed-stack installer seeds the same format before creating its file bind (question 814) |
 | `~/.centurion/service-plane.json` | Optional closed version-1 JSON policy validated and frozen at daemon invocation assembly. Absence admits only the owner-local Unix policy, reserving a socket path beneath `~/.centurion/runtime/`; remote TLS stays off. Enabling remote access requires an explicit bind, real readable trust-root/certificate files, an owner-only private key, and exact 64-character lowercase SHA-256 leaf-fingerprint mappings to principal/scopes. Unknown or duplicate fields, unsafe references, and inconsistent or excessive limits fail startup. | The operator (optional) |
@@ -633,6 +633,37 @@ so far — `~/.centurion/config` is the "user" tier; no "system" or "project"
 tier is defined for Centurion configuration yet. The daemon applies the same
 tiering to every key in its configuration schema; the CLI resolves `port`
 through `centurion::config::resolve_endpoint_port` (no flag tier).
+
+**Host retirement policy.** `idle_grace` is how long a host stays alive after it
+becomes safely idle before retiring itself: a duration with a required unit
+suffix (`"2000ms"`, `"60s"`), defaulting to 60 seconds and bounded at 24 hours.
+Zero is a valid setting and is not a way to abandon live work — retirement is a
+conjunction and the grace is its last term, so a host with runnable work, an
+armed timer or a live integration hold stays up whatever the grace says.
+
+It is the daemon's one *runtime-policy* key, and it resolves twice: through the
+same GAP-011 tiers as every key above, and then through
+`centurion::runtime_policy`'s own closed eleven-key set, whose spelling it
+reuses. The file tier maps onto that resolver's `profile` tier and the
+environment tier onto its `invocation` tier; an unset key contributes nothing,
+so the compiled default resolves with `defaults` provenance and stays
+distinguishable from the same value written down. `idle_grace_ms` is the field
+name the policy *snapshot* renders the resolved value under, not a
+configuration key: setting it is an unknown key and fails startup.
+
+The daemon reports what it resolved before any run exists, so the value, its
+provenance, and the resulting effective-configuration fingerprint are readable
+from a startup log alone:
+
+```text
+centuriond effective configuration: fingerprint 3f2a…, idle_grace 2000ms (provenance profile)
+```
+
+That fingerprint is part of the host identity comparison. Two daemons over one
+database contend for a single lock by design, and a second daemon whose
+configured policy differs from the running one is refused `incompatible` with
+exit 1 rather than joining it — so changing this key takes effect on a restart
+of the host that owns the identity, not by starting another beside it.
 
 **Workspace-tool configuration.** Version 1 freezes defaults of a 4 KiB
 canonical relative path, 256 KiB read, 384 KiB serialized result, eight

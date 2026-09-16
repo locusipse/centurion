@@ -189,6 +189,18 @@ listeners are implemented.
 - **GAP-006** — schema carries continuation lineage (`continued_from_run_id`,
   `history_generation`, `replay_count`) and lineage invariants are tested;
   `continue_as_new` behavior itself is unimplemented.
+- **GAP-011** — the precedence order is implemented for the daemon's whole
+  schema, and as of M6 the *runtime-policy* tiers it feeds are populated too:
+  `runtime_configuration::{profile,invocation}_configuration_` receive the
+  daemon's resolved `idle_grace`, mapping the file tier onto `profile` and the
+  environment tier onto `invocation`, so the effective configuration a host
+  freezes — and the fingerprint its identity carries — reflects what an operator
+  configured rather than compiled defaults alone. An unset key emits no entry,
+  keeping `defaults` provenance meaningful. Still open and unchanged: no
+  "system" or "project" tier, no reload path (so every reload class is a
+  declaration), no secret references, and an environment tier that is not closed
+  — `apply_environment` iterates declared keys, so an unrecognised `CENTURION_*`
+  variable is ignored rather than refused (task 6798).
 - **GAP-015** — deterministic foundations exist (manual executor with virtual
   time, injected clocks and UUIDv7 sources, real-DB crash/restart tests). The
   interactive-console slice adds SQLite-trigger failpoints at submission,
