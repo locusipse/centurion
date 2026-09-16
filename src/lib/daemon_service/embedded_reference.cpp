@@ -85,8 +85,8 @@ auto embedded_gate(cs::rpc_audit_recorder& audit, cs::audit_transport transport)
 } // namespace
 
 auto embedded_start_run(const std::filesystem::path& database_path, const cs::start_run_request& request,
-                        cs::audit_transport transport, std::string policy_snapshot, std::string budget_snapshot)
-    -> std::expected<cs::start_run_response, cs::error> {
+                        cs::audit_transport transport, std::string policy_snapshot, std::string budget_snapshot,
+                        cs::admission_probe admission) -> std::expected<cs::start_run_response, cs::error> {
   auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
   if (!database) {
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
@@ -95,7 +95,7 @@ auto embedded_start_run(const std::filesystem::path& database_path, const cs::st
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
   cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {},
-                                      std::move(policy_snapshot), std::move(budget_snapshot));
+                                      std::move(policy_snapshot), std::move(budget_snapshot), nullptr, std::move(admission));
   return cs::dispatch_start_run(service, request, embedded_gate<cs::rpc_operation::start_run>(audit, transport));
 }
 

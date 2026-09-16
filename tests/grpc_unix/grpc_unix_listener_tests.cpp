@@ -1764,6 +1764,13 @@ TEST_CASE("unix listener holds a quiescence lease across a mutating call and ref
   std::atomic<std::size_t>  leases_live{0};
   std::atomic<std::int64_t> sessions_seen_at_release{-1};
 
+  // Decision 1096's both-or-neither pair: this case is about the quiescence half, but a listener
+  // holding one probe without the other is refused at construction (task 6809), so the admission
+  // half is supplied too. It is deliberately always-granting and uncounted -- none of the five
+  // methods driven below is a new submission, so it is never consulted, and letting it share the
+  // quiescence counters would blur the two positions this case exists to keep apart.
+  const auto admission = []() -> cs::admission_lease { return std::make_shared<int>(1); };
+
   const auto probe = [&]() -> cs::quiescence_lease {
     if (draining.load(std::memory_order_acquire)) {
       return nullptr; // the host has stopped accepting durable writes
@@ -1789,6 +1796,7 @@ TEST_CASE("unix listener holds a quiescence lease across a mutating call and ref
       .blocking_executor_ = &blocking,
       .writer_executor_   = &writer,
       .console_engine_    = &consoles_engine,
+      .admission_         = admission,
       .quiescence_        = probe,
   });
   INFO((listener_created.has_value() ? std::string{} : listener_created.error()));
@@ -2237,4 +2245,103 @@ TEST_CASE("unix listener answers the model operations over the socket", "[grpc][
   REQUIRE(select_status.ok());
   CHECK(select_response.selection().provider() == provider);
   CHECK(select_response.selection().model() == model);
+}
+
+// Scenario 2932 for the owner-only Unix listener (task 6809, decision 1096).
+//
+// Before this check the Unix listener was the one transport of the four that would
+// start against half a boundary: a composition could set `admission_` and leave
+// `quiescence_` empty, and the listener would drain against new submissions while
+// leaving CancelRun and the four console mutations ungated -- silently, because an
+// empty probe legitimately means "no host lifecycle" and nothing could tell the two
+// apart at runtime.
+//
+// Deleting the check in `unix_listener::create` fails this.
+TEST_CASE("a half-wired probe pair is refused at unix listener construction", "[grpc][unix][drain][composition][SCN-2932]") {
+  temp_runtime runtime;
+  const auto   database_path = runtime.dir / "state.db";
+  seed_database(database_path);
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  casync::thread_executor   writer;
+  cs::console_engine        consoles_engine(database_path);
+
+  const auto admission  = []() -> cs::admission_lease { return std::make_shared<int>(1); };
+  const auto quiescence = []() -> cs::quiescence_lease { return std::make_shared<int>(1); };
+
+  const auto compose = [&](cs::admission_probe admission_probe, cs::quiescence_probe quiescence_probe) {
+    return cdaemon::unix_listener::create({
+        .socket_            = runtime.socket(),
+        .principal_         = std::string(mapped_principal),
+        .scopes_            = {"centurion.local.v1"},
+        .database_path_     = database_path,
+        .io_executor_       = &io,
+        .blocking_executor_ = &blocking,
+        .writer_executor_   = &writer,
+        .console_engine_    = &consoles_engine,
+        .admission_         = std::move(admission_probe),
+        .quiescence_        = std::move(quiescence_probe),
+    });
+  };
+
+  auto admission_only = compose(admission, {});
+  REQUIRE_FALSE(admission_only.has_value());
+  CHECK(admission_only.error() == "unix listener requires both host lifecycle probes or neither");
+
+  auto quiescence_only = compose({}, quiescence);
+  REQUIRE_FALSE(quiescence_only.has_value());
+  CHECK(quiescence_only.error() == "unix listener requires both host lifecycle probes or neither");
+
+  auto both = compose(admission, quiescence);
+  INFO((both.has_value() ? std::string{} : both.error()));
+  REQUIRE(both.has_value());
+  (*both)->shutdown();
+}
+
+// Scenario 2933 for the owner-only Unix listener: the pair defaults to empty, and
+// an empty pair permits everything -- which is what every embedded, test and CLI
+// composition that owns no host lifecycle relies on. The construction check above
+// must not turn "no probes" into a startup failure.
+TEST_CASE("a unix composition that sets no probe admits and permits everything, exactly as before",
+          "[grpc][unix][drain][composition][SCN-2933]") {
+  const cdaemon::unix_listener::config defaults{};
+  CHECK_FALSE(static_cast<bool>(defaults.admission_));
+  CHECK_FALSE(static_cast<bool>(defaults.quiescence_));
+
+  temp_runtime runtime;
+  const auto   database_path = runtime.dir / "state.db";
+  seed_database(database_path);
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  casync::thread_executor   writer;
+  cs::console_engine        consoles_engine(database_path);
+
+  auto created = cdaemon::unix_listener::create({
+      .socket_            = runtime.socket(),
+      .principal_         = std::string(mapped_principal),
+      .scopes_            = {"centurion.local.v1"},
+      .database_path_     = database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
+      .console_engine_    = &consoles_engine,
+  });
+  INFO((created.has_value() ? std::string{} : created.error()));
+  REQUIRE(created.has_value());
+  auto listener = std::move(*created);
+
+  auto channel =
+      grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
+  auto consoles = ::centurion::v1::ConsoleService::NewStub(channel);
+
+  ::centurion::v1::CreateConsoleSessionRequest request;
+  request.set_request_id("01990000-0000-7000-8000-0000000001b1");
+  request.set_title("unprobed");
+  grpc::ClientContext                           context;
+  ::centurion::v1::CreateConsoleSessionResponse response;
+  const auto                                    status = consoles->CreateConsoleSession(&context, request, &response);
+  INFO(status.error_message());
+  CHECK(status.ok());
 }

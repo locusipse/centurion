@@ -150,13 +150,12 @@ export struct runtime_configuration {
    * that does not. A half-wired pair is refused at listener construction, and is a hard startup
    * failure rather than a degraded mode.
    *
-   * That enforcement is currently partial, and an embedder should know the shape rather than infer
-   * it: `tcp_listener::create` refuses the half-wired pair today; `unix_listener` does not yet
-   * (task 6809), and `tls_listener` and `inprocess_server` take no probe at all yet (task 6743).
-   * Nothing validates the pair here, before it is forwarded, so the refusal is reached only when
-   * the loopback transport is enabled -- which means a half-wired pair set alongside a disabled
-   * transport is presently accepted rather than diagnosed. Setting both or neither makes that
-   * unevenness unreachable.
+   * That enforcement is now uniform, and reached before any transport is composed: all four
+   * listeners (`tcp_listener`, `unix_listener`, `tls_listener`, `inprocess_server`) refuse a
+   * half-wired pair at their own construction, and `engine::initialize` refuses one before any
+   * phase runs -- so a half-wired pair fails startup even in a composition whose transports are
+   * all disabled, or which composes none at all, which is what makes "hard startup failure" a
+   * property of the configuration rather than of which transports happened to be enabled.
    */
   admission_probe admission_probe_{};
   /**

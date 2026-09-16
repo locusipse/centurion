@@ -204,12 +204,11 @@ using admission_lease = std::shared_ptr<void>;
  * ADR-0051 supplies it by taking more leases rather than by reading the existing one more
  * strongly.
  *
- * Coverage is per transport and is still partial. The owner-only Unix listener leases the five
- * mutating methods it serves, and `tcp_listener` leases the seventeen it serves -- including run
- * pause/resume and interaction answers, which no other transport serves. `tls_listener` and
- * `inprocess_server` take no probe of either class yet (task 6743), and bundle installation is a
- * host-side call (ADR-0047) no transport probe can reach. Those are named gaps in ADR-0051, not
- * promises this type keeps.
+ * Which arms of which transport take one is the service plane's question, not this type's, and is
+ * recorded once beside the probe the listeners actually hold: see `centurion::service::quiescence_probe`
+ * in `src/lib/daemon_service/admission.hpp`. All four composed transports carry the pair; bundle
+ * installation is a host-side call (ADR-0047) no transport probe can reach, and its remedy is the
+ * one residual gap ADR-0051 names.
  */
 using quiescence_lease = std::shared_ptr<void>;
 

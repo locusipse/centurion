@@ -50,13 +50,37 @@ using admission_probe = std::function<admission_lease()>;
  * needs the stronger property, and ADR-0051 supplies it by taking more leases rather than by
  * reading the existing one more strongly.
  *
- * Coverage is per transport and is still partial. The owner-only Unix listener leases the five
- * mutating methods it serves, and `tcp_listener` leases the seventeen it serves -- including run
- * pause/resume and interaction answers, which no other transport serves -- deriving that set from
- * `rpc_semantics(operation).mutating_` rather than from a method list. `tls_listener` and
- * `inprocess_server` take no probe of either class yet (task 6743), and bundle installation is a
- * host-side call (ADR-0047) no transport probe can reach. Those are named gaps in ADR-0051, not
- * promises this type keeps.
+ * ## Which arms take one (the rule, stated once)
+ *
+ * Every transport the runtime composes carries both probes, and every durable mutation any of them
+ * serves is leased. There are exactly four -- `unix_listener`, `tcp_listener`, `tls_listener` and
+ * `inprocess_server` (engine.cpp's `start_transport`) -- and the only durable write reachable
+ * without passing through one of them is bundle installation, a host-side call (ADR-0047) no
+ * transport probe can reach; its remedy is host-side and named in ADR-0051.
+ *
+ * Three of the four gate *every* mutating arm, the new-submission arm included:
+ *
+ *  * `tcp_listener` derives the gated set from `rpc_semantics(operation).mutating_` rather than
+ *    from a method list, so all seventeen mutations it routes -- including run pause/resume and
+ *    interaction answers, which no other transport serves -- are gated by construction. Excluding
+ *    `StartRun` there would mean writing the exception down, and an exception list is how an arm
+ *    gets missed.
+ *  * `tls_listener` gates its five (`StartRun` plus the four artifact-upload lifecycle methods).
+ *  * `inprocess_server` gates its one, which *is* `StartRun`: a transport whose only durable
+ *    mutation is a new submission would otherwise carry a quiescence probe nothing ever calls, and
+ *    a probe nothing calls is indistinguishable from one that was forgotten -- the very confusion
+ *    decision 1096's both-or-neither rule exists to remove.
+ *
+ * `unix_listener` leases only its five non-submission writes (`CancelRun` and the four console
+ * mutations) and leaves `StartRun` to its admission lease alone. Both shapes are safe, and the
+ * difference is refusal *position*, not coverage: the same gate issues both lease classes and its
+ * drain waits on both, so a `StartRun` holding an admission lease across its durable write is
+ * waited out exactly as a quiescence lease would be. What the uniform shape buys is a quieter
+ * refusal -- taken at the transport arm, ahead of the shared dispatch boundary, it writes nothing
+ * at all, where an admission refusal at the durable boundary is preceded by that boundary's
+ * redacted `rpc_audit_entries` record. Taking one is conservative in the safe direction (the drain
+ * waits slightly longer than it must, never less), which is why a transport adding a mutating arm
+ * should gate it here rather than reason about whether the admission lease already covers it.
  */
 using quiescence_lease = std::shared_ptr<void>;
 

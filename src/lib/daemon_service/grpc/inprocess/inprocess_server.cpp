@@ -117,6 +117,18 @@ auto success_outcome() -> gate_outcome {
 }
 
 /**
+ * @brief The retryable refusal returned once the owning host stopped accepting durable writes (ADR-0051).
+ *
+ * `unavailable` and nothing else: the caller retries the identical request against the next host and
+ * resolves it from the same durable state. The refusal is taken before the shared dispatch boundary,
+ * so it commits nothing at all -- not even the redacted audit record that boundary writes -- which is
+ * what keeps it clear of ADR-0048's ban on a durable refusal ahead of a replay.
+ */
+auto draining_outcome() -> gate_outcome {
+  return failure_outcome(cs::error(cs::error_code::unavailable, "host is draining and is not accepting new durable writes"));
+}
+
+/**
  * @brief Await a synchronous job on a daemon executor, resuming on the I/O executor.
  *
  * The coroutine is suspended while the job runs, so the referenced request and
@@ -206,6 +218,26 @@ struct inprocess_server::impl {
   std::jthread                                               drain_;
   std::atomic_bool                                           shutdown_started_{};
 
+  /**
+   * @brief Take the ADR-0051 quiescence lease for one durable write, or report that the host drains.
+   *
+   * Engaged-but-null is the unprobed composition, which permits everything; `std::nullopt` is the
+   * refusal. The returned lease is held in the caller's coroutine frame across the dispatch, so the
+   * owning host's bounded drain cannot return while the durable write it encloses is still running.
+   * A lease is a wait rather than a decision, so enclosing the writer-queue wait as well is
+   * conservative in the safe direction -- the drain waits slightly longer than it must, never less.
+   */
+  [[nodiscard]] auto enter_write() const -> std::optional<cs::quiescence_lease> {
+    if (!cfg_.quiescence_) {
+      return cs::quiescence_lease{};
+    }
+    auto lease = cfg_.quiescence_();
+    if (!lease) {
+      return std::nullopt;
+    }
+    return lease;
+  }
+
   template <typename Response>
   auto observe_stream_completion(completion_operation completed, std::shared_ptr<bounded_stream_bridge<Response>> bridge)
       -> casync::task<void> {
@@ -269,18 +301,34 @@ struct inprocess_server::impl {
     cs::start_run_response response;
     // StartRun is a mutation: its durable commit runs on the daemon's serialized
     // writer queue (ADR-0032), never on the multi-threaded blocking pool.
-    const gate_outcome outcome = co_await blocking_invoke(
-        cfg_.writer_executor_,
-        [this, &request, &response] {
-          auto result = embedded_start_run(cfg_.database_path_, request, cs::audit_transport::grpc_in_process,
-                                           cfg_.policy_snapshot_, cfg_.budget_snapshot_);
-          if (!result) {
-            return failure_outcome(result.error());
-          }
-          response = std::move(*result);
-          return success_outcome();
-        },
-        writer_saturated_outcome());
+    //
+    // Both lease classes, in their two different positions. The admission lease is the
+    // *decision* and is taken inside `run_service`, at the durable boundary under the
+    // transaction that moves lifecycle state; `cfg_.admission_` is forwarded there rather
+    // than called here. The quiescence lease below is only a *wait*, and this adapter takes
+    // one on every mutating arm -- of which this is the only one, which is exactly why it is
+    // taken here rather than left to the admission lease: a transport whose sole durable
+    // mutation is a new submission would otherwise carry a quiescence probe that nothing
+    // ever calls, and a probe nothing calls is indistinguishable from one that was
+    // forgotten. See the rule recorded on `cs::quiescence_probe`.
+    auto         quiescence = enter_write();
+    gate_outcome outcome;
+    if (!quiescence) {
+      outcome = draining_outcome();
+    } else {
+      outcome = co_await blocking_invoke(
+          cfg_.writer_executor_,
+          [this, &request, &response] {
+            auto result = embedded_start_run(cfg_.database_path_, request, cs::audit_transport::grpc_in_process,
+                                             cfg_.policy_snapshot_, cfg_.budget_snapshot_, cfg_.admission_);
+            if (!result) {
+              return failure_outcome(result.error());
+            }
+            response = std::move(*result);
+            return success_outcome();
+          },
+          writer_saturated_outcome());
+    }
     auto finish = adapter_->begin_operation();
     if (!finish) {
       co_return;
@@ -432,6 +480,14 @@ inprocess_server::inprocess_server(std::unique_ptr<impl> implementation) noexcep
 }
 
 auto inprocess_server::create(config configuration) -> std::expected<std::unique_ptr<inprocess_server>, std::string> {
+  // Both probes or neither (decision 1096). An empty probe pair is the legitimate "no host
+  // lifecycle" composition every embedded, test and CLI caller relies on, so emptiness cannot also
+  // be allowed to mean "half-wired": the two are indistinguishable at runtime, and the difference
+  // between them is a drain that waits and one that does not.
+  // @see centurion::runtime::runtime_configuration::admission_probe_ for the joint contract.
+  if (static_cast<bool>(configuration.admission_) != static_cast<bool>(configuration.quiescence_)) {
+    return std::unexpected(std::string("in-process gRPC server requires both host lifecycle probes or neither"));
+  }
   if (configuration.io_executor_ == nullptr) {
     return std::unexpected(std::string("in-process gRPC server requires the daemon's I/O executor"));
   }

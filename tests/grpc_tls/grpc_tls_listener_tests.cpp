@@ -53,17 +53,20 @@ import centurion.store;
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <grpcpp/grpcpp.h>
 #include <grpcpp/security/credentials.h>
 #include <grpcpp/security/tls_certificate_provider.h>
 #include <grpcpp/security/tls_credentials_options.h>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -336,6 +339,17 @@ auto tls_credentials(std::string_view certificate = {}, std::string_view private
   return gtls::TlsCredentials(options);
 }
 
+/**
+ * @brief The two host-lifecycle probes a composition supplies together (decision 1096).
+ *
+ * Passed as one value rather than two parameters because they are one composition choice: a test
+ * that could pass only one of them would be modelling a state the listener refuses to construct.
+ */
+struct lifecycle_probes {
+  centurion::service::admission_probe  admission_{};
+  centurion::service::quiescence_probe quiescence_{};
+};
+
 struct live_tls_harness {
   temp_dir                                            runtime;
   std::filesystem::path                               database_path{runtime.dir / "state.db"};
@@ -347,14 +361,16 @@ struct live_tls_harness {
   std::string                                         budget_snapshot_;
   std::unique_ptr<centurion::service::console_engine> consoles;
   std::unique_ptr<cdaemon::tls_listener>              listener;
+  lifecycle_probes                                    probes_{};
 
   explicit live_tls_harness(std::string              mapped_principal = "tls-mapped-client",
                             std::vector<std::string> scopes = {"run.start", "run.observe", "artifact.read", "artifact.write",
                                                                "transcript.read", "session.read"},
                             casync::blocking_executor_config blocking_config = {}, std::size_t subscriber_items = 128U,
                             std::size_t subscriber_bytes = 8U * 1024U * 1024U, std::string policy_snapshot = {},
-                            std::string budget_snapshot = {})
-      : blocking(blocking_config), policy_snapshot_(std::move(policy_snapshot)), budget_snapshot_(std::move(budget_snapshot)) {
+                            std::string budget_snapshot = {}, lifecycle_probes probes = {})
+      : blocking(blocking_config), policy_snapshot_(std::move(policy_snapshot)), budget_snapshot_(std::move(budget_snapshot)),
+        probes_(std::move(probes)) {
     auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = true});
     REQUIRE(database.has_value());
     migrate(*database);
@@ -383,6 +399,8 @@ struct live_tls_harness {
         .blocking_executor_ = &blocking,
         .writer_executor_   = &writer,
         .console_engine_    = consoles.get(),
+        .admission_         = probes_.admission_,
+        .quiescence_        = probes_.quiescence_,
     });
     INFO((created.has_value() ? std::string{} : created.error()));
     REQUIRE(created.has_value());
@@ -520,6 +538,193 @@ auto scalar(const std::filesystem::path& database_path, std::string_view sql) ->
   REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
   REQUIRE(sqlite3_close(connection) == SQLITE_OK);
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Host-lifecycle drain gate (ADR-0050 / ADR-0051, task 6743).
+//
+// Stands in for `centurion::host::admission_gate` at the same erased seam the
+// daemon composes: two probes that grant an opaque lease while the host accepts
+// and return `nullptr` once it drains. The two probes are counted *separately*,
+// because the whole point of the seam is that the two lease classes are taken in
+// different positions -- the admission lease inside `run_service`, at the durable
+// boundary under the transaction that moves lifecycle state, and the quiescence
+// lease at the transport, enclosing the write. A single counter would pass just
+// as happily with both leases taken in one place, which is the arrangement
+// ADR-0051 rejects.
+// ---------------------------------------------------------------------------
+class drain_gate {
+  std::atomic<bool>     _admitting{true};
+  std::atomic<bool>     _permitting{true};
+  std::atomic<int>      _admission_granted{0};
+  std::atomic<int>      _admission_refused{0};
+  std::atomic<int>      _quiescence_granted{0};
+  std::atomic<int>      _quiescence_refused{0};
+  std::atomic<int>      _outstanding{0};
+  std::function<void()> _on_release{};
+
+  /**
+   * @brief One lease. `observed` leases notify `on_release`; admission leases deliberately do not.
+   *
+   * Only the quiescence lease is observed, because the enclosure measurement is about *that*
+   * lease: the admission lease is released at the durable boundary and would mask a quiescence
+   * lease dropped before the dispatch.
+   */
+  auto lease(bool observed) -> std::shared_ptr<void> {
+    _outstanding.fetch_add(1, std::memory_order_acq_rel);
+    // Non-owning alias: the deleter runs when the holder drops the lease, which is
+    // exactly the observable a drain waits on.
+    return {this, [observed](void* self) {
+              auto* gate = static_cast<drain_gate*>(self);
+              if (observed && gate->_on_release) {
+                gate->_on_release();
+              }
+              gate->_outstanding.fetch_sub(1, std::memory_order_acq_rel);
+            }};
+  }
+
+public:
+  /**
+   * @brief Observe each lease *release*, which is how "the lease enclosed the write" is measured.
+   *
+   * Called from whatever thread drops the lease, so the callback must not use Catch2 assertion
+   * macros. A lease that enclosed the durable write sees the committed row from here; one released
+   * before the dispatch would not.
+   */
+  auto on_release(std::function<void()> observer) -> void {
+    _on_release = std::move(observer);
+  }
+
+  [[nodiscard]] auto admission() -> centurion::service::admission_probe {
+    return [this]() -> centurion::service::admission_lease {
+      if (!_admitting.load(std::memory_order_acquire)) {
+        _admission_refused.fetch_add(1, std::memory_order_acq_rel);
+        return nullptr;
+      }
+      _admission_granted.fetch_add(1, std::memory_order_acq_rel);
+      return lease(false);
+    };
+  }
+
+  [[nodiscard]] auto quiescence() -> centurion::service::quiescence_probe {
+    return [this]() -> centurion::service::quiescence_lease {
+      if (!_permitting.load(std::memory_order_acquire)) {
+        _quiescence_refused.fetch_add(1, std::memory_order_acq_rel);
+        return nullptr;
+      }
+      _quiescence_granted.fetch_add(1, std::memory_order_acq_rel);
+      return lease(true);
+    };
+  }
+
+  [[nodiscard]] auto probes() -> lifecycle_probes {
+    return lifecycle_probes{.admission_ = admission(), .quiescence_ = quiescence()};
+  }
+
+  auto drain() -> void {
+    _admitting.store(false, std::memory_order_release);
+    _permitting.store(false, std::memory_order_release);
+  }
+
+  /** @brief Refuse only new submissions, so an admission refusal is observable on its own. */
+  auto close_admission_only() -> void {
+    _admitting.store(false, std::memory_order_release);
+  }
+
+  [[nodiscard]] auto admission_granted() const -> int {
+    return _admission_granted.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto admission_refused() const -> int {
+    return _admission_refused.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto quiescence_granted() const -> int {
+    return _quiescence_granted.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto quiescence_refused() const -> int {
+    return _quiescence_refused.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto outstanding() const -> int {
+    return _outstanding.load(std::memory_order_acquire);
+  }
+};
+
+// A row count taken with no Catch2 macro, so it is safe to call from the thread that
+// drops a lease. Returns -1 when the read fails rather than asserting off the main
+// thread.
+auto count_rows_unasserted(const std::filesystem::path& path, std::string_view table) -> std::int64_t {
+  sqlite3* raw{};
+  if (sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+    sqlite3_close(raw);
+    return -1;
+  }
+  sqlite3_stmt* statement{};
+  const auto    sql = std::format("select count(*) from \"{}\"", table);
+  std::int64_t  rows{-1};
+  if (sqlite3_prepare_v2(raw, sql.c_str(), -1, &statement, nullptr) == SQLITE_OK && sqlite3_step(statement) == SQLITE_ROW) {
+    rows = sqlite3_column_int64(statement, 0);
+  }
+  sqlite3_finalize(statement);
+  sqlite3_close(raw);
+  return rows;
+}
+
+// Row counts for every user table in the migrated schema, so "writes nothing
+// durable" is asserted against the whole store rather than against the three
+// tables the author happened to think of. A refusal that leaves a run, an event,
+// a ledger admission, an audit record, an upload, a console row or anything else
+// behind moves one of these counts.
+auto durable_row_counts(const std::filesystem::path& path) -> std::map<std::string, std::int64_t> {
+  sqlite3* raw{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  std::vector<std::string> tables;
+  sqlite3_stmt*            statement{};
+  REQUIRE(sqlite3_prepare_v2(raw, "select name from sqlite_master where type='table' and name not like 'sqlite_%'", -1,
+                             &statement, nullptr) == SQLITE_OK);
+  while (sqlite3_step(statement) == SQLITE_ROW) {
+    tables.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(statement, 0)));
+  }
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE_FALSE(tables.empty());
+  std::map<std::string, std::int64_t> counts;
+  for (const auto& table : tables) {
+    sqlite3_stmt* counter{};
+    const auto    sql = std::format("select count(*) from \"{}\"", table);
+    REQUIRE(sqlite3_prepare_v2(raw, sql.c_str(), -1, &counter, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_step(counter) == SQLITE_ROW);
+    counts.emplace(table, sqlite3_column_int64(counter, 0));
+    REQUIRE(sqlite3_finalize(counter) == SQLITE_OK);
+  }
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+  return counts;
+}
+
+// Compare two whole-schema snapshots table by table, so a failure names the table
+// that moved instead of printing two opaque maps.
+//
+// `expected_deltas` is an allowance that must be spelled out per case, never a
+// blanket exclusion: a table left out of it is asserted to be untouched, and a
+// table named in it is asserted to have moved by *exactly* that much. The one
+// legitimate allowance on a refusal path is `rpc_audit_entries`, the redacted
+// observability record the shared dispatch boundary writes for every call whose
+// outcome it classifies -- including a refusal. A transport-edge quiescence
+// refusal precedes that boundary and so needs no allowance at all, which is the
+// difference the admission-position case below turns into an assertion.
+auto check_durable_silence(const std::map<std::string, std::int64_t>& before, const std::map<std::string, std::int64_t>& after,
+                           const std::map<std::string, std::int64_t>& expected_deltas = {}) -> void {
+  REQUIRE(before.size() == after.size());
+  for (const auto& [table, count] : before) {
+    INFO("table " << table);
+    const auto found = after.find(table);
+    REQUIRE(found != after.end());
+    const auto allowance = expected_deltas.find(table);
+    const auto expected  = count + (allowance == expected_deltas.end() ? 0 : allowance->second);
+    CHECK(found->second == expected);
+  }
+  for (const auto& [table, delta] : expected_deltas) {
+    INFO("allowance names table " << table);
+    CHECK(before.contains(table));
+    CHECK(delta != 0); // a zero allowance is the default, so naming one is a mistake
+  }
 }
 
 } // namespace
@@ -1788,4 +1993,318 @@ TEST_CASE("tls remote material descriptor retains only redacted version digests"
     CHECK(field.find("BEGIN") == std::string::npos);
     CHECK(field.find("KEY") == std::string::npos);
   }
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0051's second lease class on the remote plane (task 6743, decision 1096).
+//
+// Scenarios 2929, 2930, 2932 and 2933 for `tls_listener`, driven over real TLS
+// 1.3 mutual-auth connections rather than at the probe seam, so what is asserted
+// is the wiring a client actually reaches.
+// ---------------------------------------------------------------------------
+namespace {
+
+/** @brief An authenticated stub pair over one live TLS listener. */
+struct tls_clients {
+  std::shared_ptr<grpc::Channel>                          channel;
+  std::unique_ptr<::centurion::v1::RunService::Stub>      runs;
+  std::unique_ptr<::centurion::v1::ArtifactService::Stub> artifacts;
+
+  explicit tls_clients(const live_tls_harness& harness) {
+    grpc::ChannelArguments arguments;
+    arguments.SetSslTargetNameOverride("localhost");
+    channel   = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", harness.listener->bound_port()),
+                                          tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
+    runs      = ::centurion::v1::RunService::NewStub(channel);
+    artifacts = ::centurion::v1::ArtifactService::NewStub(channel);
+  }
+};
+
+/** @brief Start one run over TLS under an explicit request identity. */
+auto tls_start_run(::centurion::v1::RunService::Stub& runs, std::string_view request_id) -> grpc::Status {
+  ::centurion::v1::StartRunRequest request;
+  request.set_request_id(std::string(request_id));
+  request.set_workflow_definition_id(std::string(lineage_definition_id));
+  request.set_auto_resume(true);
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  return runs.StartRun(&context, request, &response);
+}
+
+/** @brief Begin one artifact upload over TLS, returning the status and (on success) the opened upload. */
+auto tls_begin_upload(::centurion::v1::ArtifactService::Stub& artifacts, std::string_view request_id,
+                      ::centurion::v1::ArtifactUpload& opened, std::string_view content) -> grpc::Status {
+  ::centurion::v1::BeginArtifactUploadRequest request;
+  request.set_request_id(std::string(request_id));
+  request.set_console_session_id("01992000-0000-7000-8000-000000000004");
+  request.set_run_id(std::string(lineage_run_id));
+  request.set_kind(::centurion::v1::ARTIFACT_KIND_BINARY);
+  request.set_media_type("application/octet-stream");
+  request.set_size_bytes(content.size());
+  request.mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
+  request.mutable_digest()->set_value(digest_bytes(content));
+  ::centurion::v1::BeginArtifactUploadResponse response;
+  grpc::ClientContext                          context;
+  const auto                                   status = artifacts.BeginArtifactUpload(&context, request, &response);
+  if (status.ok())
+    opened = response.upload();
+  return status;
+}
+
+/** @brief Stream one artifact's bytes over TLS as a single chunk. */
+auto tls_upload(::centurion::v1::ArtifactService::Stub& artifacts, const ::centurion::v1::ArtifactUpload& upload,
+                std::string_view request_id, std::string_view content) -> grpc::Status {
+  grpc::ClientContext                     context;
+  ::centurion::v1::UploadArtifactResponse response;
+  auto                                    stream = artifacts.UploadArtifact(&context, &response);
+  ::centurion::v1::UploadArtifactRequest  chunk;
+  chunk.set_request_id(std::string(request_id));
+  chunk.set_console_session_id("01992000-0000-7000-8000-000000000004");
+  chunk.set_upload_id(upload.id());
+  chunk.set_generation(upload.generation());
+  chunk.set_offset(0);
+  chunk.set_data(std::string(content));
+  // A refused stream may close before the write lands; `Finish` carries the status either way.
+  static_cast<void>(stream->Write(chunk));
+  stream->WritesDone();
+  return stream->Finish();
+}
+
+/** @brief Commit one opened artifact upload over TLS. */
+auto tls_commit(::centurion::v1::ArtifactService::Stub& artifacts, const ::centurion::v1::ArtifactUpload& upload,
+                std::string_view request_id) -> grpc::Status {
+  ::centurion::v1::CommitArtifactUploadRequest request;
+  request.set_request_id(std::string(request_id));
+  request.set_console_session_id("01992000-0000-7000-8000-000000000004");
+  request.set_upload_id(upload.id());
+  request.set_generation(upload.generation());
+  ::centurion::v1::CommitArtifactUploadResponse response;
+  grpc::ClientContext                           context;
+  return artifacts.CommitArtifactUpload(&context, request, &response);
+}
+
+/** @brief Abort one opened artifact upload over TLS. */
+auto tls_abort(::centurion::v1::ArtifactService::Stub& artifacts, const ::centurion::v1::ArtifactUpload& upload,
+               std::string_view request_id) -> grpc::Status {
+  ::centurion::v1::AbortArtifactUploadRequest request;
+  request.set_request_id(std::string(request_id));
+  request.set_console_session_id("01992000-0000-7000-8000-000000000004");
+  request.set_upload_id(upload.id());
+  request.set_generation(upload.generation());
+  ::centurion::v1::AbortArtifactUploadResponse response;
+  grpc::ClientContext                          context;
+  return artifacts.AbortArtifactUpload(&context, request, &response);
+}
+
+constexpr std::string_view remote_scopes_all[] = {"run.start",      "run.observe",     "artifact.read",
+                                                  "artifact.write", "transcript.read", "session.read"};
+
+auto remote_scopes() -> std::vector<std::string> {
+  return std::vector<std::string>(std::begin(remote_scopes_all), std::end(remote_scopes_all));
+}
+
+} // namespace
+
+// Scenarios 2929 and 2930 for the remote plane. Every arm `tls_listener` routes
+// that performs a durable write takes exactly one quiescence lease while the host
+// accepts, takes none once it drains, and the refusal moves no row in any user
+// table of the migrated schema -- not even the redacted audit row the shared
+// dispatch boundary writes, because the refusal is positioned ahead of it.
+//
+// Reverting any one of the five wirings fails this: the arm's lease count stops
+// moving on the accepting half, and its draining call answers OK instead of
+// UNAVAILABLE while the silence assertion reports the table it moved.
+TEST_CASE("every mutating TLS method takes a quiescence lease and is refused durably silently while draining",
+          "[grpc][tls][drain][quiescence][SCN-2929][SCN-2930]") {
+  // The seeded console and its linked run belong to `tls-run-owner`, so the artifact
+  // arms below exercise the leases rather than the identity authority.
+  drain_gate        gate;
+  live_tls_harness  harness("tls-run-owner", remote_scopes(), {}, 128U, 8U * 1024U * 1024U, {}, {}, gate.probes());
+  tls_clients       clients(harness);
+  const std::string content = "leased artifact bytes";
+
+  // --- Accepting: every mutating arm takes exactly one quiescence lease. ---
+  //
+  // Scenario 2929's "the drain does not report quiesced before the write completes" is
+  // measured rather than assumed: the row count is read at lease *release*, so a lease
+  // that enclosed the durable write sees the committed run and one dropped before the
+  // dispatch would not.
+  const auto                runs_before = scalar(harness.database_path, "SELECT count(*) FROM workflow_runs;");
+  std::atomic<std::int64_t> runs_at_release{-1};
+  gate.on_release(
+      [&] { runs_at_release.store(count_rows_unasserted(harness.database_path, "workflow_runs"), std::memory_order_release); });
+  REQUIRE(tls_start_run(*clients.runs, "01992000-0000-7000-8000-0000000000b1").ok());
+  CHECK(gate.quiescence_granted() == 1);
+  const auto released_by = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+  while (gate.outstanding() != 0 && std::chrono::steady_clock::now() < released_by) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+  }
+  CHECK(gate.outstanding() == 0);
+  CHECK(runs_at_release.load(std::memory_order_acquire) == runs_before + 1);
+  gate.on_release({});
+  // The admission lease is a *different* lease in a *different* place: taken inside
+  // `run_service`, at the durable boundary. Its counter moving is what proves the
+  // probe is forwarded there rather than called at the frame edge.
+  CHECK(gate.admission_granted() == 1);
+
+  // A non-mutating arm takes no quiescence lease: the gate covers durable writes,
+  // not traffic.
+  {
+    ::centurion::v1::GetRunRequest  request;
+    ::centurion::v1::GetRunResponse response;
+    request.set_run_id(std::string(lineage_run_id));
+    grpc::ClientContext context;
+    REQUIRE(clients.runs->GetRun(&context, request, &response).ok());
+    CHECK(gate.quiescence_granted() == 1);
+  }
+
+  ::centurion::v1::ArtifactUpload committed_upload;
+  REQUIRE(tls_begin_upload(*clients.artifacts, "01992000-0000-7000-8000-0000000000b2", committed_upload, content).ok());
+  CHECK(gate.quiescence_granted() == 2);
+  REQUIRE(tls_upload(*clients.artifacts, committed_upload, "01992000-0000-7000-8000-0000000000b3", content).ok());
+  CHECK(gate.quiescence_granted() == 3);
+  REQUIRE(tls_commit(*clients.artifacts, committed_upload, "01992000-0000-7000-8000-0000000000b4").ok());
+  CHECK(gate.quiescence_granted() == 4);
+
+  ::centurion::v1::ArtifactUpload aborted_upload;
+  REQUIRE(tls_begin_upload(*clients.artifacts, "01992000-0000-7000-8000-0000000000b5", aborted_upload, content).ok());
+  CHECK(gate.quiescence_granted() == 5);
+  REQUIRE(tls_abort(*clients.artifacts, aborted_upload, "01992000-0000-7000-8000-0000000000b6").ok());
+  CHECK(gate.quiescence_granted() == 6);
+
+  // One upload left open, so the draining upload/commit/abort attempts below name a
+  // real target and are refused for the drain rather than for a missing upload.
+  ::centurion::v1::ArtifactUpload open_upload;
+  REQUIRE(tls_begin_upload(*clients.artifacts, "01992000-0000-7000-8000-0000000000b7", open_upload, content).ok());
+  CHECK(gate.quiescence_granted() == 7);
+  CHECK(gate.quiescence_refused() == 0);
+
+  // --- Draining: every mutating arm is refused, and the store does not move. ---
+  gate.drain();
+  const auto before = durable_row_counts(harness.database_path);
+
+  const auto                      refused_start = tls_start_run(*clients.runs, "01992000-0000-7000-8000-0000000000c1");
+  ::centurion::v1::ArtifactUpload unused;
+  const auto refused_begin  = tls_begin_upload(*clients.artifacts, "01992000-0000-7000-8000-0000000000c2", unused, content);
+  const auto refused_upload = tls_upload(*clients.artifacts, open_upload, "01992000-0000-7000-8000-0000000000c3", content);
+  const auto refused_commit = tls_commit(*clients.artifacts, open_upload, "01992000-0000-7000-8000-0000000000c4");
+  const auto refused_abort  = tls_abort(*clients.artifacts, open_upload, "01992000-0000-7000-8000-0000000000c5");
+  for (const auto& status : {refused_start, refused_begin, refused_upload, refused_commit, refused_abort}) {
+    INFO(status.error_message());
+    CHECK_FALSE(status.ok());
+    CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+    CHECK(status.error_message() == "host is draining and is not accepting new durable writes");
+  }
+
+  // Refused at the transport arm, ahead of the shared dispatch boundary: no lease was
+  // issued, and `run_service` -- where the admission decision lives -- was never
+  // reached, so its probe was not even consulted.
+  CHECK(gate.quiescence_granted() == 7);
+  CHECK(gate.quiescence_refused() == 5);
+  CHECK(gate.admission_granted() == 1);
+  CHECK(gate.admission_refused() == 0);
+
+  // Durable silence over the whole schema, with no allowance at all: a refusal that
+  // wrote even the redacted audit row would fail here by name.
+  check_durable_silence(before, durable_row_counts(harness.database_path));
+
+  // A read still answers while draining: the gate refuses durable writes, not the
+  // transport.
+  {
+    ::centurion::v1::GetRunRequest  request;
+    ::centurion::v1::GetRunResponse response;
+    request.set_run_id(std::string(lineage_run_id));
+    grpc::ClientContext context;
+    CHECK(clients.runs->GetRun(&context, request, &response).ok());
+  }
+}
+
+// ADR-0051's positional rule, asserted as a difference rather than asserted as a
+// comment: with *only* admission closed, a TLS StartRun still takes its frame-edge
+// quiescence lease, is then refused inside `run_service` at the durable boundary,
+// and -- because that refusal is behind the shared dispatch boundary -- leaves the
+// one redacted audit row that boundary writes. The distinct refusal message is
+// what names which of the two positions answered.
+//
+// Dropping `cfg_.admission_` from the StartRun dispatch fails this: the admission
+// counter never moves and the run commits.
+TEST_CASE("a TLS new submission takes its admission lease at the durable boundary, not at the frame edge",
+          "[grpc][tls][drain][admission][SCN-2930]") {
+  drain_gate       gate;
+  live_tls_harness harness("tls-run-owner", remote_scopes(), {}, 128U, 8U * 1024U * 1024U, {}, {}, gate.probes());
+  tls_clients      clients(harness);
+
+  gate.close_admission_only();
+  const auto before = durable_row_counts(harness.database_path);
+  const auto status = tls_start_run(*clients.runs, "01992000-0000-7000-8000-0000000000d1");
+  INFO(status.error_message());
+  CHECK_FALSE(status.ok());
+  CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  // The durable boundary's own refusal, not the transport's: the two messages differ
+  // precisely so the position is observable from outside.
+  CHECK(status.error_message() == "host is draining and is not accepting new runs");
+  CHECK(gate.quiescence_granted() == 1);
+  CHECK(gate.admission_refused() == 1);
+  CHECK(gate.admission_granted() == 0);
+
+  // Exactly one row moves, and it is the redacted observability record the boundary
+  // writes for every call whose outcome it classifies. No run, no event, no ledger
+  // admission.
+  check_durable_silence(before, durable_row_counts(harness.database_path), {{"rpc_audit_entries", 1}});
+}
+
+// Scenario 2932 for the remote plane. A half-wired pair is not a degraded mode: an
+// empty probe already means "no host lifecycle", so it cannot also be allowed to
+// mean "the other one was forgotten".
+//
+// Deleting the check in `tls_listener::create` fails this.
+TEST_CASE("a half-wired probe pair is refused at TLS listener construction", "[grpc][tls][drain][composition][SCN-2932]") {
+  drain_gate       gate;
+  live_tls_harness harness;
+
+  const auto compose = [&](lifecycle_probes probes) {
+    return cdaemon::tls_listener::create({
+        .snapshot_          = &harness.snapshot,
+        .database_path_     = harness.database_path,
+        .io_executor_       = &harness.io,
+        .blocking_executor_ = &harness.blocking,
+        .writer_executor_   = &harness.writer,
+        .console_engine_    = harness.consoles.get(),
+        .admission_         = std::move(probes.admission_),
+        .quiescence_        = std::move(probes.quiescence_),
+    });
+  };
+
+  auto admission_only = compose({.admission_ = gate.admission(), .quiescence_ = {}});
+  REQUIRE_FALSE(admission_only.has_value());
+  CHECK(admission_only.error() == "tls listener requires both host lifecycle probes or neither");
+
+  auto quiescence_only = compose({.admission_ = {}, .quiescence_ = gate.quiescence()});
+  REQUIRE_FALSE(quiescence_only.has_value());
+  CHECK(quiescence_only.error() == "tls listener requires both host lifecycle probes or neither");
+
+  auto both = compose(gate.probes());
+  REQUIRE(both.has_value());
+  (*both)->shutdown();
+}
+
+// Scenario 2933 for the remote plane: the fields exist, they default to empty, and
+// an empty pair permits everything exactly as the shipped listener did before they
+// were added. Nothing an unprobed composition does changes because the fields are
+// there.
+TEST_CASE("a TLS composition that sets no probe admits and permits everything, exactly as before",
+          "[grpc][tls][drain][composition][SCN-2933]") {
+  const cdaemon::tls_listener::config defaults{};
+  CHECK_FALSE(static_cast<bool>(defaults.admission_));
+  CHECK_FALSE(static_cast<bool>(defaults.quiescence_));
+
+  live_tls_harness harness("tls-run-owner", remote_scopes());
+  tls_clients      clients(harness);
+  REQUIRE(tls_start_run(*clients.runs, "01992000-0000-7000-8000-0000000000e1").ok());
+  ::centurion::v1::ArtifactUpload upload;
+  const auto begun = tls_begin_upload(*clients.artifacts, "01992000-0000-7000-8000-0000000000e2", upload, "unprobed");
+  INFO(begun.error_message());
+  REQUIRE(begun.ok());
+  REQUIRE(tls_upload(*clients.artifacts, upload, "01992000-0000-7000-8000-0000000000e3", "unprobed").ok());
+  REQUIRE(tls_commit(*clients.artifacts, upload, "01992000-0000-7000-8000-0000000000e4").ok());
 }

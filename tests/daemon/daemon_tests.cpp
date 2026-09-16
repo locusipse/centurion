@@ -6236,3 +6236,157 @@ TEST_CASE("the composed daemon forwards its host lifecycle probes to the loopbac
   CHECK(table_row_count(workspace.database_path(), "console_sessions") == 1);
   CHECK(table_row_count(workspace.database_path(), "rpc_requests") == 1);
 }
+
+// ---------------------------------------------------------------------------
+// Scenario 2934 — every transport the runtime composes carries both probes
+// (task 6743, decision 1096).
+//
+// The per-transport suites prove that each listener leases the durable mutations
+// it serves. What none of them can see is the *set*: a fifth transport composed in
+// `engine::start_transport` without the pair would leave a drain that silently
+// fails to cover whatever it serves, and every existing suite would still pass.
+// So this reads the composition itself.
+//
+// Reading the source is the assertion, not a shortcut around one: the composition
+// site is the only place the set exists. Adding a transport, or dropping either
+// probe from an existing composition, fails here. A transport composed by some
+// route other than `X::create(` would not be seen, which is the bound of this
+// check and is why the four names are pinned rather than merely counted.
+//
+// Bundle installation stays outside every transport probe by construction — it is
+// a host-side call (ADR-0047) that no listener routes, and `tcp_listener`'s
+// `unrouted_on_loopback` consteval guard is what keeps it that way on the one
+// transport that routes by method byte. Its remedy is named in ADR-0051, and is
+// host-side.
+TEST_CASE("every transport the runtime composes carries both host lifecycle probes",
+          "[daemon][transport][drain][composition][SCN-2934]") {
+  std::ifstream source{std::filesystem::path(CENTURION_ENGINE_SOURCE)};
+  REQUIRE(source.is_open());
+  const std::string text{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
+  REQUIRE_FALSE(text.empty());
+
+  // The composition function, bounded by the next function definition at column 0.
+  constexpr std::string_view signature = "auto engine::start_transport(state& runtime) -> std::expected<void, error> {";
+  const auto                 begin     = text.find(signature);
+  REQUIRE(begin != std::string::npos);
+  const auto end = text.find("\n}\n", begin);
+  REQUIRE(end != std::string::npos);
+  const std::string body = text.substr(begin, end - begin);
+
+  // Every `X::create(` in the body, in composition order, with the text of each
+  // composition running to the next one (or to the end of the function).
+  std::vector<std::pair<std::string, std::string>> compositions;
+  for (std::size_t at = body.find("::create("); at != std::string::npos; at = body.find("::create(", at + 1)) {
+    auto first = at;
+    while (first > 0 && (std::isalnum(static_cast<unsigned char>(body[first - 1])) != 0 || body[first - 1] == '_')) {
+      --first;
+    }
+    compositions.emplace_back(body.substr(first, at - first), std::string{});
+  }
+  REQUIRE_FALSE(compositions.empty());
+  {
+    std::size_t index = 0;
+    for (std::size_t at = body.find("::create("); at != std::string::npos; at = body.find("::create(", at + 1)) {
+      const auto next              = body.find("::create(", at + 1);
+      compositions[index++].second = body.substr(at, (next == std::string::npos ? body.size() : next) - at);
+    }
+  }
+
+  std::vector<std::string> names;
+  names.reserve(compositions.size());
+  for (const auto& [name, unused] : compositions) {
+    names.push_back(name);
+  }
+  std::ranges::sort(names);
+  const std::vector<std::string> expected{"inprocess_server", "tcp_listener", "tls_listener", "unix_listener"};
+  INFO("composed transports: " << std::format("{}", names));
+  CHECK(names == expected);
+
+  // Each composition forwards *both* probes. Whitespace is normalized away so the
+  // check survives clang-format's alignment, and nothing else.
+  for (const auto& [name, composition] : compositions) {
+    std::string squeezed;
+    squeezed.reserve(composition.size());
+    std::ranges::copy_if(composition, std::back_inserter(squeezed),
+                         [](char character) { return std::isspace(static_cast<unsigned char>(character)) == 0; });
+    INFO("transport " << name);
+    CHECK(squeezed.contains(".admission_=configuration.admission_probe_"));
+    CHECK(squeezed.contains(".quiescence_=configuration.quiescence_probe_"));
+  }
+}
+
+// Decision 1096's both-or-neither contract, enforced before any probe is forwarded.
+//
+// Each of the four listeners refuses a half-wired pair at its own construction, but
+// only the transports a composition enables ever reach that refusal -- and this case
+// composes none at all: every transport is disabled and the mode drains and stops
+// before `start_transport` runs, so every listener check is unreachable and only
+// `engine::initialize`'s own check can fail the startup.
+//
+// Deleting that check fails this: initialization succeeds and the daemon runs with
+// half a boundary.
+TEST_CASE("a half-wired host lifecycle probe pair fails daemon startup even with every transport disabled",
+          "[daemon][transport][drain][composition][SCN-2932]") {
+  const auto probes = [] {
+    return std::pair{
+        centurion::service::admission_probe([]() -> centurion::service::admission_lease { return std::make_shared<int>(1); }),
+        centurion::service::quiescence_probe([]() -> centurion::service::quiescence_lease { return std::make_shared<int>(1); })};
+  };
+
+  SECTION("admission without quiescence") {
+    daemon_workspace           workspace;
+    centurion::daemon::runtime runtime(centurion::daemon::runtime_configuration{
+        .database_path_   = workspace.database_path(),
+        .migrations_path_ = std::filesystem::path(CENTURION_MIGRATIONS),
+        .admission_probe_ = probes().first,
+        .mode_            = centurion::daemon::run_mode::once,
+    });
+    auto                       initialized = runtime.initialize();
+    INFO((initialized.has_value() ? std::string("initialized") : initialized.error()));
+    REQUIRE_FALSE(initialized.has_value());
+    CHECK(initialized.error().contains("both the admission and quiescence probes or neither"));
+    CHECK(runtime.shutdown().has_value());
+  }
+
+  SECTION("quiescence without admission") {
+    daemon_workspace           workspace;
+    centurion::daemon::runtime runtime(centurion::daemon::runtime_configuration{
+        .database_path_    = workspace.database_path(),
+        .migrations_path_  = std::filesystem::path(CENTURION_MIGRATIONS),
+        .quiescence_probe_ = probes().second,
+        .mode_             = centurion::daemon::run_mode::once,
+    });
+    auto                       initialized = runtime.initialize();
+    INFO((initialized.has_value() ? std::string("initialized") : initialized.error()));
+    REQUIRE_FALSE(initialized.has_value());
+    CHECK(initialized.error().contains("both the admission and quiescence probes or neither"));
+    CHECK(runtime.shutdown().has_value());
+  }
+
+  SECTION("both probes, or neither, start normally") {
+    daemon_workspace           both_workspace;
+    auto                       pair = probes();
+    centurion::daemon::runtime both(centurion::daemon::runtime_configuration{
+        .database_path_    = both_workspace.database_path(),
+        .migrations_path_  = std::filesystem::path(CENTURION_MIGRATIONS),
+        .admission_probe_  = std::move(pair.first),
+        .quiescence_probe_ = std::move(pair.second),
+        .mode_             = centurion::daemon::run_mode::once,
+    });
+    auto                       started = both.initialize();
+    INFO((started.has_value() ? std::string{} : started.error()));
+    CHECK(started.has_value());
+    CHECK(both.shutdown().has_value());
+
+    daemon_workspace           neither_workspace;
+    centurion::daemon::runtime neither(centurion::daemon::runtime_configuration{
+        .database_path_   = neither_workspace.database_path(),
+        .migrations_path_ = std::filesystem::path(CENTURION_MIGRATIONS),
+        .mode_            = centurion::daemon::run_mode::once,
+    });
+    auto                       unprobed = neither.initialize();
+    INFO((unprobed.has_value() ? std::string{} : unprobed.error()));
+    CHECK(unprobed.has_value());
+    CHECK(neither.shutdown().has_value());
+  }
+}

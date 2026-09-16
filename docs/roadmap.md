@@ -332,12 +332,16 @@ variable, which makes the `incompatible` exit above reachable rather than
 latent -- two daemons over one database whose configured graces differ contend
 for one lock and the loser is refused with exit 1 instead of joining.
 
-Two things in this area remain open and are named rather than implied:
-`tls_listener` and `inprocess_server` still have no probe fields and stay
-unleased until task 6743 (`unix_listener` and `tcp_listener` now have both); and the poll
-interval is still compiled rather than operator-configurable (task 6799 --
-it is not one of the eleven keys `runtime_policy` declares closed, so exposing
-it is a decision about that closed set rather than one more schema entry).
+All four composed transports now carry both probes and lease every durable
+mutation they serve -- task 6743 finished the set `unix_listener` (6740) and
+`tcp_listener` (6742) began -- and a half-wired pair is refused both at each
+listener's construction and at `engine::initialize`, before any startup phase
+runs. Two things in this area remain open and are named rather than implied:
+bundle installation is a host-side call (ADR-0047) that no transport probe can
+reach, so its remedy is host-side and stays a named ADR-0051 gap; and the poll
+interval is still compiled rather than operator-configurable (task 6799 -- it is
+not one of the eleven keys `runtime_policy` declares closed, so exposing it is a
+decision about that closed set rather than one more schema entry).
 
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
