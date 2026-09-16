@@ -247,9 +247,14 @@ is a decision and stays at the durable boundary, while `enter_write` is only a
 wait and is taken at the transport edge for the whole of every mutating call, so
 an in-flight run-cancellation or console commit is waited for and one that had not
 started is refused transiently. Coverage is the five mutating methods the Unix
-listener serves; run pause/resume, interaction answers, the rest of what
-`tcp_listener` serves, and bundle installs stay uncovered and are named as gaps
-with their remedies in ADR-0051. `drain_for` bounds the wait and, on a timeout,
+listener serves plus the seventeen the loopback TCP listener serves, which
+include run pause/resume and interaction answers — durable writes reachable
+through no other transport. Its gated set is *computed* from
+`rpc_semantics(operation).mutating_`, the same bit that routes a call to the
+serialized writer queue, so a mutation added later is leased by construction
+rather than by remembering to extend a list. Bundle installs remain a host-side
+call no transport probe reaches, and are named as a gap with its remedy in
+ADR-0051. `drain_for` bounds the wait and, on a timeout,
 stops and clears nothing; `shutdown_host` *derives* its outcome from that drain
 rather than assigning one, so bounded termination cannot claim success. The
 process deadline belongs to a watchdog that is independent by construction — its
@@ -328,8 +333,8 @@ latent -- two daemons over one database whose configured graces differ contend
 for one lock and the loser is refused with exit 1 instead of joining.
 
 Two things in this area remain open and are named rather than implied:
-only `unix_listener` has probe fields, so `tcp_listener`, `tls_listener` and
-`inprocess_server` stay unleased until tasks 6742 and 6743; and the poll
+`tls_listener` and `inprocess_server` still have no probe fields and stay
+unleased until task 6743 (`unix_listener` and `tcp_listener` now have both); and the poll
 interval is still compiled rather than operator-configurable (task 6799 --
 it is not one of the eleven keys `runtime_policy` declares closed, so exposing
 it is a decision about that closed set rather than one more schema entry).

@@ -146,4 +146,4 @@ slice lands — never a zero a client could mistake for something negotiable.
 - ADR-0047 — host-installed bundle admission and the `centurion.workflow.bundles` key.
 - ADR-0048 — the bundle admission lifecycle the same capability probe now covers.
 - ADR-0050 — the drain-aware `service::admission_probe` the start paths hold across their durable write.
-- ADR-0051 — the `service::quiescence_probe` the Unix listener's five mutating handlers hold for the whole call, so a host's bounded drain waits for a durable write against existing state that took no admission lease.
+- ADR-0051 — the `service::quiescence_probe` the Unix listener's five mutating handlers and the loopback TCP listener's seventeen hold for the whole call, so a host's bounded drain waits for a durable write against existing state that took no admission lease. The TCP listener derives its gated set from `rpc_semantics(operation).mutating_` rather than from a method list, and refuses a composition carrying one probe without the other.
