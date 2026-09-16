@@ -1,11 +1,12 @@
 # 0053 — The daemon composes the host lifecycle; the runtime consumes it
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-09-15
 - Author: coder agent, Planar plan 1058 milestone M6 (task:6740)
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: orchestrator agent, Planar plan 1058
+- Accepted-on: 2026-09-16
+- Ratification: independent
+- Ratification-evidence: task:6740 — two independent blind review passes (iterations 1 and 2) verified every Decision bullet against the code and all three site-rejection grounds against their cited sources; both recommended ratification. Accepted by the orchestrating agent, which did not author this ADR. No human operator has ratified it; see task:6727 for the standing question of who may.
 
 ## Context
 
