@@ -17,6 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+import centurion.host;
 import centurion.store;
 import centurion.runtime.policy;
 import centurion.daemon.healthcheck;
@@ -443,6 +444,73 @@ auto exited_successfully(int status) -> bool {
   return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+// ---------------------------------------------------------------------------
+// Composed host lifecycle (ADR-0053, task 6740)
+// ---------------------------------------------------------------------------
+//
+// The composition is a library so it can be unit-tested (`tests/host`), but the
+// ~190 lines in `main.cpp` that drive it are not reachable from any in-process
+// test: `compose_host`, the launcher closure, the `joined` early return, the
+// retirement loop, and the shutdown hooks all live in a translation unit
+// nothing can link. The cases below are the only evidence those lines do
+// anything, and they assert the record *on disk* and the lock *in the kernel*
+// rather than a log line about them.
+
+// A host publishes its record only after its launcher returns, which is after
+// the listeners bind -- so waiting on the socket does not imply the record
+// exists, and a joiner started on that evidence alone would race the publish.
+auto find_endpoint_records(const process_workspace& workspace) -> std::vector<std::filesystem::path> {
+  std::vector<std::filesystem::path> records;
+  const auto                         runtime_directory = workspace.config_directory() / "runtime";
+  std::error_code                    ignored;
+  for (const auto& entry : std::filesystem::directory_iterator(runtime_directory, ignored)) {
+    const auto name = entry.path().filename().string();
+    if (name.starts_with("host-") && name.ends_with(".json")) {
+      records.push_back(entry.path());
+    }
+  }
+  return records;
+}
+
+auto wait_for_endpoint_record(const process_workspace& workspace, std::chrono::milliseconds timeout)
+    -> std::optional<centurion::host::host_endpoint_record> {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto records = find_endpoint_records(workspace);
+    if (records.size() == 1U) {
+      auto decoded = centurion::host::decode_endpoint_record(read_file(records.front()));
+      if (decoded) {
+        return std::move(*decoded);
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return std::nullopt;
+}
+
+auto wait_for_no_endpoint_record(const process_workspace& workspace, std::chrono::milliseconds timeout) -> bool {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (find_endpoint_records(workspace).empty()) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return false;
+}
+
+auto endpoint_lock_path(const process_workspace& workspace) -> std::optional<std::filesystem::path> {
+  const auto      runtime_directory = workspace.config_directory() / "runtime";
+  std::error_code ignored;
+  for (const auto& entry : std::filesystem::directory_iterator(runtime_directory, ignored)) {
+    const auto name = entry.path().filename().string();
+    if (name.starts_with("host-") && name.ends_with(".lock")) {
+      return entry.path();
+    }
+  }
+  return std::nullopt;
+}
+
 auto seed_pending_run(const std::filesystem::path& database_path) -> std::string {
   auto database = centurion::store::database::open(centurion::store::options{.path_ = database_path, .create_ = false});
   REQUIRE(database.has_value());
@@ -849,4 +917,139 @@ TEST_CASE("late listener startup failure exits and permits a clean restart", "[d
   REQUIRE(restarted_exit.has_value());
   CHECK(exited_successfully(*restarted_exit));
   CHECK_FALSE(listener_accepts(port));
+}
+
+TEST_CASE("a composed centuriond publishes the idle policy it applies and retires cleanly on an explicit stop",
+          "[daemon][process][host][lifecycle][SCN-2905][SCN-2909][SCN-2912]") {
+  // The process-edge half of the milestone's keystone claim. Before ADR-0053 a
+  // stock `centuriond` took no startup lock, published no record, and ran no
+  // retirement loop, so every assertion below fails against the previous binary
+  // rather than merely becoming less interesting.
+  constexpr auto    process_timeout = std::chrono::seconds(20);
+  process_workspace workspace;
+  const auto        port = reserve_ephemeral_port();
+  configure_endpoint(workspace, port);
+
+  const auto daemon_out = workspace.next_capture_path("host-stdout");
+  const auto daemon_err = workspace.next_capture_path("host-stderr");
+  auto daemon = spawn(CENTURION_DAEMON_BINARY,
+                      {"--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS, "--listen-port",
+                       std::to_string(port), "--max-activities", "1", "--max-workflows", "1"},
+                      daemon_out, daemon_err, workspace.home_directory());
+  REQUIRE(wait_for_listener(port, process_timeout));
+  const auto socket = workspace.config_directory() / "runtime" / "centuriond-v1.sock";
+  REQUIRE(wait_for_unix_listener(socket, process_timeout));
+
+  const auto record = wait_for_endpoint_record(workspace, process_timeout);
+  REQUIRE(record.has_value());
+
+  // Published *is* applied. Nothing in `main.cpp` reports an idle policy of its
+  // own: the option goes into `bootstrap_options`, `acquire_host` publishes it,
+  // and the loop reads it back off this record. Reverting `acquire_host` to the
+  // launch value publishes the launcher's default instead, and the daemon's own
+  // startup line -- which prints what it read back -- then disagrees with it.
+  CHECK(record->idle_retirement_ms_ == centurion::host::default_idle_retirement.count());
+
+  // The target is derived from the composition's configured socket path, not
+  // composed independently at the call site, so these cannot name two sockets.
+  CHECK(record->socket_target_ == std::format("unix:{}", socket.string()));
+  CHECK(record->pid_ == static_cast<std::int64_t>(daemon.pid()));
+  CHECK(record->identity_.protocol_version_ == centurion::host::canonical_protocol_version);
+
+  // While this host owns the identity its lock is held, so no second owner can
+  // take it. Asked of the kernel rather than inferred from the record's presence.
+  const auto lock_path = endpoint_lock_path(workspace);
+  REQUIRE(lock_path.has_value());
+  {
+    auto contended = centurion::host::acquire_startup_lock(*lock_path);
+    REQUIRE(contended.has_value());
+    CHECK_FALSE(contended->has_value());
+  }
+
+  REQUIRE(::kill(daemon.pid(), SIGTERM) == 0);
+  const auto signalled = std::chrono::steady_clock::now();
+  const auto stopped   = daemon.wait(process_timeout);
+  const auto latency   = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - signalled);
+  REQUIRE(stopped.has_value());
+  CHECK(exited_successfully(*stopped));
+
+  // A stop is not bounded by the retirement poll cadence. The loop waits on a
+  // condition variable that `request_stop`'s stop-callback notifies, so the
+  // signal is observed immediately rather than at the next poll. Replacing that
+  // wait with a plain sleep of the poll interval fails this.
+  CHECK(latency < std::chrono::milliseconds(1'000));
+
+  const auto host_log = read_file(daemon_out) + read_file(daemon_err);
+  INFO(host_log);
+  // The number the daemon prints is the one it read back off its own published
+  // record, not the one it was configured with -- that read-back is what makes
+  // published-equals-applied structural. At the compiled default the two values
+  // coincide, so this asserts the read-back *path* runs; the distinction itself
+  // is exercised in `tests/host` where the configured grace is 2000ms.
+  CHECK(host_log.find(std::format("idle retirement {}ms, published and applied",
+                                  centurion::host::default_idle_retirement.count())) != std::string::npos);
+  CHECK(host_log.find("centuriond stopping: stop-requested") != std::string::npos);
+  CHECK(host_log.find("centuriond stopped cleanly (drained)") != std::string::npos);
+
+  // Retracted, not merely stale: a caller arriving now finds no record to join.
+  CHECK(wait_for_no_endpoint_record(workspace, process_timeout));
+
+  // And the identity is genuinely free. This is the half scenario 2905 asks for
+  // that file absence alone does not establish -- a host that stopped serving
+  // without releasing its `flock` leaves no record and still owns the identity.
+  {
+    auto reclaimed = centurion::host::acquire_startup_lock(*lock_path);
+    REQUIRE(reclaimed.has_value());
+    CHECK(reclaimed->has_value());
+  }
+
+  // So a subsequent caller starts a *new* host rather than joining a dead one:
+  // a fresh instance id, published by a different process.
+  auto successor = start_daemon(workspace, port);
+  REQUIRE(wait_for_listener(port, process_timeout));
+  const auto second = wait_for_endpoint_record(workspace, process_timeout);
+  REQUIRE(second.has_value());
+  CHECK(second->instance_id_ != record->instance_id_);
+  CHECK(second->pid_ == static_cast<std::int64_t>(successor.pid()));
+}
+
+TEST_CASE("a second centuriond on one identity joins the live host instead of starting beside it",
+          "[daemon][process][host][lifecycle][SCN-2905]") {
+  // ADR-0049's exclusion arriving at the stock binary. Two daemons over one
+  // database used to race for the socket; the loser now finds a compatible live
+  // host, reports it, and exits without starting a second runtime against the
+  // same durable state. Deleting the `joined` branch from `main.cpp` makes this
+  // fail on the exit status, because the loser would fall through to
+  // `open_admission` on a gate it does not own.
+  constexpr auto    process_timeout = std::chrono::seconds(20);
+  process_workspace workspace;
+  const auto        port = reserve_ephemeral_port();
+  configure_endpoint(workspace, port);
+
+  auto owner = start_daemon(workspace, port);
+  REQUIRE(wait_for_listener(port, process_timeout));
+  REQUIRE(wait_for_unix_listener(workspace.config_directory() / "runtime" / "centuriond-v1.sock", process_timeout));
+  const auto published = wait_for_endpoint_record(workspace, process_timeout);
+  REQUIRE(published.has_value());
+
+  const auto out_path = workspace.next_capture_path("joiner-stdout");
+  const auto err_path = workspace.next_capture_path("joiner-stderr");
+  auto joiner = spawn(CENTURION_DAEMON_BINARY,
+                      {"--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS, "--listen-port",
+                       std::to_string(port), "--max-activities", "1", "--max-workflows", "1"},
+                      out_path, err_path, workspace.home_directory());
+  const auto joined = joiner.wait(process_timeout);
+  REQUIRE(joined.has_value());
+  const auto joiner_log = read_file(out_path) + read_file(err_path);
+  INFO(joiner_log);
+  CHECK(exited_successfully(*joined));
+  CHECK(joiner_log.find("already serves this identity") != std::string::npos);
+
+  // The joiner published nothing and displaced nothing: the record still names
+  // the original instance, and the original is still serving.
+  const auto after = wait_for_endpoint_record(workspace, process_timeout);
+  REQUIRE(after.has_value());
+  CHECK(after->instance_id_ == published->instance_id_);
+  CHECK(after->pid_ == static_cast<std::int64_t>(owner.pid()));
+  CHECK(::kill(owner.pid(), 0) == 0);
 }

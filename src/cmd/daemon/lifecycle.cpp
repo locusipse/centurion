@@ -175,6 +175,17 @@ auto host_lifecycle::open_admission() -> std::expected<void, std::string> {
   return _state->gate_->open(*_state->registry_);
 }
 
+auto host_lifecycle::socket_target() const -> std::string {
+  if (_state->options_.socket_path_.empty()) {
+    return {};
+  }
+  return std::format("unix:{}", _state->options_.socket_path_.string());
+}
+
+auto host_lifecycle::poll_interval() const -> std::chrono::milliseconds {
+  return _state->options_.poll_interval_;
+}
+
 auto host_lifecycle::state_now() const -> host::lifecycle_state {
   return _state->gate_->state();
 }

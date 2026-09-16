@@ -293,11 +293,19 @@ link closure free of `centurion::host`, enforced at configure time with three
 positive controls. `bootstrap_options::idle_retirement_ms_`, which
 `acquire_host` previously read nowhere, is now both the published and the applied
 policy — the loop takes its grace from the record on disk, so the two cannot
-drift. Two things in this area remain open and are named rather than implied:
+drift. Two steady-state changes an operator can observe come with it. Two daemons over
+one database no longer both start: the loser joins and exits 0 when it agrees on
+the profile fingerprint, and is refused `incompatible` and exits 1 when it does
+not. And a fully idle daemon, which previously issued no durable queries at all,
+now runs two per poll interval forever, one of them scaling with the number of
+live runs, because an idle host cannot discover that it is idle without asking;
+the cadence is one second by default and an explicit stop is not bounded by it.
+Three things in this area remain open and are named rather than implied:
 only `unix_listener` has probe fields, so `tcp_listener`, `tls_listener` and
-`inprocess_server` stay unleased until tasks 6742 and 6743; and nothing populates
+`inprocess_server` stay unleased until tasks 6742 and 6743; nothing populates
 `runtime_configuration::{profile,invocation}_configuration_`, so the grace a
-stock daemon applies is still the compiled 60-second default until task 6741.
+stock daemon applies is still the compiled 60-second default until task 6741;
+and the poll interval is not operator-configurable for the same reason.
 
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and

@@ -161,9 +161,40 @@ positive control stay as they are.
 
 **Harder.** `centuriond` now takes a per-identity startup lock and publishes an
 endpoint record before it serves. Two daemons against one database no longer
-both start; the loser is refused as `incompatible` or joins. That is ADR-0049's
-intended behaviour arriving at the stock binary for the first time, and it is a
-behaviour change operators can observe.
+both start, and the loser takes one of two different exits, which an operator
+reading only the common case will misdiagnose:
+
+- **Joined, exit 0.** The live host agrees on protocol version, state digest and
+  profile fingerprint, so the loser reports "a compatible host already serves
+  this identity" and stops without starting a second runtime.
+- **Refused, exit 1.** `identity_digest` deliberately excludes
+  `profile_fingerprint_` (`host.cpp:300-305`) so that callers disagreeing on it
+  *contend* for one lock rather than partitioning into locks that never meet.
+  Two daemons over one database with different effective configurations
+  therefore meet, and `verify_compatibility` refuses the loser as
+  `incompatible`. `main.cpp` treats every `acquire_host` failure as a startup
+  failure and returns 1. This is latent only while nothing populates the
+  configuration tiers: the fingerprint is a constant today, so every pair of
+  stock daemons agrees. Task 6741 makes it reachable.
+
+That is ADR-0049's intended behaviour arriving at the stock binary for the first
+time, and it is a behaviour change operators can observe.
+
+**A new steady-state cost, which did not exist before this ADR.** A fully idle
+continuous `centuriond` used to block on a condition variable and issue **zero**
+durable queries. The lifecycle loop re-takes the retirement decision on a timer,
+and every pass runs `workflow_repository::non_terminal_runs` -- unbounded, one
+row per live run -- plus `activity_repository::activities_requiring_reconciliation`.
+That is two SQLite queries per interval, forever, one of them scaling with the
+number of non-terminal runs. It is deliberate: an idle host cannot discover that
+it is idle without asking, and an event-driven alternative would need the durable
+layer to publish a quiescence edge that nothing publishes today. The cadence is
+`lifecycle_options::poll_interval_`, defaulted to one second rather than to a
+tighter loop because the decision it feeds is gated behind a grace measured in
+tens of seconds, so a faster cadence buys nothing a host can act on. An explicit
+stop is not bounded by it: the stop token notifies the same condition variable
+the loop waits on. Exposing the interval as operator configuration belongs with
+the other configuration tiers in task 6741.
 
 **Committed.** The composition site is `src/cmd/daemon`. Moving it into
 `src/lib/runtime` later requires an ADR superseding this one and must answer the

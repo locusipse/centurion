@@ -379,7 +379,10 @@ auto main(int argc, char** argv) -> int {
           return std::unexpected(initialized.error());
         }
         return host::host_launch{
-            .socket_target_  = std::format("unix:{}", socket_path.string()),
+            // Composed by the lifecycle from the socket path it was configured
+            // with, not here: the record's target and the composition's socket
+            // option cannot then name two different sockets.
+            .socket_target_  = lifecycle->socket_target(),
             .catalog_digest_ = host::catalog_digest({}),
             // Deliberately empty: this launcher applies exactly the policy it
             // was asked for, so it reports no override and `acquire_host`
@@ -415,7 +418,12 @@ auto main(int argc, char** argv) -> int {
   {
     std::unique_lock<std::mutex> lock(lifecycle_mutex);
     for (;;) {
-      lifecycle_condition.wait_for(lock, std::chrono::milliseconds(100),
+      // The configured cadence, not a literal. Every wake past this timeout
+      // costs two durable queries, so the interval is a real operator-visible
+      // cost rather than a tuning knob nobody feels. A stop is *not* bounded by
+      // it: `request_stop` runs the stop-callback that notifies this same
+      // condition variable, so a signal wakes the loop immediately.
+      lifecycle_condition.wait_for(lock, lifecycle->poll_interval(),
                                    [&] { return stop_source.stop_requested() || !runtime.running(); });
       if (stop_source.stop_requested()) {
         exit_reason = daemon::lifecycle_exit::stop_requested;

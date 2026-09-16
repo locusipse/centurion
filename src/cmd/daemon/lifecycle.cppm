@@ -55,8 +55,15 @@ enum class lifecycle_exit {
 struct lifecycle_options {
   config::paths         layout_{};        /**< Resolved `~/.centurion` layout; supplies the lock and record paths. */
   std::filesystem::path database_path_{}; /**< Durable-state path; digested into the host identity. */
-  std::filesystem::path socket_path_{};   /**< Owner-only local socket this host will serve on. */
-  std::string profile_fingerprint_{};     /**< `runtime_policy::effective_configuration::fingerprint_`; a compatibility check. */
+  /**
+   * @brief Owner-only local socket this host will serve on.
+   *
+   * Read by `socket_target`, which composes the canonical `unix:` target the published record
+   * carries. The composition root hands the path here rather than composing the target itself, so
+   * the record's target and this option cannot name two different sockets.
+   */
+  std::filesystem::path socket_path_{};
+  std::string profile_fingerprint_{}; /**< `runtime_policy::effective_configuration::fingerprint_`; a compatibility check. */
   /**
    * @brief Integration holds that must be re-established before admission opens.
    *
@@ -69,8 +76,21 @@ struct lifecycle_options {
   std::chrono::milliseconds idle_grace_{host::default_idle_retirement}; /**< Policy to publish *and* apply. */
   std::chrono::milliseconds graceful_{30'000};                          /**< Cooperative drain deadline. */
   std::chrono::milliseconds force_grace_{5'000};                        /**< Extra grace before the watchdog ends the process. */
-  std::chrono::milliseconds poll_interval_{100};                        /**< How often the loop re-takes the decision. */
-  std::chrono::milliseconds readiness_deadline_{30'000};                /**< Bound on waiting for another caller's host. */
+  /**
+   * @brief How often the lifecycle loop re-takes the idle-retirement decision.
+   *
+   * Read by `poll_interval`, which is what the loop waits on. It is a real cost rather than a
+   * tuning knob nobody feels: every pass reads `workflow_repository::non_terminal_runs` and
+   * `activity_repository::activities_requiring_reconciliation`, so a fully idle host that used to
+   * issue no queries at all now issues two per interval, one of them scaling with the number of
+   * live runs. One second is the default because the decision it drives is gated behind an idle
+   * grace measured in tens of seconds, so a faster cadence buys nothing a host can act on.
+   *
+   * An explicit stop does **not** wait for this: the process edge's stop token wakes the same
+   * condition variable the loop blocks on, so a signal is observed immediately whatever this is.
+   */
+  std::chrono::milliseconds poll_interval_{1'000};
+  std::chrono::milliseconds readiness_deadline_{30'000}; /**< Bound on waiting for another caller's host. */
 };
 
 /**
@@ -157,6 +177,18 @@ public:
    * @return Empty once accepting, or the names still missing.
    */
   [[nodiscard]] auto open_admission() -> std::expected<void, std::string>;
+
+  /**
+   * @brief The canonical `unix:` gRPC target this host publishes, composed from `socket_path_`.
+   * @return The target text, empty when no socket path was configured.
+   */
+  [[nodiscard]] auto socket_target() const -> std::string;
+
+  /**
+   * @brief How long the lifecycle loop waits between retirement decisions.
+   * @return The configured interval; every pass costs two durable queries.
+   */
+  [[nodiscard]] auto poll_interval() const -> std::chrono::milliseconds;
 
   /** @brief Current gate state. @return The lifecycle state as of this call. */
   [[nodiscard]] auto state_now() const -> host::lifecycle_state;

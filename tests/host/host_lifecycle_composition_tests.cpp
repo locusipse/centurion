@@ -418,6 +418,30 @@ TEST_CASE("the idle clock measures continuous safe idle rather than uptime", "[h
   REQUIRE(instance.shutdown().has_value());
 }
 
+TEST_CASE("the configured socket and poll cadence are what the composition uses", "[host][lifecycle][SCN-2937]") {
+  // Both fields were configured, validated, and read by nothing in iteration 1 -- a fresh instance
+  // of the exact defect `bootstrap_options::idle_retirement_ms_` is, introduced in the diff that
+  // fixes the original. The target is derived here rather than composed at the call site so the
+  // published record and this option cannot name two different sockets, and the cadence is what the
+  // lifecycle loop waits on. `tests/daemon`'s process case asserts the other end: the record a real
+  // `centuriond` publishes carries the target derived from its own socket path.
+  lifecycle_workspace workspace;
+  auto                options = base_options(workspace);
+  options.poll_interval_      = std::chrono::milliseconds(250);
+  auto composed               = cd::host_lifecycle::create(options);
+  REQUIRE(composed.has_value());
+
+  CHECK((*composed)->socket_target() == std::format("unix:{}", workspace.socket_path().string()));
+  CHECK((*composed)->poll_interval() == std::chrono::milliseconds(250));
+
+  // An unconfigured socket yields no target rather than the string `unix:`, which a record reader
+  // would accept and then fail to connect to.
+  options.socket_path_ = std::filesystem::path{};
+  auto unsocketed      = cd::host_lifecycle::create(options);
+  REQUIRE(unsocketed.has_value());
+  CHECK((*unsocketed)->socket_target().empty());
+}
+
 TEST_CASE("a composition that sets no probe permits everything, exactly as before", "[host][lifecycle][SCN-2933]") {
   // The empty-probe contract is what every embedded, test and CLI composition relies on, and this
   // milestone must not disturb it. Asserted on the seam itself: the stock `runtime_configuration`
