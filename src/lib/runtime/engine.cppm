@@ -142,13 +142,29 @@ export struct runtime_configuration {
    * and CLI composition that owns no host lifecycle: those have nothing to drain, so gating them
    * would refuse work for a transition that cannot occur in them. That is a contract, not an
    * accident of `std::function`'s empty state, and it is asserted directly.
+   *
+   * **Set both of this pair or neither** (decision 1096). The two fields are one composition
+   * choice, not two independent options: because an empty probe legitimately means "no host
+   * lifecycle", emptiness cannot also be allowed to mean "the other one was forgotten" -- the two
+   * are indistinguishable at runtime, and the difference between them is a drain that waits and one
+   * that does not. A half-wired pair is refused at listener construction, and is a hard startup
+   * failure rather than a degraded mode.
+   *
+   * That enforcement is currently partial, and an embedder should know the shape rather than infer
+   * it: `tcp_listener::create` refuses the half-wired pair today; `unix_listener` does not yet
+   * (task 6809), and `tls_listener` and `inprocess_server` take no probe at all yet (task 6743).
+   * Nothing validates the pair here, before it is forwarded, so the refusal is reached only when
+   * the loopback transport is enabled -- which means a half-wired pair set alongside a disabled
+   * transport is presently accepted rather than diagnosed. Setting both or neither makes that
+   * unevenness unreachable.
    */
   admission_probe admission_probe_{};
   /**
    * Drain-aware durable-write probe, supplied by the same composition root and subject to the same
-   * empty-is-permissive contract (ADR-0051, ADR-0053). It answers a different question than
-   * `admission_probe_`: an admission lease is a *decision* taken at the durable boundary, while
-   * this is a *wait* taken anywhere that strictly encloses the write.
+   * empty-is-permissive and both-or-neither contract stated on `admission_probe_` (ADR-0051,
+   * ADR-0053). It answers a different question than `admission_probe_`: an admission lease is a
+   * *decision* taken at the durable boundary, while this is a *wait* taken anywhere that strictly
+   * encloses the write.
    */
   quiescence_probe          quiescence_probe_{};
   run_mode                  mode_{run_mode::continuous};            /**< Invocation lifecycle mode. */

@@ -6,6 +6,7 @@
  * cancellation, and canonical run/console dispatch through the real TCP boundary.
  */
 #include "console_engine.hpp"
+#include "rpc_semantics.hpp"
 #include "run_service.hpp"
 #include "tcp_listener.hpp"
 
@@ -17,8 +18,10 @@ import centurion.store;
 import centurion.async;
 import centurion.crypto;
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <array>
+#include <atomic>
 #include <centurion/v1/agent.pb.h>
 #include <centurion/v1/artifact.pb.h>
 #include <centurion/v1/common.pb.h>
@@ -33,8 +36,11 @@ import centurion.crypto;
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <future>
 #include <limits>
+#include <map>
+#include <memory>
 #include <netinet/in.h>
 #include <optional>
 #include <signal.h>
@@ -505,6 +511,276 @@ auto watch_run_payload(std::string_view run_id, std::uint64_t after_sequence, bo
   return encoded;
 }
 
+// ---------------------------------------------------------------------------
+// Host-lifecycle drain gate (ADR-0050 / ADR-0051, tasks 6742 / 6740).
+//
+// Stands in for `centurion::host::admission_gate` at the same erased seam the
+// daemon composes: two probes that grant an opaque lease while the host accepts
+// and return `nullptr` once it drains. The two probes are counted *separately*,
+// because the whole point of the seam is that the two lease classes are taken in
+// different positions -- the admission lease inside `run_service`, at the durable
+// boundary under the transaction that moves lifecycle state, and the quiescence
+// lease at the transport, enclosing the write. A single counter would pass just
+// as happily with both leases taken in one place, which is the arrangement
+// ADR-0051 rejects.
+// ---------------------------------------------------------------------------
+class drain_gate {
+  std::atomic<bool> _admitting{true};
+  std::atomic<bool> _permitting{true};
+  std::atomic<int>  _admission_granted{0};
+  std::atomic<int>  _admission_refused{0};
+  std::atomic<int>  _quiescence_granted{0};
+  std::atomic<int>  _quiescence_refused{0};
+  std::atomic<int>  _outstanding{0};
+
+  auto lease() -> std::shared_ptr<void> {
+    _outstanding.fetch_add(1, std::memory_order_acq_rel);
+    // Non-owning alias: the deleter runs when the holder drops the lease, which is
+    // exactly the observable a drain waits on.
+    return {this, [](void* self) { static_cast<drain_gate*>(self)->_outstanding.fetch_sub(1, std::memory_order_acq_rel); }};
+  }
+
+public:
+  [[nodiscard]] auto admission() -> centurion::service::admission_probe {
+    return [this]() -> centurion::service::admission_lease {
+      if (!_admitting.load(std::memory_order_acquire)) {
+        _admission_refused.fetch_add(1, std::memory_order_acq_rel);
+        return nullptr;
+      }
+      _admission_granted.fetch_add(1, std::memory_order_acq_rel);
+      return lease();
+    };
+  }
+
+  [[nodiscard]] auto quiescence() -> centurion::service::quiescence_probe {
+    return [this]() -> centurion::service::quiescence_lease {
+      if (!_permitting.load(std::memory_order_acquire)) {
+        _quiescence_refused.fetch_add(1, std::memory_order_acq_rel);
+        return nullptr;
+      }
+      _quiescence_granted.fetch_add(1, std::memory_order_acq_rel);
+      return lease();
+    };
+  }
+
+  auto drain() -> void {
+    _admitting.store(false, std::memory_order_release);
+    _permitting.store(false, std::memory_order_release);
+  }
+
+  /** @brief Refuse only new submissions, so an admission refusal is observable on its own. */
+  auto close_admission_only() -> void {
+    _admitting.store(false, std::memory_order_release);
+  }
+
+  [[nodiscard]] auto admission_granted() const -> int {
+    return _admission_granted.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto admission_refused() const -> int {
+    return _admission_refused.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto quiescence_granted() const -> int {
+    return _quiescence_granted.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto quiescence_refused() const -> int {
+    return _quiescence_refused.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto outstanding() const -> int {
+    return _outstanding.load(std::memory_order_acquire);
+  }
+};
+
+// The loopback method byte for each canonical operation, written here from the
+// daemon's wire contract exactly as the framing constants above are, and kept
+// exhaustive by a switch with no `default:` so an operation appended to the enum
+// is a build error in this file rather than a silently unswept arm. The two
+// bundle operations are the transport's declared exclusion (tcp_listener.cpp's
+// `unrouted_on_loopback`) and map to no byte.
+auto loopback_method_for(centurion::service::rpc_operation operation) -> std::optional<std::uint8_t> {
+  using centurion::service::rpc_operation;
+  switch (operation) {
+  case rpc_operation::start_run:
+    return 1;
+  case rpc_operation::get_run:
+    return 2;
+  case rpc_operation::watch_run:
+    return 3;
+  case rpc_operation::create_console:
+    return 4;
+  case rpc_operation::get_console:
+    return 5;
+  case rpc_operation::list_consoles:
+    return 6;
+  case rpc_operation::close_console:
+    return 7;
+  case rpc_operation::check_health:
+    return 8;
+  case rpc_operation::submit_console:
+    return 9;
+  case rpc_operation::watch_console:
+    return 10;
+  case rpc_operation::command_catalog:
+    return 11;
+  case rpc_operation::refresh_models:
+    return 12;
+  case rpc_operation::prepare_run_follow:
+    return 13;
+  case rpc_operation::pause_run:
+    return 14;
+  case rpc_operation::resume_run:
+    return 15;
+  case rpc_operation::cancel_run:
+    return 16;
+  case rpc_operation::list_interactions:
+    return 17;
+  case rpc_operation::answer_interaction:
+    return 18;
+  case rpc_operation::register_workspace:
+    return 19;
+  case rpc_operation::unregister_workspace:
+    return 20;
+  case rpc_operation::list_workspaces:
+    return 21;
+  case rpc_operation::show_workspace:
+    return 22;
+  case rpc_operation::select_workspace:
+    return 23;
+  case rpc_operation::list_models:
+    return 24;
+  case rpc_operation::explain_model:
+    return 25;
+  case rpc_operation::get_console_model_selection:
+    return 26;
+  case rpc_operation::select_console_model:
+    return 27;
+  case rpc_operation::watch_models:
+    return 28;
+  case rpc_operation::get_agent_turn:
+    return 29;
+  case rpc_operation::get_artifact:
+    return 30;
+  case rpc_operation::list_artifacts:
+    return 31;
+  case rpc_operation::download_artifact:
+    return 32;
+  case rpc_operation::begin_artifact_upload:
+    return 33;
+  case rpc_operation::upload_artifact:
+    return 34;
+  case rpc_operation::get_artifact_upload:
+    return 35;
+  case rpc_operation::commit_artifact_upload:
+    return 36;
+  case rpc_operation::abort_artifact_upload:
+    return 37;
+  case rpc_operation::start_bundle_run:
+  case rpc_operation::list_workflow_bundles:
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+// Every loopback method byte whose canonical semantics row says a durable commit
+// may occur, derived from `rpc_semantics(...).mutating_` rather than typed out.
+// A hand-written list is exactly what silently misses the arm nobody remembered;
+// this one cannot, because the same bit is what routes a call to the writer queue
+// in the listener and what gates it there.
+auto mutating_loopback_methods() -> std::vector<std::uint8_t> {
+  std::vector<std::uint8_t> methods;
+  for (std::size_t value = 0; value < centurion::service::rpc_operation_count; ++value) {
+    const auto operation = static_cast<centurion::service::rpc_operation>(value);
+    const auto method    = loopback_method_for(operation);
+    if (method && centurion::service::rpc_semantics(operation).mutating_) {
+      methods.push_back(*method);
+    }
+  }
+  return methods;
+}
+
+// Row counts for every user table in the migrated schema, so "writes nothing
+// durable" is asserted against the whole store rather than against the three
+// tables the author happened to think of. A refusal that leaves a run, an event,
+// a ledger admission, an audit record, an upload, a console row or anything else
+// behind moves one of these counts.
+auto durable_row_counts(const std::filesystem::path& path) -> std::map<std::string, std::int64_t> {
+  sqlite3* raw{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  std::vector<std::string> tables;
+  sqlite3_stmt*            statement{};
+  REQUIRE(sqlite3_prepare_v2(raw, "select name from sqlite_master where type='table' and name not like 'sqlite_%'", -1,
+                             &statement, nullptr) == SQLITE_OK);
+  while (sqlite3_step(statement) == SQLITE_ROW) {
+    tables.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(statement, 0)));
+  }
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE_FALSE(tables.empty());
+  std::map<std::string, std::int64_t> counts;
+  for (const auto& table : tables) {
+    sqlite3_stmt* counter{};
+    const auto    sql = std::format("select count(*) from \"{}\"", table);
+    REQUIRE(sqlite3_prepare_v2(raw, sql.c_str(), -1, &counter, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_step(counter) == SQLITE_ROW);
+    counts.emplace(table, sqlite3_column_int64(counter, 0));
+    REQUIRE(sqlite3_finalize(counter) == SQLITE_OK);
+  }
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+  return counts;
+}
+
+// Compare two whole-schema snapshots table by table, so a failure names the table
+// that moved instead of printing two opaque maps.
+//
+// `expected_deltas` is an allowance that must be spelled out per case, never a
+// blanket exclusion: a table left out of it is asserted to be untouched, and a
+// table named in it is asserted to have moved by *exactly* that much. The one
+// legitimate allowance on a refusal path is `rpc_audit_entries`, the redacted
+// observability record the shared dispatch boundary writes for every call whose
+// outcome it classifies -- including a refusal. That is not domain state and not
+// a ledger row, and naming it here keeps it from being quietly absorbed.
+auto check_durable_silence(const std::map<std::string, std::int64_t>& before, const std::map<std::string, std::int64_t>& after,
+                           const std::map<std::string, std::int64_t>& expected_deltas = {}) -> void {
+  REQUIRE(before.size() == after.size());
+  for (const auto& [table, count] : before) {
+    INFO("table " << table);
+    const auto found = after.find(table);
+    REQUIRE(found != after.end());
+    const auto allowance = expected_deltas.find(table);
+    const auto expected  = count + (allowance == expected_deltas.end() ? 0 : allowance->second);
+    CHECK(found->second == expected);
+  }
+  for (const auto& [table, delta] : expected_deltas) {
+    INFO("allowance names table " << table);
+    CHECK(before.contains(table));
+    CHECK(delta != 0); // a zero allowance is the default, so naming one is a mistake
+  }
+}
+
+// The run's current durable event sequence, so a control request carries the
+// fence the store actually holds rather than one counted by hand in the test.
+auto run_event_sequence(const std::filesystem::path& path, std::string_view run_id) -> std::uint64_t {
+  sqlite3* raw{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement{};
+  REQUIRE(sqlite3_prepare_v2(raw, "select last_event_sequence from workflow_runs where id = ?1", -1, &statement, nullptr) ==
+          SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(statement, 1, run_id.data(), static_cast<int>(run_id.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto sequence = static_cast<std::uint64_t>(sqlite3_column_int64(statement, 0));
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+  return sequence;
+}
+
+// Read one error frame and return its classified detail.
+auto read_error_detail(int fd) -> ::centurion::v1::ErrorDetail {
+  auto frame = read_frame(fd);
+  REQUIRE(frame.has_value());
+  REQUIRE(frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(frame->payload_));
+  return detail;
+}
+
 // Start a listener over a freshly prepared database; the shared notifier hook
 // is installed on `writer` so writes from the test thread wake TCP followers.
 struct fixture {
@@ -521,10 +797,19 @@ struct fixture {
   // a health case can assert what its own daemon was configured to offer rather
   // than restating a literal.
   bool workspace_tools_enabled{false};
+  // Observes the listener's post-commit run-control signal from inside the writer
+  // job, which is the only position from which "the lease was still held when the
+  // write committed" can be asserted rather than inferred.
+  std::function<void(std::string_view, bool, bool)> control_observer;
+  // Retained so `restart` can compose a second listener over the same database,
+  // which is how "a fresh host" is modelled without a second workspace.
+  drain_gate*                                          gate{nullptr};
+  std::optional<std::pair<std::size_t, std::uint64_t>> artifact_limits_;
 
   explicit fixture(std::string_view name, std::optional<std::pair<std::size_t, std::uint64_t>> artifact_limits = std::nullopt,
-                   bool enable_workspace_tools = false)
-      : workspace(name), workspace_tools_enabled(enable_workspace_tools) {
+                   bool enable_workspace_tools = false, drain_gate* lifecycle_gate = nullptr)
+      : workspace(name), workspace_tools_enabled(enable_workspace_tools), gate(lifecycle_gate),
+        artifact_limits_(artifact_limits) {
     auto connection =
         centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = true});
     INFO((connection.has_value() ? std::string_view{} : connection.error().message()));
@@ -539,6 +824,14 @@ struct fixture {
     console_engine = std::make_unique<centurion::service::console_engine>(workspace.database_path());
     REQUIRE(console_engine->reconcile().has_value());
 
+    auto created = centurion::service::tcp_listener::create(listener_configuration());
+    INFO((created.has_value() ? std::string_view{} : created.error()));
+    REQUIRE(created.has_value());
+    listener = std::move(*created);
+  }
+
+  /** @brief Build the listener configuration this fixture serves, so a case can vary one field. */
+  [[nodiscard]] auto listener_configuration() -> centurion::service::tcp_listener::config {
     auto configuration = centurion::service::tcp_listener::config{
         .database_path_           = workspace.database_path(),
         .port_                    = 0,
@@ -549,13 +842,35 @@ struct fixture {
         .blocking_executor_       = &blocking_executor,
         .writer_executor_         = &writer_executor,
         .console_engine_          = console_engine.get(),
-        .workspace_tools_enabled_ = enable_workspace_tools,
+        .workspace_tools_enabled_ = workspace_tools_enabled,
+        .control_signal_ =
+            [this](std::string_view run_id, bool stop_workflow, bool stop_activities) {
+              if (control_observer)
+                control_observer(run_id, stop_workflow, stop_activities);
+            },
     };
-    if (artifact_limits) {
-      configuration.artifact_chunk_bytes_ = artifact_limits->first;
-      configuration.artifact_total_bytes_ = artifact_limits->second;
+    if (artifact_limits_) {
+      configuration.artifact_chunk_bytes_ = artifact_limits_->first;
+      configuration.artifact_total_bytes_ = artifact_limits_->second;
     }
-    auto created = centurion::service::tcp_listener::create(std::move(configuration));
+    if (gate != nullptr) {
+      configuration.admission_  = gate->admission();
+      configuration.quiescence_ = gate->quiescence();
+    }
+    return configuration;
+  }
+
+  /**
+   * @brief Replace the listener with a freshly composed one over the same database.
+   *
+   * Models "the next host" for a replay case: the durable state survives, every
+   * in-memory lease and connection does not.
+   */
+  auto restart(drain_gate* replacement_gate) -> void {
+    listener->shutdown();
+    listener.reset();
+    gate         = replacement_gate;
+    auto created = centurion::service::tcp_listener::create(listener_configuration());
     INFO((created.has_value() ? std::string_view{} : created.error()));
     REQUIRE(created.has_value());
     listener = std::move(*created);
@@ -2979,4 +3294,381 @@ TEST_CASE("loopback listener round-trips an authorized artifact begin/upload/com
   CHECK(reassembled == content);
 
   ::close(fd);
+}
+
+// ---------------------------------------------------------------------------
+// Host-lifecycle drain leases on the loopback transport (ADR-0050, ADR-0051,
+// decision 1096, task 6742). The seventeen durable mutations this transport
+// serves include PauseRun (14), ResumeRun (15) and AnswerInteraction (18),
+// which no other transport serves at all.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("every mutating loopback method takes a quiescence lease and is refused durably silently while draining",
+          "[service][tcp][listener][drain][SCN-2929][SCN-2930][SCN-2931]") {
+  drain_gate gate;
+  fixture    harness("drain-every-mutation", std::nullopt, false, &gate);
+
+  const auto mutating = mutating_loopback_methods();
+  // The count is stated so a mutation added to (or removed from) the loopback
+  // surface has to be looked at deliberately, and the three methods this
+  // transport alone serves are named because they are the reason the task exists.
+  CHECK(mutating.size() == 17);
+  const auto serves = [&mutating](std::uint8_t method) {
+    return std::find(mutating.begin(), mutating.end(), method) != mutating.end();
+  };
+  CHECK(serves(14)); // PauseRun
+  CHECK(serves(15)); // ResumeRun
+  CHECK(serves(18)); // AnswerInteraction
+
+  // --- Accepting: every mutating arm takes exactly one quiescence lease. ---
+  //
+  // The payload is deliberately empty. A mutating call with no payload is
+  // refused *somewhere* on every arm, so the outcome carries no information --
+  // but the lease count does, and it is taken before the frame is parsed, so an
+  // empty payload still proves the gate was consulted on that arm. If the lease
+  // were taken further in, past the parse or inside a per-method branch, these
+  // counts would not move.
+  for (const auto method : mutating) {
+    INFO("accepting method byte " << static_cast<int>(method));
+    const auto before = gate.quiescence_granted();
+    const int  fd     = connect_loopback(harness.port());
+    REQUIRE(send_request(fd, method, std::string{}));
+    REQUIRE(read_frame(fd).has_value());
+    ::close(fd);
+    CHECK(gate.quiescence_granted() == before + 1);
+  }
+  CHECK(gate.quiescence_refused() == 0);
+
+  // A non-mutating arm takes no quiescence lease: the gate covers durable writes,
+  // and gating reads would refuse work a draining host can still serve.
+  {
+    const auto before = gate.quiescence_granted();
+    const int  fd     = connect_loopback(harness.port());
+    REQUIRE(send_request(fd, method_check_health, std::string{}));
+    REQUIRE(read_frame(fd).has_value());
+    ::close(fd);
+    CHECK(gate.quiescence_granted() == before);
+  }
+
+  // --- Draining: every mutating arm refuses, retryably, and writes nothing. ---
+  const auto before_drain = durable_row_counts(harness.workspace.database_path());
+  gate.drain();
+  for (const auto method : mutating) {
+    INFO("draining method byte " << static_cast<int>(method));
+    const int fd = connect_loopback(harness.port());
+    REQUIRE(send_request(fd, method, std::string{}));
+    const auto detail = read_error_detail(fd);
+    ::close(fd);
+    // `unavailable`, not `invalid_argument`: the refusal precedes the parse. An
+    // implementation that gated after parsing would answer the empty payload with
+    // a classification of its own and fail here.
+    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+    CHECK(detail.retryable());
+  }
+  CHECK(gate.quiescence_refused() == static_cast<int>(mutating.size()));
+  // Durable silence, asserted against every table in the schema rather than
+  // inferred from the returned code.
+  check_durable_silence(before_drain, durable_row_counts(harness.workspace.database_path()));
+
+  // Reads are still served while draining: a drain stops durable writes, not the
+  // whole transport.
+  {
+    const int fd = connect_loopback(harness.port());
+    REQUIRE(send_request(fd, method_check_health, std::string{}));
+    auto frame = read_frame(fd);
+    REQUIRE(frame.has_value());
+    CHECK(frame->kind_ == frame_message);
+    ::close(fd);
+  }
+}
+
+TEST_CASE("run pause, resume and interaction answers are leased and durably silent on the only transport that serves them",
+          "[service][tcp][listener][drain][interaction][SCN-2931]") {
+  drain_gate                 gate;
+  fixture                    harness("drain-run-control", std::nullopt, false, &gate);
+  constexpr std::string_view run_id         = "01990000-0000-7000-8000-000000006210";
+  constexpr std::string_view console_id     = "01990000-0000-7000-8000-000000006220";
+  constexpr std::string_view interaction_id = "01990000-0000-7000-8000-000000006230";
+  create_run(*harness.writer, run_id);
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+                        "01990000-0000-7000-8000-000000006211");
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+                        "01990000-0000-7000-8000-000000006212");
+  const auto principal = centurion::service::loopback_token_principal(valid_token);
+  execute_sql(harness.workspace.database_path(), std::format(R"sql(
+INSERT INTO console_sessions (id, owner_principal, status, created_at, updated_at)
+VALUES ('{}', '{}', 'open', 1, 1);
+INSERT INTO console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+VALUES ('01990000-0000-7000-8000-000000006221', '{}', 1, 'command_request', '{{}}', 1);
+INSERT INTO console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+VALUES ('{}', '{}', '01990000-0000-7000-8000-000000006221', 'workflow_command', 1);
+)sql",
+                                                             console_id, principal, console_id, console_id, run_id));
+
+  // Admitted while the run is cleanly running, before any control request moves its
+  // sequence or generation: the admission fence is the store's, not this test's, and
+  // the point of the case is the drain lease rather than the fence.
+  centurion::store::interaction_repository interactions(*harness.writer_database);
+  auto                                     admitted =
+      interactions.admit({.value_ = {.id_                  = std::string(interaction_id),
+                                     .run_id_              = std::string(run_id),
+                                     .command_key_         = "approve",
+                                     .activity_id_         = std::nullopt,
+                                     .session_id_          = std::nullopt,
+                                     .interaction_version_ = 1,
+                                     .type_                = centurion::store::interaction_type::approval,
+                                     .status_              = centurion::store::interaction_status::pending,
+                                     .prompt_              = "Proceed?",
+                                     .options_json_        = std::nullopt,
+                                     .spec_json_           = R"json({"prompt":"Proceed?","type":"approval","version":1})json",
+                                     .spec_sha256_         = "2bfad897a33d14f581146a66b1da6dd4a187255a5b95e2a19bd5a606b258b21d",
+                                     .response_json_       = std::nullopt,
+                                     .response_sha256_     = std::nullopt,
+                                     .requested_event_sequence_ = 4,
+                                     .terminal_event_sequence_  = std::nullopt,
+                                     .requested_at_             = fixed_time() + std::chrono::milliseconds(4),
+                                     .resolved_at_              = std::nullopt,
+                                     .expires_at_               = std::nullopt},
+                          .expected_event_sequence_     = 3,
+                          .expected_control_generation_ = 0,
+                          .event_id_                    = "01990000-0000-7000-8000-000000006231",
+                          .correlation_id_              = std::string(run_id)});
+  INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+
+  const int  fd           = connect_loopback(harness.port());
+  const auto send_message = [fd](std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+
+  // The lease must strictly enclose the durable write, not merely be sampled
+  // before it. `control_signal_` fires inside the writer job, after the control
+  // transaction commits, so an outstanding lease observed there is the enclosure
+  // itself. A probe-and-drop implementation reads zero here.
+  std::atomic<int> outstanding_at_commit{-1};
+  harness.control_observer = [&gate, &outstanding_at_commit](std::string_view, bool, bool) {
+    outstanding_at_commit.store(gate.outstanding(), std::memory_order_release);
+  };
+
+  ::centurion::v1::PauseRunRequest pause;
+  pause.set_request_id("01990000-0000-7000-8000-000000006241");
+  pause.set_console_session_id(console_id);
+  pause.set_run_id(std::string(run_id));
+  pause.set_expected_event_sequence(run_event_sequence(harness.workspace.database_path(), run_id));
+  send_message(14, pause);
+  auto paused_frame = read_frame(fd);
+  REQUIRE(paused_frame.has_value());
+  if (paused_frame->kind_ == frame_error) {
+    ::centurion::v1::ErrorDetail detail;
+    REQUIRE(detail.ParseFromString(paused_frame->payload_));
+    FAIL("pause refused: " << detail.message());
+  }
+  REQUIRE(paused_frame->kind_ == frame_message);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+  CHECK(outstanding_at_commit.load(std::memory_order_acquire) >= 1);
+  // Run control is a write against *existing* state, so it takes a quiescence
+  // lease and no admission lease: it is not a new submission to admit.
+  CHECK(gate.quiescence_granted() == 1);
+  CHECK(gate.admission_granted() == 0);
+
+  // Resume releases a *safely* paused run, and the safe point is committed by the
+  // workflow supervisor when the run reaches one -- machinery this listener test
+  // does not run. The durable status the supervisor would have written is set
+  // directly, so the resume under test is refused or admitted on the drain lease
+  // rather than on a precondition this fixture could never satisfy.
+  execute_sql(harness.workspace.database_path(),
+              std::format("UPDATE workflow_runs SET status = 'paused' WHERE id = '{}';", run_id));
+
+  ::centurion::v1::ResumeRunRequest resume;
+  resume.set_request_id("01990000-0000-7000-8000-000000006242");
+  resume.set_console_session_id(console_id);
+  resume.set_run_id(std::string(run_id));
+  resume.set_expected_event_sequence(run_event_sequence(harness.workspace.database_path(), run_id));
+  send_message(15, resume);
+  auto resumed_frame = read_frame(fd);
+  REQUIRE(resumed_frame.has_value());
+  if (resumed_frame->kind_ == frame_error) {
+    ::centurion::v1::ErrorDetail detail;
+    REQUIRE(detail.ParseFromString(resumed_frame->payload_));
+    FAIL("resume refused: " << detail.message());
+  }
+  REQUIRE(resumed_frame->kind_ == frame_message);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+  CHECK(gate.quiescence_granted() == 2);
+
+  // --- Draining: each of the three is refused, and nothing durable moves. ---
+  const auto before_drain = durable_row_counts(harness.workspace.database_path());
+  gate.drain();
+
+  const auto refuse = [&](std::uint8_t method, const auto& message) {
+    INFO("draining method byte " << static_cast<int>(method));
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    const int refused_fd = connect_loopback(harness.port());
+    REQUIRE(send_request(refused_fd, method, payload));
+    const auto detail = read_error_detail(refused_fd);
+    ::close(refused_fd);
+    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+    CHECK(detail.retryable());
+  };
+
+  refuse(14, pause);
+  refuse(15, resume);
+  ::centurion::v1::AnswerInteractionRequest answer;
+  answer.set_request_id("01990000-0000-7000-8000-000000006240");
+  answer.set_console_session_id(console_id);
+  answer.set_interaction_id(interaction_id);
+  answer.set_answer("approve");
+  answer.set_expected_run_sequence(4);
+  refuse(18, answer);
+
+  check_durable_silence(before_drain, durable_row_counts(harness.workspace.database_path()));
+  // The refused answer left the interaction pending rather than half-resolved.
+  const auto pending = interactions.get(interaction_id);
+  REQUIRE(pending.has_value());
+  REQUIRE(pending->has_value());
+  CHECK((*pending)->status_ == centurion::store::interaction_status::pending);
+  ::close(fd);
+}
+
+TEST_CASE("a new submission takes its admission lease at the durable boundary, not at the frame edge",
+          "[service][tcp][listener][drain][SCN-2929][SCN-2930]") {
+  // Both gates are declared before the fixture, so both outlive the listener that
+  // holds probes closing over them. The reverse order is a stack-use-after-scope:
+  // a listener shutdown drains queued writer jobs, and each job releases the lease
+  // it carries as it is destroyed. `centuriond` satisfies the same ordering by
+  // declaring its `host_lifecycle` ahead of its `runtime` (main.cpp).
+  drain_gate                 gate;
+  drain_gate                 fresh;
+  fixture                    harness("drain-admission-position", std::nullopt, false, &gate);
+  constexpr std::string_view first_request  = "01990000-0000-7000-8000-000000006301";
+  constexpr std::string_view second_request = "01990000-0000-7000-8000-000000006302";
+
+  // Accepting: the start commits, and takes both lease classes -- the quiescence
+  // lease at the transport, enclosing the write, and the admission lease inside
+  // `run_service`, under the transaction that moves the run's lifecycle state.
+  // Reverting the probe forwarded into `run_service` leaves the admission count
+  // at zero, which is what makes this an assertion rather than a restatement.
+  const int fd = connect_loopback(harness.port());
+  REQUIRE(send_request(fd, method_start_run, start_run_payload(first_request)));
+  auto started = read_frame(fd);
+  REQUIRE(started.has_value());
+  REQUIRE(started->kind_ == frame_message);
+  ::centurion::v1::StartRunResponse start_response;
+  REQUIRE(start_response.ParseFromString(started->payload_));
+  const auto committed_run = start_response.run().id();
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+  CHECK(gate.admission_granted() == 1);
+  CHECK(gate.quiescence_granted() == 1);
+  ::close(fd);
+
+  // Closing admission alone -- the host stops accepting new submissions while
+  // durable writes against existing state are still permitted -- must refuse the
+  // start from inside `run_service`, with that position's own message, and write
+  // nothing. A transport that had merely probed at the frame edge would admit it.
+  const auto before = durable_row_counts(harness.workspace.database_path());
+  gate.close_admission_only();
+  {
+    const int refused_fd = connect_loopback(harness.port());
+    REQUIRE(send_request(refused_fd, method_start_run, start_run_payload(second_request)));
+    const auto detail = read_error_detail(refused_fd);
+    ::close(refused_fd);
+    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+    CHECK(detail.retryable());
+    CHECK(detail.message() == "host is draining and is not accepting new runs");
+  }
+  CHECK(gate.admission_refused() == 1);
+  // Nothing durable but the dispatch boundary's redacted audit record moves. In
+  // particular `rpc_requests` does not: ADR-0048 forbids a *durable* refusal, which
+  // would commit a failure under an identity that may already have succeeded and
+  // strand it permanently, and that is precisely the ledger row this refusal does
+  // not write. The replay below is what that buys.
+  const auto after_refusal = durable_row_counts(harness.workspace.database_path());
+  check_durable_silence(before, after_refusal, {{"rpc_audit_entries", 1}});
+  CHECK(after_refusal.at("rpc_requests") == before.at("rpc_requests"));
+  CHECK(after_refusal.at("workflow_runs") == before.at("workflow_runs"));
+  CHECK(after_refusal.at("workflow_events") == before.at("workflow_events"));
+
+  // The next host replays the identity that committed and admits the one that was
+  // refused: the refusal left no ledger row to strand the second request under.
+  harness.restart(&fresh);
+  const int next_fd = connect_loopback(harness.port());
+  REQUIRE(send_request(next_fd, method_start_run, start_run_payload(first_request)));
+  auto replayed = read_frame(next_fd);
+  REQUIRE(replayed.has_value());
+  REQUIRE(replayed->kind_ == frame_message);
+  ::centurion::v1::StartRunResponse replay_response;
+  REQUIRE(replay_response.ParseFromString(replayed->payload_));
+  CHECK(replay_response.run().id() == committed_run);
+  REQUIRE(read_frame(next_fd)->kind_ == frame_end);
+
+  REQUIRE(send_request(next_fd, method_start_run, start_run_payload(second_request)));
+  auto retried = read_frame(next_fd);
+  REQUIRE(retried.has_value());
+  REQUIRE(retried->kind_ == frame_message);
+  ::centurion::v1::StartRunResponse retry_response;
+  REQUIRE(retry_response.ParseFromString(retried->payload_));
+  CHECK(retry_response.run().id() != committed_run);
+  REQUIRE(read_frame(next_fd)->kind_ == frame_end);
+  ::close(next_fd);
+}
+
+TEST_CASE("a loopback composition that sets no probe admits and permits everything, exactly as before",
+          "[service][tcp][listener][drain][SCN-2933]") {
+  // The stock fixture composes no probe, which is what every embedded, test and
+  // CLI caller relies on: nothing to drain, so nothing to gate.
+  fixture harness("drain-unprobed");
+  CHECK_FALSE(static_cast<bool>(harness.listener_configuration().admission_));
+  CHECK_FALSE(static_cast<bool>(harness.listener_configuration().quiescence_));
+
+  const int                                    fd = connect_loopback(harness.port());
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000006401");
+  create.set_title("unprobed console");
+  std::string payload;
+  REQUIRE(create.SerializeToString(&payload));
+  REQUIRE(send_request(fd, method_create_console, payload));
+  auto frame = read_frame(fd);
+  REQUIRE(frame.has_value());
+  CHECK(frame->kind_ == frame_message);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+  ::close(fd);
+}
+
+TEST_CASE("a half-wired probe pair is refused at listener construction", "[service][tcp][listener][drain][SCN-2933]") {
+  // An empty probe legitimately means "no host lifecycle", so it cannot also be
+  // allowed to mean "the other probe was forgotten": the two are indistinguishable
+  // at runtime, and the difference between them is a drain that waits and one that
+  // does not (decision 1096).
+  drain_gate gate;
+  fixture    harness("drain-half-wired");
+
+  auto admission_only        = harness.listener_configuration();
+  admission_only.admission_  = gate.admission();
+  admission_only.quiescence_ = {};
+  auto rejected_admission    = centurion::service::tcp_listener::create(std::move(admission_only));
+  REQUIRE_FALSE(rejected_admission.has_value());
+  CHECK(rejected_admission.error() == "loopback listener requires both host lifecycle probes or neither");
+
+  auto quiescence_only        = harness.listener_configuration();
+  quiescence_only.admission_  = {};
+  quiescence_only.quiescence_ = gate.quiescence();
+  auto rejected_quiescence    = centurion::service::tcp_listener::create(std::move(quiescence_only));
+  REQUIRE_FALSE(rejected_quiescence.has_value());
+  CHECK(rejected_quiescence.error() == "loopback listener requires both host lifecycle probes or neither");
+
+  auto both        = harness.listener_configuration();
+  both.admission_  = gate.admission();
+  both.quiescence_ = gate.quiescence();
+  auto accepted    = centurion::service::tcp_listener::create(std::move(both));
+  INFO((accepted.has_value() ? std::string_view{} : accepted.error()));
+  REQUIRE(accepted.has_value());
+  (*accepted)->shutdown();
+
+  // And neither probe stays legal, which is the shipped embedded composition.
+  auto unprobed = centurion::service::tcp_listener::create(harness.listener_configuration());
+  REQUIRE(unprobed.has_value());
+  (*unprobed)->shutdown();
 }

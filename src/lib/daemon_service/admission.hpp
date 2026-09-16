@@ -50,11 +50,13 @@ using admission_probe = std::function<admission_lease()>;
  * needs the stronger property, and ADR-0051 supplies it by taking more leases rather than by
  * reading the existing one more strongly.
  *
- * Coverage is per transport and is deliberately partial today. The owner-only Unix listener leases
- * the five mutating methods it serves; `tcp_listener` takes no probe of either class, so run
- * pause/resume, interaction answers and every other mutation it serves are covered by no lease
- * anywhere, and bundle installation is a host-side call (ADR-0047) no transport probe can reach.
- * Those are named gaps in ADR-0051, not promises this type keeps.
+ * Coverage is per transport and is still partial. The owner-only Unix listener leases the five
+ * mutating methods it serves, and `tcp_listener` leases the seventeen it serves -- including run
+ * pause/resume and interaction answers, which no other transport serves -- deriving that set from
+ * `rpc_semantics(operation).mutating_` rather than from a method list. `tls_listener` and
+ * `inprocess_server` take no probe of either class yet (task 6743), and bundle installation is a
+ * host-side call (ADR-0047) no transport probe can reach. Those are named gaps in ADR-0051, not
+ * promises this type keeps.
  */
 using quiescence_lease = std::shared_ptr<void>;
 

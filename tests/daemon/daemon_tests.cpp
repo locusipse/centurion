@@ -6148,3 +6148,91 @@ TEST_CASE("engine initialize() unwinds already-constructed phases in reverse wit
 
   ::close(blocker);
 }
+
+TEST_CASE("the composed daemon forwards its host lifecycle probes to the loopback transport",
+          "[daemon][tcp][drain][lifecycle][SCN-2929][SCN-2930]") {
+  // The listener fields are useless if the composition root does not fill them,
+  // and "configured, validated, and read by nothing" is a defect this milestone
+  // has already shipped once. This asserts the edge itself: probes are set only on
+  // `runtime_configuration`, and the refusal is observed at the far end of a real
+  // loopback socket served by a real `centuriond` runtime.
+  daemon_workspace workspace;
+  REQUIRE(run_daemon(centurion::daemon::runtime_configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
+              .has_value());
+
+  std::atomic<bool> accepting{true};
+  const auto        probe = [&accepting]() -> std::shared_ptr<void> {
+    if (!accepting.load(std::memory_order_acquire)) {
+      return nullptr;
+    }
+    return std::make_shared<int>(0);
+  };
+
+  const std::uint16_t                             test_port = reserve_ephemeral_port();
+  std::mutex                                      outcome_mutex;
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    auto             result = run_daemon(centurion::daemon::runtime_configuration{
+        .database_path_            = workspace.database_path(),
+        .admission_probe_          = probe,
+        .quiescence_probe_         = probe,
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .transport_                = {.enabled_ = true, .port_ = test_port, .token_ = std::string(tcp_test_token)},
+    });
+    std::scoped_lock lock(outcome_mutex);
+    outcome = std::move(result);
+  });
+
+  // Accepting: a durable mutation commits through the composed transport.
+  const int accepting_fd = tcp_connect(test_port);
+  REQUIRE(accepting_fd >= 0);
+  ::centurion::v1::CreateConsoleSessionRequest admitted;
+  admitted.set_request_id("019c3000-0000-7000-8000-00000000a001");
+  admitted.set_title("composed console");
+  std::string encoded;
+  REQUIRE(admitted.SerializeToString(&encoded));
+  REQUIRE(tcp_send(accepting_fd, tcp_method_create_console, encoded));
+  auto created = tcp_read(accepting_fd);
+  REQUIRE(created.has_value());
+  REQUIRE(created->kind_ == tcp_frame_message);
+  ::close(accepting_fd);
+
+  // Draining: the same mutation is refused, retryably, by the probe the daemon
+  // composed. Without the two lines that forward it into `tcp_listener::config`,
+  // this call succeeds.
+  accepting.store(false, std::memory_order_release);
+  const int draining_fd = tcp_connect(test_port);
+  REQUIRE(draining_fd >= 0);
+  ::centurion::v1::CreateConsoleSessionRequest refused;
+  refused.set_request_id("019c3000-0000-7000-8000-00000000a002");
+  refused.set_title("refused console");
+  REQUIRE(refused.SerializeToString(&encoded));
+  REQUIRE(tcp_send(draining_fd, tcp_method_create_console, encoded));
+  auto refusal = tcp_read(draining_fd);
+  REQUIRE(refusal.has_value());
+  REQUIRE(refusal->kind_ == tcp_frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(refusal->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+  CHECK(detail.retryable());
+  ::close(draining_fd);
+
+  daemon.request_stop();
+  daemon.join();
+  std::scoped_lock lock(outcome_mutex);
+  REQUIRE(outcome.has_value());
+  INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
+  CHECK(outcome->has_value());
+
+  // The refused console session was never created: a drain refusal on this
+  // transport writes nothing durable, so no half-made session is left behind and
+  // no ledger row strands the refused request identity.
+  CHECK(table_row_count(workspace.database_path(), "console_sessions") == 1);
+  CHECK(table_row_count(workspace.database_path(), "rpc_requests") == 1);
+}

@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include "admission.hpp"
 #include "database_factory_handle.hpp"
 
 #include <chrono>
@@ -140,6 +141,19 @@ public:
     std::function<void(std::string_view, bool, bool)> control_signal_{}; /**< Stop workflow/activity work after control commit. */
     bool                                              bind_all_interfaces_{
         false}; /**< ADR-0004 container-only opt-in; see the class doc comment. Never set from a CLI flag. */
+    // Whatever issues these leases must outlive the listener: a shutdown drains
+    // queued writer jobs, and each releases the lease it carries as it is
+    // destroyed. `centuriond` satisfies this by declaring its host lifecycle ahead
+    // of its runtime (src/cmd/daemon/main.cpp).
+    admission_probe admission_{};   /**< Drain-aware admission probe supplied by the host that owns this process's lifecycle
+                                       (ADR-0050). Forwarded into the `run_service` this transport builds per dispatch, so the
+                                       lease is taken at the durable boundary under the mutex that moves lifecycle state, never
+                                       at the frame edge. Empty admits every start. */
+    quiescence_probe quiescence_{}; /**< Drain-aware probe for durable writes against *existing* state, which take no admission
+                                       lease because none of them is a new submission (ADR-0051). Covers every mutating method
+                                       byte this transport routes — derived from `rpc_semantics(operation).mutating_`, not from
+                                       a hand-kept list — including `PauseRun`, `ResumeRun` and `AnswerInteraction`, which no
+                                       other transport serves. Empty permits every write. */
   };
 
   /**

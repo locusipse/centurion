@@ -3019,6 +3019,13 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
                 runtime._activity_worker->request_stop_run(run_id);
             },
         .bind_all_interfaces_ = configuration.transport_.bind_all_interfaces_,
+        // The composition root's gate, now reaching the transport that serves
+        // PauseRun, ResumeRun and AnswerInteraction — durable writes reachable by
+        // no other transport, and covered by no lease anywhere before task 6742.
+        // Both probes are forwarded or neither is; `tcp_listener::create` refuses
+        // the half-wired pair rather than draining against half a boundary.
+        .admission_  = configuration.admission_probe_,
+        .quiescence_ = configuration.quiescence_probe_,
     });
     if (!listener) {
       return std::unexpected(error(error_code::listener, std::format("start loopback TCP listener: {}", listener.error())));
@@ -3073,11 +3080,11 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
           .subscriber_bytes_ = limits.subscriber_bytes_,
           .max_inflight_     = limits.concurrent_rpcs_,
           .drain_deadline_   = limits.shutdown_drain_,
-          // The composition root's gate, reaching the one transport that has the fields today
-          // (ADR-0053). Both probes are forwarded or neither is: a listener that took only one
-          // would drain against half a boundary. Copies rather than moves because
-          // `start_transport` may compose several listeners from the same configuration, and the
-          // remaining three take these in tasks 6742 and 6743.
+          // The composition root's gate. Both probes are forwarded or neither is: a listener that
+          // took only one would drain against half a boundary. Copies rather than moves because
+          // `start_transport` composes several listeners from the same configuration — the loopback
+          // TCP listener above takes the same pair (task 6742), and the TLS listener and in-process
+          // adapter take it in task 6743.
           .admission_  = configuration.admission_probe_,
           .quiescence_ = configuration.quiescence_probe_,
       });

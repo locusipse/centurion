@@ -631,6 +631,45 @@ struct tcp_listener::impl {
       queue_output(entry, encode_error(error_code::resource_exhausted, "serialized request exceeds the operation limit"), true);
       return;
     }
+    // Executor routing is derived from the canonical table rather than a parallel
+    // hand-maintained method list: `mutating_` is the single authority for whether
+    // a call may reach the serialized writer queue.
+    const auto mutating = rpc_semantics(*operation).mutating_;
+    // The ADR-0051 quiescence lease, on exactly the arms the same `mutating_` bit
+    // already routes to the writer queue. Deriving the gated set from the canonical
+    // table rather than listing method bytes is what makes it unmissable: the
+    // consteval `every_operation_routes_to_one_method` above proves every
+    // `rpc_operation` outside the declared loopback exclusion maps to exactly one
+    // byte, so any operation whose semantics row says `mutating_` is gated here by
+    // construction — including a mutation added after this line was written, and
+    // including `PauseRun` (14), `ResumeRun` (15) and `AnswerInteraction` (18),
+    // which no other transport serves.
+    //
+    // Taken here, on the loop thread, *before* the work is posted, and moved into
+    // the posted job so it is released only when that job is destroyed. A
+    // quiescence lease is a wait rather than a decision, so it need only strictly
+    // enclose the durable write; enclosing the queue wait as well is conservative
+    // in the safe direction — the host's bounded drain waits slightly longer than
+    // it must and never less. (The admission lease is the decision, and is taken
+    // instead at the durable boundary inside `run_service`, which this transport
+    // reaches by forwarding `configuration_.admission_` into the service it builds
+    // per dispatch.)
+    //
+    // The refusal is positioned before `entry.busy_`, before the read watcher is
+    // stopped and before any job is admitted, so a refused call touches no
+    // repository, opens no store connection and writes no ledger, audit or event
+    // row: ADR-0048 forbids a *durable* refusal under an identity that may already
+    // have committed, and a retryable `unavailable` written nowhere is what a
+    // caller resolves against the next host by replaying the same identity.
+    quiescence_lease quiescence;
+    if (mutating && configuration_.quiescence_) {
+      quiescence = configuration_.quiescence_();
+      if (!quiescence) {
+        queue_output(entry, encode_error(error_code::unavailable, "host is draining and is not accepting new durable writes"),
+                     false);
+        return;
+      }
+    }
     entry.busy_ = true;
     // A live WatchRun must keep its loop-owned read watcher active while the
     // blocking follower waits, so EOF/reset cancels it without a helper
@@ -639,16 +678,12 @@ struct tcp_listener::impl {
       uv_read_stop(reinterpret_cast<uv_stream_t*>(std::addressof(entry.handle_)));
     }
     ++active_jobs_;
-    // Executor routing is derived from the canonical table rather than a parallel
-    // hand-maintained method list: `mutating_` is the single authority for whether
-    // a call may reach the serialized writer queue.
-    const auto mutating    = rpc_semantics(*operation).mutating_;
     auto*      executor    = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
                                       : static_cast<async::executor*>(configuration_.blocking_executor_);
     const auto admitted_at = std::chrono::steady_clock::now();
-    const auto admitted =
-        executor->try_post([this, entry_ptr = std::addressof(entry), method, request = std::move(request),
-                            admitted_at]() mutable { dispatch(*entry_ptr, method, std::move(request), admitted_at); });
+    const auto admitted    = executor->try_post(
+        [this, entry_ptr = std::addressof(entry), method, request = std::move(request), admitted_at,
+         quiescence = std::move(quiescence)]() mutable { dispatch(*entry_ptr, method, std::move(request), admitted_at); });
     if (admitted != async::schedule_status::accepted) {
       --active_jobs_;
       entry.busy_ = false;
@@ -728,7 +763,16 @@ struct tcp_listener::impl {
             if (signal)
               signal(run_id, action != run_control_action::resume, action == run_control_action::cancel);
           },
-          configuration_.run_policy_snapshot_, configuration_.run_budget_snapshot_, &bundle_repository);
+          configuration_.run_policy_snapshot_, configuration_.run_budget_snapshot_, &bundle_repository,
+          // The ADR-0050 admission lease, taken by `run_service` itself rather than
+          // at the frame edge. Admission is a *decision* — refusing one is how a
+          // submission is kept out — so it must be taken at the durable boundary,
+          // under the transaction that moves the run's lifecycle state, not at a
+          // position that merely encloses it. Forwarding the probe is therefore the
+          // whole of this transport's admission wiring, exactly as the owner-only
+          // Unix listener forwards it into `local_start_run` (ADR-0051, "safety is
+          // positional, not purity").
+          configuration_.admission_);
       interaction_service interactions(interaction_repository, console_repository);
       workspace_service   workspaces(workspace_repository, request_repository);
       agent_service       agents(turn_repository, tool_repository, repository);
@@ -1550,6 +1594,18 @@ auto tcp_listener::create(config configuration) -> std::expected<std::unique_ptr
   }
   if (configuration.console_engine_ == nullptr) {
     return std::unexpected(std::string("loopback listener requires an injected console engine"));
+  }
+  // Both probes or neither (decision 1096). An empty probe pair is the legitimate
+  // "no host lifecycle" composition every embedded, test and CLI caller relies on,
+  // so emptiness cannot also be allowed to mean "half-wired": a listener holding
+  // only the admission probe would drain against submissions while leaving
+  // PauseRun, ResumeRun and AnswerInteraction ungated, and one holding only the
+  // quiescence probe would ship exactly the asymmetry ADR-0050 never sanctioned.
+  // Neither is distinguishable from the intended composition at runtime, so the
+  // half-wired pair is refused before readiness rather than diagnosed later from a
+  // drain that did not wait.
+  if (static_cast<bool>(configuration.admission_) != static_cast<bool>(configuration.quiescence_)) {
+    return std::unexpected(std::string("loopback listener requires both host lifecycle probes or neither"));
   }
   auto       state              = std::make_unique<impl>(std::move(configuration));
   auto       reconciled         = std::make_shared<std::promise<std::expected<void, console_error>>>();
