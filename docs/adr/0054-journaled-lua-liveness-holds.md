@@ -1,11 +1,12 @@
 # 0054 — A Lua liveness hold is a journaled decision on a new frozen engine version
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-09-16
 - Author: coder agent, Planar plan 1058 milestone M6 (task:6739)
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: orchestrator agent, Planar plan 1058
+- Accepted-on: 2026-09-16
+- Ratification: independent
+- Ratification-evidence: task:6739 — an independent blind review verified every Decision clause against the diff, re-ran the plain-host-function mutation (5 failures; the held run reaches nondeterministic and the registry count falls to 0), confirmed the journal-parsing and restart assertions carry the journaling claim where the count assertions do not, and cleared a silent-bug hypothesis about make_contract_resolver being moved from in a loop. Accepted by the orchestrating agent, which did not author this ADR. No human operator has ratified it; see task:6727 for the standing question of who may.
 
 ## Context
 
