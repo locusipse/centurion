@@ -33,3 +33,54 @@ catch_discover_tests(
   centurion_extension_composition_tests
   TEST_PREFIX "centurion.runtime.extension-composition."
   PROPERTIES LABELS "runtime;extension;composition;adr-0052;integration")
+
+# Task 6738's integration-facing half. This target links `centurion::runtime`
+# and `centurion::extension` and deliberately nothing host-side, because the
+# public claim under test is that a registered integration reaches the liveness
+# surface without linking `centurion::host`. The guard below is what turns that
+# into evidence: the day the edge appears -- directly or through any transitive
+# link -- configuration fails here with the path that introduced it, instead of
+# this target continuing to compile while the claim quietly becomes false.
+# `tests/architecture`'s `liveness-to-host` case is the guard's own positive
+# control, wiring the forbidden edge one hop away and asserting the diagnostic.
+add_executable(centurion_liveness_surface_tests liveness_surface_tests.cpp)
+
+set_target_properties(centurion_liveness_surface_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_liveness_surface_tests
+  PRIVATE centurion::runtime centurion::extension centurion::options centurion::warnings Catch2::Catch2WithMain
+          centurion_catch2_compat)
+
+centurion_assert_link_closure_excludes(
+  RULE "integration-facing target depends on the host retirement library"
+  TARGETS centurion_liveness_surface_tests
+  FORBIDDEN centurion::host)
+
+catch_discover_tests(
+  centurion_liveness_surface_tests
+  TEST_PREFIX "centurion.runtime.liveness-surface."
+  PROPERTIES LABELS "runtime;liveness;composition;host-free")
+
+# The other half: the same surface bound to the registry `centurion::host`
+# already builds, so the exposure is shown to drive the built lifecycle rather
+# than a second implementation of one. This target links the host library on
+# purpose -- it stands in for the composition root, which ADR-0053 has still to
+# name.
+add_executable(centurion_liveness_composition_tests liveness_composition_tests.cpp)
+
+set_target_properties(centurion_liveness_composition_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_compile_definitions(
+  centurion_liveness_composition_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_liveness_composition_tests
+  PRIVATE centurion::runtime centurion::host centurion::store centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_liveness_composition_tests
+  TEST_PREFIX "centurion.runtime.liveness-composition."
+  PROPERTIES LABELS "runtime;liveness;composition;host;adr-0050")

@@ -28,3 +28,27 @@ catch_discover_tests(
   centurion_host_tests
   TEST_PREFIX "centurion.host."
   PROPERTIES LABELS "host;bootstrap;retirement;shutdown;concurrency;unit")
+
+# ------------------------------------------------------------------------------
+# The composed host lifecycle (ADR-0053, task 6740). Separate from
+# `centurion_host_tests` because it links the daemon's composition target, which
+# is what carries the first production edge onto `centurion::host`. Its prefix
+# contains `host` by construction rather than by the coincidence task 6789
+# recorded, so `ctest --preset asan -R host` exercises it.
+# ------------------------------------------------------------------------------
+add_executable(centurion_host_lifecycle_tests host_lifecycle_composition_tests.cpp)
+
+set_target_properties(centurion_host_lifecycle_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_compile_definitions(centurion_host_lifecycle_tests
+                           PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_host_lifecycle_tests
+  PRIVATE centurion::daemon_lifecycle centurion::host centurion::runtime centurion::config
+          centurion::options centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_host_lifecycle_tests
+  TEST_PREFIX "centurion.host.lifecycle-composition."
+  PROPERTIES LABELS "host;lifecycle;liveness;composition;adr-0053;integration")

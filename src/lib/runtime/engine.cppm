@@ -18,6 +18,13 @@ export module centurion.daemon;
 import :core;
 import :error;
 
+// The liveness surface is the one partition consumers *do* see. It carries no
+// host type at all -- every hold is erased behind `std::shared_ptr<void>` -- so
+// exporting it hands a registered integration the acquire/release/report edge
+// without `centurion::runtime` acquiring a link edge to `centurion::host`, and
+// without pre-empting ADR-0053's choice of which target composes the lifecycle.
+export import :liveness;
+
 import centurion.config;
 import centurion.daemon.model;
 import centurion.extension;
@@ -75,6 +82,14 @@ export struct engine_test_config {
 };
 
 /**
+ * @brief Durable repositories a composition root may read while this runtime is initialized.
+ *
+ * Handed to a visitor for the duration of one call rather than returned, so a composition cannot
+ * retain a handle past `shutdown()`. Both references are live for the whole visit.
+ */
+export using durable_evidence_visitor = std::function<void(const store::workflow_repository&, const store::activity_repository&)>;
+
+/**
  * @brief Resolved daemon-private application settings injected by the composition root.
  *
  * This is deliberately not the command invocation: command-line policy,
@@ -104,13 +119,45 @@ export struct runtime_configuration {
    * additive -- it never changes what a `lua-5.5`, `-v1`, or `-v2` definition means.
    */
   std::shared_ptr<extension::registry> extensions_{};
-  run_mode                             mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
-  std::size_t                          max_activity_concurrency_{4}; /**< Logical activity admission bound. */
-  std::size_t                          max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
-  std::chrono::milliseconds            activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
-  std::chrono::milliseconds            workflow_poll_interval_{250}; /**< Durable workflow-supervisor polling interval. */
-  std::chrono::milliseconds            console_projection_poll_interval_{250}; /**< Console projection polling interval. */
-  std::stop_token                      shutdown_token_{};   /**< Cancellation token; the process edge (main.cpp) supplies one
+  /**
+   * The integration liveness-hold surface, bound by the composition root to the
+   * `host::liveness_registry` it owns and shared with this runtime for the runtime's lifetime --
+   * the same ownership shape ADR-0052 fixed for `extensions_` and Planar decision 1094 restates for
+   * the host lifecycle objects.
+   *
+   * Leaving it unset is the stock composition: `runtime::liveness()` hands back an empty share and
+   * nothing can take a hold. Setting it is additive -- a hold defers *idle* retirement only and
+   * changes nothing about how work is admitted, evaluated or drained.
+   *
+   * Which target constructs the registry behind it is ADR-0053's question, not this field's. The
+   * field is deliberately expressed in types `centurion::runtime` owns, so either answer stays
+   * available.
+   */
+  std::shared_ptr<liveness_holds> liveness_holds_{};
+  /**
+   * Drain-aware admission probe supplied by the composition root that owns this process's host
+   * lifecycle (ADR-0050, ADR-0053). Forwarded to every transport that takes one.
+   *
+   * **Leaving it unset admits everything**, which is the shipped behaviour of every embedded, test
+   * and CLI composition that owns no host lifecycle: those have nothing to drain, so gating them
+   * would refuse work for a transition that cannot occur in them. That is a contract, not an
+   * accident of `std::function`'s empty state, and it is asserted directly.
+   */
+  admission_probe admission_probe_{};
+  /**
+   * Drain-aware durable-write probe, supplied by the same composition root and subject to the same
+   * empty-is-permissive contract (ADR-0051, ADR-0053). It answers a different question than
+   * `admission_probe_`: an admission lease is a *decision* taken at the durable boundary, while
+   * this is a *wait* taken anywhere that strictly encloses the write.
+   */
+  quiescence_probe          quiescence_probe_{};
+  run_mode                  mode_{run_mode::continuous};            /**< Invocation lifecycle mode. */
+  std::size_t               max_activity_concurrency_{4};           /**< Logical activity admission bound. */
+  std::size_t               max_workflow_concurrency_{1};           /**< Workflow evaluation admission bound. */
+  std::chrono::milliseconds activity_poll_interval_{250};           /**< Durable supervisor polling interval. */
+  std::chrono::milliseconds workflow_poll_interval_{250};           /**< Durable workflow-supervisor polling interval. */
+  std::chrono::milliseconds console_projection_poll_interval_{250}; /**< Console projection polling interval. */
+  std::stop_token           shutdown_token_{};              /**< Cancellation token; the process edge (main.cpp) supplies one
                                                                   derived from its `std::stop_source` in continuous mode, embedded
                                                                   and test callers may supply their own, and this library never
                                                                   installs a signal handler of its own. */
@@ -184,6 +231,37 @@ public:
    * @return Success, or a human-readable shutdown failure.
    */
   auto shutdown() -> std::expected<void, std::string>;
+
+  /**
+   * @brief The configured integration liveness-hold surface.
+   *
+   * The share is taken at construction and kept for this runtime's whole lifetime, so it survives
+   * `initialize()` consuming the rest of the configuration and remains valid for a hold taken
+   * before or after the engine exists.
+   *
+   * @return The configured surface, or an empty share when none was configured.
+   */
+  [[nodiscard]] auto liveness() const -> const std::shared_ptr<liveness_holds>&;
+
+  /**
+   * @brief Read this runtime's durable evidence without taking ownership of anything.
+   *
+   * The composition root that owns the host lifecycle (ADR-0053) needs the same durable facts
+   * `host::observe_retirement_evidence` and `host::observe_unresolved_work` read, and it has no
+   * other way to reach them: the repositories are engine-private and `main.cpp` reaches the engine
+   * only through `runtime_configuration`. Passing those two free functions straight through this
+   * visitor is what makes the retirement decision *composed* rather than re-derived -- nothing
+   * outside `centurion::host` reimplements what retains a host.
+   *
+   * A visitor rather than an accessor because the alternative hands out a reference whose validity
+   * ends at `shutdown()` and hopes the caller noticed. The call also refuses rather than visiting
+   * when either repository is absent, which is not hypothetical: `activity_repository` is
+   * constructed in a later initialization phase than `workflow_repository`, so the window exists.
+   *
+   * @param visitor Invoked at most once with both live repositories.
+   * @return `true` when the visitor ran, `false` when this runtime has no live repositories to show.
+   */
+  [[nodiscard]] auto observe_durable(const durable_evidence_visitor& visitor) const -> bool;
 };
 
 } // namespace centurion::daemon

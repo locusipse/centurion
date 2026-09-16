@@ -272,6 +272,41 @@ retention *outcome* is already correct through the runnable-work conjunct, and
 observing it directly needs a new `store` query that belongs with the idle
 decision rather than with the shutdown sequence.
 
+Until M6 all of that was *built* and nothing composed it, which this paragraph
+previously did not say. `centurion::host` appeared in no `target_link_libraries`
+outside `tests/`, the daemon supplied no `service::admission_probe`, and because
+an empty `std::function` probe permits everything by definition the shipped
+`centuriond` was uniformly ungated rather than subtly wrong: it never drained,
+never retired, and never armed a force deadline. The composition edge now exists
+([ADR-0053](adr/0053-daemon-composed-host-lifecycle.md), task 6740).
+`src/cmd/daemon/lifecycle.cppm` carries the first production link edge to
+`centurion::host`, constructs and owns the gate, the liveness registry and the
+force-deadline watchdog, and hands the runtime a share of the registry plus two
+erased probes. A continuous `centuriond` serving the owner-only local socket now
+wins its identity through `acquire_host`, opens admission only once every
+required hold is re-established, re-takes `classify_retirement` over
+`observe_retirement_evidence` on every poll, and ends through `shutdown_host`
+with the watchdog retained past the call that armed it. The site is
+`src/cmd/daemon` and not `src/lib/runtime` because the watchdog ends the
+*process* and the `flock` names this pid: `centurion::runtime` therefore keeps a
+link closure free of `centurion::host`, enforced at configure time with three
+positive controls. `bootstrap_options::idle_retirement_ms_`, which
+`acquire_host` previously read nowhere, is now both the published and the applied
+policy — the loop takes its grace from the record on disk, so the two cannot
+drift. Two steady-state changes an operator can observe come with it. Two daemons over
+one database no longer both start: the loser joins and exits 0 when it agrees on
+the profile fingerprint, and is refused `incompatible` and exits 1 when it does
+not. And a fully idle daemon, which previously issued no durable queries at all,
+now runs two per poll interval forever, one of them scaling with the number of
+live runs, because an idle host cannot discover that it is idle without asking;
+the cadence is one second by default and an explicit stop is not bounded by it.
+Three things in this area remain open and are named rather than implied:
+only `unix_listener` has probe fields, so `tcp_listener`, `tls_listener` and
+`inprocess_server` stay unleased until tasks 6742 and 6743; nothing populates
+`runtime_configuration::{profile,invocation}_configuration_`, so the grace a
+stock daemon applies is still the compiled 60-second default until task 6741;
+and the poll interval is not operator-configurable for the same reason.
+
 Draft execution sequence for the product described in
 [product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
 [data-model.md](data-model.md). Milestones are ordered to prove the durability

@@ -217,3 +217,116 @@ function(centurion_assert_target_architecture)
         "Route CLI behavior through the shared protocol; keep command application targets below src/cmd.")
   endif()
 endfunction()
+
+# Assert that no target named in TARGETS can reach any target named in
+# FORBIDDEN through its link closure (task 6738).
+#
+# `centurion_assert_target_architecture` above encodes ADR-0010's standing
+# layering rules, which are properties of whole directories. This is the other
+# shape of the same question: a *named* target that must stay free of a *named*
+# library because a public claim depends on it. The claim here is
+# `docs/library-consumption.md`'s -- that a registered integration reaches the
+# liveness surface without linking `centurion::host` -- and the only way that
+# claim can be evidence rather than an assertion in prose is for the build to
+# fail when the edge appears. Compiling the integration-facing test target
+# against `centurion::runtime` alone proves nothing on its own: the day
+# `centurion::runtime` links `centurion::host` publicly, the target still
+# compiles and the claim is silently false.
+#
+# The walk is a breadth-first sweep with a predecessor map rather than the
+# depth-first path enumeration `centurion_assert_target_architecture` uses.
+# That is not a style preference: this rule is applied to the *whole* project
+# target graph rather than the architecture rule's filtered subset, and
+# enumerating paths through a graph that dense does not terminate in any useful
+# time. BFS visits each target once and still reports a concrete path, by
+# walking the predecessors back from the forbidden target it reached.
+#
+# RULE is the human-readable rule name that prefixes the reported path.
+function(centurion_assert_link_closure_excludes)
+  set(one_value_arguments RULE)
+  set(multi_value_arguments TARGETS FORBIDDEN)
+  cmake_parse_arguments(PARSE_ARGV 0 ARG "" "${one_value_arguments}"
+                        "${multi_value_arguments}")
+
+  if(NOT ARG_TARGETS OR NOT ARG_FORBIDDEN)
+    message(FATAL_ERROR
+            "centurion_assert_link_closure_excludes requires TARGETS and FORBIDDEN")
+  endif()
+  if(NOT ARG_RULE)
+    set(ARG_RULE "target depends on a forbidden library")
+  endif()
+
+  # The dependency walk filters to this set, so it has to name every project
+  # target for the closure to be the whole closure rather than a sample of it.
+  _centurion_collect_directory_targets("${CMAKE_SOURCE_DIR}" all_targets)
+  set(CENTURION_ARCHITECTURE_TARGETS ${all_targets})
+
+  set(forbidden_targets "")
+  foreach(name IN LISTS ARG_FORBIDDEN)
+    if(NOT TARGET "${name}")
+      message(FATAL_ERROR
+              "centurion_assert_link_closure_excludes names missing target '${name}'")
+    endif()
+    _centurion_real_target("${name}" real_forbidden)
+    list(APPEND forbidden_targets "${real_forbidden}")
+  endforeach()
+
+  set(violations "")
+  foreach(name IN LISTS ARG_TARGETS)
+    if(NOT TARGET "${name}")
+      message(FATAL_ERROR
+              "centurion_assert_link_closure_excludes names missing target '${name}'")
+    endif()
+    _centurion_real_target("${name}" owner)
+
+    set(visited "${owner}")
+    set(frontier "${owner}")
+    set(reached "")
+    while(frontier)
+      set(next_frontier "")
+      foreach(current IN LISTS frontier)
+        _centurion_target_dependencies("${current}" dependencies)
+        foreach(dependency IN LISTS dependencies)
+          if(dependency IN_LIST visited)
+            continue()
+          endif()
+          list(APPEND visited "${dependency}")
+          set("_predecessor_${dependency}" "${current}")
+          if(dependency IN_LIST forbidden_targets)
+            set(reached "${dependency}")
+            break()
+          endif()
+          list(APPEND next_frontier "${dependency}")
+        endforeach()
+        if(reached)
+          break()
+        endif()
+      endforeach()
+      if(reached)
+        break()
+      endif()
+      set(frontier ${next_frontier})
+    endwhile()
+
+    if(reached)
+      set(path "${reached}")
+      set(step "${reached}")
+      while(NOT step STREQUAL owner)
+        set(step "${_predecessor_${step}}")
+        list(PREPEND path "${step}")
+      endwhile()
+      list(JOIN path " -> " formatted_path)
+      list(APPEND violations "${ARG_RULE}: ${formatted_path}")
+    endif()
+  endforeach()
+
+  if(violations)
+    list(REMOVE_DUPLICATES violations)
+    list(JOIN violations "\n  - " formatted_violations)
+    message(
+      FATAL_ERROR
+        "Centurion link-closure violations:\n  - ${formatted_violations}\n"
+        "Keep the forbidden library out of this target's link closure, or the public claim that depends on its absence is false."
+    )
+  endif()
+endfunction()
