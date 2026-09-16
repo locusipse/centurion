@@ -8,6 +8,7 @@ module centurion.daemon.lifecycle;
 import centurion.config;
 import centurion.daemon;
 import centurion.host;
+import etc.log;
 import centurion.store;
 import std;
 
@@ -50,13 +51,22 @@ auto lifecycle_exit_name(lifecycle_exit exit) -> std::string_view {
  */
 class host_lifecycle::state {
 public:
-  lifecycle_options                                    options_;
-  host::host_identity                                  identity_;
-  host::host_paths                                     paths_;
-  std::shared_ptr<host::liveness_registry>             registry_;
-  std::shared_ptr<host::admission_gate>                gate_;
-  std::shared_ptr<host::force_deadline_watchdog>       watchdog_;
-  std::shared_ptr<liveness_holds>                      holds_;
+  lifecycle_options                              options_;
+  host::host_identity                            identity_;
+  host::host_paths                               paths_;
+  std::shared_ptr<host::liveness_registry>       registry_;
+  std::shared_ptr<host::admission_gate>          gate_;
+  std::shared_ptr<host::force_deadline_watchdog> watchdog_;
+  std::shared_ptr<liveness_holds>                holds_;
+  std::optional<liveness_hold_table>             derived_holds_;
+  /**
+   * @brief Per-run history cursor the reconcile scan last read, so an unchanged run is not re-read.
+   *
+   * `last_event_sequence_` is monotonic per run and appears in the projection `non_terminal_runs`
+   * already returns, so this costs nothing to consult and saves a full `events()` read per parked
+   * run per poll interval.
+   */
+  liveness_journal_cursors                             journal_cursors_;
   std::optional<host::host_session>                    session_;
   host::host_endpoint_record                           record_{};
   host::bootstrap_role                                 role_{host::bootstrap_role::owner};
@@ -104,6 +114,7 @@ auto host_lifecycle::create(lifecycle_options options) -> std::expected<std::uni
   // `liveness_holds`'s duck-typed constructor is what lets that share cross into
   // `centurion::runtime` without the runtime naming a host type or acquiring a link edge.
   composed->holds_ = std::make_shared<liveness_holds>(composed->registry_);
+  composed->derived_holds_.emplace(composed->holds_);
   return std::unique_ptr<host_lifecycle>(new host_lifecycle(std::move(composed)));
 }
 
@@ -175,6 +186,38 @@ auto host_lifecycle::open_admission() -> std::expected<void, std::string> {
   return _state->gate_->open(*_state->registry_);
 }
 
+auto host_lifecycle::open_admission(const runtime& engine) -> std::expected<void, std::string> {
+  // Re-established first, and deliberately not gated on: a reconcile failure is reported and
+  // admission opens anyway (Planar decision 1098). Refusing to open would turn a journal this host
+  // could not read into a daemon that admits nothing, which is the failure mode "derived, not
+  // required" exists to rule out.
+  if (auto reconciled = reconcile_liveness(engine); !reconciled) {
+    etc::log::warn("Could not re-establish Lua liveness holds before opening admission: {}", reconciled.error());
+  } else if (*reconciled != 0U) {
+    etc::log::info("Re-established {} Lua liveness hold(s) from durable history before opening admission", *reconciled);
+  }
+  return open_admission();
+}
+
+auto host_lifecycle::reconcile_liveness(const runtime& engine) -> std::expected<std::size_t, std::string> {
+  std::expected<std::size_t, std::string> outcome =
+      std::unexpected(std::string("runtime has no durable repositories to observe"));
+  // The scan itself lives in `centurion.daemon` so that the tests exercising it run the shipped loop
+  // rather than a copy. All this composition adds is the visitor that reaches the repositories.
+  const auto visited =
+      engine.observe_durable([&](const store::workflow_repository& workflows, const store::activity_repository&) {
+        outcome = reconcile_liveness_from_history(workflows, *_state->derived_holds_, _state->journal_cursors_);
+      });
+  if (!visited) {
+    return std::unexpected(std::string("runtime has no durable repositories to observe"));
+  }
+  return outcome;
+}
+
+auto host_lifecycle::derived_holds(std::string_view run_id) const -> std::vector<std::string> {
+  return _state->derived_holds_ ? _state->derived_holds_->labels(run_id) : std::vector<std::string>{};
+}
+
 auto host_lifecycle::socket_target() const -> std::string {
   if (_state->options_.socket_path_.empty()) {
     return {};
@@ -192,6 +235,12 @@ auto host_lifecycle::state_now() const -> host::lifecycle_state {
 
 auto host_lifecycle::classify(const runtime& engine, std::chrono::steady_clock::time_point now)
     -> std::expected<host::retirement_decision, std::string> {
+  // Re-derived immediately before the count is read, so the hold a run took is in the registry by
+  // the time the question "is anything holding this host" is asked. There is no window: the
+  // reconcile and the read happen in this call, in this order, on this thread.
+  if (auto reconciled = reconcile_liveness(engine); !reconciled) {
+    return std::unexpected(std::move(reconciled.error()));
+  }
   const auto volatile_evidence = host::retirement_evidence{
       .liveness_holds_     = _state->registry_->count(),
       .idle_grace_         = applied_idle_grace(),

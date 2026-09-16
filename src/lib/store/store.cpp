@@ -3873,6 +3873,93 @@ WHERE id = ?5 AND status = ?6 AND last_event_sequence = ?7
   return std::move(**updated);
 }
 
+auto workflow_repository::append_run_event(const run_event_append& request) -> std::expected<workflow_run, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot append a workflow event in a closed database"));
+  }
+  if (is_terminal(request.expected_status_)) {
+    return std::unexpected(error(error_code::invalid_state, "a terminal workflow run cannot be appended to"));
+  }
+  if (request.event_type_.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "an appended workflow event requires an event type"));
+  }
+  auto expected_sequence = sqlite_integer(request.expected_sequence_, "expected workflow event sequence");
+  if (!expected_sequence) {
+    return std::unexpected(std::move(expected_sequence.error()));
+  }
+
+  auto* connection = _database->_impl->connection;
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin workflow event append"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto current = run(request.run_id_);
+  if (!current) {
+    rollback(connection);
+    return std::unexpected(std::move(current.error()));
+  }
+  if (!*current) {
+    rollback(connection);
+    return std::unexpected(error(error_code::not_found, std::format("workflow run {} does not exist", request.run_id_)));
+  }
+  // Refused rather than merged: a run whose control intent is set is mid-way through a pause or a
+  // cancel, and an append that slipped past it would record a decision against a run that is about
+  // to stop meaning it. `transition_run` refuses on the same grounds.
+  if ((**current).control_intent_) {
+    rollback(connection);
+    return std::unexpected(error(error_code::invalid_state, "workflow control intent prevents appending an event"));
+  }
+  if ((**current).status_ != request.expected_status_ || (**current).last_event_sequence_ != request.expected_sequence_) {
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "workflow run state or event sequence changed"));
+  }
+
+  // No projection UPDATE: `workflow_events_advance_run_sequence` moves `last_event_sequence` as part
+  // of the insert, and `workflow_events_require_next_sequence` refuses the insert outright if this
+  // caller's sequence is not the next one. The optimistic check above is therefore belt *and*
+  // braces, and the braces are the schema's.
+  auto event = workflow_event{
+      .id_                 = request.event_id_,
+      .run_id_             = request.run_id_,
+      .sequence_           = request.expected_sequence_ + 1,
+      .event_type_         = request.event_type_,
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .interaction_id_     = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = request.correlation_id_,
+      .payload_json_       = request.payload_json_,
+      .created_at_         = request.created_at_,
+  };
+  if (auto event_result = insert_event(connection, event); !event_result) {
+    auto failure = std::move(event_result.error());
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  }
+  if (auto committed = execute_sql(connection, "COMMIT", "commit workflow event append"); !committed) {
+    rollback(connection);
+    return std::unexpected(std::move(committed.error()));
+  }
+  {
+    event_hook snap;
+    {
+      std::scoped_lock lock(_hook_mutex);
+      snap = _hook;
+    }
+    if (snap) {
+      snap(request.run_id_, request.expected_sequence_ + 1U);
+    }
+  }
+
+  auto updated = run(request.run_id_);
+  if (!updated) {
+    return std::unexpected(std::move(updated.error()));
+  }
+  if (!*updated) {
+    return std::unexpected(error(error_code::sqlite, "appended workflow run cannot be read back"));
+  }
+  return std::move(**updated);
+}
+
 auto workflow_repository::run(std::string_view id) const -> std::expected<std::optional<workflow_run>, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot read a workflow run from a closed database"));

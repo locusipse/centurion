@@ -460,4 +460,165 @@ public:
   }
 };
 
+/**
+ * @brief One journaled liveness-hold decision as it is read back from durable history.
+ *
+ * Spelled here, in `std` terms, rather than shared with `workflow::liveness_decision`: this
+ * partition imports `std` alone so that carrying it costs `centurion::runtime` no link edge, and the
+ * two types are deliberately separate views of the same fact -- what the workflow layer *writes*
+ * and what this layer *derives from*. `engine.cpp` converts between them at the one site that can
+ * see both.
+ */
+export struct liveness_journal_entry {
+  std::string label_;     /**< Caller-supplied label the decision names. */
+  bool        acquire_{}; /**< `true` for an acquire, `false` for a release. */
+
+  /**
+   * @brief Compare both fields.
+   * @param other Entry compared against this one.
+   * @return `true` when label and kind both match.
+   */
+  [[nodiscard]] auto operator==(const liveness_journal_entry& other) const -> bool = default;
+};
+
+/**
+ * @brief Derive the labels one run still holds under, by folding its journal in commit order.
+ *
+ * A pure fold over durable history with no live state consulted, which is what makes the steady
+ * state and recovery after a restart *the same computation*. A released label is removed rather than
+ * marked, so a run that took and gave back a hold derives nothing -- which is the property scenario
+ * 2927 turns into "a stale journal entry cannot wedge a daemon into never retiring".
+ *
+ * @param journal Recorded decisions in the order history committed them.
+ * @return The labels still held, in first-acquisition order and without duplicates.
+ */
+export [[nodiscard]] inline auto derive_liveness_labels(std::span<const liveness_journal_entry> journal)
+    -> std::vector<std::string> {
+  std::vector<std::string> labels;
+  for (const auto& entry : journal) {
+    const auto found = std::ranges::find(labels, entry.label_);
+    if (entry.acquire_) {
+      if (found == labels.end()) {
+        labels.push_back(entry.label_);
+      }
+      continue;
+    }
+    if (found != labels.end()) {
+      labels.erase(found);
+    }
+  }
+  return labels;
+}
+
+/**
+ * @brief The holds one host currently derives from durable history, keyed by run and label.
+ *
+ * This is the object that makes a Lua hold safe to re-derive on every retirement decision. The
+ * registry counts rather than deduplicates, so a reconciler that simply re-acquired what history
+ * says is held would add one count per pass and the host would never retire -- the same
+ * unbounded-leak failure a plain host function would have caused per replay, moved one layer out.
+ * The table holds exactly one `liveness_hold` per (run, label) and reconciles by *difference*:
+ * acquire only what is missing, release only what is gone.
+ *
+ * Membership is answered from this table's own map, never from `liveness_holds::held`, which builds
+ * and parses the whole name vector under the registry mutex on every call (task 6752). A reconcile
+ * on the lifecycle poll cadence would make that cost recur forever.
+ *
+ * Releasing is what a *terminal* run gets: `retain_only` drops every run outside the supplied
+ * non-terminal set, so a run that completed, failed, was cancelled, or went nondeterministic
+ * releases its holds by leaving the set -- by any path, without the workflow having executed a
+ * release statement, and without this type knowing which path it was. A crashed host releases them
+ * even more simply: the registry died with the process, and recovery re-derives only what survives.
+ */
+export class liveness_hold_table {
+  std::shared_ptr<liveness_holds>                                          _surface;
+  std::map<std::string, std::map<std::string, liveness_hold>, std::less<>> _runs;
+
+public:
+  /**
+   * @brief Bind the table to the surface it acquires through.
+   * @param surface Liveness surface; an empty or unbound share makes every reconcile a refusal.
+   */
+  explicit liveness_hold_table(std::shared_ptr<liveness_holds> surface) : _surface(std::move(surface)) {
+  }
+
+  /**
+   * @brief Bring one run's holds into line with the labels its history derives.
+   * @param run_id Run whose holds are reconciled.
+   * @param labels Labels this run should hold under, from `derive_liveness_labels`.
+   * @return The number of holds newly acquired, or the first refusal diagnostic.
+   */
+  auto reconcile(std::string_view run_id, std::span<const std::string> labels) -> std::expected<std::size_t, std::string> {
+    if (labels.empty()) {
+      _runs.erase(std::string(run_id));
+      return 0U;
+    }
+    if (!_surface || !_surface->bound()) {
+      return std::unexpected("liveness hold surface is not bound to a registry");
+    }
+    auto& held = _runs[std::string(run_id)];
+    for (auto entry = held.begin(); entry != held.end();) {
+      entry = std::ranges::find(labels, entry->first) == labels.end() ? held.erase(entry) : std::next(entry);
+    }
+    std::size_t acquired{};
+    for (const auto& label : labels) {
+      if (held.contains(label)) {
+        continue;
+      }
+      auto hold = _surface->acquire(run_id, label);
+      if (!hold) {
+        return std::unexpected(std::move(hold.error()));
+      }
+      held.emplace(label, std::move(*hold));
+      ++acquired;
+    }
+    return acquired;
+  }
+
+  /**
+   * @brief Release every hold whose run is not in the supplied set.
+   * @param run_ids Runs still entitled to hold; typically the non-terminal set.
+   * @return The number of runs whose holds were released.
+   */
+  auto retain_only(const std::set<std::string, std::less<>>& run_ids) -> std::size_t {
+    std::size_t released{};
+    for (auto entry = _runs.begin(); entry != _runs.end();) {
+      if (run_ids.contains(entry->first)) {
+        entry = std::next(entry);
+        continue;
+      }
+      entry = _runs.erase(entry);
+      ++released;
+    }
+    return released;
+  }
+
+  /** @brief Total holds this table currently owns. @return The count across every run. */
+  [[nodiscard]] auto size() const -> std::size_t {
+    std::size_t total{};
+    for (const auto& [run_id, held] : _runs) {
+      total += held.size();
+    }
+    return total;
+  }
+
+  /**
+   * @brief The labels this table holds for one run.
+   * @param run_id Run to report on.
+   * @return The labels, in sorted order; empty when the run holds nothing.
+   */
+  [[nodiscard]] auto labels(std::string_view run_id) const -> std::vector<std::string> {
+    const auto found = _runs.find(run_id);
+    if (found == _runs.end()) {
+      return {};
+    }
+    std::vector<std::string> names;
+    names.reserve(found->second.size());
+    for (const auto& [label, hold] : found->second) {
+      names.push_back(label);
+    }
+    return names;
+  }
+};
+
 } // namespace centurion::daemon

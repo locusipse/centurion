@@ -244,9 +244,15 @@ Registered engine versions:
 | `lua-5.5`        | `completion_v0`: `workflow.complete(result_json)` only. |
 | `lua-5.5-v1`     | `durable_v1`: adds `workflow.input()` and `workflow.activity(key, type, input_json)`. |
 | `lua-5.5-v2`     | `durable_v2`: adds `workflow.interact(key, interaction_json)`. |
+| `lua-5.5-v3`     | `durable_v3`: resolves a scheduled activity's effect class and pinned contract row from the host's registered, authorized extensions instead of accepting a caller-controlled assertion. Registered only when a composition root supplies an `extension::registry` (ADR-0052). |
+| `lua-5.5-v4`     | `durable_v4`: adds `workflow.hold(label)` and `workflow.release(label)`, the journaled liveness-hold pair (ADR-0054). Gated with `lua-5.5-v3`, which it otherwise matches exactly. |
 
 The registered host-function set is frozen by a test; any expansion is a
-security and compatibility decision, gated by an ADR.
+security and compatibility decision, gated by an ADR. A new capability lands on a
+**new** engine version rather than widening an existing one: the surface a
+definition was admitted with is part of what its committed history means, so a run
+committed against `lua-5.5-v3` keeps finding `workflow.hold` absent and calling it
+an error.
 
 ### `workflow.activity(command_key, activity_type, input_json)`
 
@@ -265,6 +271,36 @@ interaction row, appends `interaction.requested`, and moves the run to
 `waiting_user`; no Lua stack spans the wait. On replay, pending reproduces the
 wait, answered returns the exact frozen answer bytes, and terminal states
 produce stable results. See ADR-0019.
+
+### `workflow.hold(label)` / `workflow.release(label)` — `lua-5.5-v4`
+
+Declares that this run must keep the host alive, and withdraws the declaration.
+Neither call touches a live registry, and that is the design rather than an
+omission: the evaluator destroys its `lua_State` at every suspension and
+re-executes the whole script on each evaluation, while `host::liveness_registry`
+*counts* rather than deduplicates, so a host function that acquired directly would
+take a fresh hold on every replay and the host would never retire.
+
+Instead each call records a **decision** at its ordinal. The first evaluation to
+reach an ordinal emits it as new and the worker commits it to durable history as a
+`liveness.decided` event; every later evaluation finds it in the journal and
+reconstructs it, consulting nothing live. A decision that diverges from what
+history committed fails the run as `nondeterministic`, exactly as a diverging
+command history does.
+
+The script supplies the label only — the run id half of the registry key comes
+from the run, so a script cannot attribute its hold to another run. The label is
+bounded at 64 bytes and restricted to `A-Z a-z 0-9 . : _ -`, refused at
+acquisition with a diagnostic naming the offending offset and the byte in hex.
+
+A host derives its live holds by folding each non-terminal run's journal
+immediately before every retirement decision, so **release at run termination
+happens by the run leaving the non-terminal set** — completion, failure,
+cancellation, nondeterminism and a crashed process alike, with no release
+statement required. Recovery is the same fold, run before admission opens. A
+derived hold defers *idle* retirement only and is never a required hold, so one
+unreadable journal row defers retirement rather than wedging admission. See
+ADR-0054.
 
 ### Target host surface `[Planned]`
 
@@ -435,6 +471,8 @@ The rules that must hold for the engine to be correct:
   and safe quiescence.
 - [adr/0019](adr/0019-durable-workflow-interactions.md) — durable interactions
   (`lua-5.5-v2`).
+- [adr/0054](adr/0054-journaled-lua-liveness-holds.md) — journaled liveness holds
+  (`lua-5.5-v4`).
 - [adr/0022](adr/0022-versioned-builtin-workflow-evolution.md) — versioned
   builtin workflow evolution.
 - [roadmap.md](roadmap.md) — delivery sequence and milestone status.

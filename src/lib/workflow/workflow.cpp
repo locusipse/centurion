@@ -10,6 +10,7 @@
 module centurion.workflow;
 
 import centurion.async;
+import etc.json;
 import etc.log;
 import centurion.notify;
 import centurion.store;
@@ -20,6 +21,29 @@ namespace {
 
 auto store_failure(std::string_view context, const store::error& failure) -> std::runtime_error {
   return std::runtime_error(std::format("{}: {}", context, failure.message()));
+}
+
+auto liveness_payload(std::span<const liveness_decision> decisions) -> std::string {
+  // Emitted by concatenation rather than through a JSON writer, and that is safe for exactly one
+  // reason: `validate_result` has already refused any label containing a byte outside
+  // `is_permitted_liveness_byte`, which excludes the quote, the backslash, every control byte and
+  // all of non-ASCII. Nothing here can need escaping, and the schema's `json_valid(payload_json)`
+  // check is the independent confirmation.
+  std::string payload = R"json({"decisions":[)json";
+  for (std::size_t index = 0; index < decisions.size(); ++index) {
+    if (index != 0U) {
+      payload += ',';
+    }
+    payload += std::format(R"json({{"acquire":{},"label":"{}"}})json", decisions[index].acquire_ ? "true" : "false",
+                           decisions[index].label_);
+  }
+  payload += R"json(],"schema_version":1})json";
+  return payload;
+}
+
+auto liveness_labels_valid(std::span<const liveness_decision> decisions) -> bool {
+  return std::ranges::all_of(decisions,
+                             [](const liveness_decision& decision) { return is_valid_liveness_label(decision.label_); });
 }
 
 auto internal_failure() -> evaluation_result {
@@ -33,6 +57,13 @@ auto internal_failure() -> evaluation_result {
 }
 
 auto validate_result(evaluation_result result) -> evaluation_result {
+  // Refused here rather than trusted from the evaluator. `centurion.lua` already bounds the label at
+  // acquisition, but this layer is what commits it to durable history and what renders it into a log
+  // line, and it accepts evaluators it did not write. A label that reached the journal unchecked
+  // would be an injection into `payload_json_` that no downstream reader could undo.
+  if (!liveness_labels_valid(result.liveness_decisions_) || !liveness_labels_valid(result.replayed_liveness_)) {
+    return internal_failure();
+  }
   if (result.status_ == evaluation_status::completed && result.result_json_ && !result.result_json_->empty() &&
       !result.error_json_ && !result.activity_ && !result.interaction_) {
     return result;
@@ -140,7 +171,21 @@ auto expected_command_order(std::span<const store::workflow_event> history)
 }
 
 auto replay_matches(const evaluation_result& result, std::span<const store::activity> activities,
-                    std::span<const store::interaction> interactions, std::span<const store::workflow_event> history) -> bool {
+                    std::span<const store::interaction> interactions, std::span<const store::workflow_event> history,
+                    std::span<const liveness_decision> journal) -> bool {
+  // Checked first, and checked for *exact* equality rather than prefix containment. A replayed hold
+  // decision must be reconstructed from history, never re-resolved: a script that acquires a hold on
+  // one evaluation and a different one on the next, or that stops acquiring at all, has diverged from
+  // the history committed for it, and the run fails as nondeterministic rather than proceeding on a
+  // divergent path (scenario 2921).
+  if (journal.size() != result.replayed_liveness_.size()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < journal.size(); ++index) {
+    if (journal[index] != result.replayed_liveness_[index]) {
+      return false;
+    }
+  }
   if (activities.size() != result.replayed_commands_.size()) {
     return false;
   }
@@ -193,6 +238,7 @@ struct workflow_worker::execution_state {
   std::vector<store::workflow_event>  history_;
   std::vector<store::activity>        activities_;
   std::vector<store::interaction>     interactions_;
+  std::vector<liveness_decision>      liveness_journal_;
   evaluator_registration              registration_;
   std::shared_ptr<std::atomic_size_t> active_;
   std::stop_source                    control_stop_;
@@ -203,6 +249,52 @@ struct workflow_worker::runtime_state {
   std::mutex                                                      mutex_;
   std::unordered_map<std::string, std::weak_ptr<execution_state>> executions_;
 };
+
+auto parse_liveness_journal(std::span<const store::workflow_event> history)
+    -> std::expected<std::vector<liveness_decision>, error> {
+  const auto malformed = [](std::string_view detail) { return std::unexpected(error(error_code::store, std::string(detail))); };
+  std::vector<liveness_decision> journal;
+  for (const auto& event : history) {
+    if (event.event_type_ != liveness_journal_event_type) {
+      continue;
+    }
+    auto document = etc::json::document::parse(event.payload_json_);
+    if (!document) {
+      return malformed("liveness journal event payload is not JSON");
+    }
+    auto decisions = document->at_pointer("/decisions").and_then([](etc::json::value value) { return value.get_array(); });
+    if (!decisions) {
+      return malformed("liveness journal event has no decision array");
+    }
+    for (const auto element : *decisions) {
+      auto object = element.get_object();
+      if (!object) {
+        return malformed("liveness journal decision is not an object");
+      }
+      std::optional<std::string> label;
+      std::optional<bool>        acquire;
+      for (const auto member : *object) {
+        if (member.key_ == "label") {
+          if (auto text = member.value_.get<std::string_view>(); text) {
+            label.emplace(*text);
+          }
+        } else if (member.key_ == "acquire") {
+          if (auto flag = member.value_.get<bool>(); flag) {
+            acquire = *flag;
+          }
+        }
+      }
+      // A label that fails validation is refused rather than dropped. The journal is what recovery
+      // derives holds from, so an unreadable decision must stop the scan, not quietly become one
+      // fewer reason to stay alive.
+      if (!label || !acquire || !is_valid_liveness_label(*label)) {
+        return malformed("liveness journal decision is malformed");
+      }
+      journal.push_back(liveness_decision{.label_ = std::move(*label), .acquire_ = *acquire});
+    }
+  }
+  return journal;
+}
 
 auto evaluator_registry::register_evaluator(evaluator_registration registration) -> std::expected<void, error> {
   if (registration.engine_version_.empty() || !registration.handler_) {
@@ -285,6 +377,10 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       return std::unexpected(
           error(error_code::invalid_configuration, "interaction-capable workflow history requires an interaction repository"));
     }
+    auto journal = parse_liveness_journal(*history);
+    if (!journal) {
+      return std::unexpected(std::move(journal.error()));
+    }
     auto claimed = _repository->transition_run(store::run_transition{
         .run_id_             = candidate.id_,
         .expected_status_    = store::run_status::runnable,
@@ -308,14 +404,15 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       return std::unexpected(error(error_code::store, std::string(claimed.error().message())));
     }
     auto state = std::make_shared<execution_state>(execution_state{
-        .definition_   = std::move(**definition),
-        .run_          = std::move(*claimed),
-        .history_      = std::move(*history),
-        .activities_   = std::move(*activities),
-        .interactions_ = std::move(interactions),
-        .registration_ = std::move(*registration),
-        .active_       = _runtime->active_,
-        .control_stop_ = {},
+        .definition_       = std::move(**definition),
+        .run_              = std::move(*claimed),
+        .history_          = std::move(*history),
+        .activities_       = std::move(*activities),
+        .interactions_     = std::move(interactions),
+        .liveness_journal_ = std::move(*journal),
+        .registration_     = std::move(*registration),
+        .active_           = _runtime->active_,
+        .control_stop_     = {},
     });
     {
       std::scoped_lock lock(_runtime->mutex_);
@@ -394,12 +491,13 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   evaluation_result    result;
   try {
     result = co_await state->registration_.handler_(evaluation_context{
-        .definition_   = state->definition_,
-        .run_          = state->run_,
-        .history_      = state->history_,
-        .activities_   = state->activities_,
-        .interactions_ = state->interactions_,
-        .cancellation_ = state->control_stop_.get_token(),
+        .definition_       = state->definition_,
+        .run_              = state->run_,
+        .history_          = state->history_,
+        .activities_       = state->activities_,
+        .interactions_     = state->interactions_,
+        .cancellation_     = state->control_stop_.get_token(),
+        .liveness_journal_ = state->liveness_journal_,
     });
     result = validate_result(std::move(result));
   } catch (const std::exception&) {
@@ -421,7 +519,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
            run.cancellation_generation_ != state->run_.cancellation_generation_;
   };
 
-  if (!replay_matches(result, state->activities_, state->interactions_, state->history_)) {
+  if (!replay_matches(result, state->activities_, state->interactions_, state->history_, state->liveness_journal_)) {
     auto nondeterministic = _repository->transition_run(store::run_transition{
         .run_id_            = state->run_.id_,
         .expected_status_   = store::run_status::running,
@@ -445,6 +543,31 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
       throw store_failure("commit workflow nondeterminism", nondeterministic.error());
     }
     co_return;
+  }
+
+  // Committed *before* the outcome, and that order is the whole mechanism. Every outcome except
+  // `waiting_interaction` suspends or terminates the run, so a decision recorded afterwards would
+  // either never be recorded at all or would land after the suspension the hold exists to span. The
+  // append moves `last_event_sequence`, so every optimistic expectation below is re-read from what
+  // the append returned rather than from the stale snapshot this evaluation started with.
+  if (!result.liveness_decisions_.empty()) {
+    auto appended = _repository->append_run_event(store::run_event_append{
+        .run_id_            = state->run_.id_,
+        .expected_status_   = store::run_status::running,
+        .expected_sequence_ = state->run_.last_event_sequence_,
+        .event_id_          = _identifiers(),
+        .event_type_        = std::string(liveness_journal_event_type),
+        .correlation_id_    = state->run_.root_run_id_,
+        .payload_json_      = liveness_payload(result.liveness_decisions_),
+        .created_at_        = _clock(),
+    });
+    if (!appended) {
+      if (expected_control_race(appended.error()))
+        co_return;
+      throw store_failure("commit workflow liveness decisions", appended.error());
+    }
+    state->run_ = std::move(*appended);
+    etc::log::debug("Journaled {} liveness hold decision(s) for run {}", result.liveness_decisions_.size(), state->run_.id_);
   }
 
   if (result.status_ == evaluation_status::schedule_activity) {

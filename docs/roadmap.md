@@ -278,7 +278,18 @@ outside `tests/`, the daemon supplied no `service::admission_probe`, and because
 an empty `std::function` probe permits everything by definition the shipped
 `centuriond` was uniformly ungated rather than subtly wrong: it never drained,
 never retired, and never armed a force deadline. The composition edge now exists
-([ADR-0053](adr/0053-daemon-composed-host-lifecycle.md), task 6740).
+([ADR-0053](adr/0053-daemon-composed-host-lifecycle.md), task 6740), and a
+workflow can now take a hold of its own
+([ADR-0054](adr/0054-journaled-lua-liveness-holds.md), task 6739): `lua-5.5-v4`
+adds `workflow.hold`/`workflow.release` as **journaled decisions** rather than
+host functions, because the evaluator re-executes the whole script on every
+evaluation while `liveness_registry` counts rather than deduplicates, so a direct
+acquire would leak one hold per replay and the host would never retire. Live holds
+are derived by folding each non-terminal run's journal immediately before every
+retirement decision and before admission opens — one computation that serves as
+both the steady state and post-restart recovery, and that releases a hold at run
+termination by the run leaving the non-terminal set, covering completion, failure,
+cancellation, nondeterminism and a crash with one rule.
 `src/cmd/daemon/lifecycle.cppm` carries the first production link edge to
 `centurion::host`, constructs and owns the gate, the liveness registry and the
 force-deadline watchdog, and hands the runtime a share of the registry plus two

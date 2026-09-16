@@ -364,3 +364,244 @@ TEST_CASE("sandboxed Lua rejects invalid result JSON", "[lua][sandbox][result]")
   REQUIRE(result.error_json_.has_value());
   CHECK(result.error_json_->find("invalid_workflow_result") != std::string::npos);
 }
+
+// ------------------------------------------------------------------------------------------------
+// The journaled liveness-hold pair on `lua-5.5-v4` (task 6739, ADR-0054).
+//
+// These cases are about the *evaluator's* half of the mechanism: what the hold pair records, what it
+// refuses, what it reconstructs, and what an older frozen surface must still not see. The durable
+// half -- that the decision reaches history, that a real registry ends up counting exactly one hold
+// across a real replay, and that recovery re-derives it -- is in
+// `tests/runtime/liveness_journal_tests.cpp`, because none of that can be established against an
+// evaluation in isolation.
+// ------------------------------------------------------------------------------------------------
+
+namespace {
+
+/** @brief A resolver that registers nothing, which is all these cases need. */
+auto empty_contract_resolver() -> centurion::lua::contract_resolver {
+  return [](std::string_view) { return centurion::lua::contract_lookup{.registered_ = false, .authorized_ = false}; };
+}
+
+/**
+ * @brief Evaluate one source against the `durable_v4` surface with a supplied committed journal.
+ * @param source Workflow source.
+ * @param journal Liveness decisions already committed to this run's history, in order.
+ * @return The evaluation result.
+ */
+auto evaluate_v4(std::string source, std::vector<centurion::workflow::liveness_decision> journal = {})
+    -> centurion::workflow::evaluation_result {
+  auto evaluator = centurion::lua::make_evaluator(centurion::lua::host_api::durable_v4, empty_contract_resolver());
+  REQUIRE(evaluator.has_value());
+  auto context              = context_with_source(std::move(source));
+  context.liveness_journal_ = std::move(journal);
+  centurion::async::manual_executor                     executor;
+  centurion::async::task_scope                          scope(executor);
+  std::optional<centurion::workflow::evaluation_result> result;
+  REQUIRE(scope.spawn(consume(*evaluator, std::move(context), result)));
+  CHECK(scope.join().failures_.empty());
+  REQUIRE(result.has_value());
+  return std::move(*result);
+}
+
+} // namespace
+
+TEST_CASE("lua-5.5-v4 is a distinct frozen engine version that requires a contract resolver", "[lua][host][liveness][SCN-2924]") {
+  CHECK(centurion::lua::engine_version(centurion::lua::host_api::durable_v4) == "lua-5.5-v4");
+  CHECK(centurion::lua::engine_version(centurion::lua::host_api::durable_v3) == "lua-5.5-v3");
+
+  // v4 is v3 plus the hold pair, so it inherits v3's requirement that a host implement contracts
+  // before it advertises a contract-resolving surface. Asserted on the diagnostic, not merely on
+  // failure, so a refusal for some unrelated reason would not pass for this one.
+  auto unresolved = centurion::lua::make_evaluator(centurion::lua::host_api::durable_v4);
+  REQUIRE_FALSE(unresolved.has_value());
+  CHECK(unresolved.error() == "the lua-5.5-v4 host surface requires a contract resolver");
+
+  auto empty = centurion::lua::make_evaluator(centurion::lua::host_api::durable_v4, centurion::lua::contract_resolver{});
+  REQUIRE_FALSE(empty.has_value());
+  CHECK(empty.error() == "the lua-5.5-v4 host surface requires a non-empty contract resolver");
+
+  auto composed = centurion::lua::make_evaluator(centurion::lua::host_api::durable_v4, empty_contract_resolver());
+  CHECK(composed.has_value());
+}
+
+TEST_CASE("an older frozen Lua surface does not gain the liveness hold pair", "[lua][host][liveness][SCN-2924]") {
+  // Scenario 2924. A definition committed against `lua-5.5-v3` or earlier must see exactly the
+  // surface it was admitted with: the hold pair absent, and calling it an error rather than a
+  // silently available capability. Checked on all three older surfaces, and on both halves of the
+  // pair, because a version gate that was applied to `hold` alone would pass a test that only looked
+  // at `hold`.
+  for (const auto api : {centurion::lua::host_api::durable_v1, centurion::lua::host_api::durable_v2}) {
+    for (const auto* call : {"workflow.hold", "workflow.release"}) {
+      auto result = evaluate(std::format(R"lua({}("worker")
+return workflow.complete("{{}}"))lua",
+                                         call),
+                             {}, api);
+      CHECK(result.status_ == centurion::workflow::evaluation_status::failed);
+      CHECK(result.error_json_->contains("lua_runtime_error"));
+    }
+  }
+  // `durable_v3` needs the resolver overload, so it is exercised separately rather than skipped --
+  // it is the surface most likely to be reached for by mistake, being the one immediately below v4.
+  auto v3 = centurion::lua::make_evaluator(centurion::lua::host_api::durable_v3, empty_contract_resolver());
+  REQUIRE(v3.has_value());
+  centurion::async::manual_executor                     executor;
+  centurion::async::task_scope                          scope(executor);
+  std::optional<centurion::workflow::evaluation_result> result;
+  REQUIRE(scope.spawn(consume(*v3, context_with_source(R"lua(workflow.hold("worker")
+return workflow.complete("{}"))lua"),
+                              result)));
+  CHECK(scope.join().failures_.empty());
+  REQUIRE(result.has_value());
+  CHECK(result->status_ == centurion::workflow::evaluation_status::failed);
+
+  // The positive control: the identical source on v4 does *not* fail, so the three refusals above
+  // are the version gate rather than a broken script.
+  auto held = evaluate_v4(R"lua(workflow.hold("worker")
+return workflow.complete("{}"))lua");
+  CHECK(held.status_ == centurion::workflow::evaluation_status::completed);
+}
+
+TEST_CASE("a new Lua liveness hold is recorded as a decision rather than resolved", "[lua][host][liveness][SCN-2920]") {
+  auto result = evaluate_v4(R"lua(workflow.hold("worker")
+return workflow.complete("{}"))lua");
+  REQUIRE(result.status_ == centurion::workflow::evaluation_status::completed);
+  CHECK(result.liveness_decisions_ ==
+        std::vector<centurion::workflow::liveness_decision>{{.label_ = "worker", .acquire_ = true}});
+  CHECK(result.replayed_liveness_.empty());
+
+  auto released = evaluate_v4(R"lua(workflow.hold("worker")
+workflow.release("worker")
+return workflow.complete("{}"))lua");
+  CHECK(released.liveness_decisions_ == std::vector<centurion::workflow::liveness_decision>{
+                                            {.label_ = "worker", .acquire_ = true}, {.label_ = "worker", .acquire_ = false}});
+}
+
+TEST_CASE("a replayed Lua liveness hold is reconstructed and emits no new decision",
+          "[lua][host][liveness][SCN-2920][SCN-2921]") {
+  // The property the whole design exists for, at the layer where it is decided. The evaluator
+  // re-executes the *whole* script on every evaluation, so `workflow.hold` is reached every time; what
+  // must not happen is that it decides again.
+  const auto source    = R"lua(workflow.hold("worker")
+return workflow.complete("{}"))lua";
+  const auto committed = std::vector<centurion::workflow::liveness_decision>{{.label_ = "worker", .acquire_ = true}};
+
+  // Three evaluations against the same committed journal, exactly as three suspensions would produce.
+  for (int evaluation = 0; evaluation < 3; ++evaluation) {
+    auto replayed = evaluate_v4(source, committed);
+    INFO("evaluation " << evaluation);
+    REQUIRE(replayed.status_ == centurion::workflow::evaluation_status::completed);
+    CHECK(replayed.replayed_liveness_ == committed);
+    // The assertion that matters: *no* new decision. A host function that acquired directly would
+    // produce one more acquire here on every pass, and the registry counts rather than deduplicates,
+    // so the host would never retire.
+    CHECK(replayed.liveness_decisions_.empty());
+  }
+
+  // The negative control for the same three evaluations. With the journal *not* carried forward --
+  // which is precisely what an un-journaled host function amounts to -- every evaluation decides
+  // again, and the decisions accumulate without bound. This is the failure the journal prevents, and
+  // asserting it here is what stops the loop above from passing for the wrong reason.
+  std::size_t unjournaled_total{};
+  for (int evaluation = 0; evaluation < 3; ++evaluation) {
+    unjournaled_total += evaluate_v4(source).liveness_decisions_.size();
+  }
+  CHECK(unjournaled_total == 3U);
+}
+
+TEST_CASE("a Lua liveness decision diverging from history is reported as reconstructed, not reconciled",
+          "[lua][host][liveness][SCN-2921]") {
+  // The evaluator does not silently reconcile a divergence: it reports what the script said, and the
+  // worker compares that against the committed journal and fails the run as nondeterministic. The
+  // durable half of this is asserted in tests/runtime/liveness_journal_tests.cpp; here it is enough
+  // that the divergence survives to the result rather than being papered over.
+  auto diverged = evaluate_v4(R"lua(workflow.hold("other")
+return workflow.complete("{}"))lua",
+                              {{.label_ = "worker", .acquire_ = true}});
+  CHECK(diverged.replayed_liveness_ ==
+        std::vector<centurion::workflow::liveness_decision>{{.label_ = "other", .acquire_ = true}});
+  CHECK(diverged.liveness_decisions_.empty());
+
+  // A release where history recorded an acquire diverges on kind rather than on label, and must be
+  // reported just as faithfully -- a comparison on labels alone would miss it.
+  auto kind = evaluate_v4(R"lua(workflow.release("worker")
+return workflow.complete("{}"))lua",
+                          {{.label_ = "worker", .acquire_ = true}});
+  CHECK(kind.replayed_liveness_ == std::vector<centurion::workflow::liveness_decision>{{.label_ = "worker", .acquire_ = false}});
+}
+
+TEST_CASE("a hostile Lua liveness label is refused at acquisition with a specific diagnostic",
+          "[lua][host][liveness][SCN-2925]") {
+  // Scenario 2925. Every one of these is refused at acquisition, not truncated, not escaped later.
+  // The label reaches the registry name, the durable journal, the status report and any log line, so
+  // bounding it here is what lets all four treat it as already safe.
+  struct hostile {
+    std::string_view name_;
+    std::string      label_;
+  };
+  const auto cases = std::vector<hostile>{
+      {"double quote", R"(wor"ker)"},
+      {"backslash", R"(wor\ker)"},
+      {"newline", "wor\nker"},
+      {"carriage return", "wor\rker"},
+      {"tab", "wor\tker"},
+      {"nul byte", std::string("wor\0ker", 7)},
+      {"space", "wor ker"},
+      {"key separator", "run/worker"},
+      {"composed-key marker", "@worker"},
+      {"non-ASCII", "wörker"},
+      {"json brace", "{\"label\":\"x\"}"},
+      {"over-long", std::string(65, 'a')},
+      {"empty", ""},
+  };
+  for (const auto& hostile_case : cases) {
+    INFO(hostile_case.name_);
+    // Written as a Lua long-bracket literal so the *source* carries the bytes verbatim rather than
+    // relying on Lua escaping to reproduce them.
+    auto result = evaluate_v4(std::format(R"lua(workflow.hold([==[{}]==])
+return workflow.complete("{{}}"))lua",
+                                          hostile_case.label_));
+    REQUIRE(result.status_ == centurion::workflow::evaluation_status::failed);
+    CHECK(result.error_json_->contains("lua_runtime_error"));
+    // Nothing was recorded. A label refused at acquisition that still reached the journal would be
+    // the injection this refusal exists to stop, one layer further in.
+    CHECK(result.liveness_decisions_.empty());
+    CHECK(result.replayed_liveness_.empty());
+  }
+
+  // Exactly at the bound is accepted, one byte over is not, so the refusal is a bound rather than a
+  // blanket rejection of long labels.
+  const auto at_bound = std::string(64, 'a');
+  auto       accepted = evaluate_v4(std::format(R"lua(workflow.hold("{}")
+return workflow.complete("{{}}"))lua",
+                                                at_bound));
+  REQUIRE(accepted.status_ == centurion::workflow::evaluation_status::completed);
+  CHECK(accepted.liveness_decisions_ ==
+        std::vector<centurion::workflow::liveness_decision>{{.label_ = at_bound, .acquire_ = true}});
+
+  // Every byte the charset permits round-trips whole, so the bound is the only thing narrowing what
+  // a caller may name.
+  auto permitted = evaluate_v4(R"lua(workflow.hold("acme.worker:1_a-B9")
+return workflow.complete("{}"))lua");
+  REQUIRE(permitted.status_ == centurion::workflow::evaluation_status::completed);
+  CHECK(permitted.liveness_decisions_.front().label_ == "acme.worker:1_a-B9");
+}
+
+TEST_CASE("the Lua liveness label charset is exactly what the journal and the registry key accept",
+          "[lua][host][liveness][SCN-2925]") {
+  // `centurion.workflow` and `centurion.daemon` each spell this charset, and `engine.cpp`
+  // static_asserts that the two agree. This checks the third party to that agreement -- the Lua
+  // binding -- against the predicate it must match, over all 256 byte values rather than over a
+  // handful of interesting ones. A byte the binding accepted and the journal refused would be a hold
+  // taken and then lost at the durable boundary.
+  for (int byte = 0; byte < 256; ++byte) {
+    const auto value = static_cast<char>(static_cast<unsigned char>(byte));
+    const auto label = std::string(1, value);
+    INFO("byte 0x" << std::format("{:02x}", byte));
+    auto       result   = evaluate_v4(std::format(R"lua(workflow.hold([==[{}]==])
+return workflow.complete("{{}}"))lua",
+                                                  label));
+    const auto accepted = result.status_ == centurion::workflow::evaluation_status::completed;
+    CHECK(accepted == centurion::workflow::is_permitted_liveness_byte(value));
+  }
+}

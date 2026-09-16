@@ -84,3 +84,34 @@ catch_discover_tests(
   centurion_liveness_composition_tests
   TEST_PREFIX "centurion.runtime.liveness-composition."
   PROPERTIES LABELS "runtime;liveness;composition;host;adr-0050")
+
+# ------------------------------------------------------------------------------
+# The journaled Lua liveness hold (task 6739, ADR-0054). This target drives real
+# durable history, a real workflow worker over the real `lua-5.5-v4` evaluator,
+# and the real `host::liveness_registry` -- because the property under test is
+# that a *counted, not deduplicated* registry ends up holding exactly one hold
+# across a real replay, which no fake registry can establish.
+#
+# The prefix carries `liveness` by construction, so the profile's existing
+# `ctest --preset asan -R liveness` row exercises it. Task 6789 recorded what
+# happens when a sanitizer-relevant suite matches no row: the guard never runs.
+# ------------------------------------------------------------------------------
+add_executable(centurion_liveness_journal_tests liveness_journal_tests.cpp)
+
+set_target_properties(centurion_liveness_journal_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_compile_definitions(
+  centurion_liveness_journal_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_liveness_journal_tests
+  PRIVATE centurion::runtime centurion::host centurion::store centurion::workflow centurion::lua centurion::crypto
+          centurion::async centurion::runtime_policy centurion::options centurion::warnings SQLite::SQLite3
+          Catch2::Catch2WithMain
+          centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_liveness_journal_tests
+  TEST_PREFIX "centurion.runtime.liveness-journal."
+  PROPERTIES LABELS "runtime;liveness;journal;durable;adr-0054")

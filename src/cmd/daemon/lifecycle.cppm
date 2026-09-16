@@ -179,6 +179,60 @@ public:
   [[nodiscard]] auto open_admission() -> std::expected<void, std::string>;
 
   /**
+   * @brief Re-establish surviving Lua holds from durable history, then open admission.
+   *
+   * The ordering is the contract, not a convenience. A run that held the host when the previous
+   * process died is still non-terminal, and if admission opened before its hold was re-established
+   * there would be a window in which the host looked idle and could retire out from under work it
+   * had already committed to. Reconciling first closes that window by construction, and because a
+   * submission attempted before admission opens is refused *transiently*, the ordering is
+   * observable at the process edge rather than merely asserted to have happened (scenario 2926).
+   *
+   * Re-established holds are **derived, never required** (Planar decision 1098). A required hold
+   * that could not be re-established would keep the gate in `starting` and the daemon would admit
+   * nothing at all; a derived hold that is wrongly re-established only defers retirement, which is
+   * observable and recoverable. Recovery therefore never adds to the required-holds barrier.
+   *
+   * A reconcile failure does **not** block admission: it is reported and admission opens anyway,
+   * for the same asymmetry. The count of re-established holds is lost, not the daemon.
+   *
+   * @param engine Runtime whose durable history the surviving holds are derived from.
+   * @return Empty once accepting, or the names still missing from the required-holds barrier.
+   */
+  [[nodiscard]] auto open_admission(const runtime& engine) -> std::expected<void, std::string>;
+
+  /**
+   * @brief Re-derive every non-terminal run's Lua holds from durable history.
+   *
+   * The same computation in the steady state and after a restart, which is why recovery needs no
+   * separate path: holds are a *fold over committed history*, so a host that has been running for an
+   * hour and a host that started a second ago derive the same answer from the same journal.
+   *
+   * Reconciliation is by difference. The registry counts rather than deduplicates, so a scan that
+   * re-acquired everything history reports would add one count per pass and the host would never
+   * retire; `liveness_hold_table` holds exactly one hold per (run, label) and touches the registry
+   * only when the derived set actually changes. Runs that have left the non-terminal set release
+   * their holds here, which is where "released automatically at run termination" actually happens --
+   * by completion, failure, cancellation or nondeterminism alike, without the workflow having run a
+   * release statement and without this call knowing which path it was.
+   *
+   * History is re-read only for runs whose `last_event_sequence_` has moved since the previous pass,
+   * so an idle host with parked runs pays one `non_terminal_runs` query per interval and nothing
+   * more.
+   *
+   * @param engine Runtime whose durable history is read.
+   * @return The number of holds this host now derives, or a redacted reason it could not be read.
+   */
+  [[nodiscard]] auto reconcile_liveness(const runtime& engine) -> std::expected<std::size_t, std::string>;
+
+  /**
+   * @brief The labels this host currently derives for one run.
+   * @param run_id Run to report on.
+   * @return The labels held, in sorted order; empty when the run holds nothing.
+   */
+  [[nodiscard]] auto derived_holds(std::string_view run_id) const -> std::vector<std::string>;
+
+  /**
    * @brief The canonical `unix:` gRPC target this host publishes, composed from `socket_path_`.
    * @return The target text, empty when no socket path was configured.
    */
