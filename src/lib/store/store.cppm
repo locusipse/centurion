@@ -579,6 +579,32 @@ export struct run_transition {
   timestamp                  created_at_;         /**< Projection and event update time. */
 };
 
+/**
+ * @brief Request to append one immutable history event without changing a run's status.
+ *
+ * Every other append in this repository rides a status transition, because until now every durable
+ * decision *was* a status change. A journaled liveness-hold decision is not: the run keeps running,
+ * and what it records is a fact about who retains the host, not about where the run has got to
+ * (ADR-0054). `transition_run` cannot express it -- `transition_allowed` refuses `from == to` by
+ * construction, and weakening that rule to admit a self-transition would open every state machine
+ * in the store to a no-op edge for the sake of one caller.
+ *
+ * The append is optimistic on exactly the same terms as a transition: the caller states the status
+ * and sequence it observed, and the commit fails with `conflict` when either moved. A run carrying
+ * durable control intent is refused outright, so an append can never slip past a pause or a cancel
+ * that a control transaction is in the middle of applying.
+ */
+export struct run_event_append {
+  std::string   run_id_;            /**< Run whose history is appended to. */
+  run_status    expected_status_;   /**< Non-terminal status the caller observed. */
+  std::uint64_t expected_sequence_; /**< Latest sequence the caller observed. */
+  std::string   event_id_;          /**< New event identifier. */
+  std::string   event_type_;        /**< Stable event discriminator. */
+  std::string   correlation_id_;    /**< Cross-run correlation identifier. */
+  std::string   payload_json_;      /**< Versioned event payload as JSON. */
+  timestamp     created_at_;        /**< Event commit time. */
+};
+
 /** @brief Store-owned event values supplied without suspending a control transaction. */
 export struct run_control_event_values {
   std::string id_;           /**< Canonical UUIDv7 event identifier. */
@@ -926,6 +952,13 @@ public:
    * @return Updated projection or a conflict, invalid-state, or store error.
    */
   auto transition_run(const run_transition& request) -> std::expected<workflow_run, error>;
+
+  /**
+   * @brief Atomically append one history event to a running run, leaving its status unchanged.
+   * @param request Optimistic status/sequence and the event values to commit.
+   * @return Updated projection, or a conflict, invalid-state, or store error.
+   */
+  auto append_run_event(const run_event_append& request) -> std::expected<workflow_run, error>;
 
   /**
    * @brief Look up the current projection of a workflow run.

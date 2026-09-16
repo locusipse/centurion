@@ -423,7 +423,7 @@ auto main(int argc, char** argv) -> int {
   // (ADR-0050). Until it does, the listeners are up and every submission is
   // refused transiently, which is what makes the ordering observable rather
   // than merely asserted.
-  if (auto opened = lifecycle->open_admission(); !opened) {
+  if (auto opened = lifecycle->open_admission(runtime); !opened) {
     etc::log::error("centuriond failed: admission refused to open: {}", opened.error());
     return 1;
   }

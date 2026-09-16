@@ -183,6 +183,42 @@ export struct runtime_configuration {
 };
 
 /**
+ * @brief Per-run history cursors a reconcile scan carries between passes.
+ *
+ * `last_event_sequence_` is monotonic per run and already present in the projection
+ * `non_terminal_runs` returns, so consulting it costs nothing and saves a full `events()` read per
+ * parked run per pass. Owned by the caller because the saving is only real across calls.
+ */
+export using liveness_journal_cursors = std::map<std::string, std::uint64_t, std::less<>>;
+
+/**
+ * @brief Re-derive every non-terminal run's journaled liveness holds from durable history.
+ *
+ * The one implementation of that scan, shared by `daemon::host_lifecycle` -- which wraps it in
+ * `runtime::observe_durable` -- and by the tests that exercise it against a real repository without
+ * standing up a whole runtime. A second copy of this loop in a test would evidence the copy.
+ *
+ * Two properties make the steady state and recovery after a restart the same computation, which is
+ * why there is no separate recovery path. Holds are a *fold over committed history*, so the answer
+ * does not depend on how long this process has been up; and runs outside the non-terminal set are
+ * dropped, so a run that completed, failed, was cancelled or went nondeterministic releases its
+ * holds by leaving the set -- by every path at once, and without the workflow having executed a
+ * release statement.
+ *
+ * Reconciliation is by difference, never by re-acquisition. `host::liveness_registry` counts rather
+ * than deduplicates, so a scan that re-took what history reports on every pass would add one count
+ * per pass and the host would never retire.
+ *
+ * @param workflows Repository the non-terminal set and each run's history are read from.
+ * @param table Hold table reconciled in place; it owns exactly one hold per (run, label).
+ * @param cursors Per-run history cursors carried between passes; pruned to the non-terminal set.
+ * @return The total holds derived after this pass, or a redacted reason history could not be read.
+ */
+export [[nodiscard]] auto reconcile_liveness_from_history(const store::workflow_repository& workflows, liveness_hold_table& table,
+                                                          liveness_journal_cursors& cursors)
+    -> std::expected<std::size_t, std::string>;
+
+/**
  * @brief Embeddable daemon lifecycle facade.
  *
  * Wraps the daemon-private composition root (the `engine` class in the

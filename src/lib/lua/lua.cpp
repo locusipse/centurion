@@ -51,6 +51,10 @@ struct evaluation_state {
   std::set<std::string>                        command_keys_;
   std::size_t                                  activity_ordinal_{};
   std::size_t                                  interaction_ordinal_{};
+  std::span<const workflow::liveness_decision> liveness_journal_;
+  std::vector<workflow::liveness_decision>     replayed_liveness_;
+  std::vector<workflow::liveness_decision>     liveness_decisions_;
+  std::size_t                                  liveness_ordinal_{};
   std::optional<std::string>                   result_json_;
   std::optional<std::string>                   error_json_;
   const contract_resolver*                     contract_resolver_{};
@@ -352,6 +356,68 @@ auto run_activity(lua_State* state) -> int {
   return stop_evaluation(state, invalid_history_sentinel);
 }
 
+/**
+ * @brief Shared body of `workflow.hold` and `workflow.release` (ADR-0054, task 6739).
+ *
+ * Neither function touches a live registry, and that is the design rather than an omission. The
+ * evaluator destroys its `lua_State` at every suspension and re-executes the whole script on each
+ * evaluation, while `host::liveness_registry` counts rather than deduplicates -- so a host function
+ * that acquired directly would take a fresh hold on every replay and the host would never retire,
+ * which is the exact inverse of what a hold is for. What the call does instead is *record a
+ * decision*: the first evaluation to reach this ordinal emits it as new, and every later evaluation
+ * finds it already in the journal and reconstructs it, consulting nothing live.
+ *
+ * The label is the only thing the script supplies. The run id half of the registry key comes from
+ * the run, never from Lua, so a script cannot attribute its hold to another run.
+ */
+auto record_liveness_decision(lua_State* state, bool acquire) -> int {
+  auto&       evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
+  const auto* verb       = acquire ? "workflow.hold" : "workflow.release";
+  if (evaluation.result_json_) {
+    return luaL_error(state, "%s cannot be called after workflow.complete", verb);
+  }
+  std::size_t label_length{};
+  const auto* label_text = luaL_checklstring(state, 1, &label_length);
+  const auto  label      = std::string_view(label_text, label_length);
+  // Refused at acquisition with a specific diagnostic, never truncated and never escaped later. The
+  // label reaches the registry name, the durable journal, the status report and any log line that
+  // renders one; bounding it here is what lets every one of those treat it as already safe.
+  if (label.empty()) {
+    return luaL_error(state, "%s requires a non-empty label", verb);
+  }
+  if (label.size() > workflow::max_liveness_label_bytes) {
+    return luaL_error(state, "%s label is %d bytes; the limit is %d", verb, static_cast<int>(label.size()),
+                      static_cast<int>(workflow::max_liveness_label_bytes));
+  }
+  for (std::size_t offset = 0; offset < label.size(); ++offset) {
+    if (!workflow::is_permitted_liveness_byte(label[offset])) {
+      // Rendered as hex rather than echoed: a diagnostic quoting the input would reintroduce, one
+      // layer out, exactly the injection this refusal exists to stop.
+      return luaL_error(state, "%s label has a forbidden byte 0x%02x at offset %d; permitted bytes are A-Z a-z 0-9 . : _ -", verb,
+                        static_cast<unsigned>(static_cast<unsigned char>(label[offset])), static_cast<int>(offset));
+    }
+  }
+  auto       decision = workflow::liveness_decision{.label_ = std::string(label), .acquire_ = acquire};
+  const auto ordinal  = evaluation.liveness_ordinal_++;
+  if (ordinal >= evaluation.liveness_journal_.size()) {
+    evaluation.liveness_decisions_.push_back(std::move(decision));
+    return 0;
+  }
+  // Reconstructed, not re-resolved. What the script said is recorded as-is and handed back to the
+  // worker, which compares it against the committed journal; a divergence fails the run as
+  // nondeterministic rather than being silently reconciled here.
+  evaluation.replayed_liveness_.push_back(std::move(decision));
+  return 0;
+}
+
+auto hold_liveness(lua_State* state) -> int {
+  return record_liveness_decision(state, true);
+}
+
+auto release_liveness(lua_State* state) -> int {
+  return record_liveness_decision(state, false);
+}
+
 auto run_interaction(lua_State* state) -> int {
   auto& evaluation = *static_cast<evaluation_state*>(lua_touserdata(state, lua_upvalueindex(1)));
   if (evaluation.result_json_)
@@ -398,7 +464,8 @@ auto run_interaction(lua_State* state) -> int {
 auto failure_result(std::string_view code, std::vector<workflow::activity_command> replayed_commands = {},
                     std::optional<std::string>                 error_json            = std::nullopt,
                     std::vector<workflow::interaction_command> replayed_interactions = {},
-                    std::vector<workflow::replayed_command>    command_order         = {}) -> workflow::evaluation_result {
+                    std::vector<workflow::replayed_command>    command_order         = {},
+                    std::vector<workflow::liveness_decision>   replayed_liveness     = {}) -> workflow::evaluation_result {
   if (!error_json) {
     etc::json::writer err_out;
     err_out.begin_object();
@@ -417,6 +484,8 @@ auto failure_result(std::string_view code, std::vector<workflow::activity_comman
       .replayed_interactions_ = std::move(replayed_interactions),
       .interaction_           = std::nullopt,
       .command_order_         = std::move(command_order),
+      .replayed_liveness_     = std::move(replayed_liveness),
+      .liveness_decisions_    = {},
   };
 }
 
@@ -442,6 +511,10 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
       .command_keys_           = {},
       .activity_ordinal_       = 0,
       .interaction_ordinal_    = 0,
+      .liveness_journal_       = context.liveness_journal_,
+      .replayed_liveness_      = {},
+      .liveness_decisions_     = {},
+      .liveness_ordinal_       = 0,
       .result_json_            = std::nullopt,
       .error_json_             = std::nullopt,
       .contract_resolver_      = resolver,
@@ -449,7 +522,11 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
   *static_cast<evaluation_state**>(lua_getextraspace(state)) = std::addressof(execution);
   lua_sethook(state, instruction_hook, LUA_MASKCOUNT, static_cast<int>(hook_granularity));
 
-  lua_createtable(state, 0, api == host_api::completion_v0 ? 1 : api == host_api::durable_v1 ? 3 : 4);
+  lua_createtable(state, 0,
+                  api == host_api::completion_v0 ? 1
+                  : api == host_api::durable_v1  ? 3
+                  : api == host_api::durable_v4  ? 6
+                                                 : 4);
   lua_pushlightuserdata(state, std::addressof(execution));
   lua_pushcclosure(state, complete_workflow, 1);
   lua_setfield(state, -2, "complete");
@@ -460,10 +537,21 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
     lua_pushlightuserdata(state, std::addressof(execution));
     lua_pushcclosure(state, run_activity, 1);
     lua_setfield(state, -2, "activity");
-    if (api == host_api::durable_v2 || api == host_api::durable_v3) {
+    if (api == host_api::durable_v2 || api == host_api::durable_v3 || api == host_api::durable_v4) {
       lua_pushlightuserdata(state, std::addressof(execution));
       lua_pushcclosure(state, run_interaction, 1);
       lua_setfield(state, -2, "interact");
+    }
+    // Registered only for `durable_v4`. An older definition therefore finds `workflow.hold` nil and
+    // calling it is an ordinary "attempt to call a nil value" runtime error -- the surface it was
+    // admitted with, rather than a capability it silently gained because a newer one exists.
+    if (api == host_api::durable_v4) {
+      lua_pushlightuserdata(state, std::addressof(execution));
+      lua_pushcclosure(state, hold_liveness, 1);
+      lua_setfield(state, -2, "hold");
+      lua_pushlightuserdata(state, std::addressof(execution));
+      lua_pushcclosure(state, release_liveness, 1);
+      lua_setfield(state, -2, "release");
     }
   }
   lua_setglobal(state, "workflow");
@@ -487,6 +575,8 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
             .replayed_interactions_ = std::move(execution.replayed_interactions_),
             .interaction_           = std::nullopt,
             .command_order_         = std::move(execution.command_order_),
+            .replayed_liveness_     = std::move(execution.replayed_liveness_),
+            .liveness_decisions_    = std::move(execution.liveness_decisions_),
         };
       }
       if (sentinel == std::addressof(interaction_boundary_sentinel)) {
@@ -499,6 +589,8 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
             .replayed_interactions_ = std::move(execution.replayed_interactions_),
             .interaction_           = std::move(execution.interaction_),
             .command_order_         = std::move(execution.command_order_),
+            .replayed_liveness_     = std::move(execution.replayed_liveness_),
+            .liveness_decisions_    = std::move(execution.liveness_decisions_),
         };
       }
       if (sentinel == std::addressof(interaction_pending_sentinel)) {
@@ -511,19 +603,24 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
             .replayed_interactions_ = std::move(execution.replayed_interactions_),
             .interaction_           = std::nullopt,
             .command_order_         = std::move(execution.command_order_),
+            .replayed_liveness_     = std::move(execution.replayed_liveness_),
+            .liveness_decisions_    = std::move(execution.liveness_decisions_),
         };
       }
       if (sentinel == std::addressof(interaction_failure_sentinel)) {
         return failure_result("interaction_terminal", std::move(execution.replayed_commands_), std::move(execution.error_json_),
-                              std::move(execution.replayed_interactions_), std::move(execution.command_order_));
+                              std::move(execution.replayed_interactions_), std::move(execution.command_order_),
+                              std::move(execution.replayed_liveness_));
       }
       if (sentinel == std::addressof(activity_failure_sentinel) || sentinel == std::addressof(invalid_history_sentinel)) {
         return failure_result("activity_failed", std::move(execution.replayed_commands_), std::move(execution.error_json_),
-                              std::move(execution.replayed_interactions_), std::move(execution.command_order_));
+                              std::move(execution.replayed_interactions_), std::move(execution.command_order_),
+                              std::move(execution.replayed_liveness_));
       }
       if (sentinel == std::addressof(contract_refused_sentinel)) {
         return failure_result("contract_refused", std::move(execution.replayed_commands_), std::move(execution.error_json_),
-                              std::move(execution.replayed_interactions_), std::move(execution.command_order_));
+                              std::move(execution.replayed_interactions_), std::move(execution.command_order_),
+                              std::move(execution.replayed_liveness_));
       }
     }
     return failure_result(runtime_status == LUA_ERRMEM ? "lua_memory_limit" : "lua_runtime_error",
@@ -532,11 +629,13 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
   }
   if (!execution.result_json_) {
     return failure_result("workflow_incomplete", std::move(execution.replayed_commands_), std::nullopt,
-                          std::move(execution.replayed_interactions_), std::move(execution.command_order_));
+                          std::move(execution.replayed_interactions_), std::move(execution.command_order_),
+                          std::move(execution.replayed_liveness_));
   }
   if (!etc::json::document::parse(*execution.result_json_)) {
     return failure_result("invalid_workflow_result", std::move(execution.replayed_commands_), std::nullopt,
-                          std::move(execution.replayed_interactions_), std::move(execution.command_order_));
+                          std::move(execution.replayed_interactions_), std::move(execution.command_order_),
+                          std::move(execution.replayed_liveness_));
   }
   return workflow::evaluation_result{
       .status_                = workflow::evaluation_status::completed,
@@ -547,6 +646,8 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
       .replayed_interactions_ = std::move(execution.replayed_interactions_),
       .interaction_           = std::nullopt,
       .command_order_         = std::move(execution.command_order_),
+      .replayed_liveness_     = std::move(execution.replayed_liveness_),
+      .liveness_decisions_    = std::move(execution.liveness_decisions_),
   };
 }
 
@@ -566,6 +667,8 @@ auto engine_version(host_api api) noexcept -> std::string_view {
     return "lua-5.5-v2";
   case host_api::durable_v3:
     return "lua-5.5-v3";
+  case host_api::durable_v4:
+    return "lua-5.5-v4";
   }
   std::unreachable();
 }
@@ -575,8 +678,8 @@ auto make_evaluator(sandbox_limits limits) -> std::expected<workflow::evaluator,
 }
 
 auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workflow::evaluator, std::string> {
-  if (api == host_api::durable_v3) {
-    return std::unexpected("the durable_v3 host surface requires a contract resolver");
+  if (api == host_api::durable_v3 || api == host_api::durable_v4) {
+    return std::unexpected(std::format("the {} host surface requires a contract resolver", engine_version(api)));
   }
   if (limits.memory_bytes_ < 64U * 1024U || limits.instructions_ < hook_granularity) {
     return std::unexpected("Lua sandbox requires at least 64 KiB and at least 1000 instructions");
@@ -589,11 +692,11 @@ auto make_evaluator(host_api api, sandbox_limits limits) -> std::expected<workfl
 
 auto make_evaluator(host_api api, contract_resolver resolver, sandbox_limits limits)
     -> std::expected<workflow::evaluator, std::string> {
-  if (api != host_api::durable_v3) {
-    return std::unexpected("a contract resolver is accepted only for the durable_v3 host surface");
+  if (api != host_api::durable_v3 && api != host_api::durable_v4) {
+    return std::unexpected("a contract resolver is accepted only for the durable_v3 and durable_v4 host surfaces");
   }
   if (!resolver) {
-    return std::unexpected("the durable_v3 host surface requires a non-empty contract resolver");
+    return std::unexpected(std::format("the {} host surface requires a non-empty contract resolver", engine_version(api)));
   }
   if (limits.memory_bytes_ < 64U * 1024U || limits.instructions_ < hook_granularity) {
     return std::unexpected("Lua sandbox requires at least 64 KiB and at least 1000 instructions");

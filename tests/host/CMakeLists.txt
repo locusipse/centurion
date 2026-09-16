@@ -45,8 +45,8 @@ target_compile_definitions(centurion_host_lifecycle_tests
 
 target_link_libraries(
   centurion_host_lifecycle_tests
-  PRIVATE centurion::daemon_lifecycle centurion::host centurion::runtime centurion::config
-          centurion::options centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
+  PRIVATE centurion::daemon_lifecycle centurion::host centurion::runtime centurion::config centurion::store
+          centurion::workflow centurion::options centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
   centurion_host_lifecycle_tests

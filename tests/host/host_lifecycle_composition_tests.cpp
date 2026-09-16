@@ -22,6 +22,8 @@ import centurion.config;
 import centurion.daemon;
 import centurion.daemon.lifecycle;
 import centurion.host;
+import centurion.store;
+import centurion.workflow;
 import std;
 
 namespace cd  = centurion::daemon;
@@ -475,4 +477,229 @@ TEST_CASE("durable evidence is refused rather than fabricated when the runtime h
 
   const auto unresolved = cd::host_lifecycle::observe_unresolved(uninitialized);
   CHECK_FALSE(unresolved.has_value());
+}
+
+// ------------------------------------------------------------------------------------------------
+// Recovery ordering for journaled Lua liveness holds (task 6739, ADR-0054).
+//
+// `tests/runtime/liveness_journal_tests.cpp` proves what the scan derives. This case proves the one
+// thing that can only be proved here: that the shipped `open_admission(runtime)` re-establishes
+// those holds **before** admission opens, and that the window between process start and admission
+// opening genuinely refuses submissions rather than being merely asserted to have existed.
+// ------------------------------------------------------------------------------------------------
+
+namespace {
+
+/** @brief Seed a parked run whose committed history already records one liveness hold. */
+auto seed_held_run(const std::filesystem::path& database_path, std::string_view run_id) -> void {
+  // Written and closed before the runtime opens the database, which is what makes this a *previous
+  // process's* history rather than state this one created.
+  auto database = centurion::store::database::open(centurion::store::options{.path_ = database_path});
+  REQUIRE(database.has_value());
+  centurion::store::workflow_repository repository(*database);
+  const auto                            definition_id = "019d0000-0000-7000-8000-00000000d001";
+  REQUIRE(repository
+              .insert_definition(centurion::store::workflow_definition{
+                  .id_                    = definition_id,
+                  .name_                  = "lua-hold-recovery",
+                  .version_               = 1,
+                  .source_                = R"lua(workflow.hold("worker")
+return workflow.complete("{}"))lua",
+                  .source_sha256_         = std::string(64, 'f'),
+                  .lua_version_           = "5.5",
+                  .engine_version_        = "lua-5.5-v4",
+                  .capabilities_json_     = "{}",
+                  .default_policy_json_   = "{}",
+                  .origin_                = centurion::store::workflow_origin::builtin,
+                  .created_by_session_id_ = std::nullopt,
+                  .created_at_            = centurion::store::timestamp(std::chrono::milliseconds(1'790'000'000'000)),
+              })
+              .has_value());
+  auto created = repository.create_run(centurion::store::new_workflow_run{
+      .id_                    = std::string(run_id),
+      .definition_id_         = definition_id,
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = false,
+      .event_id_              = "019d0000-0000-7000-8000-00000000d002",
+      .correlation_id_        = std::string(run_id),
+      .started_payload_json_  = "{}",
+      .created_at_            = centurion::store::timestamp(std::chrono::milliseconds(1'790'000'000'001)),
+  });
+  INFO((created.has_value() ? std::string_view{} : created.error().message()));
+  REQUIRE(created.has_value());
+  // Parked on an operator, which is deliberately *not* a retention (scenario 2672): a parked run
+  // alone leaves this host retirable, so whatever defers retirement below is the hold rather than
+  // the run. Seeding a `pending` run instead would have made `classify` answer `active_work` and the
+  // hold assertion would have passed for the wrong reason.
+  auto       parked = created->last_event_sequence_;
+  const auto step   = [&](centurion::store::run_status from, centurion::store::run_status to, std::string_view event_id) {
+    auto moved = repository.transition_run(centurion::store::run_transition{
+        .run_id_             = std::string(run_id),
+        .expected_status_    = from,
+        .expected_sequence_  = parked,
+        .target_status_      = to,
+        .result_json_        = std::nullopt,
+        .error_json_         = std::nullopt,
+        .event_id_           = std::string(event_id),
+        .event_type_         = "workflow.status_changed",
+        .command_key_        = std::nullopt,
+        .activity_id_        = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = std::string(run_id),
+        .payload_json_       = "{}",
+        .created_at_         = centurion::store::timestamp(std::chrono::milliseconds(1'790'000'000'002)),
+    });
+    INFO((moved.has_value() ? std::string_view{} : moved.error().message()));
+    REQUIRE(moved.has_value());
+    parked = moved->last_event_sequence_;
+  };
+  step(centurion::store::run_status::pending, centurion::store::run_status::runnable, "019d0000-0000-7000-8000-00000000d005");
+  step(centurion::store::run_status::runnable, centurion::store::run_status::running, "019d0000-0000-7000-8000-00000000d006");
+  step(centurion::store::run_status::running, centurion::store::run_status::waiting_user, "019d0000-0000-7000-8000-00000000d007");
+
+  // The journal event itself, appended through the same public seam the worker uses.
+  REQUIRE(repository
+              .append_run_event(centurion::store::run_event_append{
+                  .run_id_            = std::string(run_id),
+                  .expected_status_   = centurion::store::run_status::waiting_user,
+                  .expected_sequence_ = parked,
+                  .event_id_          = "019d0000-0000-7000-8000-00000000d003",
+                  .event_type_        = std::string(centurion::workflow::liveness_journal_event_type),
+                  .correlation_id_    = std::string(run_id),
+                  .payload_json_      = R"json({"decisions":[{"acquire":true,"label":"worker"}],"schema_version":1})json",
+                  .created_at_        = centurion::store::timestamp(std::chrono::milliseconds(1'790'000'000'002)),
+              })
+              .has_value());
+}
+
+} // namespace
+
+TEST_CASE("recovery re-establishes a journaled Lua liveness hold before admission opens",
+          "[host][lifecycle][liveness][recovery][SCN-2926]") {
+  // Scenario 2926. The ordering is what is under test, so it is *observed* rather than asserted to
+  // have happened: the admission probe is read in the window before `open_admission`, and it must
+  // refuse. A composition that opened admission first would pass every hold assertion below and fail
+  // this one.
+  lifecycle_workspace workspace;
+  REQUIRE(cd::migrate_database(workspace.database_path(), CENTURION_MIGRATIONS).has_value());
+  constexpr std::string_view held_run = "019d0000-0000-7000-8000-00000000d010";
+  seed_held_run(workspace.database_path(), held_run);
+
+  auto options        = base_options(workspace);
+  options.idle_grace_ = std::chrono::milliseconds::zero();
+  auto composed       = cd::host_lifecycle::create(options);
+  REQUIRE(composed.has_value());
+  auto& lifecycle = **composed;
+
+  cd::runtime instance(cd::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .liveness_holds_           = lifecycle.holds(),
+      .admission_probe_          = lifecycle.admission(),
+      .quiescence_probe_         = lifecycle.quiescence(),
+      .mode_                     = cd::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+      .workflow_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  const auto  initialized = instance.initialize();
+  INFO((initialized.has_value() ? std::string{} : initialized.error()));
+  REQUIRE(initialized.has_value());
+
+  // The window. The gate has not opened, so the probe every listener consults refuses -- transiently,
+  // by handing back no lease at all rather than by throwing.
+  CHECK(lifecycle.state_now() == ch::lifecycle_state::starting);
+  CHECK(lifecycle.admission()() == nullptr);
+  CHECK(lifecycle.derived_holds(held_run).empty());
+  CHECK(instance.liveness()->status().holds_ == 0);
+
+  REQUIRE(lifecycle.open_admission(instance).has_value());
+
+  // The hold is established and admission is open, in that order, by the one call.
+  CHECK(lifecycle.derived_holds(held_run) == std::vector<std::string>{"worker"});
+  CHECK(instance.liveness()->status().holds_ == 1);
+  const auto report = instance.liveness()->status();
+  REQUIRE(report.held_.size() == 1);
+  CHECK(report.held_.front().run_id_ == held_run);
+  CHECK(report.held_.front().label_ == "worker");
+  CHECK(lifecycle.state_now() == ch::lifecycle_state::accepting);
+  CHECK(lifecycle.admission()() != nullptr);
+
+  // And the re-established hold actually defers retirement, over the composed decision rather than a
+  // constructed struct: with a zero grace this host would otherwise retire immediately.
+  auto deferred = lifecycle.classify(instance, std::chrono::steady_clock::now());
+  REQUIRE(deferred.has_value());
+  CHECK(*deferred == ch::retirement_decision::liveness_held);
+
+  // Derived, never required (Planar decision 1098): the hold was re-established without being added
+  // to the required-holds barrier, which is why admission opened at all. A host configured with this
+  // as a *required* hold would still be in `starting`, and that asymmetry is the whole point.
+  CHECK(options.required_holds_.empty());
+}
+
+TEST_CASE("recovery re-establishes no Lua liveness hold for a terminated run",
+          "[host][lifecycle][liveness][recovery][SCN-2927]") {
+  // The inverse, asserted explicitly rather than assumed (Planar decision 1098). A stale journal row
+  // belonging to a run that has since terminated must not wedge this daemon into never retiring.
+  lifecycle_workspace workspace;
+  REQUIRE(cd::migrate_database(workspace.database_path(), CENTURION_MIGRATIONS).has_value());
+  constexpr std::string_view held_run = "019d0000-0000-7000-8000-00000000d011";
+  seed_held_run(workspace.database_path(), held_run);
+  {
+    auto database = centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path()});
+    REQUIRE(database.has_value());
+    centurion::store::workflow_repository repository(*database);
+    auto                                  current = repository.run(held_run);
+    REQUIRE(current.has_value());
+    REQUIRE(current->has_value());
+    REQUIRE(repository
+                .transition_run(centurion::store::run_transition{
+                    .run_id_             = std::string(held_run),
+                    .expected_status_    = centurion::store::run_status::waiting_user,
+                    .expected_sequence_  = (**current).last_event_sequence_,
+                    .target_status_      = centurion::store::run_status::cancelled,
+                    .result_json_        = std::nullopt,
+                    .error_json_         = R"json({"code":"cancelled","message":"terminal","retryable":false})json",
+                    .event_id_           = "019d0000-0000-7000-8000-00000000d004",
+                    .event_type_         = "workflow.cancelled",
+                    .command_key_        = std::nullopt,
+                    .activity_id_        = std::nullopt,
+                    .causation_event_id_ = std::nullopt,
+                    .correlation_id_     = std::string(held_run),
+                    .payload_json_       = "{}",
+                    .created_at_         = centurion::store::timestamp(std::chrono::milliseconds(1'790'000'000'003)),
+                })
+                .has_value());
+  }
+
+  auto options        = base_options(workspace);
+  options.idle_grace_ = std::chrono::milliseconds::zero();
+  auto composed       = cd::host_lifecycle::create(options);
+  REQUIRE(composed.has_value());
+  auto& lifecycle = **composed;
+
+  cd::runtime instance(cd::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .liveness_holds_           = lifecycle.holds(),
+      .admission_probe_          = lifecycle.admission(),
+      .quiescence_probe_         = lifecycle.quiescence(),
+      .mode_                     = cd::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+      .workflow_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  REQUIRE(instance.initialize().has_value());
+  REQUIRE(lifecycle.open_admission(instance).has_value());
+
+  CHECK(lifecycle.derived_holds(held_run).empty());
+  CHECK(instance.liveness()->status().holds_ == 0);
+  auto idle = lifecycle.classify(instance, std::chrono::steady_clock::now());
+  REQUIRE(idle.has_value());
+  CHECK(*idle == ch::retirement_decision::retire);
 }

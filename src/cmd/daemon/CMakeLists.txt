@@ -46,7 +46,7 @@ set_target_properties(centurion_daemon_lifecycle PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_daemon_lifecycle
   PUBLIC centurion::host centurion::runtime centurion::config centurion::store
-  PRIVATE centurion::options centurion::warnings)
+  PRIVATE etc::log centurion::options centurion::warnings)
 
 add_executable(centuriond main.cpp)
 

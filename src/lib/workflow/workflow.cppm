@@ -65,6 +65,84 @@ export struct interaction_command {
   std::optional<store::timestamp> expires_at_;          /**< Optional absolute UTC deadline. */
 };
 
+/** @brief Byte ceiling on a caller-supplied liveness label carried in durable history. */
+export inline constexpr std::size_t max_liveness_label_bytes = 64;
+
+/**
+ * @brief Whether one byte may appear in a journaled liveness label.
+ *
+ * Deliberately identical to `daemon::is_permitted_liveness_byte`, and deliberately *duplicated*
+ * rather than imported: this layer cannot see `centurion.daemon`'s liveness partition, which imports
+ * `std` alone precisely so that carrying it costs `centurion::runtime` no link edge. The two
+ * predicates must agree byte for byte, so `engine.cpp` -- the one translation unit that can see
+ * both -- `static_assert`s their agreement over all 256 byte values. A divergence is a build
+ * failure at the seam rather than a label that this layer journals and that layer then refuses.
+ *
+ * The narrow charset is what makes the journal payload safe to emit by concatenation: no permitted
+ * byte can terminate a JSON string, start a new line, or introduce a field.
+ *
+ * @param byte Candidate byte.
+ * @return `true` when the byte is permitted.
+ */
+export [[nodiscard]] constexpr auto is_permitted_liveness_byte(char byte) -> bool {
+  return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '.' ||
+         byte == ':' || byte == '_' || byte == '-';
+}
+
+/**
+ * @brief Whether a caller-supplied liveness label may be journaled.
+ * @param label Candidate label.
+ * @return `true` when the label is non-empty, within its byte bound, and wholly permitted.
+ */
+export [[nodiscard]] constexpr auto is_valid_liveness_label(std::string_view label) -> bool {
+  return !label.empty() && label.size() <= max_liveness_label_bytes &&
+         std::ranges::all_of(label, [](char byte) { return is_permitted_liveness_byte(byte); });
+}
+
+/**
+ * @brief One journaled liveness-hold decision occupying an ordinal in a run's durable history.
+ *
+ * A Lua hold cannot be a plain host function. The evaluator destroys its `lua_State` at every
+ * suspension and re-executes the whole script on each evaluation, while `host::liveness_registry`
+ * *counts* rather than deduplicates -- so a host function that acquired directly would take a fresh
+ * hold on every replay and the host would never retire. Recording the decision instead means the
+ * script's acquire happens exactly once, at the ordinal where history first saw it; every later
+ * evaluation reconstructs that ordinal from the journal and resolves nothing (ADR-0054).
+ */
+export struct liveness_decision {
+  std::string label_;     /**< Caller-supplied label; the run id half of the key is never script-supplied. */
+  bool        acquire_{}; /**< `true` to take the hold, `false` to release it. */
+
+  /**
+   * @brief Compare both fields.
+   * @param other Decision compared against this one.
+   * @return `true` when label and kind both match.
+   */
+  [[nodiscard]] auto operator==(const liveness_decision& other) const -> bool = default;
+};
+
+/**
+ * @brief Event type under which one evaluation's new liveness-hold decisions are journaled.
+ *
+ * Public because two layers must agree on it and neither may guess: the worker writes it, and the
+ * composition root's recovery scan reads it back to derive which runs still hold the host alive.
+ */
+export inline constexpr std::string_view liveness_journal_event_type = "liveness.decided";
+
+/**
+ * @brief Read one run's committed liveness-hold decisions back out of its durable history.
+ *
+ * The single parser for the journal, shared by the worker that replays it and by the composition
+ * root's recovery scan. A malformed payload is refused rather than skipped: a decision this layer
+ * could not read is a decision it must not silently treat as absent, because "absent" is what makes
+ * a hold retire.
+ *
+ * @param history Ordered run history.
+ * @return The decisions in commit order, or an invalid-data error naming what could not be read.
+ */
+export [[nodiscard]] auto parse_liveness_journal(std::span<const store::workflow_event> history)
+    -> std::expected<std::vector<liveness_decision>, error>;
+
 /** @brief Durable command kind used to preserve unified replay order. */
 export enum class command_kind {
   activity,    /**< Durable activity command. */
@@ -87,6 +165,8 @@ export struct evaluation_result {
   std::vector<interaction_command>   replayed_interactions_{}; /**< Interactions consumed from durable history. */
   std::optional<interaction_command> interaction_{};           /**< New interaction command when requested. */
   std::vector<replayed_command>      command_order_{};         /**< Consumed activities/interactions in source order. */
+  std::vector<liveness_decision>     replayed_liveness_{};     /**< Hold decisions reconstructed from the journal, in order. */
+  std::vector<liveness_decision>     liveness_decisions_{};    /**< Genuinely new hold decisions this evaluation made. */
 };
 
 /** @brief Frozen durable input supplied to a workflow evaluator. */
@@ -97,6 +177,7 @@ export struct evaluation_context {
   std::vector<store::activity>       activities_;     /**< Scheduled activity projections in command-history order. */
   std::vector<store::interaction>    interactions_{}; /**< Interaction projections in command-history order. */
   std::stop_token                    cancellation_{}; /**< Per-run cooperative stop requested by durable pause/cancellation. */
+  std::vector<liveness_decision>     liveness_journal_{}; /**< Hold decisions already committed to history, in order. */
 };
 
 /** @brief Coroutine handler for one compatible workflow engine version. */

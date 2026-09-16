@@ -2705,20 +2705,30 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
     }
     // The resolver holds a reference to the registry, and the evaluator holds the resolver, so the
     // registry must outlive both. `runtime._configuration` owns a share of it for the engine's lifetime.
-    auto contract_evaluator =
-        lua::make_evaluator(lua::host_api::durable_v3, lua::make_contract_resolver(extensions, *contract_ids));
-    if (!contract_evaluator) {
-      return std::unexpected(error(error_code::registration,
-                                   std::format("register contract-resolving Lua evaluator: {}", contract_evaluator.error())));
+    //
+    // Both contract-resolving surfaces are registered on the same gate, and `lua-5.5-v4` is gated with
+    // `lua-5.5-v3` rather than on the liveness surface for the reason ADR-0052 fixed for v3: a host that
+    // advertises a contract-resolving version it can dispatch nothing through turns "this host does not
+    // speak that version" into "this host speaks it and refuses everything". v4 *is* v3 plus the
+    // journaled hold pair, so it inherits that requirement whole. Each is a separate evaluator over its
+    // own frozen `host_api`, so a definition committed against v3 keeps meeting exactly the surface it
+    // was admitted with (ADR-0054).
+    for (const auto api : {lua::host_api::durable_v3, lua::host_api::durable_v4}) {
+      auto contract_evaluator = lua::make_evaluator(api, lua::make_contract_resolver(extensions, *contract_ids));
+      if (!contract_evaluator) {
+        return std::unexpected(error(error_code::registration,
+                                     std::format("register contract-resolving Lua evaluator: {}", contract_evaluator.error())));
+      }
+      if (auto evaluator_registered = runtime._evaluators->register_evaluator(workflow::evaluator_registration{
+              .engine_version_ = std::string(lua::engine_version(api)),
+              .handler_        = std::move(*contract_evaluator),
+          });
+          !evaluator_registered) {
+        return std::unexpected(error(error_code::registration, std::string(evaluator_registered.error().message())));
+      }
     }
-    if (auto evaluator_registered = runtime._evaluators->register_evaluator(workflow::evaluator_registration{
-            .engine_version_ = std::string(lua::engine_version(lua::host_api::durable_v3)),
-            .handler_        = std::move(*contract_evaluator),
-        });
-        !evaluator_registered) {
-      return std::unexpected(error(error_code::registration, std::string(evaluator_registered.error().message())));
-    }
-    etc::log::info("Composed {} registered extension contract(s) and the lua-5.5-v3 host surface", resolvable_contracts->size());
+    etc::log::info("Composed {} registered extension contract(s) and the lua-5.5-v3/lua-5.5-v4 host surfaces",
+                   resolvable_contracts->size());
   }
 
   auto activity_worker = activity::activity_worker::create(
@@ -2891,6 +2901,83 @@ static_assert(std::is_same_v<admission_probe, service::admission_probe>,
               "runtime_configuration::admission_probe_ must be the same type the listeners take");
 static_assert(std::is_same_v<quiescence_probe, service::quiescence_probe>,
               "runtime_configuration::quiescence_probe_ must be the same type the listeners take");
+
+// The liveness label charset is spelled twice, once in `centurion.daemon`'s `:liveness` partition and
+// once in `centurion.workflow`, because neither may import the other: the partition imports `std`
+// alone so that carrying it costs `centurion::runtime` no link edge, and `centurion.workflow` sits
+// below `centurion.daemon` entirely. This translation unit is the only one that can see both, so the
+// agreement is asserted here over all 256 byte values rather than left to two comments to remember.
+// A divergence would let `centurion.workflow` journal a label that `liveness_hold_key` then refuses
+// -- a hold recorded in durable history that recovery can never re-establish.
+static_assert(
+    [] {
+      for (int byte = 0; byte < 256; ++byte) {
+        const auto value = static_cast<char>(static_cast<unsigned char>(byte));
+        if (is_permitted_liveness_byte(value) != workflow::is_permitted_liveness_byte(value)) {
+          return false;
+        }
+      }
+      return true;
+    }(),
+    "the liveness label charset must be identical in centurion.daemon and centurion.workflow");
+static_assert(max_liveness_label_bytes == workflow::max_liveness_label_bytes,
+              "the liveness label byte bound must be identical in centurion.daemon and centurion.workflow");
+
+auto reconcile_liveness_from_history(const store::workflow_repository& workflows, liveness_hold_table& table,
+                                     liveness_journal_cursors& cursors) -> std::expected<std::size_t, std::string> {
+  const auto redacted = [](std::string text) {
+    constexpr std::size_t max_detail_bytes = 240U;
+    if (text.size() > max_detail_bytes) {
+      text.resize(max_detail_bytes);
+    }
+    return std::unexpected(std::move(text));
+  };
+  auto runs = workflows.non_terminal_runs();
+  if (!runs) {
+    return redacted(std::string(runs.error().message()));
+  }
+  // Retained first. A run that has reached any terminal status is simply absent from this set, so
+  // dropping everything outside it is what releases a hold at run termination by every path at once.
+  // This is the same query `host::observe_retirement_evidence` reads, so the two cannot disagree
+  // about which runs are live.
+  std::set<std::string, std::less<>> live;
+  for (const auto& run : *runs) {
+    live.insert(run.id_);
+  }
+  table.retain_only(live);
+  for (auto cursor = cursors.begin(); cursor != cursors.end();) {
+    cursor = live.contains(cursor->first) ? std::next(cursor) : cursors.erase(cursor);
+  }
+
+  for (const auto& run : *runs) {
+    const auto cursor = cursors.find(run.id_);
+    if (cursor != cursors.end() && cursor->second == run.last_event_sequence_) {
+      continue;
+    }
+    auto history = workflows.events(run.id_);
+    if (!history) {
+      return redacted(std::string(history.error().message()));
+    }
+    auto journal = workflow::parse_liveness_journal(*history);
+    if (!journal) {
+      return redacted(std::string(journal.error().message()));
+    }
+    std::vector<liveness_journal_entry> entries;
+    entries.reserve(journal->size());
+    for (const auto& decision : *journal) {
+      entries.push_back(liveness_journal_entry{.label_ = decision.label_, .acquire_ = decision.acquire_});
+    }
+    auto applied = table.reconcile(run.id_, derive_liveness_labels(entries));
+    if (!applied) {
+      return redacted(std::move(applied.error()));
+    }
+    if (*applied != 0U) {
+      etc::log::info("Derived {} Lua liveness hold(s) for run {} from durable history", *applied, run.id_);
+    }
+    cursors.insert_or_assign(run.id_, run.last_event_sequence_);
+  }
+  return table.size();
+}
 
 auto engine::start_transport(state& runtime) -> std::expected<void, error> {
   if (runtime._configuration.test_.on_phase_enter_) {

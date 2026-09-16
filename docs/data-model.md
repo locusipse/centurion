@@ -547,7 +547,19 @@ context.recorded                 context.capsule_compiled
 interaction.requested            interaction.answered
 interaction.expired              interaction.cancelled
 budget.reserved                  budget.consumed
+liveness.decided
 ```
+
+`liveness.decided` carries one evaluation's new Lua liveness-hold decisions as
+`{"decisions":[{"acquire":<bool>,"label":"<label>"}],"schema_version":1}`. It is
+appended by `workflow_repository::append_run_event`, which commits one immutable
+event under the same optimistic status/sequence discipline `transition_run`
+applies but **without** changing the run's status — the only durable decision in
+this schema that is not itself a state transition. Labels are bounded at 64 bytes
+and restricted to `A-Z a-z 0-9 . : _ -` before they are journaled, which is what
+makes the payload safe to emit without escaping. The run's live holds are derived
+by folding these events in commit order; see
+[adr/0054](adr/0054-journaled-lua-liveness-holds.md).
 
 #### `workflow_signals`
 
