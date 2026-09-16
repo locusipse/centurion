@@ -254,8 +254,15 @@ public:
  * Built by whichever target composes the host lifecycle and handed to the runtime as **shared**
  * ownership through `runtime_configuration::liveness_holds_`, exactly as ADR-0052 established for
  * `extension::registry` (Planar decision 1094). The registry itself stays where it was built and
- * this object holds a share of it, so a hold outliving the call that took it touches only state its
- * own share keeps alive.
+ * this object holds a share of it.
+ *
+ * An issued hold holds its own share too, and that is a stronger statement than it sounds: the hold
+ * -- not merely the surface -- keeps the registry alive, so a `liveness_hold` released after the
+ * surface and every other share have been destroyed releases against a registry its own token is
+ * still keeping alive. It has to be the hold, because the hold is the object a *consumer* ends up
+ * owning: `runtime::liveness()` hands out the surface, `acquire` hands back a move-only value, and
+ * nothing tethers that value to the surface afterwards. A library may not assume its consumer
+ * destroys things in the convenient order.
  *
  * Binding is duck-typed on purpose. The template constructor accepts any registry offering
  * `acquire(std::string)`, `count()` and `held_names()` -- which `host::liveness_registry` does --
@@ -308,9 +315,24 @@ public:
       return;
     }
     _acquire = [registry](const std::string& key) -> std::shared_ptr<void> {
-      // `acquire` returns the registry's own RAII hold by value; erasing it into a shared_ptr moves
-      // the release into that shared_ptr's deleter, which is what makes double release a no-op.
-      return std::make_shared<decltype(registry->acquire(key))>(registry->acquire(key));
+      // The erased token owns *both* the registry hold and a share of the registry, and the order
+      // of those two members is the whole point. A `host::liveness_hold` stores a raw
+      // `liveness_registry*` and releases against it from its destructor, so erasing the hold alone
+      // would keep the hold alive while nothing kept the registry alive: an integration holding a
+      // `liveness_hold` after the surface that issued it was destroyed would release into freed
+      // memory. Anchoring the share here makes the hold transitively own what it releases against,
+      // and reverse-declaration-order destruction runs the release first and drops the share
+      // second. This is a guarantee about ownership rather than an argument about who outlives
+      // whom, which matters because the party holding the hold is a *consumer* -- `runtime::liveness()`
+      // hands out the surface and the hold is a move-only value with no tether back to it.
+      //
+      // Erasing into a shared_ptr is also what makes double release a no-op: release drops a
+      // reference, and a reference can only be dropped once.
+      struct anchored {
+        std::shared_ptr<Registry>        registry_;
+        decltype(registry->acquire(key)) hold_;
+      };
+      return std::make_shared<anchored>(registry, registry->acquire(key));
     };
     _observe = [registry] { return std::pair<std::size_t, std::vector<std::string>>{registry->count(), registry->held_names()}; };
   }
