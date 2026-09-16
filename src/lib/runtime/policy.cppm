@@ -68,6 +68,28 @@ export struct effective_configuration {
 export auto resolve_configuration(std::span<const configuration_entry> profile, std::span<const configuration_entry> invocation)
     -> std::expected<effective_configuration, std::string>;
 
+/**
+ * @brief Render a resolved tier as the stable name the policy snapshot and startup diagnostics use.
+ * @param source Tier that supplied an effective value.
+ * @return `"defaults"`, `"profile"` or `"invocation"`.
+ *
+ * One spelling, so a provenance read from a startup log and a provenance read
+ * from `policy_snapshot_json` cannot drift apart.
+ */
+export [[nodiscard]] auto configuration_source_name(configuration_source source) -> std::string_view;
+
+/**
+ * @brief The tier that supplied one effective key, by name.
+ * @param configuration Resolved configuration to inspect.
+ * @param key Closed configuration key.
+ * @return The recorded tier, or `defaults` when the key carries no provenance entry.
+ *
+ * Secret keys carry no provenance by construction, so they answer `defaults`
+ * here exactly as they are absent from the fingerprint.
+ */
+export [[nodiscard]] auto configuration_provenance_of(const effective_configuration& configuration, std::string_view key)
+    -> configuration_source;
+
 /** @brief Serialize the validated non-secret policy for durable run admission. */
 export [[nodiscard]] auto policy_snapshot_json(const effective_configuration& configuration) -> std::string;
 

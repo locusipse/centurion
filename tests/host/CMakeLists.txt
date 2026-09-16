@@ -21,8 +21,8 @@ target_compile_definitions(centurion_host_tests PRIVATE CENTURION_MIGRATIONS="${
 
 target_link_libraries(
   centurion_host_tests
-  PRIVATE centurion::config centurion::crypto centurion::extension centurion::host centurion::store
-          centurion::options centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
+  PRIVATE centurion::config centurion::crypto centurion::extension centurion::host centurion::runtime_policy
+          centurion::store centurion::options centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
   centurion_host_tests

@@ -6,6 +6,7 @@
  * CLI flags, container bind opt-in, store options, and engine configuration consumed by `centuriond` startup.
  * @see centurion.config
  * @see centurion.daemon
+ * @see centurion.runtime.policy
  * @see centurion.daemon.workspace_tool_config
  */
 export module centurion.daemon.config;
@@ -14,6 +15,7 @@ export import centurion.daemon.workspace_tool_config;
 
 import centurion.config;
 import centurion.daemon;
+import centurion.runtime.policy;
 import centurion.store;
 import etc.argpcli;
 import etc.config;
@@ -74,6 +76,36 @@ constexpr std::array process_entries{
                 .validator_   = positive},
 };
 
+// The runtime-policy keys this edge accepts by name, and the reason there is
+// exactly one of them.
+//
+// `centurion::runtime_policy` owns a *closed* set of eleven lifecycle and
+// budget keys, already validated and already fingerprinted. Until now nothing
+// in the tree put a value into either of the two tiers
+// `runtime_policy::resolve_configuration` reads, so every one of those eleven
+// resolved from its compiled default, every provenance read `defaults`, and the
+// effective-configuration fingerprint the host identity carries was a constant
+// over every stock daemon ever started.
+//
+// The key is `idle_grace`, not `idle_grace_ms` (Planar decision 1095 amending
+// decision 1075): the policy's closed set already spells it that way, and one
+// setting must not acquire a second spelling across two closed-key systems.
+// `idle_grace_ms` remains the *JSON field name* in the policy snapshot, which
+// is a rendering of the resolved value and not a key anything may be set by --
+// so `{"idle_grace_ms": ...}` is refused here as an unknown key, deliberately.
+//
+// The value is text because the policy's own grammar is text: `"2000ms"` or
+// `"2s"`, with the unit suffix required. An empty string means "not set", which
+// is what leaves the key resolving from its compiled default with `defaults`
+// provenance. Nothing here re-validates the duration: `resolve_configuration`
+// is the single authority on what a policy value may be, and a second validator
+// spelled in this schema would be a second answer to the same question.
+constexpr std::array policy_entries{
+    ecfg::entry{.key_         = "idle_grace",
+                .default_     = ecfg::value{std::string_view{""}},
+                .description_ = "host idle-retirement grace with a required unit suffix, e.g. \"60s\" or \"2000ms\""},
+};
+
 // Concatenate two declaration groups into one entry array. The schema is a
 // single flat set by construction — `builder`/`view` are templated on one
 // schema object — so a group declared in another module is layered in here
@@ -94,7 +126,7 @@ constexpr auto layered(const std::array<ecfg::entry, left_count>& left, const st
 // The daemon's configuration schema — the built-in tier of the GAP-011
 // precedence order — composed from the process keys above and the
 // workspace-tool keys owned by `centurion.daemon.workspace_tool_config`.
-constexpr auto                                daemon_entries = layered(process_entries, workspace_tool_entries);
+constexpr auto daemon_entries = layered(layered(process_entries, workspace_tool_entries), policy_entries);
 constexpr ecfg::schema<daemon_entries.size()> daemon_schema{daemon_entries};
 static_assert(daemon_schema.is_valid());
 
@@ -230,7 +262,25 @@ export struct invocation_configuration {
   std::vector<std::string>    trusted_http_hostnames_{}; /**< Explicit DNS names permitted for model transport. */
   std::optional<std::string>  model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
   workspace_tool_settings     workspace_tools_{};        /**< Validated startup workspace-tool configuration. */
-  std::function<void()>       on_supervisor_terminal_{}; /**< Optional edge wake hook for a supervisor terminal outcome. */
+  /**
+   * @brief Closed runtime-policy values this machine's `~/.centurion/config` selected.
+   *
+   * The GAP-011 file tier mapped onto `runtime_policy`'s *profile* tier: a value
+   * written into the daemon's own configuration file is a standing property of
+   * the installation, which is what a profile is.
+   */
+  std::vector<runtime_policy::configuration_entry> profile_configuration_{};
+  /**
+   * @brief Closed runtime-policy values this invocation supplied.
+   *
+   * The GAP-011 environment and flag tiers mapped onto `runtime_policy`'s
+   * *invocation* tier, and collapsed into it deliberately: both belong to the
+   * one process being started rather than to the installation, and
+   * `resolve_configuration` orders them after the profile exactly as the daemon
+   * schema already ordered them after the file.
+   */
+  std::vector<runtime_policy::configuration_entry> invocation_configuration_{};
+  std::function<void()> on_supervisor_terminal_{}; /**< Optional edge wake hook for a supervisor terminal outcome. */
 };
 
 // One parsed invocation: the daemon configuration plus the healthcheck
@@ -253,6 +303,8 @@ export auto to_runtime_configuration(invocation_configuration configuration) -> 
   return runtime_configuration{
       .database_path_                    = std::move(configuration.database_path_),
       .migrations_path_                  = std::move(configuration.migrations_path_),
+      .profile_configuration_            = std::move(configuration.profile_configuration_),
+      .invocation_configuration_         = std::move(configuration.invocation_configuration_),
       .mode_                             = configuration.mode_,
       .max_activity_concurrency_         = configuration.max_activity_concurrency_,
       .max_workflow_concurrency_         = configuration.max_workflow_concurrency_,
@@ -477,6 +529,47 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   // unless it is set — it gates advertisement only, so its `false` default
   // still disables nothing the read-tool runtime already does.
   configuration.workspace_tools_ = workspace_tool_settings_from(effective);
+
+  // The two tiers `runtime_policy::resolve_configuration` reads, populated. Both
+  // were empty in every composition in the tree until now, which is why every
+  // stock daemon resolved the same eleven defaults and published the same
+  // effective-configuration fingerprint in its host identity.
+  //
+  // `built_in` emits nothing on purpose: an entry carrying the compiled default
+  // back into the resolver would report `profile` provenance for a value nobody
+  // selected, and "unset" would become indistinguishable from "set to the
+  // default" -- the same conflation task 6740 had to undo in
+  // `host_launch::idle_retirement_ms_`.
+  if (const auto grace = effective.get<"idle_grace">(); !grace.empty()) {
+    auto entry = runtime_policy::configuration_entry{.key_ = "idle_grace", .value_ = std::string(grace)};
+    if (effective.origin<"idle_grace">() == ecfg::source::file) {
+      configuration.profile_configuration_.push_back(std::move(entry));
+    } else {
+      configuration.invocation_configuration_.push_back(std::move(entry));
+    }
+  }
+
+  // Validated here rather than at first use, for two reasons. A daemon must not
+  // start on a policy value it cannot honour -- and `--migrate-only` reaches no
+  // other resolution site at all, so a value checked only in the continuous path
+  // would be silently accepted there. And every other configuration refusal in
+  // this function exits 2; a policy refusal raised later would be the one
+  // configuration error that exits differently.
+  //
+  // The resolver's diagnostics name the offending key and never echo its value,
+  // which is the same contract `redact_configuration_diagnostic` enforces for
+  // the schema tier; the cap is applied again here so one policy is in force for
+  // the size of a startup diagnostic whichever tier refused.
+  if (const auto resolved =
+          runtime_policy::resolve_configuration(configuration.profile_configuration_, configuration.invocation_configuration_);
+      !resolved) {
+    auto diagnostic = std::format("configuration is invalid: {}", resolved.error());
+    if (diagnostic.size() > maximum_configuration_diagnostic_bytes) {
+      diagnostic.resize(maximum_configuration_diagnostic_bytes);
+    }
+    return std::unexpected(parse_exit{.help_ = false, .message_ = std::move(diagnostic)});
+  }
+
   // Only a continuous invocation can reach the engine's transport phase.
   // Probes and bounded modes still resolve their read-only effective settings,
   // but neither create nor require the listener credential.

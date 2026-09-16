@@ -266,7 +266,8 @@ auto redirect_to(const std::filesystem::path& path, int target) -> bool {
 }
 
 auto spawn(std::string_view executable, const std::vector<std::string>& arguments, const std::filesystem::path& out_path,
-           const std::filesystem::path& err_path, const std::filesystem::path& home) -> child_process {
+           const std::filesystem::path& err_path, const std::filesystem::path& home,
+           const std::vector<std::string>& extra_environment = {}) -> child_process {
   // Paid before the fork so the deadlines below measure the daemon rather than
   // the platform's one-time first-exec image validation.
   centurion::test::warm_executable(executable);
@@ -300,6 +301,10 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
     environment.emplace_back(*entry);
   }
   environment.emplace_back(std::format("{}{}", home_assignment, home.string()));
+  // Appended after the inherited block so a caller-supplied assignment wins the
+  // last-wins lookup every libc performs, which is what makes an environment
+  // override testable without mutating this process's own environment.
+  environment.insert(environment.end(), extra_environment.begin(), extra_environment.end());
   std::vector<char*> envp;
   envp.reserve(environment.size() + 1U);
   for (auto& variable : environment) {
@@ -320,10 +325,11 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
 }
 
 auto run_command(process_workspace& workspace, std::string_view executable, const std::vector<std::string>& arguments,
-                 std::chrono::milliseconds timeout = std::chrono::seconds(5)) -> command_result {
+                 std::chrono::milliseconds       timeout           = std::chrono::seconds(5),
+                 const std::vector<std::string>& extra_environment = {}) -> command_result {
   const auto out_path = workspace.next_capture_path("stdout");
   const auto err_path = workspace.next_capture_path("stderr");
-  auto       process  = spawn(executable, arguments, out_path, err_path, workspace.home_directory());
+  auto       process  = spawn(executable, arguments, out_path, err_path, workspace.home_directory(), extra_environment);
   auto       status   = process.wait(timeout);
   REQUIRE(status.has_value());
   return command_result{.status = *status, .out = read_file(out_path), .err = read_file(err_path)};
@@ -387,10 +393,10 @@ auto wait_for_unix_listener(const std::filesystem::path& socket, std::chrono::mi
   return false;
 }
 
-auto configure_endpoint(process_workspace& workspace, std::uint16_t port) -> void {
+auto configure_endpoint(process_workspace& workspace, std::uint16_t port, std::string_view extra_settings = {}) -> void {
   {
     std::ofstream config(workspace.config_directory() / "config", std::ios::binary | std::ios::trunc);
-    config << std::format(R"({{"port":{}}})", port);
+    config << std::format(R"({{"port":{}{}}})", port, extra_settings);
   }
   {
     std::ofstream token(workspace.config_directory() / "token", std::ios::binary | std::ios::trunc);
@@ -1047,6 +1053,363 @@ TEST_CASE("a second centuriond on one identity joins the live host instead of st
 
   // The joiner published nothing and displaced nothing: the record still names
   // the original instance, and the original is still serving.
+  const auto after = wait_for_endpoint_record(workspace, process_timeout);
+  REQUIRE(after.has_value());
+  CHECK(after->instance_id_ == published->instance_id_);
+  CHECK(after->pid_ == static_cast<std::int64_t>(owner.pid()));
+  CHECK(::kill(owner.pid(), 0) == 0);
+}
+
+// ---------------------------------------------------------------------------
+// Configured runtime policy (task 6741)
+// ---------------------------------------------------------------------------
+//
+// `runtime_configuration::profile_configuration_` and `invocation_configuration_`
+// were populated by nothing in the tree: they occurred three times in `src/`,
+// twice as their own declarations and once as the read that resolved them. So
+// `runtime_policy::resolve_configuration` ran over two empty spans in every
+// stock daemon ever started, all eleven closed keys resolved from compiled
+// defaults, every provenance read `defaults`, and the effective-configuration
+// fingerprint carried by the host identity was a *constant*.
+//
+// These cases assert the configured value, its provenance and its fingerprint
+// as the daemon itself reports them, and then assert the consequence at the
+// record on disk and at the process's own exit. Reverting the population in
+// `config.cppm` fails every one of them: the resolved value returns to 60000ms,
+// the provenance to `defaults`, and the fingerprint to the single constant.
+
+namespace {
+
+struct reported_configuration {
+  std::string  fingerprint;
+  std::int64_t grace_ms{-1};
+  std::string  provenance;
+};
+
+// Parsed out of the daemon's own startup line rather than recomputed here: a
+// test that recomputed the fingerprint from `resolve_configuration` would pass
+// against a daemon that never resolved anything.
+auto parse_reported_configuration(std::string_view log) -> std::optional<reported_configuration> {
+  constexpr std::string_view marker = "centuriond effective configuration: fingerprint ";
+  const auto                 start  = log.find(marker);
+  if (start == std::string_view::npos) {
+    return std::nullopt;
+  }
+  auto       rest  = log.substr(start + marker.size());
+  const auto comma = rest.find(',');
+  if (comma == std::string_view::npos) {
+    return std::nullopt;
+  }
+  reported_configuration parsed;
+  parsed.fingerprint = std::string(rest.substr(0, comma));
+  rest               = rest.substr(comma);
+
+  constexpr std::string_view grace_marker = "idle_grace ";
+  const auto                 grace_start  = rest.find(grace_marker);
+  if (grace_start == std::string_view::npos) {
+    return std::nullopt;
+  }
+  rest            = rest.substr(grace_start + grace_marker.size());
+  const auto unit = rest.find("ms (provenance ");
+  if (unit == std::string_view::npos) {
+    return std::nullopt;
+  }
+  const auto   digits = rest.substr(0, unit);
+  std::int64_t value{};
+  if (std::from_chars(digits.data(), digits.data() + digits.size(), value).ec != std::errc{}) {
+    return std::nullopt;
+  }
+  parsed.grace_ms  = value;
+  rest             = rest.substr(unit + std::string_view("ms (provenance ").size());
+  const auto close = rest.find(')');
+  if (close == std::string_view::npos) {
+    return std::nullopt;
+  }
+  parsed.provenance = std::string(rest.substr(0, close));
+  return parsed;
+}
+
+auto write_daemon_config(const process_workspace& workspace, std::string_view json) -> void {
+  std::ofstream config(workspace.config_directory() / "config", std::ios::binary | std::ios::trunc);
+  config << json;
+}
+
+// `--migrate-only` is the cheapest invocation that still resolves the effective
+// policy, and it deliberately reaches no listener, no lock and no record: the
+// scenario's claim is that the resolved value is observable *before any run
+// exists*, so the observation must not depend on a host being started.
+auto report_configuration(process_workspace& workspace, std::string_view config_json,
+                          const std::vector<std::string>& environment = {}) -> reported_configuration {
+  write_daemon_config(workspace, config_json);
+  const auto result =
+      run_command(workspace, CENTURION_DAEMON_BINARY,
+                  {"--migrate-only", "--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS},
+                  std::chrono::seconds(10), environment);
+  INFO(result.out + result.err);
+  REQUIRE(exited_successfully(result.status));
+  auto parsed = parse_reported_configuration(result.out + result.err);
+  REQUIRE(parsed.has_value());
+  return *parsed;
+}
+
+auto refuse_configuration(process_workspace& workspace, std::string_view config_json) -> command_result {
+  write_daemon_config(workspace, config_json);
+  return run_command(workspace, CENTURION_DAEMON_BINARY,
+                     {"--migrate-only", "--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS},
+                     std::chrono::seconds(10));
+}
+
+} // namespace
+
+TEST_CASE("the resolved idle grace, its provenance and its fingerprint are observable before any run exists",
+          "[daemon][process][configuration][policy][SCN-2917][SCN-2918]") {
+  process_workspace workspace;
+
+  // Empty-null (scenario 2917): nothing configured anywhere. The compiled
+  // default resolves, and it says so -- `defaults`, not a spelling that would
+  // make a chosen 60s and an unchosen one look the same.
+  const auto unconfigured = report_configuration(workspace, "{}");
+  CHECK(unconfigured.grace_ms == centurion::host::default_idle_retirement.count());
+  CHECK(unconfigured.provenance == "defaults");
+  CHECK(unconfigured.fingerprint.size() == 64U);
+
+  // The file tier, mapped onto the policy's *profile* tier.
+  const auto profiled = report_configuration(workspace, R"({"idle_grace":"2000ms"})");
+  CHECK(profiled.grace_ms == 2'000);
+  CHECK(profiled.provenance == "profile");
+
+  // The environment tier, mapped onto the policy's *invocation* tier -- the
+  // second of the two spans, which no composition in the tree populated either.
+  // Asserted through a real variable in the daemon's own environment.
+  const auto invoked = report_configuration(workspace, "{}", {"CENTURION_IDLE_GRACE=3000ms"});
+  CHECK(invoked.grace_ms == 3'000);
+  CHECK(invoked.provenance == "invocation");
+
+  // And the tiers order the way GAP-011 says: the invocation value wins over
+  // the profile value rather than merely being applied after it.
+  const auto layered = report_configuration(workspace, R"({"idle_grace":"2000ms"})", {"CENTURION_IDLE_GRACE=4000ms"});
+  CHECK(layered.grace_ms == 4'000);
+  CHECK(layered.provenance == "invocation");
+
+  // Scenario 2918's load-bearing half: the fingerprint is no longer a constant.
+  // Four daemons differing only in this one setting produced four fingerprints;
+  // before this change all four were the same hash.
+  const std::set<std::string> distinct{unconfigured.fingerprint, profiled.fingerprint, invoked.fingerprint, layered.fingerprint};
+  CHECK(distinct.size() == 4U);
+
+  // It is a fingerprint of *values*, not of provenance: a profile that restates
+  // the compiled default is compatible with a daemon that configured nothing,
+  // which is what keeps `verify_compatibility` from refusing joiners over a
+  // difference no behaviour can observe.
+  const auto restated = report_configuration(workspace, R"({"idle_grace":"60s"})");
+  CHECK(restated.grace_ms == centurion::host::default_idle_retirement.count());
+  CHECK(restated.provenance == "profile");
+  CHECK(restated.fingerprint == unconfigured.fingerprint);
+
+  // No secret reaches the observation. `api_key` and `credential` are excluded
+  // from provenance and from the digested canonical string by construction.
+  CHECK_FALSE(unconfigured.fingerprint.contains("api_key"));
+}
+
+TEST_CASE("a negative, unparseable or over-ceiling idle grace is refused at startup",
+          "[daemon][process][configuration][policy][SCN-2915]") {
+  process_workspace workspace;
+
+  // Each refusal names the key, and none of them start. The value is checked at
+  // the invocation edge rather than at first use, so `--migrate-only` -- which
+  // reaches no other resolution site at all -- refuses it too.
+  struct refusal {
+    std::string_view configuration;
+    std::string_view rejected_value;
+  };
+  for (const auto& [configuration, rejected] : std::array{
+           refusal{R"({"idle_grace":"-5ms"})", "-5"},            // negative
+           refusal{R"({"idle_grace":"5000"})", "5000"},          // no unit suffix
+           refusal{R"({"idle_grace":"90000000ms"})", "90000000"} // above the 24h ceiling
+       }) {
+    INFO(configuration);
+    const auto refused    = refuse_configuration(workspace, configuration);
+    const auto diagnostic = refused.out + refused.err;
+    INFO(diagnostic);
+    REQUIRE(WIFEXITED(refused.status));
+    CHECK(WEXITSTATUS(refused.status) == 2);
+    CHECK(diagnostic.contains("idle_grace"));
+
+    // Bounded and redacted on the same terms as every other configuration
+    // diagnostic: the rejected value never reaches the log, and neither does
+    // the configuration file's path.
+    CHECK_FALSE(diagnostic.contains(rejected));
+    CHECK_FALSE(diagnostic.contains(workspace.config_directory().string()));
+
+    // It did not start with a silently substituted default, which is the
+    // failure mode the scenario names: no effective-configuration line was ever
+    // reported, because there was no effective configuration.
+    CHECK_FALSE(parse_reported_configuration(diagnostic).has_value());
+  }
+}
+
+TEST_CASE("an unknown configuration key is refused, including the policy snapshot's own field name",
+          "[daemon][process][configuration][policy][SCN-2916]") {
+  process_workspace workspace;
+
+  // Planar decision 1095's trap, asserted deliberately. `idle_grace_ms` is the
+  // JSON field name `policy_snapshot_json` renders the resolved value under. It
+  // is not a configuration key, and configuring it must not quietly do nothing.
+  const auto refused    = refuse_configuration(workspace, R"({"idle_grace_ms":"2000ms"})");
+  const auto diagnostic = refused.out + refused.err;
+  INFO(diagnostic);
+  REQUIRE(WIFEXITED(refused.status));
+  CHECK(WEXITSTATUS(refused.status) == 2);
+  CHECK_FALSE(parse_reported_configuration(diagnostic).has_value());
+
+  // The diagnostic does *not* echo the offending key, and this is the
+  // established contract rather than an oversight: an unknown key is text an
+  // attacker chose, and `redact_configuration_diagnostic` exists so no such
+  // text reaches a log. Nor is the refusal misattributed to the real key --
+  // `idle_grace` is a prefix of `idle_grace_ms`, and attribution is by
+  // quoted exact match precisely so a prefix cannot be reported as the culprit.
+  CHECK_FALSE(diagnostic.contains("idle_grace_ms"));
+  CHECK_FALSE(diagnostic.contains(R"(configuration key "idle_grace" is invalid)"));
+
+  // A plausible misspelling is refused on the same closed terms.
+  const auto misspelled = refuse_configuration(workspace, R"({"idle_grade":"2000ms"})");
+  REQUIRE(WIFEXITED(misspelled.status));
+  CHECK(WEXITSTATUS(misspelled.status) == 2);
+
+  // And the flag tier is closed by the same grammar that closes every other
+  // option: an undeclared option is a parse failure, not an ignored argument.
+  const auto flagged = run_command(workspace, CENTURION_DAEMON_BINARY,
+                                   {"--idle-grace-ms", "2000", "--migrate-only", "--database", workspace.database_path().string(),
+                                    "--migrations", CENTURION_MIGRATIONS});
+  REQUIRE(WIFEXITED(flagged.status));
+  CHECK(WEXITSTATUS(flagged.status) == 2);
+  CHECK((flagged.out + flagged.err).contains("--idle-grace-ms"));
+
+  // The environment tier is NOT closed, and this asserts that gap rather than
+  // hiding it. `apply_environment` iterates the declared schema and looks each
+  // key up, so a `CENTURION_*` variable naming no declared key is invisible to
+  // it -- `CENTURION_IDLE_GRACE_MS` included. Closing it would mean refusing
+  // every unrecognised `CENTURION_*` variable, and the build, container and CI
+  // surfaces already carry dozens of them (`CENTURION_SOURCE_DIR`,
+  // `CENTURION_HOST_UID`, `CENTURION_RELEASE`, ...) that reach a containerised
+  // daemon's environment. Task 6798 owns that decision; until it is taken, the
+  // daemon starts and keeps its compiled default.
+  write_daemon_config(workspace, "{}");
+  const auto ignored =
+      run_command(workspace, CENTURION_DAEMON_BINARY,
+                  {"--migrate-only", "--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS},
+                  std::chrono::seconds(10), {"CENTURION_IDLE_GRACE_MS=2000ms"});
+  REQUIRE(exited_successfully(ignored.status));
+  const auto unaffected = parse_reported_configuration(ignored.out + ignored.err);
+  REQUIRE(unaffected.has_value());
+  CHECK(unaffected->provenance == "defaults");
+  CHECK(unaffected->grace_ms == centurion::host::default_idle_retirement.count());
+}
+
+TEST_CASE("a stock centuriond told to retire after two seconds retires itself",
+          "[daemon][process][host][lifecycle][configuration][SCN-2913]") {
+  // The scenario that distinguishes built from delivered, and the one that
+  // "fails today at every value of the grace" -- because before this change no
+  // value of the grace could be configured at all. Every assertion below is
+  // about the *configured* 2000ms: at the compiled default the record, the
+  // startup line and the exit are identical to a daemon that read nothing.
+  constexpr auto    process_timeout = std::chrono::seconds(30);
+  process_workspace workspace;
+  const auto        port = reserve_ephemeral_port();
+  configure_endpoint(workspace, port, R"(,"idle_grace":"2000ms")");
+
+  const auto daemon_out = workspace.next_capture_path("retiring-stdout");
+  const auto daemon_err = workspace.next_capture_path("retiring-stderr");
+  auto daemon = spawn(CENTURION_DAEMON_BINARY,
+                      {"--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS, "--listen-port",
+                       std::to_string(port), "--max-activities", "1", "--max-workflows", "1"},
+                      daemon_out, daemon_err, workspace.home_directory());
+  REQUIRE(wait_for_listener(port, process_timeout));
+  const auto ready = std::chrono::steady_clock::now();
+
+  // Published *is* applied, and now the two are distinguishable: this record
+  // carries 2000, not the 60000 that a launcher default, a compiled default and
+  // a configured value all collapsed into before.
+  const auto record = wait_for_endpoint_record(workspace, process_timeout);
+  REQUIRE(record.has_value());
+  CHECK(record->idle_retirement_ms_ == 2'000);
+  CHECK(record->idle_retirement_ms_ != centurion::host::default_idle_retirement.count());
+
+  // Nobody asks it to stop. It ends because it decided to.
+  const auto retired  = daemon.wait(process_timeout);
+  const auto lifetime = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - ready);
+  REQUIRE(retired.has_value());
+  CHECK(exited_successfully(*retired));
+
+  // It stayed alive *through* the grace rather than exiting at readiness: the
+  // grace is a delay the host serves, not a flag that ends it.
+  CHECK(lifetime >= std::chrono::milliseconds(2'000));
+
+  const auto host_log = read_file(daemon_out) + read_file(daemon_err);
+  INFO(host_log);
+  const auto reported = parse_reported_configuration(host_log);
+  REQUIRE(reported.has_value());
+  CHECK(reported->grace_ms == 2'000);
+  CHECK(reported->provenance == "profile");
+  CHECK(host_log.contains("idle retirement 2000ms, published and applied"));
+  CHECK(host_log.contains("centuriond stopping: idle-retirement"));
+  CHECK(host_log.contains("centuriond stopped cleanly (drained)"));
+
+  // And it left the identity as an explicit stop leaves it: record retracted,
+  // lock released, so the next caller starts a host rather than joining a dead
+  // one.
+  CHECK(wait_for_no_endpoint_record(workspace, process_timeout));
+  const auto lock_path = endpoint_lock_path(workspace);
+  REQUIRE(lock_path.has_value());
+  auto reclaimed = centurion::host::acquire_startup_lock(*lock_path);
+  REQUIRE(reclaimed.has_value());
+  CHECK(reclaimed->has_value());
+}
+
+TEST_CASE("two daemons whose configuration profiles differ contend for one identity and the loser is refused",
+          "[daemon][process][host][lifecycle][configuration][adr-0053]") {
+  // The behaviour ADR-0053 recorded as deliberate and this task makes
+  // reachable. `identity_digest` excludes `profile_fingerprint_` on purpose, so
+  // two profiles over one database take the *same* lock and contend, rather
+  // than taking different locks and both running against that database. The
+  // loser is refused by `verify_compatibility` -- which was unreachable while
+  // the fingerprint was a constant, because every daemon presented the same one.
+  constexpr auto    process_timeout = std::chrono::seconds(30);
+  process_workspace workspace;
+  const auto        port = reserve_ephemeral_port();
+
+  // 60s is the compiled default restated, so the owner's fingerprint is the
+  // stock one and the difference below is the *only* difference between them.
+  configure_endpoint(workspace, port, R"(,"idle_grace":"60s")");
+  auto owner = start_daemon(workspace, port);
+  REQUIRE(wait_for_listener(port, process_timeout));
+  const auto published = wait_for_endpoint_record(workspace, process_timeout);
+  REQUIRE(published.has_value());
+
+  configure_endpoint(workspace, port, R"(,"idle_grace":"2000ms")");
+  const auto out_path   = workspace.next_capture_path("mismatched-stdout");
+  const auto err_path   = workspace.next_capture_path("mismatched-stderr");
+  auto       mismatched = spawn(CENTURION_DAEMON_BINARY,
+                                {"--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS,
+                                 "--listen-port", std::to_string(port), "--max-activities", "1", "--max-workflows", "1"},
+                                out_path, err_path, workspace.home_directory());
+  const auto refused    = mismatched.wait(process_timeout);
+  REQUIRE(refused.has_value());
+  const auto refused_log = read_file(out_path) + read_file(err_path);
+  INFO(refused_log);
+
+  // Refused, not joined: an operator who edits the idle grace and starts a
+  // second daemon beside a live one is told so instead of silently running
+  // under the *first* daemon's policy.
+  REQUIRE(WIFEXITED(*refused));
+  CHECK(WEXITSTATUS(*refused) == 1);
+  CHECK(refused_log.contains("host froze configuration"));
+  CHECK_FALSE(refused_log.contains("already serves this identity"));
+
+  // Abbreviated digests only: the refusal discloses no configuration content.
+  CHECK_FALSE(refused_log.contains("2000ms\""));
+
+  // The live owner is untouched: it still owns the identity and still serves.
   const auto after = wait_for_endpoint_record(workspace, process_timeout);
   REQUIRE(after.has_value());
   CHECK(after->instance_id_ == published->instance_id_);
