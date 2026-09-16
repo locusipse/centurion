@@ -65,9 +65,8 @@ probes (`admission_probe_`, `quiescence_probe_`). **An unset probe permits
 everything**, which is the contract every embedded, test and CLI composition
 relies on: a composition owning no host lifecycle has no transition to be gated
 for. The two probes are one choice rather than two — set both or neither, a
-half-wired pair being a startup failure (decision 1096). The contract, and how
-evenly it is currently enforced, is stated once on
-`runtime_configuration::admission_probe_` in
+half-wired pair being a startup failure (decision 1096). The contract, and where
+it is enforced, is stated once on `runtime_configuration::admission_probe_` in
 [`engine.cppm`](../../lib/runtime/engine.cppm).
 
 ## Reading order

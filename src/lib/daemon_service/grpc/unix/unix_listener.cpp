@@ -1234,6 +1234,18 @@ unix_listener::unix_listener(std::unique_ptr<impl> implementation) noexcept : _i
 }
 
 auto unix_listener::create(config configuration) -> std::expected<std::unique_ptr<unix_listener>, std::string> {
+  // Both probes or neither (decision 1096, task 6809). An empty probe pair is the legitimate
+  // "no host lifecycle" composition every embedded, test and CLI caller relies on, so emptiness
+  // cannot also be allowed to mean "half-wired": the two are indistinguishable at runtime, and the
+  // difference between them is a drain that waits and one that does not. A listener holding only
+  // the admission probe would drain against new submissions while leaving CancelRun and the four
+  // console mutations ungated, and one holding only the quiescence probe would ship exactly the
+  // asymmetry ADR-0050 never sanctioned -- admitting new submissions into a stopping host while
+  // refusing writes against state it already owns.
+  // @see centurion::runtime::runtime_configuration::admission_probe_ for the joint contract.
+  if (static_cast<bool>(configuration.admission_) != static_cast<bool>(configuration.quiescence_)) {
+    return std::unexpected(std::string("unix listener requires both host lifecycle probes or neither"));
+  }
   if (configuration.io_executor_ == nullptr) {
     return std::unexpected(std::string("unix listener requires the daemon's I/O executor"));
   }

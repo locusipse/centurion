@@ -3054,6 +3054,11 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
         .writer_executor_   = runtime._executor.get(),
         .max_inflight_      = limits.concurrent_rpcs_,
         .drain_deadline_    = limits.shutdown_drain_,
+        // The composition root's gate. StartRun is the only durable mutation this adapter
+        // serves, and it takes both lease classes: the admission decision inside `run_service`
+        // and the quiescence wait at this arm (task 6743).
+        .admission_  = configuration.admission_probe_,
+        .quiescence_ = configuration.quiescence_probe_,
     });
     if (!inprocess) {
       return std::unexpected(error(error_code::listener, std::format("start in-process gRPC listener: {}", inprocess.error())));
@@ -3082,9 +3087,9 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
           .drain_deadline_   = limits.shutdown_drain_,
           // The composition root's gate. Both probes are forwarded or neither is: a listener that
           // took only one would drain against half a boundary. Copies rather than moves because
-          // `start_transport` composes several listeners from the same configuration — the loopback
-          // TCP listener above takes the same pair (task 6742), and the TLS listener and in-process
-          // adapter take it in task 6743.
+          // `start_transport` composes four listeners from the same configuration — the loopback
+          // TCP listener above (task 6742) and the in-process adapter and TLS listener below (task
+          // 6743) all take the same pair.
           .admission_  = configuration.admission_probe_,
           .quiescence_ = configuration.quiescence_probe_,
       });
@@ -3108,6 +3113,11 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
           .console_engine_    = runtime._consoles.get(),
           .max_inflight_      = limits.concurrent_rpcs_,
           .drain_deadline_    = limits.shutdown_drain_,
+          // The composition root's gate, reaching the last of the four transports. The remote
+          // plane serves the artifact upload lifecycle, whose chunks are durable writes against
+          // existing state that no admission lease covers (task 6743).
+          .admission_  = configuration.admission_probe_,
+          .quiescence_ = configuration.quiescence_probe_,
       });
       if (!remote) {
         return std::unexpected(error(error_code::listener, std::format("start remote TLS gRPC listener: {}", remote.error())));
@@ -3124,6 +3134,17 @@ auto engine::initialize() -> std::expected<void, error> {
   auto& runtime = *_state;
   if (runtime._initialized) {
     return std::unexpected(error(error_code::invalid_state, "daemon engine is already initialized"));
+  }
+  // Both host-lifecycle probes or neither (decision 1096), validated before any phase runs and
+  // before either probe is forwarded to a transport. Each of the four listeners refuses a
+  // half-wired pair at its own construction, but only the transports a composition actually
+  // enables ever reach that refusal -- and `run_mode::once` composes no transport at all. Without
+  // this the "hard startup failure, not a degraded mode" contract would hold only by accident of
+  // which transports happened to be on.
+  // @see centurion::runtime::runtime_configuration::admission_probe_ for the joint contract.
+  if (static_cast<bool>(runtime._configuration.admission_probe_) != static_cast<bool>(runtime._configuration.quiescence_probe_)) {
+    return std::unexpected(
+        error(error_code::invalid_configuration, "host lifecycle requires both the admission and quiescence probes or neither"));
   }
   runtime._shutdown = false;
   // Ordered phases (tech-spec 524 §2). Each acquires state in engine::state's

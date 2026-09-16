@@ -59,12 +59,16 @@ import centurion.store;
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <google/protobuf/util/message_differencer.h>
 #include <grpcpp/grpcpp.h>
+#include <map>
 #include <memory>
 #include <optional>
+#include <sqlite3.h>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -307,7 +311,8 @@ struct parity_harness {
   std::shared_ptr<grpc::Channel>                     channel;
   std::unique_ptr<::centurion::v1::RunService::Stub> stub;
 
-  explicit parity_harness(std::string policy_snapshot = {}, std::string budget_snapshot = {})
+  explicit parity_harness(std::string policy_snapshot = {}, std::string budget_snapshot = {}, cs::admission_probe admission = {},
+                          cs::quiescence_probe quiescence = {})
       : directory(std::filesystem::temp_directory_path() /
                   std::format("centurion-grpc-inprocess-{}", static_cast<const void*>(this))),
         database_path(directory / "state.db") {
@@ -331,7 +336,9 @@ struct parity_harness {
                                                       .budget_snapshot_   = std::move(budget_snapshot),
                                                       .io_executor_       = &io,
                                                       .blocking_executor_ = &blocking,
-                                                      .writer_executor_   = &writer});
+                                                      .writer_executor_   = &writer,
+                                                      .admission_         = std::move(admission),
+                                                      .quiescence_        = std::move(quiescence)});
     INFO((created.has_value() ? std::string{} : created.error()));
     REQUIRE(created.has_value());
     server  = std::move(*created);
@@ -907,4 +914,337 @@ TEST_CASE("embedded WatchRun records one internal audit outcome for a non-resuma
   REQUIRE(entries->size() == 1U);
   CHECK(entries->front().transport_ == cstore::rpc_audit_transport::embedded);
   CHECK(entries->front().status_code_ == "internal");
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0051's second lease class on the in-process adapter (task 6743, decision
+// 1096).
+//
+// Scenarios 2929, 2930, 2932 and 2933 for `inprocess_server`. This adapter
+// registers exactly three methods and exactly one of them is a durable mutation:
+// `StartRun`. That is why it takes a quiescence lease *there* rather than leaving
+// the arm to its admission lease, as the owner-only Unix listener does for its own
+// StartRun -- a transport whose only mutation is a new submission would otherwise
+// carry a quiescence probe nothing ever calls, and a probe nothing calls cannot be
+// told apart from one that was forgotten. The rule is recorded on
+// `cs::quiescence_probe`.
+// ---------------------------------------------------------------------------
+namespace {
+
+/**
+ * @brief Stands in for `centurion::host::admission_gate` at the erased seam the daemon composes.
+ *
+ * The two lease classes are counted separately, because the point of the seam is that they are
+ * taken in different positions: the admission lease inside `run_service`, at the durable boundary
+ * under the transaction that moves lifecycle state, and the quiescence lease at the transport,
+ * enclosing the write. One counter would pass just as happily with both taken in one place, which
+ * is the arrangement ADR-0051 rejects.
+ */
+class drain_gate {
+  std::atomic<bool>     _admitting{true};
+  std::atomic<bool>     _permitting{true};
+  std::atomic<int>      _admission_granted{0};
+  std::atomic<int>      _admission_refused{0};
+  std::atomic<int>      _quiescence_granted{0};
+  std::atomic<int>      _quiescence_refused{0};
+  std::atomic<int>      _outstanding{0};
+  std::function<void()> _on_release{};
+
+  /**
+   * @brief One lease. `observed` leases notify `on_release`; admission leases deliberately do not.
+   *
+   * Only the quiescence lease is observed, because the enclosure measurement is about *that*
+   * lease: the admission lease is released at the durable boundary and would mask a quiescence
+   * lease dropped before the dispatch.
+   */
+  auto lease(bool observed) -> std::shared_ptr<void> {
+    _outstanding.fetch_add(1, std::memory_order_acq_rel);
+    return {this, [observed](void* self) {
+              auto* gate = static_cast<drain_gate*>(self);
+              if (observed && gate->_on_release) {
+                gate->_on_release();
+              }
+              gate->_outstanding.fetch_sub(1, std::memory_order_acq_rel);
+            }};
+  }
+
+public:
+  /**
+   * @brief Observe each lease *release*, which is how "the lease enclosed the write" is measured.
+   *
+   * Called from whatever thread drops the lease, so the callback must not use Catch2 assertion
+   * macros. A lease that enclosed the durable write sees the committed row from here; one released
+   * before the dispatch would not.
+   */
+  auto on_release(std::function<void()> observer) -> void {
+    _on_release = std::move(observer);
+  }
+
+  [[nodiscard]] auto admission() -> cs::admission_probe {
+    return [this]() -> cs::admission_lease {
+      if (!_admitting.load(std::memory_order_acquire)) {
+        _admission_refused.fetch_add(1, std::memory_order_acq_rel);
+        return nullptr;
+      }
+      _admission_granted.fetch_add(1, std::memory_order_acq_rel);
+      return lease(false);
+    };
+  }
+
+  [[nodiscard]] auto quiescence() -> cs::quiescence_probe {
+    return [this]() -> cs::quiescence_lease {
+      if (!_permitting.load(std::memory_order_acquire)) {
+        _quiescence_refused.fetch_add(1, std::memory_order_acq_rel);
+        return nullptr;
+      }
+      _quiescence_granted.fetch_add(1, std::memory_order_acq_rel);
+      return lease(true);
+    };
+  }
+
+  auto drain() -> void {
+    _admitting.store(false, std::memory_order_release);
+    _permitting.store(false, std::memory_order_release);
+  }
+
+  /** @brief Refuse only new submissions, so an admission refusal is observable on its own. */
+  auto close_admission_only() -> void {
+    _admitting.store(false, std::memory_order_release);
+  }
+
+  [[nodiscard]] auto admission_granted() const -> int {
+    return _admission_granted.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto admission_refused() const -> int {
+    return _admission_refused.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto quiescence_granted() const -> int {
+    return _quiescence_granted.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto quiescence_refused() const -> int {
+    return _quiescence_refused.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] auto outstanding() const -> int {
+    return _outstanding.load(std::memory_order_acquire);
+  }
+};
+
+// A row count taken with no Catch2 macro, so it is safe to call from the thread that
+// drops a lease. Returns -1 when the read fails rather than asserting off the main
+// thread.
+auto count_rows_unasserted(const std::filesystem::path& path, std::string_view table) -> std::int64_t {
+  sqlite3* raw{};
+  if (sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+    sqlite3_close(raw);
+    return -1;
+  }
+  sqlite3_stmt* statement{};
+  const auto    sql = std::format("select count(*) from \"{}\"", table);
+  std::int64_t  rows{-1};
+  if (sqlite3_prepare_v2(raw, sql.c_str(), -1, &statement, nullptr) == SQLITE_OK && sqlite3_step(statement) == SQLITE_ROW) {
+    rows = sqlite3_column_int64(statement, 0);
+  }
+  sqlite3_finalize(statement);
+  sqlite3_close(raw);
+  return rows;
+}
+
+// Row counts for every user table in the migrated schema, so "writes nothing
+// durable" is asserted against the whole store rather than against the tables the
+// author happened to think of.
+auto durable_row_counts(const std::filesystem::path& path) -> std::map<std::string, std::int64_t> {
+  sqlite3* raw{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  std::vector<std::string> tables;
+  sqlite3_stmt*            statement{};
+  REQUIRE(sqlite3_prepare_v2(raw, "select name from sqlite_master where type='table' and name not like 'sqlite_%'", -1,
+                             &statement, nullptr) == SQLITE_OK);
+  while (sqlite3_step(statement) == SQLITE_ROW) {
+    tables.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(statement, 0)));
+  }
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE_FALSE(tables.empty());
+  std::map<std::string, std::int64_t> counts;
+  for (const auto& table : tables) {
+    sqlite3_stmt* counter{};
+    const auto    sql = std::format("select count(*) from \"{}\"", table);
+    REQUIRE(sqlite3_prepare_v2(raw, sql.c_str(), -1, &counter, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_step(counter) == SQLITE_ROW);
+    counts.emplace(table, sqlite3_column_int64(counter, 0));
+    REQUIRE(sqlite3_finalize(counter) == SQLITE_OK);
+  }
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+  return counts;
+}
+
+// A table left out of `expected_deltas` is asserted untouched; a table named in it
+// is asserted to have moved by exactly that much. The only legitimate allowance on
+// a refusal path is `rpc_audit_entries`, the redacted observability record the
+// shared dispatch boundary writes for every call whose outcome it classifies.
+auto check_durable_silence(const std::map<std::string, std::int64_t>& before, const std::map<std::string, std::int64_t>& after,
+                           const std::map<std::string, std::int64_t>& expected_deltas = {}) -> void {
+  REQUIRE(before.size() == after.size());
+  for (const auto& [table, count] : before) {
+    INFO("table " << table);
+    const auto found = after.find(table);
+    REQUIRE(found != after.end());
+    const auto allowance = expected_deltas.find(table);
+    const auto expected  = count + (allowance == expected_deltas.end() ? 0 : allowance->second);
+    CHECK(found->second == expected);
+  }
+  for (const auto& [table, delta] : expected_deltas) {
+    INFO("allowance names table " << table);
+    CHECK(before.contains(table));
+    CHECK(delta != 0); // a zero allowance is the default, so naming one is a mistake
+  }
+}
+
+/** @brief Issue one StartRun over the in-process channel under an explicit request identity. */
+auto start_run_over_channel(::centurion::v1::RunService::Stub& stub, std::string request_id) -> grpc::Status {
+  const auto                        request = make_start_request(std::move(request_id));
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  return stub.StartRun(&context, request, &response);
+}
+
+} // namespace
+
+// Scenarios 2929 and 2930 for the in-process adapter. Removing the lease from
+// `serve_start_run` fails this twice over: the counter stops moving on the
+// accepting half, and the draining call commits a run instead of answering
+// UNAVAILABLE.
+TEST_CASE("the in-process StartRun takes a quiescence lease and is refused durably silently while draining",
+          "[grpc][inprocess][drain][quiescence][SCN-2929][SCN-2930]") {
+  drain_gate     gate;
+  parity_harness harness({}, {}, gate.admission(), gate.quiescence());
+
+  // --- Accepting: the one mutating arm takes exactly one lease of each class. ---
+  //
+  // Scenario 2929's "the drain does not report quiesced before the write completes" is
+  // measured rather than assumed: the row count is read at lease *release*, so a lease
+  // that enclosed the durable write sees the committed run and one dropped before the
+  // dispatch would not.
+  const auto runs_before = count_rows_unasserted(harness.database_path, "workflow_runs");
+  REQUIRE(runs_before >= 0);
+  std::atomic<std::int64_t> runs_at_release{-1};
+  gate.on_release(
+      [&] { runs_at_release.store(count_rows_unasserted(harness.database_path, "workflow_runs"), std::memory_order_release); });
+  REQUIRE(start_run_over_channel(*harness.stub, "01990000-0000-7000-8000-0000000000d1").ok());
+  CHECK(gate.quiescence_granted() == 1);
+  const auto released_by = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+  while (gate.outstanding() != 0 && std::chrono::steady_clock::now() < released_by) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+  }
+  CHECK(gate.outstanding() == 0);
+  CHECK(runs_at_release.load(std::memory_order_acquire) == runs_before + 1);
+  gate.on_release({});
+  // The admission lease is a different lease in a different place: inside
+  // `run_service`, at the durable boundary. Its counter moving is what proves the
+  // probe reaches there rather than being consulted at the frame edge.
+  CHECK(gate.admission_granted() == 1);
+
+  // A read takes neither: the gate covers durable writes, not traffic.
+  {
+    ::centurion::v1::GetRunRequest  request;
+    ::centurion::v1::GetRunResponse response;
+    request.set_run_id(std::string(stream_run_id));
+    grpc::ClientContext context;
+    REQUIRE(harness.stub->GetRun(&context, request, &response).ok());
+    CHECK(gate.quiescence_granted() == 1);
+    CHECK(gate.admission_granted() == 1);
+  }
+
+  // --- Draining: refused, durably silent, and the store does not move. ---
+  gate.drain();
+  const auto before = durable_row_counts(harness.database_path);
+  const auto status = start_run_over_channel(*harness.stub, "01990000-0000-7000-8000-0000000000d2");
+  INFO(status.error_message());
+  CHECK_FALSE(status.ok());
+  CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  CHECK(status.error_message() == "host is draining and is not accepting new durable writes");
+  // Refused at the transport arm, ahead of the shared dispatch boundary: no lease
+  // was issued and `run_service` was never reached, so its probe was not consulted.
+  CHECK(gate.quiescence_refused() == 1);
+  CHECK(gate.quiescence_granted() == 1);
+  CHECK(gate.admission_refused() == 0);
+  // No allowance at all: a refusal that wrote even the redacted audit row fails here
+  // by name.
+  check_durable_silence(before, durable_row_counts(harness.database_path));
+
+  // A read still answers while draining.
+  {
+    ::centurion::v1::GetRunRequest  request;
+    ::centurion::v1::GetRunResponse response;
+    request.set_run_id(std::string(stream_run_id));
+    grpc::ClientContext context;
+    CHECK(harness.stub->GetRun(&context, request, &response).ok());
+  }
+}
+
+// ADR-0051's positional rule as a difference rather than a comment: with only
+// admission closed, the frame-edge quiescence lease is still taken, the refusal
+// comes from inside `run_service`, and -- being behind the shared dispatch boundary
+// -- it leaves exactly the one redacted audit row that boundary writes. The two
+// refusal messages differ precisely so the position is observable from outside.
+//
+// Dropping `cfg_.admission_` from the StartRun dispatch fails this: the admission
+// counter never moves and the run commits.
+TEST_CASE("an in-process new submission takes its admission lease at the durable boundary, not at the frame edge",
+          "[grpc][inprocess][drain][admission][SCN-2930]") {
+  drain_gate     gate;
+  parity_harness harness({}, {}, gate.admission(), gate.quiescence());
+
+  gate.close_admission_only();
+  const auto before = durable_row_counts(harness.database_path);
+  const auto status = start_run_over_channel(*harness.stub, "01990000-0000-7000-8000-0000000000d3");
+  INFO(status.error_message());
+  CHECK_FALSE(status.ok());
+  CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  CHECK(status.error_message() == "host is draining and is not accepting new runs");
+  CHECK(gate.quiescence_granted() == 1);
+  CHECK(gate.admission_refused() == 1);
+  CHECK(gate.admission_granted() == 0);
+  check_durable_silence(before, durable_row_counts(harness.database_path), {{"rpc_audit_entries", 1}});
+}
+
+// Scenario 2932 for the in-process adapter. Deleting the check in
+// `inprocess_server::create` fails this.
+TEST_CASE("a half-wired probe pair is refused at in-process server construction",
+          "[grpc][inprocess][drain][composition][SCN-2932]") {
+  drain_gate     gate;
+  parity_harness harness; // one migrated database and a running sibling server
+
+  const auto compose = [&](cs::admission_probe admission, cs::quiescence_probe quiescence) {
+    return cdaemon::inprocess_server::create({.database_path_     = harness.database_path,
+                                              .io_executor_       = &harness.io,
+                                              .blocking_executor_ = &harness.blocking,
+                                              .writer_executor_   = &harness.writer,
+                                              .admission_         = std::move(admission),
+                                              .quiescence_        = std::move(quiescence)});
+  };
+
+  auto admission_only = compose(gate.admission(), {});
+  REQUIRE_FALSE(admission_only.has_value());
+  CHECK(admission_only.error() == "in-process gRPC server requires both host lifecycle probes or neither");
+
+  auto quiescence_only = compose({}, gate.quiescence());
+  REQUIRE_FALSE(quiescence_only.has_value());
+  CHECK(quiescence_only.error() == "in-process gRPC server requires both host lifecycle probes or neither");
+
+  auto both = compose(gate.admission(), gate.quiescence());
+  REQUIRE(both.has_value());
+  (*both)->shutdown();
+}
+
+// Scenario 2933 for the in-process adapter: the fields exist, default to empty, and
+// an empty pair permits everything exactly as the shipped adapter did before they
+// were added.
+TEST_CASE("an in-process composition that sets no probe admits and permits everything, exactly as before",
+          "[grpc][inprocess][drain][composition][SCN-2933]") {
+  const cdaemon::inprocess_server::config defaults{};
+  CHECK_FALSE(static_cast<bool>(defaults.admission_));
+  CHECK_FALSE(static_cast<bool>(defaults.quiescence_));
+
+  parity_harness harness;
+  REQUIRE(start_run_over_channel(*harness.stub, "01990000-0000-7000-8000-0000000000d4").ok());
 }

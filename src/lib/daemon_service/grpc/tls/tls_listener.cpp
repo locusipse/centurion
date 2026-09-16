@@ -175,6 +175,23 @@ auto unauthenticated_outcome() -> gate_outcome {
   };
 }
 
+/**
+ * @brief The retryable refusal returned once the owning host stopped accepting durable writes (ADR-0051).
+ *
+ * `unavailable` and nothing else: the caller retries the identical request against the next host and
+ * resolves it from the same durable state. The refusal is taken before the shared dispatch boundary,
+ * so it commits nothing at all -- not even the redacted audit record that boundary writes -- which is
+ * what keeps it clear of ADR-0048's ban on a durable refusal ahead of a replay.
+ */
+auto draining_outcome() -> gate_outcome {
+  return gate_outcome{
+      .ok_            = false,
+      .code_          = ::grpc::StatusCode::UNAVAILABLE,
+      .message_       = "host is draining and is not accepting new durable writes",
+      .error_details_ = {},
+  };
+}
+
 /** @brief Read a reference file's bytes, or `std::nullopt` when absent/unreadable. Bytes are never logged. */
 auto read_reference(const std::filesystem::path& path) -> std::optional<std::string> {
   if (path.empty()) {
@@ -512,6 +529,26 @@ struct tls_listener::impl {
   std::jthread                                                    drain_;
   std::atomic_bool                                                shutdown_started_{};
 
+  /**
+   * @brief Take the ADR-0051 quiescence lease for one durable write, or report that the host drains.
+   *
+   * Engaged-but-null is the unprobed composition, which permits everything; `std::nullopt` is the
+   * refusal. The returned lease is held in the caller's coroutine frame across the dispatch, so the
+   * owning host's bounded drain cannot return while the durable write it encloses is still running.
+   * A lease is a wait rather than a decision, so enclosing the writer-queue wait as well is
+   * conservative in the safe direction -- the drain waits slightly longer than it must, never less.
+   */
+  [[nodiscard]] auto enter_write() const -> std::optional<cs::quiescence_lease> {
+    if (!cfg_.quiescence_) {
+      return cs::quiescence_lease{};
+    }
+    auto lease = cfg_.quiescence_();
+    if (!lease) {
+      return std::nullopt;
+    }
+    return lease;
+  }
+
   /** @brief Turn gRPC call completion into cooperative producer cancellation. */
   template <typename Response>
   auto observe_stream_completion(completion_operation completed, std::shared_ptr<bounded_stream_bridge<Response>> bridge)
@@ -702,18 +739,30 @@ struct tls_listener::impl {
       const auto        scopes = principal->scopes_;
       // StartRun is a mutation: its durable commit runs on the daemon's
       // serialized writer queue (ADR-0032), never on the blocking pool.
-      outcome = co_await blocking_invoke(
-          cfg_.writer_executor_,
-          [this, &request, &response, mapped, scopes] {
-            auto result = local_start_run(cfg_.database_path_, request, mapped, scopes, cs::audit_transport::tls,
-                                          cfg_.policy_snapshot_, cfg_.budget_snapshot_);
-            if (!result) {
-              return failure_outcome(result.error());
-            }
-            response = std::move(*result);
-            return success_outcome();
-          },
-          writer_saturated_outcome());
+      //
+      // Both lease classes, in their two different positions. The admission lease is the
+      // *decision* and is taken inside `run_service`, at the durable boundary under the
+      // transaction that moves lifecycle state; `cfg_.admission_` is forwarded there rather
+      // than called here. The quiescence lease below is only a *wait*, and this transport
+      // takes one on every mutating arm including this one -- see the rule recorded on
+      // `cs::quiescence_probe`.
+      auto quiescence = enter_write();
+      if (!quiescence) {
+        outcome = draining_outcome();
+      } else {
+        outcome = co_await blocking_invoke(
+            cfg_.writer_executor_,
+            [this, &request, &response, mapped, scopes] {
+              auto result = local_start_run(cfg_.database_path_, request, mapped, scopes, cs::audit_transport::tls,
+                                            cfg_.policy_snapshot_, cfg_.budget_snapshot_, cfg_.admission_);
+              if (!result) {
+                return failure_outcome(result.error());
+              }
+              response = std::move(*result);
+              return success_outcome();
+            },
+            writer_saturated_outcome());
+      }
     }
     auto finish = adapter_->begin_operation();
     if (!finish) {
@@ -966,19 +1015,29 @@ struct tls_listener::impl {
     } else {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
-      outcome                     = co_await blocking_invoke(
-          cfg_.writer_executor_,
-          [this, &request, &response, principal, scopes] {
-            auto result = dispatch_artifact<cs::rpc_operation::begin_artifact_upload>(
-                request, principal, scopes, [&request, principal](cs::artifact_service& service) {
-                  return service.begin_artifact_upload(request, principal);
-                });
-            if (!result)
-              return failure_outcome(result.error());
-            response = std::move(*result);
-            return success_outcome();
-          },
-          writer_saturated_outcome());
+      // The ADR-0051 quiescence lease for this durable write, taken before the job is posted
+      // and held in this coroutine frame across the dispatch, so the owning host's bounded
+      // drain does not return while the commit is still running. Refused only once the host
+      // has stopped accepting, and the refusal is taken before the shared dispatch boundary,
+      // so it writes nothing at all -- not even the boundary's redacted audit record.
+      auto quiescence = enter_write();
+      if (!quiescence) {
+        outcome = draining_outcome();
+      } else {
+        outcome = co_await blocking_invoke(
+            cfg_.writer_executor_,
+            [this, &request, &response, principal, scopes] {
+              auto result = dispatch_artifact<cs::rpc_operation::begin_artifact_upload>(
+                  request, principal, scopes, [&request, principal](cs::artifact_service& service) {
+                    return service.begin_artifact_upload(request, principal);
+                  });
+              if (!result)
+                return failure_outcome(result.error());
+              response = std::move(*result);
+              return success_outcome();
+            },
+            writer_saturated_outcome());
+      }
     }
     auto finish = adapter_->begin_operation();
     if (!finish)
@@ -1023,8 +1082,15 @@ struct tls_listener::impl {
     } else {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
+      // One ADR-0051 quiescence lease for the whole client stream rather than one per chunk:
+      // every chunk of an upload is a durable write, and a lease released between chunks would
+      // let a drain return mid-upload. Taken before `audit_admitted` is set, so a refusal does
+      // not even record the terminal audit outcome an admitted stream writes.
+      auto quiescence = enter_write();
       if (auto authorized = cs::authorize_rpc_scope(cs::rpc_operation::upload_artifact, scopes); !authorized) {
         outcome = failure_outcome(authorized.error());
+      } else if (!quiescence) {
+        outcome = draining_outcome();
       } else {
         audit_admitted = true;
         for (;;) {
@@ -1176,19 +1242,29 @@ struct tls_listener::impl {
     else {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
-      outcome                     = co_await blocking_invoke(
-          cfg_.writer_executor_,
-          [this, &request, &response, principal, scopes] {
-            auto result = dispatch_artifact<cs::rpc_operation::commit_artifact_upload>(
-                request, principal, scopes, [&request, principal](cs::artifact_service& service) {
-                  return service.commit_artifact_upload(request, principal);
-                });
-            if (!result)
-              return failure_outcome(result.error());
-            response = std::move(*result);
-            return success_outcome();
-          },
-          writer_saturated_outcome());
+      // The ADR-0051 quiescence lease for this durable write, taken before the job is posted
+      // and held in this coroutine frame across the dispatch, so the owning host's bounded
+      // drain does not return while the commit is still running. Refused only once the host
+      // has stopped accepting, and the refusal is taken before the shared dispatch boundary,
+      // so it writes nothing at all -- not even the boundary's redacted audit record.
+      auto quiescence = enter_write();
+      if (!quiescence) {
+        outcome = draining_outcome();
+      } else {
+        outcome = co_await blocking_invoke(
+            cfg_.writer_executor_,
+            [this, &request, &response, principal, scopes] {
+              auto result = dispatch_artifact<cs::rpc_operation::commit_artifact_upload>(
+                  request, principal, scopes, [&request, principal](cs::artifact_service& service) {
+                    return service.commit_artifact_upload(request, principal);
+                  });
+              if (!result)
+                return failure_outcome(result.error());
+              response = std::move(*result);
+              return success_outcome();
+            },
+            writer_saturated_outcome());
+      }
     }
     auto finish = adapter_->begin_operation();
     if (!finish)
@@ -1216,19 +1292,29 @@ struct tls_listener::impl {
     else {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
-      outcome                     = co_await blocking_invoke(
-          cfg_.writer_executor_,
-          [this, &request, &response, principal, scopes] {
-            auto result = dispatch_artifact<cs::rpc_operation::abort_artifact_upload>(
-                request, principal, scopes, [&request, principal](cs::artifact_service& service) {
-                  return service.abort_artifact_upload(request, principal);
-                });
-            if (!result)
-              return failure_outcome(result.error());
-            response = std::move(*result);
-            return success_outcome();
-          },
-          writer_saturated_outcome());
+      // The ADR-0051 quiescence lease for this durable write, taken before the job is posted
+      // and held in this coroutine frame across the dispatch, so the owning host's bounded
+      // drain does not return while the commit is still running. Refused only once the host
+      // has stopped accepting, and the refusal is taken before the shared dispatch boundary,
+      // so it writes nothing at all -- not even the boundary's redacted audit record.
+      auto quiescence = enter_write();
+      if (!quiescence) {
+        outcome = draining_outcome();
+      } else {
+        outcome = co_await blocking_invoke(
+            cfg_.writer_executor_,
+            [this, &request, &response, principal, scopes] {
+              auto result = dispatch_artifact<cs::rpc_operation::abort_artifact_upload>(
+                  request, principal, scopes, [&request, principal](cs::artifact_service& service) {
+                    return service.abort_artifact_upload(request, principal);
+                  });
+              if (!result)
+                return failure_outcome(result.error());
+              response = std::move(*result);
+              return success_outcome();
+            },
+            writer_saturated_outcome());
+      }
     }
     auto finish = adapter_->begin_operation();
     if (!finish)
@@ -1440,6 +1526,16 @@ auto tls_listener::remote_admission_enabled(const ccfg::service_plane_snapshot& 
 auto tls_listener::create(config configuration) -> std::expected<std::unique_ptr<tls_listener>, std::string> {
   if (configuration.snapshot_ == nullptr) {
     return std::unexpected(std::string("tls listener requires a frozen service-plane snapshot"));
+  }
+  // Both probes or neither (decision 1096), checked ahead of the default-off gate below so a
+  // half-wired composition is diagnosed as the composition error it is rather than masked by a
+  // disabled remote policy. An empty probe pair is the legitimate "no host lifecycle" composition
+  // every embedded, test and CLI caller relies on, so emptiness cannot also be allowed to mean
+  // "half-wired": the two are indistinguishable at runtime, and the difference between them is a
+  // drain that waits and one that does not.
+  // @see centurion::runtime::runtime_configuration::admission_probe_ for the joint contract.
+  if (static_cast<bool>(configuration.admission_) != static_cast<bool>(configuration.quiescence_)) {
+    return std::unexpected(std::string("tls listener requires both host lifecycle probes or neither"));
   }
   if (configuration.io_executor_ == nullptr) {
     return std::unexpected(std::string("tls listener requires the daemon's I/O executor"));

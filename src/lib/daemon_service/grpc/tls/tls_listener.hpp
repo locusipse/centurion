@@ -9,6 +9,8 @@
  */
 #pragma once
 
+#include "admission.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -115,6 +117,16 @@ public:
                                                    must outlive listener. */
     std::size_t               max_inflight_{256};    /**< Bounded concurrently admitted completion records. */
     std::chrono::milliseconds drain_deadline_{5000}; /**< Time active RPC coroutines are given to finish at shutdown. */
+    service::admission_probe  admission_{};  /**< Drain-aware admission probe supplied by the host that owns this process's
+                                                lifecycle (ADR-0050). Forwarded into the `run_service` this listener composes per
+                                                StartRun dispatch, so the lease is taken at the durable boundary rather than here.
+                                                Empty admits every start, which is correct for a listener with no host lifecycle
+                                                to drain; set both of this pair or neither (decision 1096), which `create`
+                                                enforces. @see centurion::runtime::runtime_configuration::admission_probe_ */
+    service::quiescence_probe quiescence_{}; /**< Drain-aware probe for durable writes (ADR-0051), taken on every mutating arm
+                                                this transport serves -- `StartRun`, `BeginArtifactUpload`, `UploadArtifact`,
+                                                `CommitArtifactUpload`, `AbortArtifactUpload`. Empty permits every write.
+                                                @see centurion::service::quiescence_probe for the per-transport rule. */
   };
 
   /**

@@ -24,7 +24,7 @@ target_link_libraries(
   centurion_grpc_inprocess_parity_tests
   PRIVATE centurion::daemon_grpc_inprocess centurion::daemon_service centurion_run_grpc_generated
           centurion::store centurion::async centurion::notify grpc++ centurion::options centurion::warnings
-          Catch2::Catch2WithMain centurion_catch2_compat)
+          SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
   centurion_grpc_inprocess_parity_tests
