@@ -246,6 +246,40 @@ through `store::bundle_repository`; no RPC installs a bundle.
 3. `bundle_repository::publish(name, version, at)` selects the version new runs
    admit. At most one version of a name is published, structurally.
 
+### …or let the stock daemon install it for you
+
+A consumer that ships **no C++ at all** — no embedding host, only a client —
+reaches the same place through the stock `centuriond` (ADR-0055). Point its
+`bundles_dir` configuration key at a directory whose immediate subdirectories
+each hold a `bundle.json` manifest beside the Lua the manifest names:
+
+```json
+{
+  "schema_version": 1,
+  "name": "acme.supervision",
+  "version": 1,
+  "entry": "workflow.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v4",
+  "input_contract": {"schema_version": 1, "required": {"subject": "string"}},
+  "authorized_principals": ["acme-client"]
+}
+```
+
+The daemon installs and publishes each bundle after it migrates and before it
+serves, so a caller that reaches a ready daemon reaches a populated catalog. The
+manifest is closed — an unknown key is refused — and both digests are computed
+by the daemon from the bytes it installs, so no manifest states one. Installation
+is idempotent on the frozen tuple, so a restart over an unchanged directory
+installs nothing; editing the Lua without bumping `version` is refused as the
+redefinition it is, and any malformed bundle fails startup naming its directory
+rather than leaving a partially-installed catalog.
+
+This is the same `bundle_repository::install` path — it is not an RPC, and
+nothing a caller sends can reach it. What it changes is *who* is the host: the
+shipped daemon reading host-side configuration, rather than a program the
+consumer wrote.
+
 The bundle's declared input contract is what a caller's input is checked against.
 Caller input may not carry a `centurion.`-prefixed or `console_session_id` key at
 any depth, at any nesting level — that namespace is reserved so a workflow reading
