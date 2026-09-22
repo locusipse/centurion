@@ -314,3 +314,24 @@ catch_discover_tests(
   centurion_workspace_tool_config_tests
   TEST_PREFIX "centurion.daemon.config.workspace-tools."
   PROPERTIES LABELS "daemon;config;workspace;unit")
+
+# The configured bundle directory (ADR-0055): manifest validation and the
+# startup install/publish path, exercised against a migrated database without
+# running a daemon.
+add_executable(centurion_bundle_loading_tests bundle_loading_tests.cpp)
+
+set_target_properties(centurion_bundle_loading_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_compile_definitions(
+  centurion_bundle_loading_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_bundle_loading_tests
+  PRIVATE centurion::daemon_bundles centurion::crypto centurion::store centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_bundle_loading_tests
+  TEST_PREFIX "centurion.daemon.bundles."
+  PROPERTIES LABELS "daemon")

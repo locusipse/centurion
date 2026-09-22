@@ -48,6 +48,24 @@ target_link_libraries(
   PUBLIC centurion::host centurion::runtime centurion::config centurion::store
   PRIVATE etc::log centurion::options centurion::warnings)
 
+# centurion::daemon_bundles -- the host step that installs workflow bundles from
+# the configured directory at startup (ADR-0055). Separate from the executable
+# so its manifest validation is unit-testable without running a daemon.
+add_library(centurion_daemon_bundles STATIC)
+add_library(centurion::daemon_bundles ALIAS centurion_daemon_bundles)
+
+target_sources(
+  centurion_daemon_bundles
+  PUBLIC FILE_SET CXX_MODULES FILES bundles.cppm
+  PRIVATE bundles.cpp)
+
+set_target_properties(centurion_daemon_bundles PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_daemon_bundles
+  PUBLIC centurion::store
+  PRIVATE etc::json centurion::crypto centurion::options centurion::warnings)
+
 add_executable(centuriond main.cpp)
 
 # The daemon's configuration policy (schema + invocation assembly) is a module
@@ -65,6 +83,7 @@ set_target_properties(centuriond PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centuriond
   PRIVATE centurion::runtime centurion::daemon_lifecycle centurion::daemon_healthcheck
+          centurion::daemon_bundles
           centurion::runtime_policy
           centurion::host
           centurion::daemon_workspace_tool_config

@@ -21,7 +21,10 @@ listener and a real runtime composed with a consumer-owned registry, in-tree, so
 the regression guard on each does not depend on a scenario that rebuilds
 Centurion. Four consumer-surface gaps remain, all recorded in
 [library-consumption.md](library-consumption.md): bundle installation still
-requires `centurion::store` (task 6723); the owner-only Unix listener still
+requires `centurion::store` *in a consumer's own host process* (task 6723) —
+though a consumer that ships no C++ at all no longer needs one, because the
+stock daemon installs bundles from a configured directory at startup
+([ADR-0055](adr/0055-configured-bundle-directory.md), task 6718); the owner-only Unix listener still
 cannot be started without the loopback TCP adapter; a bundle-admitted run still
 cannot be cancelled or answered through any transport, because both operations
 require a selected console session; and a run's terminal failure reason reaches

@@ -65,6 +65,11 @@ constexpr std::array process_entries{
     ecfg::entry{.key_         = "migrations",
                 .default_     = ecfg::value{std::string_view{""}},
                 .description_ = "SQL migration directory (empty selects the build default)"},
+    // Empty installs nothing and is not an error (ADR-0055): a daemon with no
+    // bundle directory keeps exactly its previous behaviour.
+    ecfg::entry{.key_         = "bundles_dir",
+                .default_     = ecfg::value{std::string_view{""}},
+                .description_ = "directory of workflow bundles installed at startup (empty installs none)"},
     ecfg::entry{.key_ = "listen", .default_ = ecfg::value{true}, .description_ = "start the loopback TCP listener"},
     ecfg::entry{.key_         = "max_activities",
                 .default_     = ecfg::value{std::int64_t{4}},
@@ -244,13 +249,14 @@ export struct parse_exit {
  * they do not enter the transport phase.
  */
 export struct invocation_configuration {
-  std::filesystem::path       database_path_;               /**< SQLite database path selected by the invocation. */
-  std::filesystem::path       migrations_path_{};           /**< SQL migration directory; empty selects the build default. */
-  run_mode                    mode_{run_mode::continuous};  /**< Requested daemon lifecycle mode. */
-  std::size_t                 max_activity_concurrency_{4}; /**< Logical activity admission limit. */
-  std::size_t                 max_workflow_concurrency_{1}; /**< Workflow evaluation admission limit. */
-  std::chrono::milliseconds   activity_poll_interval_{250}; /**< Activity-supervisor polling interval. */
-  std::chrono::milliseconds   workflow_poll_interval_{250}; /**< Workflow-supervisor polling interval. */
+  std::filesystem::path       database_path_;     /**< SQLite database path selected by the invocation. */
+  std::filesystem::path       migrations_path_{}; /**< SQL migration directory; empty selects the build default. */
+  std::filesystem::path       bundles_path_{};    /**< Workflow-bundle directory installed at startup; empty installs none. */
+  run_mode                    mode_{run_mode::continuous};            /**< Requested daemon lifecycle mode. */
+  std::size_t                 max_activity_concurrency_{4};           /**< Logical activity admission limit. */
+  std::size_t                 max_workflow_concurrency_{1};           /**< Workflow evaluation admission limit. */
+  std::chrono::milliseconds   activity_poll_interval_{250};           /**< Activity-supervisor polling interval. */
+  std::chrono::milliseconds   workflow_poll_interval_{250};           /**< Workflow-supervisor polling interval. */
   std::chrono::milliseconds   console_projection_poll_interval_{250}; /**< Console projection polling interval. */
   std::stop_token             shutdown_token_{};                      /**< Edge-provided cancellation token. */
   bool                        start_run_{false};       /**< Whether to begin the builtin workflow through the embedded service. */
@@ -303,6 +309,7 @@ export auto to_runtime_configuration(invocation_configuration configuration) -> 
   return runtime_configuration{
       .database_path_                    = std::move(configuration.database_path_),
       .migrations_path_                  = std::move(configuration.migrations_path_),
+      .bundles_path_                     = std::move(configuration.bundles_path_),
       .profile_configuration_            = std::move(configuration.profile_configuration_),
       .invocation_configuration_         = std::move(configuration.invocation_configuration_),
       .mode_                             = configuration.mode_,
@@ -517,6 +524,7 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   const auto effective                          = std::move(assembling).freeze();
   configuration.database_path_                  = std::string(effective.get<"database">());
   configuration.migrations_path_                = std::string(effective.get<"migrations">());
+  configuration.bundles_path_                   = std::string(effective.get<"bundles_dir">());
   configuration.transport_.enabled_             = effective.get<"listen">();
   configuration.transport_.port_                = static_cast<std::uint16_t>(effective.get<"port">());
   configuration.transport_.bind_all_interfaces_ = container_bind_opt_in();

@@ -29,6 +29,7 @@
 
 import centurion.config;
 import centurion.daemon;
+import centurion.daemon.bundles;
 import centurion.daemon.config;
 import centurion.daemon.healthcheck;
 import centurion.daemon.lifecycle;
@@ -363,6 +364,30 @@ auto main(int argc, char** argv) -> int {
     runtime_configuration.quiescence_probe_ = lifecycle->quiescence();
   }
 
+  // Bundle installation is a HOST-process step (ADR-0047) and the stock daemon
+  // is the host (ADR-0055). Both paths below run it immediately after
+  // `initialize()` — which is what applies the migrations these rows need — and
+  // before anything serves: in the lifecycle path that is inside the launcher,
+  // so `acquire_host` publishes readiness only after the catalog exists and no
+  // waiter can join a host whose bundles are still being installed.
+  const auto bundles_path               = runtime_configuration.bundles_path_;
+  const auto bundles_store              = runtime_configuration.database_path_;
+  const auto install_configured_bundles = [&bundles_path, &bundles_store]() -> std::expected<void, std::string> {
+    auto installed = daemon::install_bundles(
+        bundles_path, bundles_store, std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()));
+    if (!installed) {
+      return std::unexpected(installed.error().text());
+    }
+    for (const auto& report : *installed) {
+      etc::log::info("Workflow bundle {} installed from {} (source {}{})", report.qualified_name_, bundles_path.string(),
+                     report.source_sha256_, report.reinstalled_ ? ", already present" : "");
+    }
+    if (!bundles_path.empty()) {
+      etc::log::info("Workflow bundles installed before service readiness: {} from {}", installed->size(), bundles_path.string());
+    }
+    return {};
+  };
+
   // main.cpp owns the daemon's lifetime loop (tech-spec 524 §1): construct
   // and initialize the engine through the exposed lifecycle facade, block on
   // the condition variable above instead of polling, then shut down. No
@@ -372,6 +397,10 @@ auto main(int argc, char** argv) -> int {
   if (!lifecycle) {
     if (auto initialized = runtime.initialize(); !initialized) {
       etc::log::error("centuriond failed: {}", initialized.error());
+      return 1;
+    }
+    if (auto installed = install_configured_bundles(); !installed) {
+      etc::log::error("centuriond failed: {}", installed.error());
       return 1;
     }
     if (mode == daemon::run_mode::continuous) {
@@ -394,6 +423,9 @@ auto main(int argc, char** argv) -> int {
   if (auto acquired = lifecycle->acquire([&](std::chrono::milliseconds) -> std::expected<host::host_launch, std::string> {
         if (auto initialized = runtime.initialize(); !initialized) {
           return std::unexpected(initialized.error());
+        }
+        if (auto installed = install_configured_bundles(); !installed) {
+          return std::unexpected(installed.error());
         }
         return host::host_launch{
             // Composed by the lifecycle from the socket path it was configured

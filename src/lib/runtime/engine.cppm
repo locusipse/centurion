@@ -100,6 +100,8 @@ export using durable_evidence_visitor = std::function<void(const store::workflow
 export struct runtime_configuration {
   std::filesystem::path database_path_;     /**< SQLite database path. */
   std::filesystem::path migrations_path_{}; /**< SQL migration directory; empty selects the build default. */
+  std::filesystem::path
+      bundles_path_{}; /**< Workflow-bundle directory the daemon edge installs at startup (ADR-0055); empty installs none. */
   std::vector<runtime_policy::configuration_entry> profile_configuration_{}; /**< Selected closed profile settings. */
   std::vector<runtime_policy::configuration_entry>
       invocation_configuration_{}; /**< Explicit settings that override the profile. */
