@@ -10294,8 +10294,21 @@ ORDER BY tree.depth, run.id
 }
 
 auto authorized_control_target(sqlite3* connection, const run_control_request& request) -> std::expected<bool, error> {
-  statement query;
-  if (auto prepared = query.prepare(connection, R"sql(
+  // TWO authorization bases, never a fallback chain between them (ADR-0057).
+  //
+  // A console-originated control names the session it acts through, and the
+  // session's owner must be the caller. A BUNDLE-ADMITTED run has no console
+  // link at all — a schema trigger forbids one — so it is authorized by the
+  // admission row that already owns it for reads (ADR-0047), and the request
+  // carries no console session.
+  //
+  // The predicate is chosen by which the request declares, so a console id
+  // that fails its own check is never retried against the admission arm: that
+  // would let a caller reach another principal's console-linked run by
+  // omitting the field.
+  const bool console_originated = !request.console_session_id_.empty();
+  statement  query;
+  if (auto prepared = console_originated ? query.prepare(connection, R"sql(
 SELECT 1
 FROM console_sessions
 INNER JOIN console_run_links
@@ -10304,13 +10317,22 @@ WHERE console_sessions.owner_principal = ?1
   AND console_sessions.id = ?2
   AND console_run_links.run_id = ?3
 LIMIT 1
+)sql")
+                                         : query.prepare(connection, R"sql(
+SELECT 1
+FROM bundle_run_admissions
+WHERE bundle_run_admissions.principal = ?1
+  AND bundle_run_admissions.run_id = ?3
+LIMIT 1
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
   if (auto bound = bind_text(connection, query.get(), 1, request.rpc_request_.principal_, "bind control principal"); !bound)
     return std::unexpected(std::move(bound.error()));
-  if (auto bound = bind_text(connection, query.get(), 2, request.console_session_id_, "bind control console"); !bound)
-    return std::unexpected(std::move(bound.error()));
+  if (console_originated) {
+    if (auto bound = bind_text(connection, query.get(), 2, request.console_session_id_, "bind control console"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  }
   if (auto bound = bind_text(connection, query.get(), 3, request.run_id_, "bind control run"); !bound)
     return std::unexpected(std::move(bound.error()));
   const auto step = sqlite3_step(query.get());
@@ -10449,7 +10471,9 @@ run_control_repository::run_control_repository(database& target, event_hook hook
 auto run_control_repository::control(const run_control_request& request) -> std::expected<run_control_result, error> {
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot control a workflow run in a closed database"));
-  if (!request.event_factory_ || request.run_id_.empty() || request.console_session_id_.empty() || request.reason_.size() > 1024U)
+  // `console_session_id_` may be empty: that is a bundle-admitted control,
+  // authorized by its admission row rather than by console lineage (ADR-0057).
+  if (!request.event_factory_ || request.run_id_.empty() || request.reason_.size() > 1024U)
     return std::unexpected(error(error_code::invalid_data, "run control request is incomplete or exceeds its bounds"));
   auto*              connection = _database->_impl->connection;
   writer_transaction transaction(connection);

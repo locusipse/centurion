@@ -37,8 +37,10 @@ namespace {
 
 namespace cs = centurion::service;
 
-constexpr std::string_view host_principal    = "centurion:host:a";
-constexpr std::string_view other_principal   = "centurion:host:b";
+constexpr std::string_view host_principal  = "centurion:host:a";
+constexpr std::string_view other_principal = "centurion:host:b";
+/** @brief A syntactically valid run id no admission row names. */
+constexpr std::string_view unadmitted_run_id = "019a1000-0000-7000-8000-0000000009ff";
 constexpr std::string_view definition_id     = "019a0000-0000-7000-8000-000000000001";
 constexpr std::string_view strict_definition = "019a0000-0000-7000-8000-000000000002";
 
@@ -241,6 +243,81 @@ TEST_CASE("an authorized caller starts a host-installed bundle and follows it wi
   auto projection = service.get_run(read, host_principal);
   REQUIRE(projection.has_value());
   CHECK(projection->run().status() == ::centurion::v1::RUN_STATUS_COMPLETED);
+}
+
+TEST_CASE("the principal that admitted a bundle run can cancel it without a console session",
+          "[daemon][bundle][admission][control][adr-0057]") {
+  // ADR-0057. Before it, CancelRun required a selected console session and a
+  // bundle-admitted run has none by schema fence, so the run Planar starts
+  // could not be stopped through any transport.
+  admission_workspace workspace("control");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository      bundles(connection);
+  centurion::store::workflow_repository    workflows(connection);
+  centurion::store::run_control_repository controls(connection);
+  const auto                               bundle = install_open_bundle(bundles);
+  cs::run_service                          service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, &controls, {}, {}, {}, &bundles);
+
+  auto request = start_request(request_uuid(0x40));
+  string_field(request, "target", "index-a");
+  auto started = service.start_bundle_run(request, host_principal);
+  REQUIRE(started.has_value());
+  const auto run_id = started->run().id();
+  REQUIRE(scalar(workspace.database_path(), "select count(*) from console_run_links") == 0);
+
+  cs::cancel_run_request cancel;
+  cancel.set_request_id(request_uuid(0x41));
+  cancel.set_run_id(run_id);
+  cancel.set_expected_event_sequence(started->run().last_event_sequence());
+  // No console session: the admission row is the authority.
+  auto cancelled = service.cancel_run(cancel, host_principal);
+  INFO((cancelled.has_value() ? std::string_view{} : cancelled.error().message()));
+  REQUIRE(cancelled.has_value());
+  CHECK(cancelled->result().intent() == ::centurion::v1::RUN_CONTROL_INTENT_CANCEL);
+
+  SECTION("a different principal cannot, and is told the run does not exist") {
+    cs::cancel_run_request theirs;
+    theirs.set_request_id(request_uuid(0x42));
+    theirs.set_run_id(run_id);
+    theirs.set_expected_event_sequence(started->run().last_event_sequence());
+    auto refused = service.cancel_run(theirs, other_principal);
+    REQUIRE_FALSE(refused.has_value());
+    // The same non-leaking answer an absent run gives (ADR-0047): a refusal
+    // must not become an existence oracle.
+    CHECK(refused.error().message() == "workflow run does not exist");
+  }
+}
+
+TEST_CASE("omitting the console session does not reach a console-linked run", "[daemon][bundle][admission][control][adr-0057]") {
+  // The arm-confusion negative. The two authorization bases are chosen by what
+  // the request declares, never tried in turn — otherwise a caller could reach
+  // another principal's console-linked run simply by leaving the field out.
+  admission_workspace workspace("control-arms");
+  auto                connection = open_database(workspace.database_path());
+  migrate(connection);
+  centurion::store::bundle_repository      bundles(connection);
+  centurion::store::workflow_repository    workflows(connection);
+  centurion::store::run_control_repository controls(connection);
+  const auto                               bundle = install_open_bundle(bundles);
+  cs::run_service                          service(
+      workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, &controls, {}, {}, {}, &bundles);
+
+  auto request = start_request(request_uuid(0x50));
+  string_field(request, "target", "index-a");
+  auto started = service.start_bundle_run(request, host_principal);
+  REQUIRE(started.has_value());
+
+  // A run this caller did not admit, and which carries no admission row at
+  // all, is unreachable through the console-less arm however the caller asks.
+  cs::cancel_run_request cancel;
+  cancel.set_request_id(request_uuid(0x51));
+  cancel.set_run_id(std::string(unadmitted_run_id));
+  cancel.set_expected_event_sequence(1);
+  auto refused = service.cancel_run(cancel, host_principal);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().message() == "workflow run does not exist");
 }
 
 TEST_CASE("an empty input is accepted and a fresh cursor yields empty state rather than invented completion",

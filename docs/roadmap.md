@@ -26,8 +26,10 @@ though a consumer that ships no C++ at all no longer needs one, because the
 stock daemon installs bundles from a configured directory at startup
 ([ADR-0055](adr/0055-configured-bundle-directory.md), task 6718); the owner-only Unix listener still
 cannot be started without the loopback TCP adapter; a bundle-admitted run still
-cannot be cancelled or answered through any transport, because both operations
-require a selected console session; and a run's terminal failure reason reaches
+cannot be ANSWERED through any transport, because `AnswerInteraction` requires a
+selected console session (it can now be cancelled, paused and resumed by its
+admitting principal — [ADR-0057](adr/0057-bundle-admitted-run-control.md), task
+6576); and a run's terminal failure reason reaches
 no client surface at all, because the committed payload spells the code the
 store's way while the wire message expects the Protobuf enum name.
 

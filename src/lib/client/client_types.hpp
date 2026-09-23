@@ -202,7 +202,9 @@ public:
 
 /** @brief Parameters for `CancelRun` through selected-console lineage. */
 struct cancel_run_input {
-  std::string                console_session_id_;        /**< Selected durable console session. */
+  /** Selected durable console session; EMPTY for a bundle-admitted run, which
+      has no console link and is authorized by its admission (ADR-0057). */
+  std::string                console_session_id_;
   std::string                run_id_;                    /**< Run to cancel. */
   std::uint64_t              expected_event_sequence_{}; /**< Optimistic expected cursor. */
   std::optional<std::string> request_id_{};              /**< Empty generates a fresh UUIDv7 idempotency key. */

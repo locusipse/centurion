@@ -909,13 +909,22 @@ auto admit_control(store::run_control_repository* repository, store::run_control
     return std::unexpected(error(error_code::unavailable, "run control is unavailable"));
   if (principal.empty())
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
-  if (!is_uuid_v7(request_id) || !is_uuid_v7(console_session_id) || !is_uuid_v7(run_id))
+  // An EMPTY console session is the bundle-admitted control path (ADR-0057):
+  // such a run has no console link by schema fence, so it is authorized by its
+  // admission row instead. A console session that is PRESENT must still be a
+  // canonical identifier — an unparseable one is a malformed request, not an
+  // invitation to fall back to the other authorization basis.
+  if (!is_uuid_v7(request_id) || !is_uuid_v7(run_id) || (!console_session_id.empty() && !is_uuid_v7(console_session_id)))
     return std::unexpected(
         error(error_code::invalid_argument, "request_id, console_session_id, and run_id must be canonical UUIDv7 values"));
 
   static crypto::uuid_v7_source identifiers;
-  const auto                    semantic = canonical_control_request(console_session_id, run_id, expected_event_sequence);
-  auto                          result   = repository->control(store::run_control_request{
+  // The digest covers the console session, so a bundle-admitted control and a
+  // console-originated one over the same run are DIFFERENT request identities.
+  // That is correct: they are authorized differently, and replaying one must
+  // not answer for the other.
+  const auto semantic = canonical_control_request(console_session_id, run_id, expected_event_sequence);
+  auto       result   = repository->control(store::run_control_request{
       .operation_               = operation,
       .console_session_id_      = std::string(console_session_id),
       .run_id_                  = std::string(run_id),
@@ -1170,7 +1179,7 @@ auto run_service::prepare_run_follow(const prepare_run_follow_request& request, 
     -> std::expected<prepare_run_follow_response, error> {
   if (principal.empty())
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
-  if (!is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.run_id()))
+  if (!is_uuid_v7(request.run_id()) || (!request.console_session_id().empty() && !is_uuid_v7(request.console_session_id())))
     return std::unexpected(error(error_code::invalid_argument, "console_session_id and run_id must be canonical UUIDv7 values"));
   if (_console_repository == nullptr)
     return std::unexpected(error(error_code::unavailable, "console-linked run follow is unavailable"));
