@@ -1,0 +1,13 @@
+add_executable(centurion_exec_tests exec_tests.cpp)
+
+set_target_properties(centurion_exec_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_exec_tests
+  PRIVATE centurion::exec centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_exec_tests
+  TEST_PREFIX "centurion.exec."
+  PROPERTIES LABELS "exec;unit")
