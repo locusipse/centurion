@@ -503,7 +503,7 @@ TEST_CASE("SCN-2665 a lost acknowledgement replays the same run and a changed in
   }
 }
 
-TEST_CASE("cancel_run keeps its existing selected-console semantics through the client", "[client][cancel]") {
+TEST_CASE("cancel_run authorizes by console lineage or by bundle admission, chosen by the request", "[client][cancel]") {
   client_harness harness(mapped_principal);
   std::string    run_id;
   {
@@ -529,13 +529,31 @@ TEST_CASE("cancel_run keeps its existing selected-console semantics through the 
     CHECK(cancelled->run_.status_ == "RUN_STATUS_CANCELLED");
   }
 
-  SECTION("a bundle-admitted run has no console to cancel through, and this client reports that rather than hanging") {
-    // A non-console run has no console session to name; CancelRun's existing
-    // contract requires a canonical UUIDv7 console_session_id, so an absent
-    // one is refused before any control decision -- not silently ignored, not
-    // a hang.
+  SECTION("omitting the console session is a request shape, and reaches only a run this caller admitted") {
+    // ADR-0057 changed this contract. An absent console session used to be
+    // refused as `invalid_argument` before any control decision; it is now the
+    // bundle-admitted path, authorized against `bundle_run_admissions`.
+    //
+    // This run came from `start_run`, so it carries NO admission row, and the
+    // console-less arm must not reach it: the answer is the same non-leaking
+    // `not_found` an absent run gives, never `invalid_argument` (which would
+    // confirm the run exists) and never success (which would let any caller
+    // control any console-less run by omitting one field).
+    //
+    // The positive case — the admitting principal cancelling its own bundle
+    // run — is covered at the service level in
+    // tests/daemon/bundle_admission_tests.cpp, where a bundle can be installed.
     auto cancelled =
         cc::cancel_run(harness.endpoint, {.console_session_id_ = "", .run_id_ = run_id, .expected_event_sequence_ = 1U});
+    REQUIRE_FALSE(cancelled.has_value());
+    CHECK(cancelled.error().code_ == cc::error_code::not_found);
+  }
+
+  SECTION("a console session that is present must still be canonical") {
+    // The arms are chosen by what the request declares: a malformed session is
+    // a malformed request, not a switch to the admission basis.
+    auto cancelled = cc::cancel_run(harness.endpoint,
+                                    {.console_session_id_ = "not-a-uuid", .run_id_ = run_id, .expected_event_sequence_ = 1U});
     REQUIRE_FALSE(cancelled.has_value());
     CHECK(cancelled.error().code_ == cc::error_code::invalid_argument);
   }

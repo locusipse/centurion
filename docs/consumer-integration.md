@@ -504,12 +504,20 @@ diff, or byte-compare a result projection. Tracked as **task 6729**.
 
 ### Cancellation
 
-`CancelRun` and `AnswerInteraction` both still require a selected console
-session, so a bundle-admitted (console-less) run **cannot be cancelled or
-answered through any transport**. Stopping a `watch_run` follow ends the
-observation, not the run: the run keeps exactly the status and durable head it
-had. A consumer whose design needs to stop a bundle run must today bound it in
-the workflow or in its own handler, not from the client.
+`CancelRun`, `PauseRun` and `ResumeRun` now accept a request with **no**
+console session, authorized by the run's admission row
+([ADR-0057](adr/0057-bundle-admitted-run-control.md)): the principal that
+started a bundle run may control it. Leave `console_session_id_` empty and pass
+the run id. A caller that did not admit the run is refused with the same
+non-leaking `not_found` an absent run gives, and a request that DOES name a
+console session is authorized exactly as before — the two bases are chosen by
+what the request declares and are never tried in turn.
+
+`AnswerInteraction` still requires a selected console session, so a
+bundle-admitted run cannot be answered through any transport.
+
+Stopping a `watch_run` follow ends the observation, not the run: the run keeps
+exactly the status and durable head it had.
 
 ## What remains the consumer's own work
 
