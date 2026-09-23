@@ -192,9 +192,19 @@ TEST_CASE("the whole process group dies, not just the command", "[exec][supervis
   auto request      = request_in(scratch, parent, {});
   request.deadline_ = std::chrono::milliseconds{400};
 
-  auto outcome = run(request);
+  const auto started = std::chrono::steady_clock::now();
+  auto       outcome = run(request);
+  const auto elapsed = std::chrono::steady_clock::now() - started;
   REQUIRE(outcome.has_value());
   CHECK(outcome->disposition_ == disposition::timed_out);
+
+  // The elapsed time is load-bearing, not decoration. A surviving grandchild
+  // holds the output pipes open, so `run` blocks until it exits on its own —
+  // and the `sleep 30` below would then be dead by the time this case looked
+  // at it, letting a supervisor that kills only the direct child pass the
+  // liveness assertion. Bounding the wall clock well under that 30s is what
+  // makes the leak observable at all.
+  CHECK(elapsed < std::chrono::seconds{10});
 
   REQUIRE(std::filesystem::exists(pid_file));
   std::ifstream in(pid_file);
@@ -202,8 +212,13 @@ TEST_CASE("the whole process group dies, not just the command", "[exec][supervis
   in >> grandchild;
   REQUIRE(grandchild > 0);
 
-  // Give the signal a moment to land, then assert the grandchild is gone.
-  for (int attempt = 0; attempt < 50 && alive(grandchild); ++attempt) {
+  // Give the signal time to land, then assert the grandchild is gone. The
+  // claim is that the group dies, not that it dies within any particular
+  // window, so the bound is generous: a tight one fails under parallel load
+  // and reads as the supervisor leaking a grandchild, which is the one
+  // conclusion this case exists to support. It still ends promptly in the
+  // normal case, and still fails if the process is genuinely orphaned.
+  for (int attempt = 0; attempt < 250 && alive(grandchild); ++attempt) {
     std::this_thread::sleep_for(std::chrono::milliseconds{20});
   }
   CHECK_FALSE(alive(grandchild));
