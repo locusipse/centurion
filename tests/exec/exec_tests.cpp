@@ -189,8 +189,14 @@ TEST_CASE("the whole process group dies, not just the command", "[exec][supervis
   const auto              pid_file = scratch.path() / "grandchild.pid";
   const auto parent = scratch.script("parent.sh", std::format("sleep 30 &\necho $! > {}\nsleep 30\n", pid_file.string()));
 
-  auto request      = request_in(scratch, parent, {});
-  request.deadline_ = std::chrono::milliseconds{400};
+  auto request = request_in(scratch, parent, {});
+  // Long enough that the script reliably reaches its `echo $! > …` before the
+  // deadline fires, even on a loaded machine — a 400ms deadline killed the
+  // group mid-setup and the case then failed on a missing pid file, which
+  // looks nothing like the leak it is meant to detect. Still far below the
+  // grandchild's own 30s lifetime, which is what the elapsed-time bound below
+  // discriminates against.
+  request.deadline_ = std::chrono::seconds{3};
 
   const auto started = std::chrono::steady_clock::now();
   auto       outcome = run(request);
@@ -236,6 +242,56 @@ TEST_CASE("output beyond the limit is dropped and marked truncated", "[exec][sup
   REQUIRE(outcome.has_value());
   CHECK(outcome->standard_output_.size() <= 256);
   CHECK(outcome->output_truncated_);
+}
+
+TEST_CASE("the output ceiling never splits a multi-byte character", "[exec][supervisor][encoding][5806]") {
+  // The encoder can repair invalid UTF-8, but a ceiling that cuts mid-sequence
+  // would be MANUFACTURING the corruption it then repairs: the transcript gets
+  // marked lossy because of our limit rather than because of what the command
+  // wrote. This drives a real child so the backoff is exercised where it
+  // actually runs, not only where it is unit-tested.
+  const scratch_directory scratch("boundary");
+  // The characters are written as LITERAL BYTES in the script, not as `\u`
+  // escapes: /bin/sh does not expand those, so an escaped fixture emits plain
+  // ASCII and the case silently tests nothing. Three-byte characters mean most
+  // ceilings land mid-sequence.
+  const auto multibyte = scratch.script("wide.sh", "i=0\nwhile [ $i -lt 200 ]; do printf '日本語'; i=$((i+1)); done\n");
+
+  for (const std::size_t limit : {7U, 8U, 9U, 10U, 64U, 100U}) {
+    INFO(limit);
+    auto request          = request_in(scratch, multibyte, {});
+    request.output_limit_ = limit;
+
+    auto outcome = run(request);
+    REQUIRE(outcome.has_value());
+    const auto& captured = outcome->standard_output_;
+    CHECK(captured.size() <= limit);
+
+    // What survived is whole characters and nothing else.
+    std::size_t offset = 0U;
+    while (offset < captured.size()) {
+      const auto lead   = static_cast<unsigned char>(captured[offset]);
+      std::size_t width = 0U;
+      if (lead < 0x80U) {
+        width = 1U;
+      } else if ((lead & 0xE0U) == 0xC0U) {
+        width = 2U;
+      } else if ((lead & 0xF0U) == 0xE0U) {
+        width = 3U;
+      } else if ((lead & 0xF8U) == 0xF0U) {
+        width = 4U;
+      }
+      REQUIRE(width > 0U);
+      REQUIRE(offset + width <= captured.size());
+      offset += width;
+    }
+    CHECK(offset == captured.size());
+
+    // And the encoder agrees it is faithful: nothing had to be replaced.
+    const auto encoded = centurion::exec::encode_stream(captured, outcome->output_truncated_);
+    CHECK(encoded.encoding_ == centurion::exec::stream_encoding::utf8);
+    CHECK(encoded.replacements_ == 0U);
+  }
 }
 
 TEST_CASE("a failing command reports its exit status rather than an error", "[exec][supervisor]") {

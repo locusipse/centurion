@@ -33,6 +33,8 @@
  */
 export module centurion.exec;
 
+export import :encoding;
+
 import std;
 
 export namespace centurion::exec {

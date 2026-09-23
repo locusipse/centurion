@@ -45,7 +45,16 @@ auto append_bounded(std::string& sink, bool& truncated, std::size_t limit, const
   }
   const auto room = limit - sink.size();
   if (length > room) {
+    // Back the cut off to a character boundary. Cutting mid-sequence would
+    // produce invalid UTF-8 that the command never wrote, so the ceiling would
+    // be manufacturing the corruption the encoder then has to repair — and the
+    // stream would be marked lossy because of our limit rather than its output.
+    //
+    // The chunk is appended first so the backoff sees the sequence whole: a
+    // multi-byte character split across two reads is intact in `sink`, and only
+    // the ceiling itself can divide it.
     sink.append(data, room);
+    sink.resize(boundary_before(sink, sink.size()));
     truncated = true;
     return;
   }
