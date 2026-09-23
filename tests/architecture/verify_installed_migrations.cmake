@@ -69,7 +69,9 @@ set(expected_migrations
     0027_bundle_admission_authorization.down.sql
     0027_bundle_admission_authorization.up.sql
     0028_bundle_admission_lifecycle.down.sql
-    0028_bundle_admission_lifecycle.up.sql)
+    0028_bundle_admission_lifecycle.up.sql
+    0029_command_execution_ledger.down.sql
+    0029_command_execution_ledger.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -103,4 +105,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 28 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 29 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

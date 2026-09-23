@@ -345,7 +345,13 @@ TEST_CASE("populated bundle history survives a migration 0026 roundtrip and bloc
     REQUIRE(migrations.run(connection).has_value());
     centurion::store::bundle_repository bundles(connection);
     REQUIRE(bundles.install(install_request(bundle_uuid(0x80), reindex_identity(), reindex_definition())).has_value());
-    // Step past 0028 first, which drops the lifecycle slice and refuses nothing
+    // Step past 0029 first, which drops the command ledger and refuses nothing
+    // while no command has run.
+    auto stepped_past_command_ledger = migrations.revert(connection);
+    REQUIRE(stepped_past_command_ledger.has_value());
+    REQUIRE(stepped_past_command_ledger->has_value());
+    CHECK(**stepped_past_command_ledger == 29);
+    // Then past 0028, which drops the lifecycle slice and refuses nothing
     // while no version has been withdrawn. Prepended rather than renumbered:
     // incrementing an existing step would silently shorten this ladder by one
     // while still passing, and renumbering would put a clean downgrade under test
@@ -373,6 +379,11 @@ TEST_CASE("populated bundle history survives a migration 0026 roundtrip and bloc
   // every identity it had.
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  auto reverted_command_ledger = migrations.revert(connection);
+  INFO((reverted_command_ledger.has_value() ? std::string_view{} : reverted_command_ledger.error().message()));
+  REQUIRE(reverted_command_ledger.has_value());
+  REQUIRE(reverted_command_ledger->has_value());
+  CHECK(**reverted_command_ledger == 29);
   auto reverted_bundle_lifecycle = migrations.revert(connection);
   INFO((reverted_bundle_lifecycle.has_value() ? std::string_view{} : reverted_bundle_lifecycle.error().message()));
   REQUIRE(reverted_bundle_lifecycle.has_value());
@@ -913,6 +924,12 @@ TEST_CASE("migration 0028 refuses a downgrade that would return a withdrawn bund
   centurion::store::bundle_repository bundles(connection);
   REQUIRE(install_version(bundles, 1, 0x110, 0x111).id_ == bundle_uuid(0x110));
 
+  // 0029 sits above 0028 and this database ran no command, so it steps down
+  // cleanly and leaves 0028 as the migration under test.
+  auto stepped_past_command_ledger = migrations.revert(connection);
+  REQUIRE(stepped_past_command_ledger.has_value());
+  REQUIRE(stepped_past_command_ledger->has_value());
+
   // Positive control first: with nothing withdrawn the downgrade is clean, so the
   // refusal below is the guard rather than a down migration that never works.
   auto clean = migrations.revert(connection);
@@ -926,6 +943,9 @@ TEST_CASE("migration 0028 refuses a downgrade that would return a withdrawn bund
   // started, so discarding it would silently re-admit a version an operator
   // withdrew. The downgrade aborts instead.
   REQUIRE(bundles.retire("acme.reindex", 1, bundle_time(1)).has_value());
+  auto stepped_past_again = migrations.revert(connection);
+  REQUIRE(stepped_past_again.has_value());
+  REQUIRE(stepped_past_again->has_value());
   auto refused = migrations.revert(connection);
   REQUIRE_FALSE(refused.has_value());
   CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundle_lifecycle") == 1);

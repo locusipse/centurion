@@ -1896,6 +1896,69 @@ committed retention and audit-hold policy and is never deleted by staging cleanu
 
 Many-to-many citation link between context records and artifacts.
 
+#### `command_executions` (migration 0029 schema)
+
+Migration 0029 records every command the supervisor of
+[ADR-0058](adr/0058-workspace-execution-supervisor.md) ran, long after the
+process itself is gone. It answers *what did this host run, under whose policy,
+and how did it end* — a question about the past, which is why it is a durable
+append-only ledger rather than runtime state.
+
+| Column | Meaning |
+|---|---|
+| `id` | Execution identifier |
+| `activity_id`, `attempt_id` | Owning activity and the concrete attempt that ran it |
+| `workspace_id` | Workspace the command ran in, when it ran in one |
+| `kind` | `command` or `provider_agent`; ceilings and network posture are chosen per kind |
+| `policy_entry_name`, `policy_digest` | The frozen policy entry this command was admitted under |
+| `executable_path` | Absolute executable, never a searched name |
+| `argument_digest` | Digest of the canonical argument vector — never the arguments |
+| `intent_operation_key` | The `activity_effect_records` intent this execution was admitted under |
+| `terminal_class` | `completed`, `failed`, `timed_out`, `spawn_failed`, `workspace_busy`, or `cancelled` |
+| `exit_status`, `termination_signal` | How a child that actually ran ended |
+| `transcript_artifact_id` | Staged transcript, when output was captured |
+| `usage_json` | Provider-reported usage, for `provider_agent` rows |
+| `started_at`, `completed_at` | Epoch-millisecond lifecycle timestamps |
+
+**Arguments are never stored, only their digest.** An argument tail can carry a
+secret, which is the same reason the telemetry surface redacts it; a digest
+still proves two executions ran the same vector without keeping the vector.
+
+**Process identity is not duplicated here.** Whether an effect provably started,
+and the typed process claim that proves it, live in `activity_effect_records`
+(ADR-0045/0046). A second copy in this ledger would give recovery two answers
+and no rule for choosing between them.
+
+`spawn_failed` and `workspace_busy` mean no child ever existed, so a CHECK
+refuses an exit status or signal beside either. The pairing is a constraint
+rather than a convention so reconciliation can classify an outcome without
+parsing, and so no reader ever meets a row whose two halves disagree.
+
+#### `workspace_execution_leases` (migration 0029 schema)
+
+Where the ledger above is about the past, this table is about the present: *is a
+workspace busy right now*. `workspace_id` is the PRIMARY KEY, so exclusivity is
+a property of the schema — a second holder cannot be inserted at all, and no
+counter or advisory convention can drift out of agreement with it.
+
+| Column | Meaning |
+|---|---|
+| `workspace_id` | Leased workspace; primary key, so one holder at most |
+| `execution_id` | The execution holding it |
+| `owning_attempt_id` | The attempt that owns the lease |
+| `acquired_at` | When it was taken |
+| `expires_at` | Advisory bound on a waiter, never an authorization to steal |
+
+A command that cannot take the lease ends `workspace_busy`, which is terminal
+and not retried by the supervisor: queueing it would turn a bounded wait into an
+unbounded one. A daemon that dies holding a lease is resolved through the
+`opaque_effect` reconciliation path keyed on `owning_attempt_id`, not by
+inferring abandonment from `expires_at` — an expiry cannot distinguish a crashed
+holder from a slow command, so it bounds how long a reader waits and nothing
+more. The owner is an attempt rather than a `tool_calls` row because that table
+admits exactly one `tool_name`, and a lease taken for a command could never name
+a row in it.
+
 ### External integration sagas
 
 #### `integration_operations`
