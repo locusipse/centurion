@@ -84,6 +84,9 @@ target_link_libraries(
   centuriond
   PRIVATE centurion::runtime centurion::daemon_lifecycle centurion::daemon_healthcheck
           centurion::daemon_bundles
+          # ADR-0056: the daemon composes an empty extension registry when it
+          # serves bundles, which is what turns on the lua-5.5-v3/v4 evaluators.
+          centurion::extension
           centurion::runtime_policy
           centurion::host
           centurion::daemon_workspace_tool_config
