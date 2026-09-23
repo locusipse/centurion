@@ -65,6 +65,7 @@ export class rpc_request_repository;
 export class rpc_audit_repository;
 export class artifact_repository;
 export class bundle_repository;
+export class command_execution_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
 export class database {
@@ -87,6 +88,7 @@ export class database {
   friend class rpc_audit_repository;
   friend class artifact_repository;
   friend class bundle_repository;
+  friend class command_execution_repository;
 
 public:
   /** @brief Destroy the connection, closing it when still open. */
@@ -4120,6 +4122,149 @@ public:
    * Intended for use during shutdown before quiescing the notifier.
    */
   auto clear_event_hook() noexcept -> void;
+};
+
+/** @brief What kind of child a supervised execution started (migration 0029). */
+export enum class command_kind {
+  command,        /**< A workflow's own command, run under a policy entry. */
+  provider_agent, /**< A headless provider agent process. */
+};
+
+/** @brief How a supervised execution ended. */
+export enum class command_terminal_class {
+  completed,      /**< The child ran and exited successfully. */
+  failed,         /**< The child ran and reported failure. */
+  timed_out,      /**< The supervisor ended the child on its deadline. */
+  spawn_failed,   /**< No child was ever started. */
+  workspace_busy, /**< The workspace lease was held, so nothing ran. */
+  cancelled,      /**< The child was ended by a cancellation. */
+};
+
+/** @brief The frozen description of one command, recorded before it runs. */
+export struct command_execution_request {
+  std::string                id_;                   /**< Canonical UUIDv7 execution identity. */
+  std::string                activity_id_;          /**< Owning logical activity. */
+  std::string                attempt_id_;           /**< Concrete attempt running it. */
+  std::optional<std::string> workspace_id_;         /**< Workspace it runs in, when it runs in one. */
+  command_kind               kind_{};               /**< Which kind of child this is. */
+  std::string                policy_entry_name_;    /**< Policy entry it was admitted under. */
+  std::string                policy_digest_;        /**< Lowercase SHA-256 of that frozen entry. */
+  std::string                executable_path_;      /**< Absolute executable, never a searched name. */
+  std::string                argument_digest_;      /**< Lowercase SHA-256 of the canonical argv. */
+  std::string                intent_operation_key_; /**< Attempt-scoped intent this was admitted under. */
+  timestamp                  started_at_{};         /**< When supervision began. */
+};
+
+/** @brief How a supervised execution ended, recorded when it does. */
+export struct command_execution_outcome {
+  command_terminal_class      terminal_class_{};         /**< Constrained terminal classification. */
+  std::optional<std::int64_t> exit_status_;              /**< Status of a child that exited. */
+  std::optional<std::int64_t> termination_signal_;       /**< Signal that ended a child. */
+  std::optional<std::string>  transcript_artifact_id_;   /**< Staged transcript, when captured. */
+  std::optional<std::string>  usage_json_;               /**< Provider-reported usage, when any. */
+  timestamp                   completed_at_{};           /**< When supervision ended. */
+};
+
+/** @brief One workspace's current execution lease. */
+export struct workspace_execution_lease {
+  std::string workspace_id_;      /**< Leased workspace; at most one row exists per workspace. */
+  std::string execution_id_;      /**< Execution holding it. */
+  std::string owning_attempt_id_; /**< Attempt that owns it, and the reconciliation key. */
+  timestamp   acquired_at_{};     /**< When it was taken. */
+  timestamp   expires_at_{};      /**< Advisory bound on a waiter; never a licence to steal. */
+};
+
+/** @brief The result of asking to start one command. */
+export struct command_admission {
+  /**
+   * @brief Whether the command may run.
+   *
+   * False means the workspace lease was held. The execution is already
+   * recorded terminal as `workspace_busy` in that case, so a refusal is a
+   * durable fact rather than something the caller must remember to write.
+   */
+  bool admitted_{};
+  /** @brief The lease taken, present exactly when `admitted_` is true. */
+  std::optional<workspace_execution_lease> lease_;
+};
+
+/**
+ * @brief Durable ledger of supervised commands, and the per-workspace lease
+ *        that serialises them (migration 0029, ADR-0058/ADR-0059).
+ *
+ * Two questions with different lifetimes are kept apart here. `begin` and
+ * `finish` write history that outlives the process; the lease they take and
+ * release answers whether a workspace is busy right now.
+ *
+ * Exclusivity is not this class's invariant to maintain: `workspace_id` is the
+ * lease table's primary key, so a second holder cannot be inserted even if
+ * this code is wrong about who holds one.
+ *
+ * This repository never waits. A caller that wants the frozen bounded wait
+ * retries `begin` itself, because a store repository must not sleep while
+ * holding a connection.
+ */
+export class command_execution_repository {
+  database* _database;
+
+public:
+  /** @brief Attach the repository to an open database. @param target Database that must outlive this repository. */
+  explicit command_execution_repository(database& target) noexcept;
+
+  /**
+   * @brief Record one command and take its workspace lease, atomically.
+   * @param request The frozen description of the command.
+   * @param lease_expires_at Advisory bound recorded on the lease.
+   * @return Whether the command was admitted, or a classified store error.
+   *
+   * A command whose workspace lease is already held is NOT queued: it is
+   * recorded terminal as `workspace_busy` and refused, because queueing turns a
+   * bounded wait into an unbounded one. Both outcomes commit in one
+   * transaction, so a crash can never leave a lease without its execution row
+   * or an execution row that silently never took the lease it claims.
+   *
+   * A command with no workspace takes no lease and is always admitted.
+   */
+  auto begin(const command_execution_request& request, timestamp lease_expires_at)
+      -> std::expected<command_admission, error>;
+
+  /**
+   * @brief Record how one command ended and release its lease, atomically.
+   * @param execution_id Identity returned by `begin`.
+   * @param outcome How supervision ended.
+   * @return Nothing, or a classified store error.
+   *
+   * Release is not a separate step a caller can forget or a crash can skip
+   * between: the same transaction that makes the execution terminal removes the
+   * lease. Every terminal path — completion, deadline, cancellation, spawn
+   * failure — therefore releases by construction rather than by discipline.
+   *
+   * Finishing an already-terminal execution is refused with
+   * `error_code::invalid_state`: an outcome is recorded once.
+   */
+  auto finish(std::string_view execution_id, const command_execution_outcome& outcome) -> std::expected<void, error>;
+
+  /**
+   * @brief Read the lease one workspace currently holds.
+   * @param workspace_id Workspace to inspect.
+   * @return The lease, empty when the workspace is free, or a classified store error.
+   *
+   * An expired `expires_at` does NOT make this return empty. Expiry bounds how
+   * long a caller waits; it is not evidence the holder is gone, and a daemon
+   * that died holding a lease is resolved through the `opaque_effect`
+   * reconciliation path keyed on `owning_attempt_id_`.
+   */
+  [[nodiscard]] auto lease_for(std::string_view workspace_id) const
+      -> std::expected<std::optional<workspace_execution_lease>, error>;
+
+  /**
+   * @brief Read the terminal classification of one execution.
+   * @param execution_id Execution identity.
+   * @return The classification, empty while the execution is still running or
+   *         absent, or a classified store error.
+   */
+  [[nodiscard]] auto terminal_class_of(std::string_view execution_id) const
+      -> std::expected<std::optional<command_terminal_class>, error>;
 };
 
 } // namespace centurion::store

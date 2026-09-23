@@ -71,6 +71,24 @@ live in `activity_effect_records` (ADR-0045/0046). A copy in this ledger would
 give recovery two answers and no rule for choosing between them, and the copy
 would be the one written by the less careful path.
 
+### A running execution has no terminal class, and says so
+
+The ledger row must exist before its outcome does, because the lease
+references it. `terminal_class` is therefore NULL until the command ends,
+rather than carrying a placeholder value: an execution interrupted by a crash
+and never finished would otherwise read as an ending somebody observed.
+`completed_at` separates the two states, and a CHECK ties the pair together so
+a row can never be half-running and half-over.
+
+### Release rides in the transaction that records the ending
+
+`finish` deletes the lease in the same transaction that makes the execution
+terminal. That is what makes "released on completion, deadline, cancellation
+and spawn failure" a property of the schema path rather than a discipline
+every caller must remember: there is one terminal path, and it cannot record
+an ending without giving the workspace back. An outcome is recorded once, so a
+late duplicate cannot reach the release at all.
+
 ### The terminal class and the exit status cannot disagree
 
 `spawn_failed` and `workspace_busy` mean no child existed, so a CHECK refuses an

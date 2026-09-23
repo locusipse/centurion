@@ -331,6 +331,45 @@ insert into command_executions (
     CHECK_FALSE(execute(path, "delete from activities"));
   }
 
+  SECTION("an execution is running or it is over, never half of each") {
+    // `completed_at` alone separates the two states. A row with an outcome and
+    // no completion time, or a completion time and no outcome, is neither one
+    // nor the other, and a reader would have to guess.
+    // `spawn_failed` is the terminal class here because it needs neither an
+    // exit status nor a signal, so only the pairing under test decides the
+    // outcome of each insert.
+    const auto row = [&](std::string_view id, std::string_view terminal, const std::string& completed) {
+      return execute(path, std::format(R"sql(
+insert into command_executions (
+  id, activity_id, attempt_id, kind, policy_entry_name, policy_digest, executable_path,
+  argument_digest, intent_operation_key, terminal_class, started_at, completed_at
+) values ('{}', '{}', '{}', 'command', 'planar.cli', '{}', '/bin/echo', '{}', 'exec-1/attempt-1',
+          {}, {}, {});
+)sql",
+                                       id, ids.activity_id, ids.attempt_id, sha, sha, terminal, now, completed));
+    };
+    const auto ended = std::format("{}", now + 10);
+
+    // Running: no class, no completion.
+    CHECK(row(ledger_uuid(0x240), "null", "null"));
+    // Over: both.
+    CHECK(row(ledger_uuid(0x241), "'spawn_failed'", ended));
+    // Neither.
+    CHECK_FALSE(row(ledger_uuid(0x242), "'spawn_failed'", "null"));
+    CHECK_FALSE(row(ledger_uuid(0x243), "null", ended));
+  }
+
+  SECTION("a running execution carries no exit status and no signal") {
+    CHECK_FALSE(execute(path, std::format(R"sql(
+insert into command_executions (
+  id, activity_id, attempt_id, kind, policy_entry_name, policy_digest, executable_path,
+  argument_digest, intent_operation_key, terminal_class, exit_status, started_at
+) values ('{}', '{}', '{}', 'command', 'planar.cli', '{}', '/bin/echo', '{}', 'exec-1/attempt-1',
+          null, 0, {});
+)sql",
+                                          ledger_uuid(0x244), ids.activity_id, ids.attempt_id, sha, sha, now)));
+  }
+
   SECTION("arguments are never stored, only their digest") {
     // Task 5808 redacts an argument tail at the telemetry surface because it
     // can carry a secret; the same reasoning is why there is no column for it

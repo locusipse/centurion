@@ -64,7 +64,12 @@ create table command_executions (
   -- `workspace_busy` is terminal and non-repairable on purpose (task 5805): a
   -- command that could not take the lease never ran, and queueing it would
   -- turn a bounded wait into an unbounded one.
-  terminal_class text not null check (terminal_class in (
+  -- NULL while the command is still running. A running row must exist before
+  -- its outcome does — the lease references it — and giving it a placeholder
+  -- class would make an execution interrupted by a crash, and never finished,
+  -- read as an ending somebody observed. The pairing with `completed_at` below
+  -- is what keeps "no class yet" from being mistaken for "no class ever".
+  terminal_class text check (terminal_class is null or terminal_class in (
     'completed', 'failed', 'timed_out', 'spawn_failed', 'workspace_busy', 'cancelled'
   )),
   exit_status integer check (exit_status is null or exit_status between -1 and 255),
@@ -78,11 +83,18 @@ create table command_executions (
   -- disagree with the first.
   started_at integer not null,
   completed_at integer check (completed_at is null or completed_at >= started_at),
+  -- An execution is running or it is over, and the two states are told apart
+  -- by `completed_at` alone. A row that carries an outcome without a
+  -- completion time, or a completion time without an outcome, is neither.
+  check ((terminal_class is null) = (completed_at is null)),
   -- A command that ended without running has no exit status and no signal;
-  -- one that ran has exactly one of the two. Encoded here so the pair cannot
-  -- drift into a state no reader knows how to interpret.
+  -- one that ran has exactly one of the two; one still running has neither
+  -- yet. Encoded here so the columns cannot drift into a combination no
+  -- reader knows how to interpret.
   check (
     case
+      when terminal_class is null
+        then exit_status is null and termination_signal is null
       when terminal_class in ('spawn_failed', 'workspace_busy')
         then exit_status is null and termination_signal is null
       else (exit_status is null) <> (termination_signal is null)

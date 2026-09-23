@@ -21085,4 +21085,488 @@ WHERE run_id = ?1
   }};
 }
 
+namespace {
+
+/** @brief The stored spelling of a command kind. */
+auto command_kind_name(command_kind kind) noexcept -> std::string_view {
+  switch (kind) {
+  case command_kind::command:
+    return "command";
+  case command_kind::provider_agent:
+    return "provider_agent";
+  }
+  return "command";
+}
+
+/** @brief The stored spelling of a terminal classification. */
+auto terminal_class_name(command_terminal_class terminal) noexcept -> std::string_view {
+  switch (terminal) {
+  case command_terminal_class::completed:
+    return "completed";
+  case command_terminal_class::failed:
+    return "failed";
+  case command_terminal_class::timed_out:
+    return "timed_out";
+  case command_terminal_class::spawn_failed:
+    return "spawn_failed";
+  case command_terminal_class::workspace_busy:
+    return "workspace_busy";
+  case command_terminal_class::cancelled:
+    return "cancelled";
+  }
+  return "failed";
+}
+
+/** @brief Parse a stored terminal classification, refusing an unknown spelling. */
+auto parse_terminal_class(std::string_view stored) -> std::expected<command_terminal_class, error> {
+  if (stored == "completed") {
+    return command_terminal_class::completed;
+  }
+  if (stored == "failed") {
+    return command_terminal_class::failed;
+  }
+  if (stored == "timed_out") {
+    return command_terminal_class::timed_out;
+  }
+  if (stored == "spawn_failed") {
+    return command_terminal_class::spawn_failed;
+  }
+  if (stored == "workspace_busy") {
+    return command_terminal_class::workspace_busy;
+  }
+  if (stored == "cancelled") {
+    return command_terminal_class::cancelled;
+  }
+  return std::unexpected(error(error_code::sqlite, std::format("unknown command terminal class '{}'", stored)));
+}
+
+/** @brief A command that never started carries neither an exit status nor a signal. */
+auto never_ran(command_terminal_class terminal) noexcept -> bool {
+  return terminal == command_terminal_class::spawn_failed || terminal == command_terminal_class::workspace_busy;
+}
+
+/** @brief Validate the frozen half of a command execution before any write. */
+auto validate_command_request(const command_execution_request& request) -> std::expected<void, error> {
+  if (!is_canonical_uuid_v7(request.id_)) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution identity must be a canonical UUIDv7"));
+  }
+  if (!is_canonical_uuid_v7(request.activity_id_)) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution activity must be a canonical UUIDv7"));
+  }
+  if (!is_canonical_uuid_v7(request.attempt_id_)) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution attempt must be a canonical UUIDv7"));
+  }
+  if (request.workspace_id_ && !is_canonical_uuid_v7(*request.workspace_id_)) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution workspace must be a canonical UUIDv7"));
+  }
+  if (request.policy_entry_name_.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution requires a policy entry name"));
+  }
+  if (!is_lowercase_sha256(request.policy_digest_)) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution policy digest must be lowercase SHA-256"));
+  }
+  // The executable is absolute because PATH is never consulted (ADR-0058): what
+  // runs must not depend on the daemon's environment.
+  if (request.executable_path_.empty() || !request.executable_path_.starts_with('/')) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution executable must be an absolute path"));
+  }
+  if (!is_lowercase_sha256(request.argument_digest_)) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution argument digest must be lowercase SHA-256"));
+  }
+  if (request.intent_operation_key_.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution requires an intent operation key"));
+  }
+  return {};
+}
+
+/** @brief Insert one ledger row, optionally already terminal. */
+auto insert_command_execution(sqlite3* connection, const command_execution_request& request,
+                              std::optional<command_terminal_class> terminal, std::optional<timestamp> completed_at)
+    -> std::expected<void, error> {
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO command_executions (
+    id, activity_id, attempt_id, workspace_id, kind, policy_entry_name, policy_digest,
+    executable_path, argument_digest, intent_operation_key, terminal_class,
+    exit_status, termination_signal, started_at, completed_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?13)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const auto bindings = std::array<std::pair<int, std::string_view>, 8>{{
+      {1, request.id_},
+      {2, request.activity_id_},
+      {3, request.attempt_id_},
+      {5, command_kind_name(request.kind_)},
+      {6, request.policy_entry_name_},
+      {7, request.policy_digest_},
+      {8, request.executable_path_},
+      {9, request.argument_digest_},
+  }};
+  for (const auto& [index, value] : bindings) {
+    if (auto bound = bind_text(connection, insert.get(), index, value, "bind command execution field"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (auto bound = bind_optional_text(connection, insert.get(), 4, request.workspace_id_, "bind command execution workspace");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, insert.get(), 10, request.intent_operation_key_, "bind command execution intent");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  // A running execution has no terminal class yet, and says so by storing
+  // NULL: a placeholder would make an execution interrupted by a crash read as
+  // an ending somebody observed.
+  const auto stored_terminal =
+      terminal ? std::optional<std::string>(std::string(terminal_class_name(*terminal))) : std::nullopt;
+  if (auto bound = bind_optional_text(connection, insert.get(), 11, stored_terminal, "bind command execution terminal class");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(insert.get(), 12, to_milliseconds(request.started_at_)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind command execution start"));
+  }
+  if (auto bound = bind_optional_timestamp(connection, insert.get(), 13, completed_at, "bind command execution completion");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "record command execution"));
+  }
+  return {};
+}
+
+} // namespace
+
+command_execution_repository::command_execution_repository(database& target) noexcept : _database(&target) {
+}
+
+auto command_execution_repository::begin(const command_execution_request& request, timestamp lease_expires_at)
+    -> std::expected<command_admission, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot record a command execution in a closed database"));
+  }
+  if (auto valid = validate_command_request(request); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  if (lease_expires_at < request.started_at_) {
+    return std::unexpected(error(error_code::invalid_data, "a command execution lease cannot expire before it is acquired"));
+  }
+
+  auto* connection = _database->_impl->connection;
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin command execution"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+
+  // Whether the workspace is busy is decided inside the same transaction that
+  // takes the lease, so two callers racing cannot both read "free" and both
+  // proceed. The primary key would refuse the second insert regardless; this
+  // read only decides which durable answer the loser gets.
+  bool workspace_is_busy = false;
+  if (request.workspace_id_) {
+    statement held;
+    if (auto prepared = held.prepare(connection, "SELECT 1 FROM workspace_execution_leases WHERE workspace_id = ?1");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, held.get(), 1, *request.workspace_id_, "bind lease workspace"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    const auto step = sqlite3_step(held.get());
+    if (step == SQLITE_ROW) {
+      workspace_is_busy = true;
+    } else if (step != SQLITE_DONE) {
+      auto failure = sqlite_error(connection, "read workspace execution lease");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+
+  if (workspace_is_busy) {
+    // Recorded terminal rather than queued, and recorded rather than merely
+    // refused: a command that could not run is a fact about this host worth
+    // keeping, and the caller cannot forget to write it.
+    if (auto recorded =
+            insert_command_execution(connection, request, command_terminal_class::workspace_busy, request.started_at_);
+        !recorded) {
+      rollback(connection);
+      return std::unexpected(std::move(recorded.error()));
+    }
+    if (auto committed = execute_sql(connection, "COMMIT", "commit refused command execution"); !committed) {
+      rollback(connection);
+      return std::unexpected(std::move(committed.error()));
+    }
+    return command_admission{.admitted_ = false, .lease_ = std::nullopt};
+  }
+
+  if (auto recorded = insert_command_execution(connection, request, std::nullopt, std::nullopt); !recorded) {
+    rollback(connection);
+    return std::unexpected(std::move(recorded.error()));
+  }
+
+  std::optional<workspace_execution_lease> lease;
+  if (request.workspace_id_) {
+    statement take;
+    if (auto prepared = take.prepare(connection, R"sql(
+INSERT INTO workspace_execution_leases (workspace_id, execution_id, owning_attempt_id, acquired_at, expires_at)
+VALUES (?1, ?2, ?3, ?4, ?5)
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    const auto bindings = std::array<std::pair<int, std::string_view>, 3>{{
+        {1, *request.workspace_id_},
+        {2, request.id_},
+        {3, request.attempt_id_},
+    }};
+    for (const auto& [index, value] : bindings) {
+      if (auto bound = bind_text(connection, take.get(), index, value, "bind workspace execution lease field"); !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+    }
+    if (sqlite3_bind_int64(take.get(), 4, to_milliseconds(request.started_at_)) != SQLITE_OK ||
+        sqlite3_bind_int64(take.get(), 5, to_milliseconds(lease_expires_at)) != SQLITE_OK) {
+      auto failure = sqlite_error(connection, "bind workspace execution lease times");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    if (sqlite3_step(take.get()) != SQLITE_DONE) {
+      auto failure = sqlite_error(connection, "take workspace execution lease");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    lease = workspace_execution_lease{
+        .workspace_id_      = *request.workspace_id_,
+        .execution_id_      = request.id_,
+        .owning_attempt_id_ = request.attempt_id_,
+        .acquired_at_       = request.started_at_,
+        .expires_at_        = lease_expires_at,
+    };
+  }
+
+  if (auto committed = execute_sql(connection, "COMMIT", "commit command execution"); !committed) {
+    rollback(connection);
+    return std::unexpected(std::move(committed.error()));
+  }
+  return command_admission{.admitted_ = true, .lease_ = std::move(lease)};
+}
+
+auto command_execution_repository::finish(std::string_view execution_id, const command_execution_outcome& outcome)
+    -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot finish a command execution in a closed database"));
+  }
+  if (never_ran(outcome.terminal_class_)) {
+    if (outcome.exit_status_ || outcome.termination_signal_) {
+      return std::unexpected(
+          error(error_code::invalid_data, "a command that never started cannot report an exit status or a signal"));
+    }
+  } else if (outcome.exit_status_.has_value() == outcome.termination_signal_.has_value()) {
+    return std::unexpected(
+        error(error_code::invalid_data, "a command that ran reports either an exit status or a signal, never both or neither"));
+  }
+
+  auto* connection = _database->_impl->connection;
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin command execution completion"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+
+  {
+    statement existing;
+    if (auto prepared = existing.prepare(connection, "SELECT completed_at FROM command_executions WHERE id = ?1"); !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, existing.get(), 1, execution_id, "bind command execution identity"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    const auto step = sqlite3_step(existing.get());
+    if (step == SQLITE_DONE) {
+      rollback(connection);
+      return std::unexpected(error(error_code::not_found, "no such command execution"));
+    }
+    if (step != SQLITE_ROW) {
+      auto failure = sqlite_error(connection, "read command execution");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    if (sqlite3_column_type(existing.get(), 0) != SQLITE_NULL) {
+      rollback(connection);
+      return std::unexpected(error(error_code::invalid_state, "a command execution outcome is recorded once"));
+    }
+  }
+
+  {
+    statement update;
+    if (auto prepared = update.prepare(connection, R"sql(
+UPDATE command_executions
+   SET terminal_class = ?2, exit_status = ?3, termination_signal = ?4,
+       transcript_artifact_id = ?5, usage_json = ?6, completed_at = ?7
+ WHERE id = ?1
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, update.get(), 1, execution_id, "bind command execution identity"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_text(connection, update.get(), 2, terminal_class_name(outcome.terminal_class_),
+                               "bind command execution terminal class");
+        !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    const auto bind_optional_integer = [&](int index, const std::optional<std::int64_t>& value) {
+      return value ? sqlite3_bind_int64(update.get(), index, *value) : sqlite3_bind_null(update.get(), index);
+    };
+    if (bind_optional_integer(3, outcome.exit_status_) != SQLITE_OK ||
+        bind_optional_integer(4, outcome.termination_signal_) != SQLITE_OK) {
+      auto failure = sqlite_error(connection, "bind command execution outcome");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    if (auto bound = bind_optional_text(connection, update.get(), 5, outcome.transcript_artifact_id_,
+                                        "bind command execution transcript");
+        !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_optional_text(connection, update.get(), 6, outcome.usage_json_, "bind command execution usage");
+        !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(update.get(), 7, to_milliseconds(outcome.completed_at_)) != SQLITE_OK) {
+      auto failure = sqlite_error(connection, "bind command execution completion");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    if (sqlite3_step(update.get()) != SQLITE_DONE) {
+      auto failure = sqlite_error(connection, "record command execution outcome");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+
+  // The release rides in the same transaction as the outcome. That is what
+  // makes "released on completion, deadline, cancellation and spawn failure"
+  // structural: there is one terminal path, and it cannot record an ending
+  // without giving the workspace back.
+  {
+    statement release;
+    if (auto prepared = release.prepare(connection, "DELETE FROM workspace_execution_leases WHERE execution_id = ?1");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, release.get(), 1, execution_id, "bind released execution"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(release.get()) != SQLITE_DONE) {
+      auto failure = sqlite_error(connection, "release workspace execution lease");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+
+  if (auto committed = execute_sql(connection, "COMMIT", "commit command execution outcome"); !committed) {
+    rollback(connection);
+    return std::unexpected(std::move(committed.error()));
+  }
+  return {};
+}
+
+auto command_execution_repository::lease_for(std::string_view workspace_id) const
+    -> std::expected<std::optional<workspace_execution_lease>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a workspace execution lease from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT workspace_id, execution_id, owning_attempt_id, acquired_at, expires_at
+  FROM workspace_execution_leases
+ WHERE workspace_id = ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, workspace_id, "bind lease workspace"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<workspace_execution_lease>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read workspace execution lease"));
+  }
+  auto leased_workspace = required_text(query.get(), 0, "workspace execution lease workspace");
+  if (!leased_workspace) {
+    return std::unexpected(std::move(leased_workspace.error()));
+  }
+  auto leased_execution = required_text(query.get(), 1, "workspace execution lease execution");
+  if (!leased_execution) {
+    return std::unexpected(std::move(leased_execution.error()));
+  }
+  auto owning_attempt = required_text(query.get(), 2, "workspace execution lease owner");
+  if (!owning_attempt) {
+    return std::unexpected(std::move(owning_attempt.error()));
+  }
+  return std::optional<workspace_execution_lease>{workspace_execution_lease{
+      .workspace_id_      = std::move(*leased_workspace),
+      .execution_id_      = std::move(*leased_execution),
+      .owning_attempt_id_ = std::move(*owning_attempt),
+      .acquired_at_       = from_milliseconds(sqlite3_column_int64(query.get(), 3)),
+      .expires_at_        = from_milliseconds(sqlite3_column_int64(query.get(), 4)),
+  }};
+}
+
+auto command_execution_repository::terminal_class_of(std::string_view execution_id) const
+    -> std::expected<std::optional<command_terminal_class>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a command execution from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT terminal_class, completed_at FROM command_executions WHERE id = ?1");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, execution_id, "bind command execution identity"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<command_terminal_class>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read command execution"));
+  }
+  // A running row carries no class at all, so there is nothing to interpret.
+  if (sqlite3_column_type(query.get(), 0) == SQLITE_NULL) {
+    return std::optional<command_terminal_class>{};
+  }
+  auto stored = required_text(query.get(), 0, "command execution terminal class");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  auto parsed = parse_terminal_class(*stored);
+  if (!parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  return std::optional<command_terminal_class>{*parsed};
+}
+
 } // namespace centurion::store

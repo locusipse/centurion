@@ -1,5 +1,6 @@
 add_executable(centurion_store_tests activity_contract_tests.cpp activity_effect_record_tests.cpp activity_repository_tests.cpp generalized_turn_migration_tests.cpp
                                      command_execution_ledger_tests.cpp
+                                     workspace_execution_lease_tests.cpp
                                      console_repository_tests.cpp interaction_repository_tests.cpp
                                      console_schema_tests.cpp model_registry_repository_tests.cpp run_control_repository_tests.cpp store_tests.cpp
                                      turn_repository_tests.cpp workflow_bundle_tests.cpp workflow_repository_tests.cpp workspace_repository_tests.cpp)

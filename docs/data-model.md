@@ -1914,7 +1914,7 @@ append-only ledger rather than runtime state.
 | `executable_path` | Absolute executable, never a searched name |
 | `argument_digest` | Digest of the canonical argument vector — never the arguments |
 | `intent_operation_key` | The `activity_effect_records` intent this execution was admitted under |
-| `terminal_class` | `completed`, `failed`, `timed_out`, `spawn_failed`, `workspace_busy`, or `cancelled` |
+| `terminal_class` | `completed`, `failed`, `timed_out`, `spawn_failed`, `workspace_busy`, or `cancelled`; NULL while the command is still running |
 | `exit_status`, `termination_signal` | How a child that actually ran ended |
 | `transcript_artifact_id` | Staged transcript, when output was captured |
 | `usage_json` | Provider-reported usage, for `provider_agent` rows |
@@ -1933,6 +1933,38 @@ and no rule for choosing between them.
 refuses an exit status or signal beside either. The pairing is a constraint
 rather than a convention so reconciliation can classify an outcome without
 parsing, and so no reader ever meets a row whose two halves disagree.
+
+**A running execution has no terminal class yet.** The row must exist before
+its outcome does, because `workspace_execution_leases` references it, and
+`terminal_class` is NULL until the outcome arrives rather than carrying a
+placeholder — an execution interrupted by a crash and never finished must not
+read as an ending somebody observed. `completed_at` is what separates the two
+states, and a CHECK ties them together: a row carrying an outcome without a
+completion time, or a completion time without an outcome, is neither running
+nor over and is refused. A running row also carries no exit status and no
+signal.
+
+### Writing the ledger
+
+`command_execution_repository` (`centurion.store`) owns both tables.
+
+`begin` records the execution and takes the workspace lease in ONE
+transaction, so a crash can never leave a lease without its execution row, or
+an execution row that silently never took the lease it claims. When the
+workspace lease is already held the command is not queued: it is recorded
+terminal as `workspace_busy` and refused, and that refusal is durable rather
+than something the caller must remember to write. A command with no workspace
+takes no lease and is always admitted.
+
+`finish` records the outcome and deletes the lease in ONE transaction. Release
+is therefore structural rather than a discipline: there is a single terminal
+path, and it cannot record an ending without giving the workspace back —
+which is what makes "released on completion, deadline, cancellation and spawn
+failure" true by construction. An outcome is recorded once; finishing an
+already-terminal execution is refused with `invalid_state`.
+
+Neither call waits. A caller wanting the frozen bounded wait retries `begin`
+itself, because a store repository must not sleep while holding a connection.
 
 #### `workspace_execution_leases` (migration 0029 schema)
 
