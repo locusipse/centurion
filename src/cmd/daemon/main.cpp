@@ -30,6 +30,7 @@
 import centurion.config;
 import centurion.daemon;
 import centurion.daemon.bundles;
+import centurion.extension;
 import centurion.daemon.config;
 import centurion.daemon.healthcheck;
 import centurion.daemon.lifecycle;
@@ -362,6 +363,27 @@ auto main(int argc, char** argv) -> int {
     runtime_configuration.liveness_holds_   = lifecycle->holds();
     runtime_configuration.admission_probe_  = lifecycle->admission();
     runtime_configuration.quiescence_probe_ = lifecycle->quiescence();
+  }
+
+  // A bundle is Lua, and Lua only evaluates when the runtime was given an
+  // extension registry: `register_activities` gates the whole
+  // contract-resolving composition -- including the `lua-5.5-v3`/`v4`
+  // evaluators -- on `runtime_configuration::extensions_` being set
+  // (ADR-0052). A daemon that installs bundles and composes no registry
+  // therefore ADMITS a bundle run and never evaluates it: the run sits
+  // runnable while the host retires on idle (ADR-0056).
+  //
+  // The registry is EMPTY because this daemon implements no extension
+  // contract of its own; that is enough, since the gate turns on the
+  // evaluators whatever the registry holds. A workflow that schedules a
+  // contract nobody implements then fails to resolve it -- a visible,
+  // diagnosable refusal -- instead of never running at all.
+  //
+  // Gated on `bundles_dir` so a daemon that serves no bundles keeps exactly
+  // its previous composition, which is what ADR-0052's "do not advertise a
+  // version you can dispatch nothing through" argument protects.
+  if (!runtime_configuration.bundles_path_.empty() && !runtime_configuration.extensions_) {
+    runtime_configuration.extensions_ = std::make_shared<extension::registry>();
   }
 
   // Bundle installation is a HOST-process step (ADR-0047) and the stock daemon

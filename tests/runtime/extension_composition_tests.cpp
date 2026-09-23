@@ -97,6 +97,51 @@ auto open_database(const std::filesystem::path& path) -> centurion::store::datab
   return std::move(*database);
 }
 
+/** @brief An activity-free workflow: exactly what a config-installed bundle carries when it schedules nothing. */
+constexpr std::string_view activity_free_source = R"lua(return workflow.complete(workflow.input()))lua";
+
+/** @brief Seed one definition and its pending run, choosing the source and engine version. */
+void seed_run_with(const std::filesystem::path& path, std::string_view source, std::string_view engine_version) {
+  auto                                  database = open_database(path);
+  centurion::store::workflow_repository workflows(database);
+  REQUIRE(workflows
+              .insert_definition(centurion::store::workflow_definition{
+                  .id_                    = std::string(definition_id),
+                  .name_                  = "extension-composition-tests",
+                  .version_               = 1,
+                  .source_                = std::string(source),
+                  .source_sha256_         = std::string(64, 'a'),
+                  .lua_version_           = "5.5",
+                  .engine_version_        = std::string(engine_version),
+                  .capabilities_json_     = "{}",
+                  .default_policy_json_   = "{}",
+                  .origin_                = centurion::store::workflow_origin::file,
+                  .created_by_session_id_ = std::nullopt,
+                  .created_at_            = composition_time(),
+              })
+              .has_value());
+  const auto snapshots = admission_snapshots();
+  REQUIRE(workflows
+              .create_run(centurion::store::new_workflow_run{
+                  .id_                    = std::string(run_id),
+                  .definition_id_         = std::string(definition_id),
+                  .parent_run_id_         = std::nullopt,
+                  .root_run_id_           = std::string(run_id),
+                  .continued_from_run_id_ = std::nullopt,
+                  .history_generation_    = 0,
+                  .parent_command_key_    = std::nullopt,
+                  .input_json_            = R"json({"subject":"in-tree-control"})json",
+                  .policy_snapshot_json_  = snapshots.first,
+                  .budget_snapshot_json_  = snapshots.second,
+                  .auto_resume_           = true,
+                  .event_id_              = std::string(event_id),
+                  .correlation_id_        = std::string(run_id),
+                  .started_payload_json_  = "{}",
+                  .created_at_            = composition_time(1),
+              })
+              .has_value());
+}
+
 /** @brief Seed the identical `lua-5.5-v3` definition and pending run both cases run. */
 void seed_contract_run(const std::filesystem::path& path) {
   auto                                  database = open_database(path);
@@ -218,6 +263,14 @@ void prepare(const std::filesystem::path& database_path) {
   seed_contract_run(database_path);
 }
 
+/** @brief Migrate, then seed one definition of the caller's choosing. */
+void prepare_with(const std::filesystem::path& database_path, std::string_view source, std::string_view engine_version) {
+  const auto migrated = centurion::daemon::migrate_database(database_path, CENTURION_MIGRATIONS);
+  INFO((migrated.has_value() ? std::string_view{} : migrated.error()));
+  REQUIRE(migrated.has_value());
+  seed_run_with(database_path, source, engine_version);
+}
+
 auto observe_run(const std::filesystem::path& database_path) -> centurion::store::workflow_run {
   auto                                  database = open_database(database_path);
   centurion::store::workflow_repository workflows(database);
@@ -255,6 +308,41 @@ TEST_CASE("a runtime composed without an extension registry leaves lua-5.5-v3 un
   REQUIRE(events.has_value());
   CHECK(std::ranges::none_of(
       *events, [](const centurion::store::workflow_event& event) { return event.event_type_ == "activity.scheduled"; }));
+}
+
+TEST_CASE("an EMPTY registry is enough to evaluate an activity-free workflow", "[runtime][extension][composition][adr-0056]") {
+  // The claim ADR-0056 rests on. The shipped daemon implements no extension
+  // contract, so the registry it composes for a bundle-serving host is empty —
+  // and the composition gate is on the registry EXISTING, not on it holding
+  // anything. Without this, a config-installed bundle is admitted and then
+  // never evaluated: the run sits runnable while the host retires on idle.
+  composition_workspace workspace;
+  prepare_with(workspace.database_path(), activity_free_source, "lua-5.5-v4");
+
+  const auto driven = drive_once(workspace.database_path(), std::make_shared<centurion::extension::registry>());
+  INFO((driven.has_value() ? std::string_view{} : driven.error()));
+  REQUIRE(driven.has_value());
+
+  const auto observed = observe_run(workspace.database_path());
+  CHECK(observed.status_ == centurion::store::run_status::completed);
+  REQUIRE(observed.result_json_.has_value());
+  CHECK(observed.result_json_->contains("in-tree-control"));
+}
+
+TEST_CASE("an activity-free workflow with NO registry is still never evaluated", "[runtime][extension][composition][adr-0056]") {
+  // The negative control, and the bug ADR-0056 fixes. Same definition, same
+  // run, registry absent: the evaluator is never registered, so the run is
+  // left exactly as seeded rather than completed or failed.
+  composition_workspace workspace;
+  prepare_with(workspace.database_path(), activity_free_source, "lua-5.5-v4");
+
+  const auto driven = drive_once(workspace.database_path(), nullptr);
+  REQUIRE(driven.has_value());
+
+  const auto observed = observe_run(workspace.database_path());
+  CHECK(
+      (observed.status_ == centurion::store::run_status::pending || observed.status_ == centurion::store::run_status::runnable));
+  CHECK_FALSE(observed.result_json_.has_value());
 }
 
 TEST_CASE("a host-composed extension registry dispatches the consumer's own handler through lua-5.5-v3",
