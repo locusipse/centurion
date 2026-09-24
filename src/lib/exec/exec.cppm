@@ -138,6 +138,22 @@ struct command_request {
   resource_limits limits_;
 };
 
+/** @brief Whether the supervisor could confirm the child's process group is gone. */
+enum class termination_confirmation : std::uint8_t {
+  /** @brief No force termination was needed; the child ended on its own. */
+  not_required,
+  /** @brief The group was force-terminated and no member remained afterwards. */
+  confirmed,
+  /**
+   * @brief The group was force-terminated and a member may still be running.
+   *
+   * A survivor can still write to the workspace, so this is not a detail to
+   * log and move past: the caller must run its survivor check before treating
+   * any classification as final, including a successful one.
+   */
+  unconfirmed,
+};
+
 /** @brief How the child ended. */
 enum class disposition : std::uint8_t {
   exited,    /**< The child exited on its own, with `exit_status_`. */
@@ -164,6 +180,13 @@ struct command_outcome {
    * child really was, and only the record can tell them apart afterwards.
    */
   std::vector<limit_outcome> limits_;
+  /**
+   * @brief What the supervisor could establish about the process group's end.
+   *
+   * `not_required` when the child ended on its own. After a force termination
+   * this is `confirmed` only when no group member remained.
+   */
+  termination_confirmation termination_{termination_confirmation::not_required};
 };
 
 /**
@@ -275,6 +298,53 @@ struct command_telemetry {
 [[nodiscard]] auto redacted_message(const error& failure) -> std::string;
 
 /** @} */
+
+/** @brief How the WORK ended, which is not the same question as what became of the process. */
+enum class run_classification : std::uint8_t {
+  /** @brief A terminal object was parsed before the deadline. */
+  succeeded,
+  /** @brief The deadline passed with no terminal object. */
+  timeout,
+  /** @brief The group could not be confirmed dead; defer to the survivor check. */
+  termination_unconfirmed,
+};
+
+/** @brief The classification of one run, keeping the facts it rests on visible. */
+struct run_result {
+  /** @brief The operational answer, with `termination_unconfirmed` taking precedence. */
+  run_classification classification_{};
+  /**
+   * @brief Whether the work produced its terminal object in time.
+   *
+   * Kept separately because `termination_unconfirmed` takes precedence in
+   * `classification_`, and a caller that has completed its survivor check
+   * still needs to know whether the work itself succeeded.
+   */
+  bool succeeded_{};
+  /** @brief What the supervisor could establish about the group. */
+  termination_confirmation termination_{};
+};
+
+/**
+ * @brief Classify what a finished run means.
+ * @param outcome What the supervisor observed.
+ * @param terminal_object_seen Whether the caller parsed a terminal object, and when.
+ * @return The classification and the facts behind it.
+ *
+ * A terminal object parsed BEFORE the deadline means the work succeeded, even
+ * if the group was terminated afterwards: an agent that printed its result and
+ * then declined to exit has still done the work, and calling that a timeout
+ * would discard a real result and invite a retry that repeats the effect.
+ *
+ * Without one, a run the supervisor ended on its deadline is a `timeout`.
+ *
+ * A force termination that could not be confirmed outranks both in
+ * `classification_`, because a survivor still holding the workspace is the
+ * fact that decides what the caller may safely do next. It does not erase the
+ * success, which stays readable in `succeeded_`.
+ */
+[[nodiscard]] auto classify_run(const command_outcome& outcome, std::optional<std::chrono::milliseconds> terminal_object_seen)
+    -> run_result;
 
 /**
  * @brief Validate a request against the preconditions this supervisor states.

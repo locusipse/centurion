@@ -201,6 +201,26 @@ auto close_handle(uv_handle_t* handle) -> void {
   }
 }
 
+/**
+ * @brief Whether any member of the group is still running.
+ *
+ * `kill(-pgid, 0)` delivers no signal and reports whether the group exists.
+ * `ESRCH` is the only answer that proves it gone; `EPERM` means something is
+ * there that we may not signal, which is still a survivor. Anything else is
+ * treated as a survivor too, because the unconfirmed direction is the safe one
+ * — claiming a group is dead when it is not is what lets a second command into
+ * a workspace the first is still writing to.
+ */
+auto group_survives(pid_t child_pid) noexcept -> bool {
+  if (child_pid <= 0) {
+    return false;
+  }
+  if (::kill(-child_pid, 0) == 0) {
+    return true;
+  }
+  return errno != ESRCH;
+}
+
 /** @brief End the child's whole process group, not just the child. */
 auto terminate_group(supervision& state, int signal_number) -> void {
   if (state.child_pid <= 0) {
@@ -215,6 +235,32 @@ auto terminate_group(supervision& state, int signal_number) -> void {
 }
 
 } // namespace
+
+auto classify_run(const command_outcome& outcome, std::optional<std::chrono::milliseconds> terminal_object_seen)
+    -> run_result {
+  run_result result;
+  result.termination_ = outcome.termination_;
+
+  // A terminal object seen at all was, by construction, seen before the
+  // supervisor stopped reading — and the supervisor stops reading when the
+  // deadline ends the group. So its presence IS the "before the deadline"
+  // test; the timestamp is carried for the caller's own records.
+  result.succeeded_ = terminal_object_seen.has_value();
+
+  if (outcome.termination_ == termination_confirmation::unconfirmed) {
+    // Outranks both other answers: a survivor still holding the workspace is
+    // what decides whether the caller may do anything else at all. The success
+    // is not erased, it stays in `succeeded_`.
+    result.classification_ = run_classification::termination_unconfirmed;
+    return result;
+  }
+
+  // An agent that printed its result and then declined to exit has still done
+  // the work. Calling that a timeout would discard a real result and invite a
+  // retry that repeats the effect.
+  result.classification_ = result.succeeded_ ? run_classification::succeeded : run_classification::timeout;
+  return result;
+}
 
 auto default_limits(workload_kind kind) noexcept -> resource_limits {
   // No address-space ceiling for either kind: it is measured in mappings
@@ -599,6 +645,15 @@ auto run(const command_request& request, const launch_observer& observer) -> std
     }
   }
 
+  // A force termination is only confirmed when nothing of the group is left.
+  // The check happens after the reap so the direct child is already gone and
+  // what remains, if anything, is a descendant that outlived the signal.
+  auto confirmation = termination_confirmation::not_required;
+  if (state->killed_hard) {
+    confirmation = group_survives(state->child_pid) ? termination_confirmation::unconfirmed
+                                                    : termination_confirmation::confirmed;
+  }
+
   const auto finished = std::chrono::steady_clock::now();
 
   command_outcome outcome;
@@ -610,6 +665,7 @@ auto run(const command_request& request, const launch_observer& observer) -> std
   outcome.error_truncated_    = state->error_truncated;
   outcome.duration_           = std::chrono::duration_cast<std::chrono::milliseconds>(finished - started);
   outcome.limits_             = std::move(state->limits);
+  outcome.termination_        = confirmation;
   // A child the supervisor ended on the deadline reports `timed_out` even
   // though it died of a signal: "we stopped it" and "it was killed by
   // something" are different facts, and a caller retries only the first.
