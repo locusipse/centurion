@@ -70,6 +70,14 @@ constexpr std::array process_entries{
     ecfg::entry{.key_         = "bundles_dir",
                 .default_     = ecfg::value{std::string_view{""}},
                 .description_ = "directory of workflow bundles installed at startup (empty installs none)"},
+    // Empty grants no commands and is not an error, for the same reason
+    // `bundles_dir` is not: a daemon with no command policy keeps exactly its
+    // previous behaviour. A policy that IS configured and malformed fails
+    // startup by name (ADR-0055's posture), because a silently smaller
+    // allowlist looks like a permission puzzle at the call site.
+    ecfg::entry{.key_         = "command_policy",
+                .default_     = ecfg::value{std::string_view{""}},
+                .description_ = "command policy document validated at startup (empty grants no commands)"},
     ecfg::entry{.key_ = "listen", .default_ = ecfg::value{true}, .description_ = "start the loopback TCP listener"},
     ecfg::entry{.key_         = "max_activities",
                 .default_     = ecfg::value{std::int64_t{4}},
@@ -252,6 +260,8 @@ export struct invocation_configuration {
   std::filesystem::path       database_path_;     /**< SQLite database path selected by the invocation. */
   std::filesystem::path       migrations_path_{}; /**< SQL migration directory; empty selects the build default. */
   std::filesystem::path       bundles_path_{};    /**< Workflow-bundle directory installed at startup; empty installs none. */
+  /** @brief Command policy document validated and projected at startup; empty grants no commands. */
+  std::filesystem::path command_policy_path_{};
   run_mode                    mode_{run_mode::continuous};            /**< Requested daemon lifecycle mode. */
   std::size_t                 max_activity_concurrency_{4};           /**< Logical activity admission limit. */
   std::size_t                 max_workflow_concurrency_{1};           /**< Workflow evaluation admission limit. */
@@ -310,6 +320,7 @@ export auto to_runtime_configuration(invocation_configuration configuration) -> 
       .database_path_                    = std::move(configuration.database_path_),
       .migrations_path_                  = std::move(configuration.migrations_path_),
       .bundles_path_                     = std::move(configuration.bundles_path_),
+      .command_policy_path_              = std::move(configuration.command_policy_path_),
       .profile_configuration_            = std::move(configuration.profile_configuration_),
       .invocation_configuration_         = std::move(configuration.invocation_configuration_),
       .mode_                             = configuration.mode_,
@@ -525,6 +536,7 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   configuration.database_path_                  = std::string(effective.get<"database">());
   configuration.migrations_path_                = std::string(effective.get<"migrations">());
   configuration.bundles_path_                   = std::string(effective.get<"bundles_dir">());
+  configuration.command_policy_path_            = std::string(effective.get<"command_policy">());
   configuration.transport_.enabled_             = effective.get<"listen">();
   configuration.transport_.port_                = static_cast<std::uint16_t>(effective.get<"port">());
   configuration.transport_.bind_all_interfaces_ = container_bind_opt_in();

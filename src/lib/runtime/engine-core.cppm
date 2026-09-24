@@ -93,6 +93,12 @@ export struct engine_configuration {
   config::service_plane_snapshot service_plane_{};                       /**< Restart-bound authenticated gRPC listener policy. */
   model_client_config            model_{};                               /**< Model-module production settings. */
   engine_test_configuration      test_{};                                /**< Test-only deterministic seams. */
+  /**
+   * @brief Command policy document validated and projected at startup; empty grants no commands.
+   *
+   * Forwarded verbatim from `runtime_configuration::command_policy_path_`.
+   */
+  std::filesystem::path command_policy_path_{};
   bool workspace_tools_enabled_{false}; /**< Startup-configured `workspace.tools.enabled`; advertisement opt-in only. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */
   std::string                       run_policy_snapshot_{}; /**< Validated canonical policy used for every newly admitted run. */

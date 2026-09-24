@@ -102,6 +102,16 @@ export struct runtime_configuration {
   std::filesystem::path migrations_path_{}; /**< SQL migration directory; empty selects the build default. */
   std::filesystem::path
       bundles_path_{}; /**< Workflow-bundle directory the daemon edge installs at startup (ADR-0055); empty installs none. */
+  /**
+   * @brief Command policy document the daemon edge validates and projects at startup; empty grants no commands.
+   *
+   * A consumer that ships no C++ declares the commands it needs here, and the
+   * stock `command.exec` activity runs them. The policy is validated before
+   * anything serves and projected into `command_policies`, because migration
+   * 0031 refuses an execution naming a revision nobody projected — so startup
+   * is the only place that ordering can be established.
+   */
+  std::filesystem::path command_policy_path_{};
   std::vector<runtime_policy::configuration_entry> profile_configuration_{}; /**< Selected closed profile settings. */
   std::vector<runtime_policy::configuration_entry>
       invocation_configuration_{}; /**< Explicit settings that override the profile. */

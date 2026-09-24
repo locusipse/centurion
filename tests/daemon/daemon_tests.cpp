@@ -63,6 +63,11 @@ public:
   daemon_workspace(const daemon_workspace&)                    = delete;
   auto operator=(const daemon_workspace&) -> daemon_workspace& = delete;
 
+  /** @brief The workspace root, for fixtures that write a file beside the database. */
+  [[nodiscard]] auto path() const -> const std::filesystem::path& {
+    return _path;
+  }
+
   [[nodiscard]] auto database_path() const -> std::filesystem::path {
     return _path / "centurion.db";
   }
@@ -910,6 +915,121 @@ TEST_CASE("migrate-only daemon startup creates a fully migrated database", "[dae
   auto status = migrations->status(database);
   REQUIRE(status.has_value());
   CHECK(std::ranges::all_of(*status, &centurion::store::migration_status::applied_));
+}
+
+TEST_CASE("a configured command policy is validated and projected at startup", "[daemon][command_exec][6931]") {
+  // The ordering migration 0031 enforces: an execution may not name a policy
+  // revision nobody projected, so startup is the only place the projection can
+  // happen before anything serves.
+  daemon_workspace workspace;
+  const auto       policy_path = workspace.path() / "command-policy.json";
+  {
+    std::ofstream document(policy_path);
+    document << R"json({
+      "entries": [
+        {"name": "planar.cli.read", "binary": "/bin/echo", "verb": ["task", "show"],
+         "effect": "idempotent", "workspace_cwd": false}
+      ]
+    })json";
+  }
+
+  auto result = run_daemon(centurion::daemon::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .command_policy_path_      = policy_path,
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((result.has_value() ? std::string_view{} : result.error()));
+  REQUIRE(result.has_value());
+
+  // Projected, and readable by the digest an execution would record.
+  auto database = open_database(workspace.database_path());
+  centurion::store::command_policy_repository policies(database);
+  auto                                        current = policies.current("command.exec");
+  REQUIRE(current.has_value());
+  REQUIRE(current->has_value());
+  CHECK((*current)->revision_ == 1U);
+  CHECK((*current)->digest_.size() == 64U);
+  CHECK((*current)->content_json_.contains("planar.cli.read"));
+}
+
+TEST_CASE("a malformed command policy fails startup by name", "[daemon][command_exec][6931]") {
+  // ADR-0055's posture for a malformed bundle, for the same reason: a silently
+  // smaller allowlist looks like a permission puzzle at the call site, hours
+  // later. The entry at fault is named because that is what an author can act
+  // on.
+  daemon_workspace workspace;
+  const auto       policy_path = workspace.path() / "broken-policy.json";
+  {
+    std::ofstream document(policy_path);
+    document << R"json({
+      "entries": [
+        {"name": "planar.cli.read", "binary": "/bin/echo", "verb": [],
+         "effect": "mostly_safe", "workspace_cwd": false}
+      ]
+    })json";
+  }
+
+  auto result = run_daemon(centurion::daemon::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .command_policy_path_      = policy_path,
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  REQUIRE_FALSE(result.has_value());
+  INFO(result.error());
+  CHECK(result.error().contains("planar.cli.read"));
+  CHECK(result.error().contains("mostly_safe"));
+}
+
+TEST_CASE("an entry naming a binary that is gone fails startup", "[daemon][command_exec][6931]") {
+  // Resolved at startup rather than at the call site: an entry that grants
+  // nothing should say so while an operator is still looking at the log.
+  daemon_workspace workspace;
+  const auto       policy_path = workspace.path() / "absent-binary.json";
+  {
+    std::ofstream document(policy_path);
+    document << R"json({
+      "entries": [
+        {"name": "gone", "binary": "/definitely/not/here", "verb": [],
+         "effect": "pure", "workspace_cwd": false}
+      ]
+    })json";
+  }
+
+  auto result = run_daemon(centurion::daemon::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .command_policy_path_      = policy_path,
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  REQUIRE_FALSE(result.has_value());
+  INFO(result.error());
+  CHECK(result.error().contains("gone"));
+}
+
+TEST_CASE("no configured policy projects nothing and still starts", "[daemon][command_exec][6931]") {
+  // Gated like `bundles_dir`: a daemon that grants no commands keeps exactly
+  // its previous composition rather than advertising an activity it can
+  // dispatch nothing through.
+  daemon_workspace workspace;
+  auto             result = run_daemon(centurion::daemon::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((result.has_value() ? std::string_view{} : result.error()));
+  REQUIRE(result.has_value());
+
+  auto database = open_database(workspace.database_path());
+  centurion::store::command_policy_repository policies(database);
+  auto                                        none = policies.current("command.exec");
+  REQUIRE(none.has_value());
+  CHECK_FALSE(none->has_value());
 }
 
 // The catalog replay-to-live feed's replay, post-commit live delivery, durable

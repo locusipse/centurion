@@ -30,6 +30,8 @@ import :support;
 import :supervision;
 
 import centurion.activity;
+import centurion.command_exec;
+import centurion.exec;
 import centurion.async;
 import centurion.daemon.model;
 import centurion.daemon.workspace_read;
@@ -2512,7 +2514,77 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
   }
   runtime._workflow_worker = std::make_unique<workflow::workflow_worker>(std::move(*workflow_worker));
 
-  runtime._registry        = std::make_unique<activity::activity_registry>();
+  runtime._registry = std::make_unique<activity::activity_registry>();
+
+  // The stock `command.exec` descriptors, gated on a configured policy for the
+  // same reason the extension registry is gated on `bundles_dir` (ADR-0052,
+  // ADR-0056): a daemon that grants no commands keeps exactly its previous
+  // composition rather than advertising an activity it can dispatch nothing
+  // through.
+  //
+  // ORDER IS LOAD-BEARING. The policy is validated, then projected, then the
+  // descriptors are registered. Migration 0031 refuses an execution naming a
+  // revision nobody projected, so projecting before serving is the only way
+  // that ordering can hold; and a malformed policy fails startup BY NAME
+  // rather than leaving a silently smaller allowlist (ADR-0055's posture for
+  // a malformed bundle).
+  if (!configuration.command_policy_path_.empty()) {
+    std::ifstream      source(configuration.command_policy_path_, std::ios::binary);
+    std::ostringstream buffer;
+    buffer << source.rdbuf();
+    if (!source.good() && !source.eof()) {
+      return std::unexpected(error(error_code::registration,
+                                   std::format("cannot read command policy {}", configuration.command_policy_path_.string())));
+    }
+
+    auto policy = exec::parse_command_policy(buffer.str());
+    if (!policy) {
+      // Named entry first, because that is what the author can act on.
+      return std::unexpected(error(error_code::registration,
+                                   policy.error().entry_name_.empty()
+                                       ? std::format("command policy {}: {}",
+                                                     configuration.command_policy_path_.string(), policy.error().message_)
+                                       : std::format("command policy {} entry '{}': {}",
+                                                     configuration.command_policy_path_.string(),
+                                                     policy.error().entry_name_, policy.error().message_)));
+    }
+
+    const auto daemon_directory = configuration.command_policy_path_.parent_path();
+    // Every entry's binary is resolved now, so an entry that grants nothing
+    // is a startup failure rather than a puzzle at the call site.
+    for (const auto& entry : policy->entries_) {
+      if (auto resolved = exec::resolve_binary(entry, daemon_directory); !resolved) {
+        return std::unexpected(error(error_code::registration,
+                                     std::format("command policy entry '{}': {}", resolved.error().entry_name_,
+                                                 resolved.error().message_)));
+      }
+    }
+
+    store::command_policy_repository policies(*runtime._database);
+    auto                             projected =
+        policies.project(runtime._identifiers(), "command.exec", policy->canonical_json_, policy->digest_, utc_now());
+    if (!projected) {
+      return std::unexpected(
+          error(error_code::registration, std::format("project command policy: {}", projected.error().message())));
+    }
+    etc::log::info("Command policy revision {} projected from {} ({} entr{}, digest {})", projected->policy_.revision_,
+                   configuration.command_policy_path_.string(), policy->entries_.size(),
+                   policy->entries_.size() == 1U ? "y" : "ies", policy->digest_);
+
+    for (const auto kind : {command_exec::descriptor_kind::read, command_exec::descriptor_kind::write}) {
+      auto stock = runtime._registry->register_activity(command_exec::registration(
+          kind, command_exec::handler_settings{.policy_           = *policy,
+                                               .daemon_directory_ = daemon_directory,
+                                               .deadline_         = std::chrono::seconds{120},
+                                               .output_limit_     = 1U << 20U}));
+      if (!stock) {
+        return std::unexpected(error(error_code::registration,
+                                     std::format("register {}: {}", command_exec::descriptor_type(kind),
+                                                 stock.error().message())));
+      }
+    }
+  }
+
   auto activity_registered = runtime._registry->register_activity(activity::activity_registration{
       .activity_type_ = "fake.echo",
       .effect_        = store::activity_effect::pure,
@@ -3343,6 +3415,7 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
                                       .tool_turn_fault_hook_ = std::move(test_configuration.tool_turn_fault_hook_),
                                       .agent_turn_clock_     = std::move(test_configuration.agent_turn_clock_),
                                       .on_phase_enter_       = std::move(test_configuration.on_phase_enter_)},
+      .command_policy_path_        = std::move(configuration.command_policy_path_),
       .workspace_tools_enabled_    = configuration.workspace_tools_enabled_,
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
       .run_policy_snapshot_        = runtime_policy::policy_snapshot_json(policy),
