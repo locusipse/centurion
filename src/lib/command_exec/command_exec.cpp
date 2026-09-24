@@ -4,6 +4,7 @@
  */
 module centurion.command_exec;
 
+import centurion.crypto;
 import etc.json;
 import std;
 
@@ -223,6 +224,67 @@ auto result_json(const exec::command_outcome& outcome) -> std::string {
     return R"({"command_exec_error":"could not render the command result"})";
   }
   return *rendered;
+}
+
+
+namespace {
+
+/** @brief The input schema one invocation is validated against, as frozen text. */
+constexpr std::string_view input_schema = R"json({"entry":"string","arguments":["string"],"workspace_root":"string?"})json";
+
+/** @brief The result schema this activity produces, as frozen text. */
+constexpr std::string_view result_schema =
+    R"json({"disposition":"string","duration_ms":"integer","exit_status":"integer","standard_error":"string",)json"
+    R"json("standard_error_encoding":"string","standard_error_truncated":"boolean","standard_output":"string",)json"
+    R"json("standard_output_encoding":"string","standard_output_truncated":"boolean","termination_signal":"integer"})json";
+
+/** @brief Adapts the shared implementation to the extension registry's handler interface. */
+class stock_handler final : public extension::activity_handler {
+  descriptor_kind                   _kind;
+  std::shared_ptr<handler_settings> _settings;
+
+public:
+  stock_handler(descriptor_kind kind, std::shared_ptr<handler_settings> settings)
+      : _kind(kind), _settings(std::move(settings)) {
+  }
+
+  auto execute(async::task_scope& /*owned_work*/, activity::activity_context context)
+      -> async::task<activity::execution_result> override {
+    // Delegates to the same registration the activity registry uses, so the
+    // two paths cannot diverge: there is one implementation and this is an
+    // adapter to a second interface, not a second implementation.
+    auto shared = _settings;
+    co_return co_await registration(_kind, *shared).handler_(std::move(context));
+  }
+};
+
+} // namespace
+
+auto descriptor(descriptor_kind kind) -> extension::activity_descriptor {
+  return extension::activity_descriptor{
+      .namespace_            = "command",
+      .name_                 = kind == descriptor_kind::read ? "exec.read" : "exec.write",
+      .contract_version_     = 1,
+      .input_schema_digest_  = crypto::sha256_hex(input_schema),
+      .result_schema_digest_ = crypto::sha256_hex(result_schema),
+      .result_nullable_      = false,
+      .effect_               = descriptor_effect(kind),
+      // No capability is required: the ALLOWLIST is the grant. A capability
+      // here would be a second, parallel authorization that could disagree
+      // with the policy about what a consumer may run.
+      .required_capabilities_ = {},
+      // The per-workspace lease already serialises commands that share a
+      // workspace (ADR-0059), so this ceiling bounds host-wide concurrency
+      // rather than standing in for that exclusion.
+      .max_concurrent_attempts_ = 4,
+  };
+}
+
+auto extension_factory(descriptor_kind kind, handler_settings settings) -> extension::activity_factory {
+  auto shared = std::make_shared<handler_settings>(std::move(settings));
+  return [kind, shared]() -> std::unique_ptr<extension::activity_handler> {
+    return std::make_unique<stock_handler>(kind, shared);
+  };
 }
 
 auto registration(descriptor_kind kind, handler_settings settings) -> activity::activity_registration {

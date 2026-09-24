@@ -25,6 +25,7 @@
 export module centurion.command_exec;
 
 import centurion.activity;
+import centurion.extension;
 import centurion.async;
 import centurion.exec;
 import centurion.store;
@@ -121,6 +122,30 @@ struct handler_settings {
  * text is faithful or repaired.
  */
 [[nodiscard]] auto result_json(const exec::command_outcome& outcome) -> std::string;
+
+/**
+ * @brief The frozen extension descriptor for one stock kind.
+ * @param kind Which descriptor.
+ * @return Its contract identity, schema digests, effect and concurrency policy.
+ *
+ * Registered in the EXTENSION registry rather than only the activity registry,
+ * because that is what the Lua contract resolver consults
+ * (`lua::make_contract_resolver` looks up `registry::find_descriptor`). A
+ * descriptor present only in the activity registry is dispatchable but
+ * invisible to a workflow: the resolver refuses it as an unknown contract,
+ * and with no resolver composed the effect falls back to the placeholder
+ * `pure` — which is precisely the caller-chosen effect these two descriptors
+ * exist to prevent.
+ */
+[[nodiscard]] auto descriptor(descriptor_kind kind) -> extension::activity_descriptor;
+
+/**
+ * @brief The per-attempt handler factory for one stock descriptor.
+ * @param kind Which descriptor.
+ * @param settings Policy and host facts, shared by every attempt.
+ * @return A factory the extension registry binds to an executor.
+ */
+[[nodiscard]] auto extension_factory(descriptor_kind kind, handler_settings settings) -> extension::activity_factory;
 
 /**
  * @brief The activity registration for one stock descriptor.

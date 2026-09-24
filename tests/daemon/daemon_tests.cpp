@@ -33,6 +33,7 @@
 // pattern documented in src/cmd/cli/ingress.cpp). This import is NOT unused;
 // removing it causes a linker error.
 import centurion.daemon;
+import centurion.extension;
 import centurion.daemon.model;
 import centurion.async;
 import centurion.config;
@@ -952,6 +953,55 @@ TEST_CASE("a configured command policy is validated and projected at startup", "
   CHECK((*current)->revision_ == 1U);
   CHECK((*current)->digest_.size() == 64U);
   CHECK((*current)->content_json_.contains("planar.cli.read"));
+}
+
+TEST_CASE("a workflow can resolve command.exec with the effect its descriptor promises",
+          "[daemon][command_exec][6931]") {
+  // The assertion the whole two-descriptor design exists for, and the one
+  // nothing covered before: the Lua contract resolver reads the EXTENSION
+  // registry, so a descriptor registered only in the activity registry is
+  // dispatchable but invisible to a workflow — refused as an unknown contract,
+  // or scheduled with the placeholder `pure`, which is the caller-chosen
+  // effect the two descriptors prevent.
+  daemon_workspace workspace;
+  const auto       policy_path = workspace.path() / "resolvable-policy.json";
+  {
+    std::ofstream document(policy_path);
+    document << R"json({
+      "entries": [
+        {"name": "planar.cli.read", "binary": "/bin/echo", "verb": ["task", "show"],
+         "effect": "idempotent", "workspace_cwd": false}
+      ]
+    })json";
+  }
+
+  // The registry the daemon composes for the policy is handed in here so the
+  // test can interrogate exactly what a workflow's resolver would see.
+  auto registry = std::make_shared<centurion::extension::registry>();
+  auto result   = run_daemon(centurion::daemon::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .command_policy_path_      = policy_path,
+      .extensions_               = registry,
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((result.has_value() ? std::string_view{} : result.error()));
+  REQUIRE(result.has_value());
+
+  // Both descriptors are visible to the resolver, under the qualified names a
+  // workflow would name.
+  auto read = registry->find_descriptor("command.exec.read@1");
+  REQUIRE(read.has_value());
+  CHECK(read->effect_ == centurion::store::activity_effect::idempotent);
+  CHECK(registry->is_authorized("command.exec.read@1"));
+
+  auto write = registry->find_descriptor("command.exec.write@1");
+  REQUIRE(write.has_value());
+  // The effect a workflow gets for the write descriptor is `reconcilable`, not
+  // the `pure` placeholder the Lua path starts from.
+  CHECK(write->effect_ == centurion::store::activity_effect::reconcilable);
+  CHECK(registry->is_authorized("command.exec.write@1"));
 }
 
 TEST_CASE("a malformed command policy fails startup by name", "[daemon][command_exec][6931]") {

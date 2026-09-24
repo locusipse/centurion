@@ -2571,16 +2571,45 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
                    configuration.command_policy_path_.string(), policy->entries_.size(),
                    policy->entries_.size() == 1U ? "y" : "ies", policy->digest_);
 
+    // Registered in the EXTENSION registry, not straight into the activity
+    // registry. The contract-resolving Lua surface looks descriptors up there
+    // (`lua::make_contract_resolver` -> `registry::find_descriptor`), so a
+    // descriptor present only in the activity registry is dispatchable but
+    // invisible to a workflow — refused as an unknown contract when a resolver
+    // is composed, and scheduled with the placeholder `pure` when none is,
+    // which is exactly the caller-chosen effect the two descriptors prevent.
+    //
+    // Everything downstream then happens on the existing path below: contract
+    // rows are recorded, each descriptor is adapted into an activity
+    // registration, and the resolver is built over the same registry.
+    if (!runtime._configuration.extensions_) {
+      // Composed here for the same reason ADR-0056 composes one for bundles:
+      // the contract-resolving evaluators are gated on the registry EXISTING,
+      // so a daemon that grants commands must have one.
+      runtime._configuration.extensions_ = std::make_shared<extension::registry>();
+    }
     for (const auto kind : {command_exec::descriptor_kind::read, command_exec::descriptor_kind::write}) {
-      auto stock = runtime._registry->register_activity(command_exec::registration(
-          kind, command_exec::handler_settings{.policy_           = *policy,
-                                               .daemon_directory_ = daemon_directory,
-                                               .deadline_         = std::chrono::seconds{120},
-                                               .output_limit_     = 1U << 20U}));
-      if (!stock) {
-        return std::unexpected(error(error_code::registration,
-                                     std::format("register {}: {}", command_exec::descriptor_type(kind),
-                                                 stock.error().message())));
+      auto stock_descriptor = command_exec::descriptor(kind);
+      const auto qualified  = stock_descriptor.qualified_name();
+      // Named for what it is rather than `registered`, which an enclosing
+      // evaluator registration already holds in this function.
+      auto stock_registered = runtime._configuration.extensions_->register_extension(
+          stock_descriptor,
+          command_exec::extension_factory(kind, command_exec::handler_settings{.policy_           = *policy,
+                                                                                    .daemon_directory_ = daemon_directory,
+                                                                                    .deadline_ = std::chrono::seconds{120},
+                                                                                    .output_limit_ = 1U << 20U}),
+          *runtime._executor);
+      if (!stock_registered) {
+        return std::unexpected(
+            error(error_code::registration, std::format("register {}: {}", qualified, stock_registered.error().message())));
+      }
+      // The allowlist IS the grant, so the descriptor requires no capability
+      // and the authorized set is empty — which `authorize` requires to equal
+      // the declared set exactly.
+      if (auto authorized = runtime._configuration.extensions_->authorize(qualified, {}); !authorized) {
+        return std::unexpected(
+            error(error_code::registration, std::format("authorize {}: {}", qualified, authorized.error().message())));
       }
     }
   }
