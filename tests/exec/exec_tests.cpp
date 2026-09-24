@@ -62,7 +62,8 @@ auto request_in(const scratch_directory& scratch, std::filesystem::path executab
                          .termination_grace_ = std::chrono::milliseconds{250},
                          .output_limit_      = 1U << 16U,
                          .limits_            = {},
-                         .transcript_        = std::nullopt};
+                         .transcript_        = std::nullopt,
+                         .scratch_           = std::nullopt};
 }
 
 /** @brief Whether a pid is still alive. */

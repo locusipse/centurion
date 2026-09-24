@@ -247,6 +247,57 @@ auto group_survives(pid_t child_pid) noexcept -> bool {
   return errno != ESRCH;
 }
 
+
+/** @brief Name of the marker written into every scratch directory this supervisor creates. */
+constexpr std::string_view scratch_marker = ".centurion-attempt-scratch";
+
+/** @brief Create one scratch directory, refusing a path that already exists. */
+auto create_one_scratch(const std::filesystem::path& directory) -> std::expected<void, error> {
+  std::error_code failure;
+  if (std::filesystem::exists(directory, failure)) {
+    // The refusal IS the safety property. A caller that passed a real home
+    // directory or a workspace gets an error instead of having it removed when
+    // the attempt ends.
+    return std::unexpected(error{.code_    = error_code::invalid_request,
+                                 .message_ = std::format("attempt scratch '{}' already exists; the supervisor creates "
+                                                         "the scratch it is allowed to remove",
+                                                         directory.string())});
+  }
+  if (!std::filesystem::create_directories(directory, failure) || failure) {
+    return std::unexpected(
+        error{.code_ = error_code::supervisor, .message_ = std::format("cannot create attempt scratch '{}'", directory.string())});
+  }
+  std::ofstream marker(directory / scratch_marker);
+  if (!marker.is_open()) {
+    return std::unexpected(error{.code_    = error_code::supervisor,
+                                 .message_ = std::format("cannot mark attempt scratch '{}'", directory.string())});
+  }
+  return {};
+}
+
+/** @brief Remove one scratch directory, only when it carries the marker. */
+auto remove_one_scratch(const std::filesystem::path& directory) -> std::expected<void, error> {
+  std::error_code failure;
+  if (!std::filesystem::exists(directory, failure)) {
+    // Already gone is the caller's goal, so it is success rather than an error
+    // to report on a path nobody is waiting for.
+    return {};
+  }
+  if (!std::filesystem::exists(directory / scratch_marker, failure)) {
+    // The path no longer means what the caller thinks. Deleting it anyway is
+    // the worst available response, so it is left alone and reported.
+    return std::unexpected(error{.code_    = error_code::invalid_request,
+                                 .message_ = std::format("refusing to remove '{}': it carries no attempt-scratch marker",
+                                                         directory.string())});
+  }
+  std::filesystem::remove_all(directory, failure);
+  if (failure) {
+    return std::unexpected(error{.code_    = error_code::supervisor,
+                                 .message_ = std::format("cannot remove attempt scratch '{}'", directory.string())});
+  }
+  return {};
+}
+
 /** @brief End the child's whole process group, not just the child. */
 auto terminate_group(supervision& state, int signal_number) -> void {
   if (state.child_pid <= 0) {
@@ -261,6 +312,31 @@ auto terminate_group(supervision& state, int signal_number) -> void {
 }
 
 } // namespace
+
+auto create_attempt_scratch(const attempt_scratch& scratch) -> std::expected<void, error> {
+  if (auto home = create_one_scratch(scratch.home_); !home) {
+    return home;
+  }
+  if (auto temp = create_one_scratch(scratch.temp_); !temp) {
+    // The home directory was created a moment ago and is ours, so removing it
+    // leaves no half-made scratch behind for the next attempt to inherit.
+    static_cast<void>(remove_one_scratch(scratch.home_));
+    return temp;
+  }
+  return {};
+}
+
+auto remove_attempt_scratch(const attempt_scratch& scratch) -> std::expected<void, error> {
+  auto home = remove_one_scratch(scratch.home_);
+  auto temp = remove_one_scratch(scratch.temp_);
+  // Both are attempted before either failure is reported: leaving the second
+  // behind because the first refused would be a second leak caused by the
+  // first.
+  if (!home) {
+    return home;
+  }
+  return temp;
+}
 
 auto classify_run(const command_outcome& outcome, std::optional<std::chrono::milliseconds> terminal_object_seen)
     -> run_result {
@@ -360,6 +436,23 @@ auto run(const command_request& request, const launch_observer& observer) -> std
     }
   }
 
+  // Created after intent is admitted and before anything is forked, so a
+  // refused launch leaves no scratch behind.
+  if (request.scratch_) {
+    if (auto made = create_attempt_scratch(*request.scratch_); !made) {
+      return std::unexpected(made.error());
+    }
+  }
+  // Removed on EVERY path out of this function — success, failure, deadline,
+  // spawn failure — rather than at each return site, because a path added
+  // later would otherwise silently start leaking the attempt's scratch.
+  const auto scratch_guard = std::unique_ptr<const command_request, void (*)(const command_request*)>(
+      request.scratch_ ? &request : nullptr, [](const command_request* owner) {
+        if (owner != nullptr && owner->scratch_) {
+          static_cast<void>(remove_attempt_scratch(*owner->scratch_));
+        }
+      });
+
   auto state          = std::make_unique<supervision>();
   state->output_limit = request.output_limit_;
 
@@ -402,9 +495,17 @@ auto run(const command_request& request, const launch_observer& observer) -> std
   // The child's COMPLETE environment: nothing is inherited. libuv treats a
   // non-null `env` as the whole environment, which is exactly the contract.
   std::vector<std::string> env_storage;
-  env_storage.reserve(request.environment_.size());
+  env_storage.reserve(request.environment_.size() + 2U);
   for (const auto& entry : request.environment_) {
     env_storage.push_back(std::format("{}={}", entry.name_, entry.value_));
+  }
+  if (request.scratch_) {
+    // The only entries this supervisor adds to an otherwise closed
+    // environment. The caller cannot name them: the supervisor is what creates
+    // these directories, and a command that wrote into the daemon's own HOME
+    // would leave state the next attempt could read.
+    env_storage.push_back(std::format("HOME={}", request.scratch_->home_.string()));
+    env_storage.push_back(std::format("TMPDIR={}", request.scratch_->temp_.string()));
   }
   std::vector<char*> env;
   env.reserve(env_storage.size() + 1);

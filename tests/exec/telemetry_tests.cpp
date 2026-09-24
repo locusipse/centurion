@@ -39,6 +39,7 @@ auto leaky_request() -> command_request {
       .output_limit_      = 1U << 16U,
       .limits_            = {},
       .transcript_        = std::nullopt,
+      .scratch_           = std::nullopt,
   };
 }
 

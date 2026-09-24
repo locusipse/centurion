@@ -158,6 +158,54 @@ struct staged_transcript {
   bool partial_{};
 };
 
+/**
+ * @brief Per-attempt scratch directories handed to the child as `HOME` and `TMPDIR`.
+ *
+ * A command that writes into the daemon's own `HOME` leaves state behind that
+ * the next attempt can read, so each attempt gets its own and it is removed
+ * when the attempt ends.
+ *
+ * **The supervisor CREATES these and therefore may remove them.** A path that
+ * already exists is refused. That rule is what makes removal safe: a caller
+ * that passed a real home directory, or a workspace, gets an error rather than
+ * having it deleted. Each directory also carries a marker file written at
+ * creation, and removal refuses any directory without one — so a recovery pass
+ * acting on recorded paths cannot delete something that merely occupies the
+ * same location later.
+ */
+struct attempt_scratch {
+  /** @brief Becomes `HOME` in the child. Must not already exist. */
+  std::filesystem::path home_;
+  /** @brief Becomes `TMPDIR` in the child. Must not already exist. */
+  std::filesystem::path temp_;
+};
+
+/**
+ * @brief Create both scratch directories, refusing either that already exists.
+ * @param scratch Paths to create.
+ * @return Nothing, or why it was refused.
+ *
+ * Called by `run` when a request carries scratch. Exposed because recovery and
+ * tests need the same creation rule, and because a caller that wants to
+ * prepare the scratch itself must get the marker written the same way.
+ */
+[[nodiscard]] auto create_attempt_scratch(const attempt_scratch& scratch) -> std::expected<void, error>;
+
+/**
+ * @brief Remove both scratch directories, if they carry the creation marker.
+ * @param scratch Paths to remove.
+ * @return Nothing, or why removal was refused.
+ *
+ * Idempotent: an absent directory is success, because the caller's goal is
+ * that it not be there. A directory WITHOUT the marker is refused and left
+ * alone — that is the case where the path no longer means what the caller
+ * thinks, and deleting it would be the worst possible response.
+ *
+ * Recovery calls this after its survivor check, once nothing can still be
+ * writing into the scratch.
+ */
+[[nodiscard]] auto remove_attempt_scratch(const attempt_scratch& scratch) -> std::expected<void, error>;
+
 /** @brief What to run, where, with what, and for how long. */
 struct command_request {
   /** Absolute path to the executable. A relative path is refused, never searched. */
@@ -183,6 +231,16 @@ struct command_request {
    * memory, bounded by `output_limit_` as before.
    */
   std::optional<transcript_staging> transcript_;
+  /**
+   * @brief Per-attempt `HOME` and `TMPDIR`, created before the spawn and
+   *        removed on every terminal path.
+   *
+   * When set, the supervisor adds `HOME` and `TMPDIR` to the child's
+   * environment. These are the ONLY entries it adds: ADR-0058's closed
+   * environment is otherwise exactly what the caller listed, and the caller
+   * cannot name paths the supervisor is responsible for creating.
+   */
+  std::optional<attempt_scratch> scratch_;
 };
 
 /** @brief Whether the supervisor could confirm the child's process group is gone. */

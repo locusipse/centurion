@@ -66,6 +66,7 @@ auto request_in(const scratch_directory& scratch, std::filesystem::path executab
       .output_limit_      = 1U << 16U,
       .limits_            = {},
       .transcript_        = transcript_staging{.directory_ = scratch.staging(), .object_key_ = std::string(key)},
+      .scratch_           = std::nullopt,
   };
 }
 
