@@ -337,51 +337,56 @@ TEST_CASE("populated legacy activity history survives a migration 0024 up, down,
   // bundle, withdrew no version, published no effect record, and ran no command, so all five step
   // down cleanly and leave 0024 as the migration under test. Steps are prepended rather than
   // renumbered: renumbering would leave the ladder one short of 0024.
+  const auto reverted_observations = migrations.revert(connection);
+  REQUIRE(reverted_observations.has_value());
+  REQUIRE(reverted_observations->has_value());
+  CHECK(**reverted_observations == latest);
+
   const auto reverted_policy_table = migrations.revert(connection);
   REQUIRE(reverted_policy_table.has_value());
   REQUIRE(reverted_policy_table->has_value());
-  CHECK(**reverted_policy_table == latest);
+  CHECK(**reverted_policy_table == latest - 1);
 
   const auto reverted_network_column = migrations.revert(connection);
   REQUIRE(reverted_network_column.has_value());
   REQUIRE(reverted_network_column->has_value());
-  CHECK(**reverted_network_column == latest - 1);
+  CHECK(**reverted_network_column == latest - 2);
 
   const auto reverted_command_ledger = migrations.revert(connection);
   INFO((reverted_command_ledger.has_value() ? std::string_view{} : reverted_command_ledger.error().message()));
   REQUIRE(reverted_command_ledger.has_value());
   REQUIRE(reverted_command_ledger->has_value());
-  CHECK(**reverted_command_ledger == latest - 2);
+  CHECK(**reverted_command_ledger == latest - 3);
 
   const auto reverted_bundle_lifecycle = migrations.revert(connection);
   INFO((reverted_bundle_lifecycle.has_value() ? std::string_view{} : reverted_bundle_lifecycle.error().message()));
   REQUIRE(reverted_bundle_lifecycle.has_value());
   REQUIRE(reverted_bundle_lifecycle->has_value());
-  CHECK(**reverted_bundle_lifecycle == latest - 3);
+  CHECK(**reverted_bundle_lifecycle == latest - 4);
 
   const auto reverted_bundle_authorization = migrations.revert(connection);
   INFO((reverted_bundle_authorization.has_value() ? std::string_view{} : reverted_bundle_authorization.error().message()));
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
-  CHECK(**reverted_bundle_authorization == latest - 4);
+  CHECK(**reverted_bundle_authorization == latest - 5);
 
   const auto reverted_workflow_bundles = migrations.revert(connection);
   INFO((reverted_workflow_bundles.has_value() ? std::string_view{} : reverted_workflow_bundles.error().message()));
   REQUIRE(reverted_workflow_bundles.has_value());
   REQUIRE(reverted_workflow_bundles->has_value());
-  CHECK(**reverted_workflow_bundles == latest - 5);
+  CHECK(**reverted_workflow_bundles == latest - 6);
 
   const auto reverted_effect_records = migrations.revert(connection);
   INFO((reverted_effect_records.has_value() ? std::string_view{} : reverted_effect_records.error().message()));
   REQUIRE(reverted_effect_records.has_value());
   REQUIRE(reverted_effect_records->has_value());
-  CHECK(**reverted_effect_records == latest - 6);
+  CHECK(**reverted_effect_records == latest - 7);
 
   const auto reverted = migrations.revert(connection);
   INFO((reverted.has_value() ? std::string_view{} : reverted.error().message()));
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
-  CHECK(**reverted == latest - 7);
+  CHECK(**reverted == latest - 8);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_table_info('activities') where name = 'contract_id'") ==
         0);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_master where name = 'activity_contracts'") == 0);
@@ -394,7 +399,7 @@ TEST_CASE("populated legacy activity history survives a migration 0024 up, down,
   const auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 8U);
+  CHECK(*reapplied == 9U);
   CHECK(scalar(workspace.database_path(), "select count(*) from activities") == activities_before);
   CHECK(scalar(workspace.database_path(), "select count(*) from activities where contract_id is null") == activities_before);
   CHECK(scalar_text(workspace.database_path(), "select result_json from activities") == result_before);
@@ -435,6 +440,10 @@ TEST_CASE("a downgrade refuses to discard persisted contract references", "[stor
   // Step past 0029, 0028, 0027, 0026 and 0025, which this database can downgrade, so the refusal
   // under test is 0024's own. A step is prepended rather than an existing one reused: reusing one
   // would stop the ladder one short.
+  const auto stepped_past_observations = migrations.revert(connection);
+  REQUIRE(stepped_past_observations.has_value());
+  REQUIRE(stepped_past_observations->has_value());
+
   const auto stepped_past_policy_table = migrations.revert(connection);
   REQUIRE(stepped_past_policy_table.has_value());
   REQUIRE(stepped_past_policy_table->has_value());

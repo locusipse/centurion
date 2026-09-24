@@ -1919,6 +1919,9 @@ append-only ledger rather than runtime state.
 | `transcript_artifact_id` | Staged transcript, when output was captured |
 | `usage_json` | Provider-reported usage, for `provider_agent` rows |
 | `network_access` | `none` or `outbound`: the posture this command was ADMITTED under (migration 0030) |
+| `standard_output_bytes`, `standard_error_bytes` | Bytes KEPT per stream (migration 0032) |
+| `output_truncated`, `error_truncated` | Whether each stream hit its ceiling (migration 0032) |
+| `recovery_resolution`, `recovery_resolved_at` | What a reconciler concluded, and when; NULL until one looks (migration 0032) |
 | `started_at`, `completed_at` | Epoch-millisecond lifecycle timestamps |
 
 **Arguments are never stored, only their digest.** An argument tail can carry a
@@ -1989,6 +1992,21 @@ add a foreign key to an existing table, so
 revision nobody projected, and `command_policies_stay_while_referenced` refuses
 to delete a revision that executions point at. The effect is what a REFERENCES
 clause would have given.
+
+**Truncation is recorded, not inferred.** A byte count sitting exactly at the
+ceiling cannot be told from a command that happened to stop there, and one
+stream can be cut while the other is whole — "the transcript is short" reads
+very differently depending on which. Neither is answerable from the transcript,
+which can be absent, expired, or truncated leaving no trace in the ledger.
+
+**`recovery_resolution` uses reconciliation's own vocabulary**
+(`effect_disposition`, ADR-0045/0046) rather than a second one. NULL means no
+reconciler has looked yet, which is NOT `no_effect_admitted` — silence and a
+proof that nothing started are different facts, and a reader conflating them
+would act on a proof nobody made. `resolved` and `no_effect_admitted` are both
+proofs and a trigger refuses to replace either; `unresolved` and
+`ambiguous_start` are states of not knowing, so a later reconciler may improve
+on them.
 
 ### Writing the ledger
 

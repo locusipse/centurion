@@ -236,9 +236,10 @@ values ('{}', '{}', '{}', {}, {});
   // migration's and must be untouched, which is the interesting half: a down
   // that took activities or workspaces with it would destroy history the
   // ledger merely referenced.
-  // 0031 and 0030 sit above 0029 — a policy table and a recorded column — so
-  // both step down first and leave 0029 as the migration under test. Prepended
+  // 0032, 0031 and 0030 sit above 0029 — recorded columns, a policy table and
+  // another column — so all step down first and leave 0029 under test. Prepended
   // rather than renumbered, per this repository's convention for a ladder.
+  REQUIRE(migrations.revert(connection).has_value());
   REQUIRE(migrations.revert(connection).has_value());
   REQUIRE(migrations.revert(connection).has_value());
   REQUIRE(migrations.revert(connection).has_value());

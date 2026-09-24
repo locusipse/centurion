@@ -231,12 +231,13 @@ TEST_CASE("run-control migration is reversible and preserves prior rows", "[stor
   control_workspace workspace("migration");
   auto              database = open_database(workspace.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 31U);
+  REQUIRE(migrator.run(database).value() == 32U);
 
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
   // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
   // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrator.revert(database) == 32);
   REQUIRE(**migrator.revert(database) == 31);
   REQUIRE(**migrator.revert(database) == 30);
   REQUIRE(**migrator.revert(database) == 29);
@@ -340,11 +341,12 @@ insert into activities (
    'completed-activity', 'legacy.activity', 'pure', '{}', '{}', 'completed', '{}',
    'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', '{}', '{}', 60, 61);
 )sql");
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
   // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
   // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrator.revert(database) == 32);
   REQUIRE(**migrator.revert(database) == 31);
   REQUIRE(**migrator.revert(database) == 30);
   REQUIRE(**migrator.revert(database) == 29);
@@ -432,7 +434,7 @@ insert into activities (
   REQUIRE(second_revert.has_value());
   REQUIRE(second_revert->has_value());
   CHECK(**second_revert == 9);
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from workflow_runs where control_generation = 1 and control_origin_run_id = id") == 2);
   CHECK(scalar(workspace.database_path(), "select cancellation_generation from activities where id = "

@@ -21128,6 +21128,38 @@ auto network_access_name(network_access access) noexcept -> std::string_view {
   return "none";
 }
 
+/** @brief The stored spelling of a recovery resolution. */
+auto recovery_resolution_name(recovery_resolution resolution) noexcept -> std::string_view {
+  switch (resolution) {
+  case recovery_resolution::no_effect_admitted:
+    return "no_effect_admitted";
+  case recovery_resolution::ambiguous_start:
+    return "ambiguous_start";
+  case recovery_resolution::unresolved:
+    return "unresolved";
+  case recovery_resolution::resolved:
+    return "resolved";
+  }
+  return "unresolved";
+}
+
+/** @brief Parse a stored recovery resolution, refusing an unknown spelling. */
+auto parse_recovery_resolution(std::string_view stored) -> std::expected<recovery_resolution, error> {
+  if (stored == "no_effect_admitted") {
+    return recovery_resolution::no_effect_admitted;
+  }
+  if (stored == "ambiguous_start") {
+    return recovery_resolution::ambiguous_start;
+  }
+  if (stored == "unresolved") {
+    return recovery_resolution::unresolved;
+  }
+  if (stored == "resolved") {
+    return recovery_resolution::resolved;
+  }
+  return std::unexpected(error(error_code::sqlite, std::format("unknown recovery resolution '{}'", stored)));
+}
+
 /** @brief Parse a stored terminal classification, refusing an unknown spelling. */
 auto parse_terminal_class(std::string_view stored) -> std::expected<command_terminal_class, error> {
   if (stored == "completed") {
@@ -21684,7 +21716,9 @@ auto command_execution_repository::finish(std::string_view execution_id, const c
     if (auto prepared = update.prepare(connection, R"sql(
 UPDATE command_executions
    SET terminal_class = ?2, exit_status = ?3, termination_signal = ?4,
-       transcript_artifact_id = ?5, usage_json = ?6, completed_at = ?7
+       transcript_artifact_id = ?5, usage_json = ?6, completed_at = ?7,
+       standard_output_bytes = ?8, standard_error_bytes = ?9,
+       output_truncated = ?10, error_truncated = ?11
  WHERE id = ?1
 )sql");
         !prepared) {
@@ -21721,7 +21755,11 @@ UPDATE command_executions
       rollback(connection);
       return std::unexpected(std::move(bound.error()));
     }
-    if (sqlite3_bind_int64(update.get(), 7, to_milliseconds(outcome.completed_at_)) != SQLITE_OK) {
+    if (sqlite3_bind_int64(update.get(), 7, to_milliseconds(outcome.completed_at_)) != SQLITE_OK ||
+        sqlite3_bind_int64(update.get(), 8, static_cast<std::int64_t>(outcome.standard_output_bytes_)) != SQLITE_OK ||
+        sqlite3_bind_int64(update.get(), 9, static_cast<std::int64_t>(outcome.standard_error_bytes_)) != SQLITE_OK ||
+        sqlite3_bind_int64(update.get(), 10, outcome.output_truncated_ ? 1 : 0) != SQLITE_OK ||
+        sqlite3_bind_int64(update.get(), 11, outcome.error_truncated_ ? 1 : 0) != SQLITE_OK) {
       auto failure = sqlite_error(connection, "bind command execution completion");
       rollback(connection);
       return std::unexpected(std::move(failure));
@@ -21793,6 +21831,76 @@ auto command_execution_repository::network_access_of(std::string_view execution_
     return std::optional<network_access>{network_access::none};
   }
   return std::unexpected(error(error_code::sqlite, std::format("unknown network access '{}'", *stored)));
+}
+
+auto command_execution_repository::resolve_recovery(std::string_view execution_id, recovery_resolution resolution,
+                                                    timestamp resolved_at) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot record a recovery resolution in a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE command_executions SET recovery_resolution = ?2, recovery_resolved_at = ?3 WHERE id = ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 1, execution_id, "bind command execution identity"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 2, recovery_resolution_name(resolution), "bind recovery resolution");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(update.get(), 3, to_milliseconds(resolved_at)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind recovery resolution time"));
+  }
+  if (sqlite3_step(update.get()) != SQLITE_DONE) {
+    // The schema refuses to replace a proven resolution, and that refusal
+    // arrives here as a step failure rather than as silence.
+    return std::unexpected(sqlite_error(connection, "record recovery resolution"));
+  }
+  if (sqlite3_changes(connection) == 0) {
+    return std::unexpected(error(error_code::not_found, "no such command execution"));
+  }
+  return {};
+}
+
+auto command_execution_repository::recovery_resolution_of(std::string_view execution_id) const
+    -> std::expected<std::optional<recovery_resolution>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a command execution from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT recovery_resolution FROM command_executions WHERE id = ?1");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, execution_id, "bind command execution identity"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<recovery_resolution>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read command execution"));
+  }
+  // NULL means no reconciler has looked, which is not a conclusion.
+  if (sqlite3_column_type(query.get(), 0) == SQLITE_NULL) {
+    return std::optional<recovery_resolution>{};
+  }
+  auto stored = required_text(query.get(), 0, "command execution recovery resolution");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  auto parsed = parse_recovery_resolution(*stored);
+  if (!parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  return std::optional<recovery_resolution>{*parsed};
 }
 
 auto command_execution_repository::lease_for(std::string_view workspace_id) const

@@ -268,7 +268,8 @@ TEST_CASE("migration 0030 survives an up, down and up roundtrip", "[store][exec]
 
   // Reverting drops the column; the lineage that has nothing to do with it
   // must survive, which is the half worth asserting.
-  // 0031 sits above 0030, so it steps down first.
+  // 0032 and 0031 sit above 0030, so both step down first.
+  REQUIRE(migrations->revert(fx.connection).has_value());
   REQUIRE(migrations->revert(fx.connection).has_value());
   REQUIRE(migrations->revert(fx.connection).has_value());
   CHECK(column_count() == 0);

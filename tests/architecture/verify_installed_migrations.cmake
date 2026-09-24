@@ -75,7 +75,9 @@ set(expected_migrations
     0030_command_network_access.down.sql
     0030_command_network_access.up.sql
     0031_command_policies.down.sql
-    0031_command_policies.up.sql)
+    0031_command_policies.up.sql
+    0032_command_execution_observations.down.sql
+    0032_command_execution_observations.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -109,4 +111,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 31 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 32 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

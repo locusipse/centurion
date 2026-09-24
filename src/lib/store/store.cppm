@@ -4258,6 +4258,22 @@ export struct command_execution_request {
   timestamp                  started_at_{};         /**< When supervision began. */
 };
 
+/**
+ * @brief What recovery concluded about one execution.
+ *
+ * The same vocabulary reconciliation already uses for effects (ADR-0045/0046)
+ * rather than a second one invented for this table. Two of these are PROOFS —
+ * `resolved` that the effect happened, `no_effect_admitted` that it provably
+ * never started — and the schema refuses to overwrite either. The other two
+ * are states of not knowing, and a later reconciler may improve on them.
+ */
+export enum class recovery_resolution {
+  no_effect_admitted, /**< No admitted intent; the command provably never started. */
+  ambiguous_start,    /**< An intent committed and nothing was heard again. */
+  unresolved,         /**< Progress was checkpointed but no outcome is proven. */
+  resolved,           /**< Terminal evidence proves what the command did. */
+};
+
 /** @brief How a supervised execution ended, recorded when it does. */
 export struct command_execution_outcome {
   command_terminal_class      terminal_class_{};         /**< Constrained terminal classification. */
@@ -4265,7 +4281,20 @@ export struct command_execution_outcome {
   std::optional<std::int64_t> termination_signal_;       /**< Signal that ended a child. */
   std::optional<std::string>  transcript_artifact_id_;   /**< Staged transcript, when captured. */
   std::optional<std::string>  usage_json_;               /**< Provider-reported usage, when any. */
-  timestamp                   completed_at_{};           /**< When supervision ended. */
+  /** @brief Bytes KEPT from stdout, which is not what the command wrote when a ceiling applied. */
+  std::size_t standard_output_bytes_{};
+  /** @brief Bytes kept from stderr. */
+  std::size_t standard_error_bytes_{};
+  /**
+   * @brief Whether the stdout ceiling was reached.
+   *
+   * Recorded rather than derived from the byte count: a count sitting exactly
+   * at the ceiling cannot be told from a command that happened to stop there.
+   */
+  bool output_truncated_{};
+  /** @brief Whether the stderr ceiling was reached. */
+  bool      error_truncated_{};
+  timestamp completed_at_{}; /**< When supervision ended. */
 };
 
 /** @brief One workspace's current execution lease. */
@@ -4380,6 +4409,33 @@ public:
    */
   [[nodiscard]] auto network_access_of(std::string_view execution_id) const
       -> std::expected<std::optional<network_access>, error>;
+
+  /**
+   * @brief Record what recovery concluded about one execution.
+   * @param execution_id Execution identity.
+   * @param resolution The conclusion.
+   * @param resolved_at When it was reached.
+   * @return Nothing, or a classified store error.
+   *
+   * A provisional conclusion may be refined. A PROOF — `resolved` or
+   * `no_effect_admitted` — may not be replaced, because that would discard the
+   * evidence which established it; the attempt is refused.
+   */
+  auto resolve_recovery(std::string_view execution_id, recovery_resolution resolution, timestamp resolved_at)
+      -> std::expected<void, error>;
+
+  /**
+   * @brief Read what recovery concluded, if anything has.
+   * @param execution_id Execution identity.
+   * @return The conclusion, empty when no reconciler has looked yet or the
+   *         execution does not exist, or a classified store error.
+   *
+   * Empty is deliberately NOT `no_effect_admitted`: "nobody has looked" and
+   * "we proved nothing started" are different facts, and a reader conflating
+   * them would act on a proof nobody made.
+   */
+  [[nodiscard]] auto recovery_resolution_of(std::string_view execution_id) const
+      -> std::expected<std::optional<recovery_resolution>, error>;
 };
 
 } // namespace centurion::store
