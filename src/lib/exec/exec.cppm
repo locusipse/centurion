@@ -167,6 +167,116 @@ struct command_outcome {
 };
 
 /**
+ * @name Telemetry and audit evidence
+ *
+ * Telemetry leaves the trust boundary: a log line reaches a file, a shipper, a
+ * dashboard and eventually people who were never party to the command, and
+ * audit evidence is durable and read later by whoever is reconstructing an
+ * incident. Both are the wrong place for a credential.
+ *
+ * Three things a supervised command carries are therefore never emitted:
+ *
+ *  - **The argument tail.** A token, a password or a signed URL is most often
+ *    an argument. The record keeps the argument COUNT and the digest the
+ *    ledger already stores — enough to tell two invocations apart and to match
+ *    one to its ledger row — and never the values.
+ *  - **The output.** Captured stdout and stderr are whatever the command chose
+ *    to print, which routinely includes the secret it was given. Sizes,
+ *    truncation and fidelity are reported; content is not. A transcript that
+ *    needs reading is staged as an artifact under access control.
+ *  - **Absolute host paths.** `/Users/someone/...` discloses the account the
+ *    daemon runs as and the layout of the host. Paths are reduced to a final
+ *    component, and free text that may embed one is swept.
+ *
+ * Redaction happens where the record is BUILT, not in a logging sink: a sink
+ * can be reconfigured, replaced or bypassed, and a record that never contained
+ * the secret cannot leak it.
+ * @{
+ */
+/** @brief What a command's telemetry says, with nothing sensitive in it. */
+struct command_telemetry {
+  /** @brief Final component of the executable path; never the directories above it. */
+  std::string executable_name_;
+  /** @brief How many arguments followed argv[0]. Never which. */
+  std::size_t argument_count_{};
+  /** @brief Digest of the canonical argument vector, matching the ledger row. */
+  std::string argument_digest_;
+  /** @brief Final component of the working directory, or empty when there was none. */
+  std::string working_directory_name_;
+  /** @brief How it ended, as the supervisor classified it. */
+  std::string disposition_;
+  /** @brief Exit status when the child exited. */
+  std::optional<int> exit_status_;
+  /** @brief Signal that ended the child, when one did. */
+  std::optional<int> termination_signal_;
+  /** @brief Bytes captured on stdout. The bytes themselves are not here. */
+  std::size_t standard_output_bytes_{};
+  /** @brief Bytes captured on stderr. The bytes themselves are not here. */
+  std::size_t standard_error_bytes_{};
+  /** @brief Whether the stdout ceiling was reached. */
+  bool output_truncated_{};
+  /** @brief Whether the stderr ceiling was reached. */
+  bool error_truncated_{};
+  /** @brief Wall time from spawn to reap, in milliseconds. */
+  std::int64_t duration_ms_{};
+  /** @brief Ceilings that were established on the child. */
+  std::vector<resource_limit> applied_limits_;
+  /** @brief Ceilings the request asked for that the kernel refused. */
+  std::vector<resource_limit> unapplied_limits_;
+};
+
+/**
+ * @brief Replace absolute paths in free text with their final component.
+ * @param text Text that may embed a host path.
+ * @return The same text with each absolute path reduced.
+ *
+ * Supervisor diagnostics name the executable and the working directory, so a
+ * message like `cannot start /Users/someone/bin/tool` would disclose the
+ * account the daemon runs as. This sweeps the text a record is about to carry
+ * rather than trusting each message to have been written carefully.
+ *
+ * It is a reduction, not an encryption: `/usr/bin/env` becomes `env`, which is
+ * still enough to read a diagnostic.
+ */
+[[nodiscard]] auto redact_host_paths(std::string_view text) -> std::string;
+
+/**
+ * @brief Build the telemetry record for one finished command.
+ * @param request What was asked for.
+ * @param outcome What happened.
+ * @return A record safe to log and to keep.
+ *
+ * Takes the request as well as the outcome because the argument count and the
+ * paths come from it, and reducing them is the whole point of doing this in
+ * one place.
+ */
+[[nodiscard]] auto telemetry_for(const command_request& request, const command_outcome& outcome)
+    -> command_telemetry;
+
+/**
+ * @brief Render a telemetry record as canonical JSON.
+ * @param telemetry The record.
+ * @return A JSON object suitable for a log field or an audit evidence body.
+ *
+ * Keys are emitted in a fixed order so two records of the same command produce
+ * the same bytes, which is what lets audit evidence be compared and digested.
+ */
+[[nodiscard]] auto telemetry_json(const command_telemetry& telemetry) -> std::string;
+
+/**
+ * @brief Render a supervision failure as a redacted diagnostic.
+ * @param failure The error the supervisor reported.
+ * @return The message with host paths reduced.
+ *
+ * A spawn failure names the executable it could not start, which is an
+ * absolute path by construction — this is the path that would otherwise reach
+ * a log verbatim.
+ */
+[[nodiscard]] auto redacted_message(const error& failure) -> std::string;
+
+/** @} */
+
+/**
  * @brief Validate a request against the preconditions this supervisor states.
  *
  * Exposed separately so a caller can refuse a bad request before committing
