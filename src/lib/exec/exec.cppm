@@ -58,6 +58,66 @@ struct environment_entry {
   std::string value_; /**< Variable value. */
 };
 
+/** @brief One ceiling a child may be started under. */
+enum class resource_limit : std::uint8_t {
+  cpu_time,      /**< `RLIMIT_CPU`: CPU seconds, after which the kernel signals the child. */
+  address_space, /**< `RLIMIT_AS`: virtual address space. */
+  descriptors,   /**< `RLIMIT_NOFILE`: open file descriptors. */
+  processes,     /**< `RLIMIT_NPROC`: processes. See the caveat on `resource_limits`. */
+};
+
+/**
+ * @brief Ceilings applied to the child between fork and exec.
+ *
+ * An unset field means "do not touch that limit", which is not the same as
+ * "unlimited": the child inherits whatever the daemon had.
+ *
+ * **`processes_` is not a per-child ceiling.** `RLIMIT_NPROC` is enforced per
+ * REAL UID on both Linux and macOS, so it bounds every process that user is
+ * running, not just this child's descendants. It still blunts a fork bomb, and
+ * it is stated here rather than left for a reader to assume otherwise.
+ *
+ * **`address_space_bytes_` is opt-in** and unset by default. A ceiling on
+ * virtual address space is measured in mappings rather than in memory actually
+ * used, so a runtime that reserves a large arena up front dies under a limit
+ * that sounds generous. macOS refuses `RLIMIT_AS` outright with `EINVAL`, and
+ * it is reported as not applied there rather than silently ignored.
+ */
+struct resource_limits {
+  std::optional<std::chrono::seconds> cpu_time_;            /**< CPU seconds. */
+  std::optional<std::uint64_t>        address_space_bytes_; /**< Virtual address space, opt-in. */
+  std::optional<std::uint64_t>        descriptors_;         /**< Open file descriptors. */
+  std::optional<std::uint64_t>        processes_;           /**< Processes per real UID; see above. */
+};
+
+/** @brief What sort of workload a child is, which decides its default ceilings. */
+enum class workload_kind : std::uint8_t {
+  command,        /**< A workflow's own command: short, single-purpose, few descriptors. */
+  provider_agent, /**< A headless provider agent: spawns tools and opens many connections. */
+};
+
+/**
+ * @brief The default ceilings for a kind of workload.
+ * @param kind What sort of child this is.
+ * @return Ceilings suited to it.
+ *
+ * A `provider_agent` gets higher process and descriptor ceilings than a plain
+ * command, because spawning tools and holding many connections is its normal
+ * behaviour rather than a symptom. Neither kind sets an address-space ceiling:
+ * that stays opt-in for the reason given on `resource_limits`.
+ *
+ * This enum is deliberately separate from the store's `command_kind`. The two
+ * describe the same distinction for different purposes, and `centurion.exec`
+ * must not depend on the store to run a process.
+ */
+[[nodiscard]] auto default_limits(workload_kind kind) noexcept -> resource_limits;
+
+/** @brief Whether a ceiling was actually established on the child. */
+struct limit_outcome {
+  resource_limit limit_{};   /**< Which ceiling. */
+  bool           applied_{}; /**< Whether the kernel accepted it for this child. */
+};
+
 /** @brief What to run, where, with what, and for how long. */
 struct command_request {
   /** Absolute path to the executable. A relative path is refused, never searched. */
@@ -74,6 +134,8 @@ struct command_request {
   std::chrono::milliseconds termination_grace_{std::chrono::seconds{5}};
   /** Maximum bytes retained per stream; beyond it output is dropped and marked truncated. */
   std::size_t output_limit_{1U << 20U};
+  /** Ceilings established on the child between fork and exec. */
+  resource_limits limits_;
 };
 
 /** @brief How the child ended. */
@@ -93,6 +155,15 @@ struct command_outcome {
   bool                      output_truncated_{};   /**< Whether stdout hit the limit. */
   bool                      error_truncated_{};    /**< Whether stderr hit the limit. */
   std::chrono::milliseconds duration_{};           /**< Wall time from spawn to reap. */
+  /**
+   * @brief What became of each ceiling the request asked for.
+   *
+   * Only limits the request actually set appear. A limit the kernel refused is
+   * present with `applied_` false rather than absent, because "we did not ask"
+   * and "we asked and could not" are different facts about how contained this
+   * child really was, and only the record can tell them apart afterwards.
+   */
+  std::vector<limit_outcome> limits_;
 };
 
 /**

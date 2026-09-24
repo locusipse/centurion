@@ -4,7 +4,12 @@
  */
 module;
 
+#include <cerrno>
 #include <csignal>
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <uv.h>
 
 module centurion.exec;
@@ -16,12 +21,12 @@ namespace {
 
 /** @brief Per-run supervisor state, referenced by every libuv callback. */
 struct supervision {
-  uv_loop_t    loop{};
-  uv_process_t process{};
-  uv_pipe_t    out_pipe{};
-  uv_pipe_t    err_pipe{};
-  uv_timer_t   deadline_timer{};
-  uv_timer_t   grace_timer{};
+  uv_loop_t  loop{};
+  uv_pipe_t  out_pipe{};
+  uv_pipe_t  err_pipe{};
+  uv_timer_t deadline_timer{};
+  uv_timer_t grace_timer{};
+  uv_timer_t reap_timer{};
 
   std::string standard_output;
   std::string standard_error;
@@ -34,7 +39,9 @@ struct supervision {
   int          termination_signal{};
   bool         deadline_expired{};
   bool         killed_hard{};
-  uv_pid_t     child_pid{};
+  pid_t        child_pid{};
+
+  std::vector<limit_outcome> limits;
 };
 
 /** @brief Append to a captured stream, stopping at the limit rather than growing without bound. */
@@ -71,6 +78,122 @@ auto on_allocate(uv_handle_t* /*handle*/, std::size_t suggested, uv_buf_t* buffe
   buffer->len                 = buffer->base == nullptr ? 0 : size;
 }
 
+
+/** @brief The rlimit resource each ceiling maps to, and whether this platform names it. */
+struct limit_binding {
+  resource_limit limit;
+  int            resource;
+};
+
+/** @brief Bit position of each ceiling in the child's failure mask. */
+constexpr auto limit_bit(resource_limit limit) noexcept -> std::uint32_t {
+  return 1U << static_cast<std::uint32_t>(limit);
+}
+
+/**
+ * @brief Apply one ceiling in the child, recording failure in `mask`.
+ *
+ * Runs AFTER fork and BEFORE exec, so it may call nothing that is not
+ * async-signal-safe. `setrlimit` is; allocation and formatting are not, which
+ * is why a failure is reported as a bit rather than as a message.
+ */
+auto apply_limit(std::uint32_t& mask, resource_limit limit, int resource, std::uint64_t value) noexcept -> void {
+  ::rlimit bound{};
+  bound.rlim_cur = static_cast<::rlim_t>(value);
+  bound.rlim_max = static_cast<::rlim_t>(value);
+  if (::setrlimit(resource, &bound) != 0) {
+    mask |= limit_bit(limit);
+  }
+}
+
+/** @brief Apply every ceiling the request set. @return Mask of the ones the kernel refused. */
+auto apply_limits(const resource_limits& limits) noexcept -> std::uint32_t {
+  std::uint32_t refused = 0U;
+  if (limits.cpu_time_) {
+    apply_limit(refused, resource_limit::cpu_time, RLIMIT_CPU, static_cast<std::uint64_t>(limits.cpu_time_->count()));
+  }
+  if (limits.address_space_bytes_) {
+    // macOS refuses this outright with EINVAL, where RLIMIT_AS is an alias for
+    // RLIMIT_RSS. The refusal is reported rather than hidden: a caller that
+    // asked for an address-space ceiling and did not get one should be able to
+    // find that out from the record.
+    apply_limit(refused, resource_limit::address_space, RLIMIT_AS, *limits.address_space_bytes_);
+  }
+  if (limits.descriptors_) {
+    apply_limit(refused, resource_limit::descriptors, RLIMIT_NOFILE, *limits.descriptors_);
+  }
+  if (limits.processes_) {
+    apply_limit(refused, resource_limit::processes, RLIMIT_NPROC, *limits.processes_);
+  }
+  return refused;
+}
+
+
+/**
+ * @brief Close every descriptor above stderr except `keep`, in the child.
+ *
+ * `uv_spawn` did this for us and the fork/exec path must not lose it: a
+ * descriptor the daemon left open without `FD_CLOEXEC` — a database file, a
+ * listening socket, a credential — would otherwise be handed to a command that
+ * has no business holding it. Relying on every opener in the process to have
+ * set `FD_CLOEXEC` is not a containment boundary; closing them here is.
+ *
+ * Async-signal-safe: `getrlimit` and `close` are, and nothing here allocates.
+ */
+auto close_inherited_descriptors(int keep) noexcept -> void {
+  ::rlimit open_files{};
+  auto     ceiling = static_cast<long>(4096);
+  if (::getrlimit(RLIMIT_NOFILE, &open_files) == 0 && open_files.rlim_cur != RLIM_INFINITY) {
+    ceiling = static_cast<long>(open_files.rlim_cur);
+  }
+  // Bounded so an unlimited or absurd ceiling cannot turn this into a very long
+  // loop between fork and exec.
+  constexpr long upper = 1L << 16U;
+  ceiling              = std::min(ceiling, upper);
+  for (long descriptor = STDERR_FILENO + 1; descriptor < ceiling; ++descriptor) {
+    if (static_cast<int>(descriptor) != keep) {
+      ::close(static_cast<int>(descriptor));
+    }
+  }
+}
+
+/** @brief Write exactly `length` bytes, retrying a short write. Async-signal-safe. */
+auto write_fully(int descriptor, const void* data, std::size_t length) noexcept -> void {
+  const auto* cursor    = static_cast<const unsigned char*>(data);
+  std::size_t remaining = length;
+  while (remaining > 0U) {
+    const auto written = ::write(descriptor, cursor, remaining);
+    if (written <= 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return;
+    }
+    cursor += written;
+    remaining -= static_cast<std::size_t>(written);
+  }
+}
+
+/** @brief Read up to `length` bytes, retrying a short read. */
+auto read_fully(int descriptor, void* data, std::size_t length) -> std::size_t {
+  auto*       cursor = static_cast<unsigned char*>(data);
+  std::size_t filled = 0U;
+  while (filled < length) {
+    const auto got = ::read(descriptor, cursor + filled, length - filled);
+    if (got == 0) {
+      break;
+    }
+    if (got < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      break;
+    }
+    filled += static_cast<std::size_t>(got);
+  }
+  return filled;
+}
+
 /** @brief Close a handle if it is not already closing. */
 auto close_handle(uv_handle_t* handle) -> void {
   if (handle != nullptr && uv_is_closing(handle) == 0) {
@@ -92,6 +215,32 @@ auto terminate_group(supervision& state, int signal_number) -> void {
 }
 
 } // namespace
+
+auto default_limits(workload_kind kind) noexcept -> resource_limits {
+  // No address-space ceiling for either kind: it is measured in mappings
+  // rather than in memory used, so a runtime that reserves a large arena up
+  // front dies under a limit that reads as generous. It stays opt-in.
+  switch (kind) {
+  case workload_kind::provider_agent:
+    // An agent spawns tools and holds many connections; doing so is its normal
+    // behaviour rather than a symptom, so its ceilings are higher than a plain
+    // command's. They are still ceilings: a runaway is bounded, just further out.
+    return resource_limits{
+        .cpu_time_            = std::chrono::seconds{900},
+        .address_space_bytes_ = std::nullopt,
+        .descriptors_         = 4096U,
+        .processes_           = 512U,
+    };
+  case workload_kind::command:
+    break;
+  }
+  return resource_limits{
+      .cpu_time_            = std::chrono::seconds{120},
+      .address_space_bytes_ = std::nullopt,
+      .descriptors_         = 256U,
+      .processes_           = 64U,
+  };
+}
 
 auto validate(const command_request& request) -> std::expected<void, error> {
   if (request.executable_.empty() || !request.executable_.is_absolute()) {
@@ -168,48 +317,160 @@ auto run(const command_request& request) -> std::expected<command_outcome, error
   env.push_back(nullptr);
 
   const auto working_directory = request.working_directory_.string();
+  const auto executable_path   = argv_storage.front();
 
-  std::array<uv_stdio_container_t, 3> stdio{};
-  stdio[0].flags       = UV_IGNORE; // No stdin: a supervised command is never interactive.
-  stdio[1].flags       = static_cast<uv_stdio_flags>(UV_CREATE_PIPE | UV_WRITABLE_PIPE);
-  stdio[1].data.stream = reinterpret_cast<uv_stream_t*>(&state->out_pipe);
-  stdio[2].flags       = static_cast<uv_stdio_flags>(UV_CREATE_PIPE | UV_WRITABLE_PIPE);
-  stdio[2].data.stream = reinterpret_cast<uv_stream_t*>(&state->err_pipe);
-
-  uv_process_options_t options{};
-  options.file        = argv_storage.front().c_str();
-  options.args        = argv.data();
-  options.env         = env.data();
-  options.cwd         = working_directory.c_str();
-  options.stdio       = stdio.data();
-  options.stdio_count = static_cast<int>(stdio.size());
-  // DETACHED puts the child in its own session and process group, which is
-  // what makes group termination meaningful below.
-  options.flags   = UV_PROCESS_DETACHED;
-  options.exit_cb = [](uv_process_t* handle, std::int64_t status, int signal_number) {
-    auto* self               = static_cast<supervision*>(handle->loop->data);
-    self->exited             = true;
-    self->exit_status        = status;
-    self->termination_signal = signal_number;
-    uv_timer_stop(&self->deadline_timer);
-    uv_timer_stop(&self->grace_timer);
-    close_handle(reinterpret_cast<uv_handle_t*>(&self->deadline_timer));
-    close_handle(reinterpret_cast<uv_handle_t*>(&self->grace_timer));
-    close_handle(reinterpret_cast<uv_handle_t*>(handle));
+  // Pipes are created HERE rather than by libuv, because the child must be
+  // forked by us: `uv_spawn` forks internally and exposes no window between
+  // fork and exec, which is the only place a per-child ceiling can be
+  // established. Everything else about the contract is unchanged, and the
+  // cases in tests/exec pin it.
+  std::array<int, 2> out_fds{-1, -1};
+  std::array<int, 2> err_fds{-1, -1};
+  std::array<int, 2> status_fds{-1, -1};
+  const auto         close_fd = [](int& descriptor) {
+    if (descriptor >= 0) {
+      ::close(descriptor);
+      descriptor = -1;
+    }
   };
-
-  const auto started = std::chrono::steady_clock::now();
-  if (const auto spawned = uv_spawn(&state->loop, &state->process, &options); spawned != 0) {
+  const auto close_all = [&] {
+    close_fd(out_fds[0]);
+    close_fd(out_fds[1]);
+    close_fd(err_fds[0]);
+    close_fd(err_fds[1]);
+    close_fd(status_fds[0]);
+    close_fd(status_fds[1]);
+  };
+  if (::pipe(out_fds.data()) != 0 || ::pipe(err_fds.data()) != 0 || ::pipe(status_fds.data()) != 0) {
+    close_all();
     close_handle(reinterpret_cast<uv_handle_t*>(&state->out_pipe));
     close_handle(reinterpret_cast<uv_handle_t*>(&state->err_pipe));
     uv_run(&state->loop, UV_RUN_DEFAULT);
     uv_loop_close(&state->loop);
-    return std::unexpected(
-        error{.code_    = error_code::spawn_failed,
-              .message_ = std::format("cannot start {}: {}", request.executable_.string(), uv_strerror(spawned))});
+    return std::unexpected(error{.code_ = error_code::supervisor, .message_ = "cannot create supervisor pipes"});
   }
-  state->child_pid    = state->process.pid;
-  state->process.data = state.get();
+  // The status pipe closes on exec, which is how the parent learns the exec
+  // succeeded: anything still readable afterwards is a pre-exec report.
+  ::fcntl(status_fds[1], F_SETFD, FD_CLOEXEC);
+
+  const auto started = std::chrono::steady_clock::now();
+  const auto child   = ::fork();
+  if (child < 0) {
+    close_all();
+    close_handle(reinterpret_cast<uv_handle_t*>(&state->out_pipe));
+    close_handle(reinterpret_cast<uv_handle_t*>(&state->err_pipe));
+    uv_run(&state->loop, UV_RUN_DEFAULT);
+    uv_loop_close(&state->loop);
+    return std::unexpected(error{.code_    = error_code::spawn_failed,
+                                 .message_ = std::format("cannot fork to run {}: {}", executable_path, std::strerror(errno))});
+  }
+
+  if (child == 0) {
+    // ---- CHILD ----
+    // Async-signal-safe calls only from here to execve: no allocation, no
+    // formatting, no locking. Everything this needs was built before the fork.
+    ::setsid(); // Its own session and group, so a deadline can end the GROUP.
+
+    if (::dup2(out_fds[1], STDOUT_FILENO) < 0 || ::dup2(err_fds[1], STDERR_FILENO) < 0) {
+      const int failure = errno;
+      write_fully(status_fds[1], &failure, sizeof(failure));
+      ::_exit(127);
+    }
+    // stdin is /dev/null: a supervised command is never interactive, and
+    // leaving fd 0 closed makes a child's first open() land on it.
+    const int null_fd = ::open("/dev/null", O_RDONLY);
+    if (null_fd >= 0) {
+      ::dup2(null_fd, STDIN_FILENO);
+      if (null_fd > STDERR_FILENO) {
+        ::close(null_fd);
+      }
+    }
+    ::close(out_fds[0]);
+    ::close(out_fds[1]);
+    ::close(err_fds[0]);
+    ::close(err_fds[1]);
+    ::close(status_fds[0]);
+    // Everything else the daemon had open goes too, except the status pipe we
+    // still need to report through. See the helper for why this is not left to
+    // whoever opened those descriptors.
+    close_inherited_descriptors(status_fds[1]);
+
+    if (::chdir(working_directory.c_str()) != 0) {
+      const int failure = errno;
+      write_fully(status_fds[1], &failure, sizeof(failure));
+      ::_exit(127);
+    }
+
+    // Ceilings go on LAST, after the descriptor sweep: lowering RLIMIT_NOFILE
+    // first would shrink the range that sweep walks and leave descriptors
+    // above the new ceiling open in the child.
+    const std::uint32_t refused = apply_limits(request.limits_);
+    write_fully(status_fds[1], &refused, sizeof(refused));
+
+    ::execve(executable_path.c_str(), argv.data(), env.data());
+    const int failure = errno;
+    write_fully(status_fds[1], &failure, sizeof(failure));
+    ::_exit(127);
+  }
+
+  // ---- PARENT ----
+  state->child_pid = child;
+  close_fd(out_fds[1]);
+  close_fd(err_fds[1]);
+  close_fd(status_fds[1]);
+
+  // The child reports its pre-exec outcome before execing: first the mask of
+  // ceilings the kernel refused, then — only if something went wrong — the
+  // errno that stopped it. A successful exec closes the pipe after the mask.
+  std::uint32_t refused_mask = 0U;
+  int           child_errno  = 0;
+  const auto    mask_bytes   = read_fully(status_fds[0], &refused_mask, sizeof(refused_mask));
+  if (mask_bytes == sizeof(refused_mask)) {
+    int reported = 0;
+    if (read_fully(status_fds[0], &reported, sizeof(reported)) == sizeof(reported)) {
+      child_errno = reported;
+    }
+  }
+  close_fd(status_fds[0]);
+
+  if (child_errno != 0) {
+    // The child never became the command. Reap it so it cannot linger, and
+    // report a spawn failure rather than an outcome: nothing ran.
+    int discarded = 0;
+    ::waitpid(child, &discarded, 0);
+    close_fd(out_fds[0]);
+    close_fd(err_fds[0]);
+    close_handle(reinterpret_cast<uv_handle_t*>(&state->out_pipe));
+    close_handle(reinterpret_cast<uv_handle_t*>(&state->err_pipe));
+    uv_run(&state->loop, UV_RUN_DEFAULT);
+    uv_loop_close(&state->loop);
+    return std::unexpected(error{.code_    = error_code::spawn_failed,
+                                 .message_ = std::format("cannot start {}: {}", executable_path, std::strerror(child_errno))});
+  }
+
+  // Record what each requested ceiling actually did. A refused limit is kept
+  // with `applied_` false rather than dropped, so the record distinguishes
+  // "not asked for" from "asked for and refused".
+  const auto note_limit = [&](resource_limit limit, bool requested) {
+    if (requested) {
+      state->limits.push_back(limit_outcome{.limit_ = limit, .applied_ = (refused_mask & limit_bit(limit)) == 0U});
+    }
+  };
+  note_limit(resource_limit::cpu_time, request.limits_.cpu_time_.has_value());
+  note_limit(resource_limit::address_space, request.limits_.address_space_bytes_.has_value());
+  note_limit(resource_limit::descriptors, request.limits_.descriptors_.has_value());
+  note_limit(resource_limit::processes, request.limits_.processes_.has_value());
+
+  if (uv_pipe_open(&state->out_pipe, out_fds[0]) != 0 || uv_pipe_open(&state->err_pipe, err_fds[0]) != 0) {
+    terminate_group(*state, SIGKILL);
+    int discarded = 0;
+    ::waitpid(child, &discarded, 0);
+    close_handle(reinterpret_cast<uv_handle_t*>(&state->out_pipe));
+    close_handle(reinterpret_cast<uv_handle_t*>(&state->err_pipe));
+    uv_run(&state->loop, UV_RUN_DEFAULT);
+    uv_loop_close(&state->loop);
+    return std::unexpected(error{.code_ = error_code::supervisor, .message_ = "cannot adopt the child's output pipes"});
+  }
 
   const auto on_read = [](uv_stream_t* stream, ssize_t count, const uv_buf_t* buffer) {
     auto*      self   = static_cast<supervision*>(stream->loop->data);
@@ -229,8 +490,41 @@ auto run(const command_request& request) -> std::expected<command_outcome, error
 
   uv_timer_init(&state->loop, &state->deadline_timer);
   uv_timer_init(&state->loop, &state->grace_timer);
+  uv_timer_init(&state->loop, &state->reap_timer);
   state->deadline_timer.data = state.get();
   state->grace_timer.data    = state.get();
+  state->reap_timer.data     = state.get();
+
+  // Reaping is polled rather than driven by SIGCHLD. libuv's own child
+  // handling went with `uv_spawn`, and installing a SIGCHLD handler here would
+  // reach beyond this supervisor into the host process that embeds it — a
+  // library has no business claiming a process-wide signal. The interval is
+  // short enough that a fast command is not noticeably delayed.
+  uv_timer_start(
+      &state->reap_timer,
+      [](uv_timer_t* timer) {
+        auto*     self   = static_cast<supervision*>(timer->loop->data);
+        int       status = 0;
+        const auto reaped = ::waitpid(self->child_pid, &status, WNOHANG);
+        if (reaped != self->child_pid) {
+          return;
+        }
+        self->exited = true;
+        if (WIFEXITED(status)) {
+          self->exit_status = WEXITSTATUS(status);
+        } else if (WIFSIGNALED(status)) {
+          self->termination_signal = WTERMSIG(status);
+        }
+        // Same shape as the exit callback this replaces: once the child is
+        // reaped the deadline and its grace period have nothing left to end.
+        uv_timer_stop(&self->deadline_timer);
+        uv_timer_stop(&self->grace_timer);
+        uv_timer_stop(timer);
+        close_handle(reinterpret_cast<uv_handle_t*>(&self->deadline_timer));
+        close_handle(reinterpret_cast<uv_handle_t*>(&self->grace_timer));
+        close_handle(reinterpret_cast<uv_handle_t*>(timer));
+      },
+      5, 5);
 
   // Deadline: end the GROUP politely, then hard if it is still there. The
   // grace period is bounded so a child that ignores SIGTERM cannot hold the
@@ -266,8 +560,24 @@ auto run(const command_request& request) -> std::expected<command_outcome, error
   close_handle(reinterpret_cast<uv_handle_t*>(&state->err_pipe));
   close_handle(reinterpret_cast<uv_handle_t*>(&state->deadline_timer));
   close_handle(reinterpret_cast<uv_handle_t*>(&state->grace_timer));
+  close_handle(reinterpret_cast<uv_handle_t*>(&state->reap_timer));
   uv_run(&state->loop, UV_RUN_NOWAIT);
   uv_loop_close(&state->loop);
+
+  // The loop can end with the child still unreaped: its pipes close when the
+  // last writer goes, and a deadline may have ended the group moments before.
+  // Waiting here is what keeps a zombie from outliving the supervisor.
+  if (!state->exited && state->child_pid > 0) {
+    int status = 0;
+    if (::waitpid(state->child_pid, &status, 0) == state->child_pid) {
+      state->exited = true;
+      if (WIFEXITED(status)) {
+        state->exit_status = WEXITSTATUS(status);
+      } else if (WIFSIGNALED(status)) {
+        state->termination_signal = WTERMSIG(status);
+      }
+    }
+  }
 
   const auto finished = std::chrono::steady_clock::now();
 
@@ -279,6 +589,7 @@ auto run(const command_request& request) -> std::expected<command_outcome, error
   outcome.output_truncated_   = state->output_truncated;
   outcome.error_truncated_    = state->error_truncated;
   outcome.duration_           = std::chrono::duration_cast<std::chrono::milliseconds>(finished - started);
+  outcome.limits_             = std::move(state->limits);
   // A child the supervisor ended on the deadline reports `timed_out` even
   // though it died of a signal: "we stopped it" and "it was killed by
   // something" are different facts, and a caller retries only the first.

@@ -1,4 +1,4 @@
-add_executable(centurion_exec_tests exec_tests.cpp encoding_tests.cpp)
+add_executable(centurion_exec_tests exec_tests.cpp encoding_tests.cpp limits_tests.cpp)
 
 set_target_properties(centurion_exec_tests PROPERTIES CXX_MODULE_STD ON)
 
