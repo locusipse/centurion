@@ -141,6 +141,15 @@ insert into activity_attempts (
 )sql",
                            attempt.get(), ids.activity_id, ordinal, ordinal, lease_time().time_since_epoch().count()));
   }
+  // Migration 0031: an execution may not name an unprojected policy revision.
+  // Projected ONCE, outside the workspace loop: the entry/digest pair is
+  // unique, so a second insert would fail.
+  seed(path, std::format(R"sql(
+insert into command_policies (id, entry_name, revision, digest, content_json, recorded_at)
+values ('{}', 'planar.cli', 1, '{}', '{{}}', {});
+)sql",
+                         lease_uuid(0x08), sha, lease_time().time_since_epoch().count()));
+
   for (const auto& workspace : {std::cref(ids.workspace_id), std::cref(ids.other_workspace)}) {
     seed(path, std::format(R"sql(
 insert into workspaces (

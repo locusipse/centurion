@@ -163,6 +163,14 @@ insert into activity_attempts (
                            attempt.get(), ids.activity_id, ordinal, ordinal, now));
   }
 
+  // The policy revision every execution below is admitted against. Migration
+  // 0031 requires one: an execution may not name a revision nobody projected.
+  seed(path, std::format(R"sql(
+insert into command_policies (id, entry_name, revision, digest, content_json, recorded_at)
+values ('{}', 'planar.cli', 1, '{}', '{{}}', {});
+)sql",
+                         ledger_uuid(0x07), sha, now));
+
   seed(path, std::format(R"sql(
 insert into workspaces (
   id, kind, workspace_key, canonical_host_path, canonical_daemon_path, mount_mode,
@@ -228,9 +236,10 @@ values ('{}', '{}', '{}', {}, {});
   // migration's and must be untouched, which is the interesting half: a down
   // that took activities or workspaces with it would destroy history the
   // ledger merely referenced.
-  // 0030 only adds a recorded column, so it steps down first and leaves 0029
-  // as the migration under test. Prepended rather than renumbered, per this
-  // repository's convention for a ladder.
+  // 0031 and 0030 sit above 0029 — a policy table and a recorded column — so
+  // both step down first and leave 0029 as the migration under test. Prepended
+  // rather than renumbered, per this repository's convention for a ladder.
+  REQUIRE(migrations.revert(connection).has_value());
   REQUIRE(migrations.revert(connection).has_value());
   REQUIRE(migrations.revert(connection).has_value());
   CHECK_FALSE(table_exists(path, "command_executions"));
@@ -244,6 +253,16 @@ values ('{}', '{}', '{}', {}, {});
   CHECK(table_exists(path, "command_executions"));
   CHECK(table_exists(path, "workspace_execution_leases"));
   CHECK(scalar(path, "select count(*) from sqlite_master where type = 'table'") == tables_before);
+
+  // 0031's down dropped `command_policies` with everything in it, so the
+  // policy has to be projected again before an execution may name it. That is
+  // the rule working, not an inconvenience: an execution must never reference
+  // a revision that is not there.
+  seed(path, std::format(R"sql(
+insert into command_policies (id, entry_name, revision, digest, content_json, recorded_at)
+values ('{}', 'planar.cli', 1, '{}', '{{}}', {});
+)sql",
+                         ledger_uuid(0x09), sha, now));
   CHECK(insert_execution(path, ids, execution_row{.id = ledger_uuid(0x102)}));
 }
 

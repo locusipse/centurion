@@ -21257,6 +21257,243 @@ INSERT INTO command_executions (
 
 } // namespace
 
+namespace {
+
+constexpr std::string_view command_policy_columns = "id, entry_name, revision, digest, content_json, recorded_at";
+
+/** @brief Read one projected policy revision from a stepped row. */
+auto read_command_policy_row(sqlite3_stmt* row) -> std::expected<command_policy, error> {
+  auto id = required_text(row, 0, "command policy identity");
+  if (!id) {
+    return std::unexpected(std::move(id.error()));
+  }
+  auto entry = required_text(row, 1, "command policy entry name");
+  if (!entry) {
+    return std::unexpected(std::move(entry.error()));
+  }
+  auto digest = required_text(row, 3, "command policy digest");
+  if (!digest) {
+    return std::unexpected(std::move(digest.error()));
+  }
+  auto content = required_text(row, 4, "command policy content");
+  if (!content) {
+    return std::unexpected(std::move(content.error()));
+  }
+  return command_policy{
+      .id_           = std::move(*id),
+      .entry_name_   = std::move(*entry),
+      .revision_     = static_cast<std::uint64_t>(sqlite3_column_int64(row, 2)),
+      .digest_       = std::move(*digest),
+      .content_json_ = std::move(*content),
+      .recorded_at_  = from_milliseconds(sqlite3_column_int64(row, 5)),
+  };
+}
+
+} // namespace
+
+command_policy_repository::command_policy_repository(database& target) noexcept : _database(&target) {
+}
+
+auto command_policy_repository::project(std::string_view id, std::string_view entry_name, std::string_view content_json,
+                                        std::string_view digest, timestamp recorded_at)
+    -> std::expected<projected_command_policy, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot project a command policy into a closed database"));
+  }
+  if (!is_canonical_uuid_v7(id)) {
+    return std::unexpected(error(error_code::invalid_data, "a command policy identity must be a canonical UUIDv7"));
+  }
+  if (entry_name.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "a command policy requires an entry name"));
+  }
+  if (!is_lowercase_sha256(digest)) {
+    return std::unexpected(error(error_code::invalid_data, "a command policy digest must be lowercase SHA-256"));
+  }
+  if (content_json.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "a command policy requires frozen content"));
+  }
+
+  auto* connection = _database->_impl->connection;
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin command policy projection"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+
+  // Content decides identity, so an unchanged policy recovers its row. A
+  // daemon restarting with the same configuration must not invent a revision.
+  {
+    statement existing;
+    if (auto prepared = existing.prepare(
+            connection,
+            std::format("SELECT {} FROM command_policies WHERE entry_name = ?1 AND digest = ?2", command_policy_columns));
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, existing.get(), 1, entry_name, "bind command policy entry"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_text(connection, existing.get(), 2, digest, "bind command policy digest"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    const auto step = sqlite3_step(existing.get());
+    if (step == SQLITE_ROW) {
+      auto found = read_command_policy_row(existing.get());
+      if (!found) {
+        rollback(connection);
+        return std::unexpected(std::move(found.error()));
+      }
+      if (auto committed = execute_sql(connection, "COMMIT", "commit command policy reprojection"); !committed) {
+        rollback(connection);
+        return std::unexpected(std::move(committed.error()));
+      }
+      return projected_command_policy{.policy_ = std::move(*found), .reprojected_ = true};
+    }
+    if (step != SQLITE_DONE) {
+      auto failure = sqlite_error(connection, "read command policy");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+
+  // The revision is assigned here rather than by the caller: it is the next
+  // one for this entry, and a caller choosing it could reuse or skip.
+  std::int64_t next_revision = 1;
+  {
+    statement highest;
+    if (auto prepared =
+            highest.prepare(connection, "SELECT COALESCE(MAX(revision), 0) FROM command_policies WHERE entry_name = ?1");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, highest.get(), 1, entry_name, "bind command policy entry"); !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(highest.get()) != SQLITE_ROW) {
+      auto failure = sqlite_error(connection, "read highest command policy revision");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    next_revision = sqlite3_column_int64(highest.get(), 0) + 1;
+  }
+
+  {
+    statement insert;
+    if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO command_policies (id, entry_name, revision, digest, content_json, recorded_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    const auto bindings = std::array<std::pair<int, std::string_view>, 4>{{
+        {1, id},
+        {2, entry_name},
+        {4, digest},
+        {5, content_json},
+    }};
+    for (const auto& [index, value] : bindings) {
+      if (auto bound = bind_text(connection, insert.get(), index, value, "bind command policy field"); !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+    }
+    if (sqlite3_bind_int64(insert.get(), 3, next_revision) != SQLITE_OK ||
+        sqlite3_bind_int64(insert.get(), 6, to_milliseconds(recorded_at)) != SQLITE_OK) {
+      auto failure = sqlite_error(connection, "bind command policy revision");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    if (sqlite3_step(insert.get()) != SQLITE_DONE) {
+      auto failure = sqlite_error(connection, "project command policy");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+
+  if (auto committed = execute_sql(connection, "COMMIT", "commit command policy projection"); !committed) {
+    rollback(connection);
+    return std::unexpected(std::move(committed.error()));
+  }
+  return projected_command_policy{.policy_ =
+                                      command_policy{
+                                          .id_           = std::string(id),
+                                          .entry_name_   = std::string(entry_name),
+                                          .revision_     = static_cast<std::uint64_t>(next_revision),
+                                          .digest_       = std::string(digest),
+                                          .content_json_ = std::string(content_json),
+                                          .recorded_at_  = recorded_at,
+                                      },
+                                  .reprojected_ = false};
+}
+
+auto command_policy_repository::find(std::string_view entry_name, std::string_view digest) const
+    -> std::expected<std::optional<command_policy>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a command policy from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(
+          connection,
+          std::format("SELECT {} FROM command_policies WHERE entry_name = ?1 AND digest = ?2", command_policy_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, entry_name, "bind command policy entry"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 2, digest, "bind command policy digest"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<command_policy>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read command policy"));
+  }
+  auto found = read_command_policy_row(query.get());
+  if (!found) {
+    return std::unexpected(std::move(found.error()));
+  }
+  return std::optional<command_policy>{std::move(*found)};
+}
+
+auto command_policy_repository::current(std::string_view entry_name) const
+    -> std::expected<std::optional<command_policy>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a command policy from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format("SELECT {} FROM command_policies WHERE entry_name = ?1 "
+                                                            "ORDER BY revision DESC LIMIT 1",
+                                                            command_policy_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, entry_name, "bind command policy entry"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<command_policy>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read command policy"));
+  }
+  auto found = read_command_policy_row(query.get());
+  if (!found) {
+    return std::unexpected(std::move(found.error()));
+  }
+  return std::optional<command_policy>{std::move(*found)};
+}
+
 auto default_network_access(command_kind kind) noexcept -> network_access {
   switch (kind) {
   case command_kind::provider_agent:

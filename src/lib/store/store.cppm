@@ -66,6 +66,7 @@ export class rpc_audit_repository;
 export class artifact_repository;
 export class bundle_repository;
 export class command_execution_repository;
+export class command_policy_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
 export class database {
@@ -89,6 +90,7 @@ export class database {
   friend class artifact_repository;
   friend class bundle_repository;
   friend class command_execution_repository;
+  friend class command_policy_repository;
 
 public:
   /** @brief Destroy the connection, closing it when still open. */
@@ -4122,6 +4124,74 @@ public:
    * Intended for use during shutdown before quiescing the notifier.
    */
   auto clear_event_hook() noexcept -> void;
+};
+
+/** @brief One immutable revision of one command policy entry. */
+export struct command_policy {
+  std::string id_;           /**< Canonical UUIDv7 identity of this revision. */
+  std::string entry_name_;   /**< Policy entry this is a revision of. */
+  std::uint64_t revision_{}; /**< Monotonic within the entry; for humans, not identity. */
+  std::string digest_;       /**< Lowercase SHA-256 of the frozen content; this IS the identity. */
+  std::string content_json_; /**< The frozen entry, so a reader needs no configuration file. */
+  timestamp   recorded_at_{}; /**< When this revision was first projected. */
+};
+
+/** @brief The result of projecting one policy entry. */
+export struct projected_command_policy {
+  command_policy policy_;      /**< The revision now in force for this entry. */
+  bool           reprojected_{}; /**< True when an identical revision already existed. */
+};
+
+/**
+ * @brief Durable projection of the validated startup command policy.
+ *
+ * A row is one REVISION of one entry, identified by the digest of its frozen
+ * content and immutable once written. Re-projecting an unchanged policy
+ * recovers the same row rather than minting a second, so a daemon restart with
+ * unchanged configuration does not invent revisions; a changed policy under
+ * the same name becomes a new revision, and executions keep pointing at the
+ * one they ran under.
+ *
+ * That is what lets an audit prove what the rules WERE at the time rather than
+ * what they are now.
+ */
+export class command_policy_repository {
+  database* _database;
+
+public:
+  /** @brief Attach the repository to an open database. @param target Database that must outlive this repository. */
+  explicit command_policy_repository(database& target) noexcept;
+
+  /**
+   * @brief Project one validated policy entry, idempotently on its content.
+   * @param id Identity to use if this is a new revision.
+   * @param entry_name Policy entry name.
+   * @param content_json Frozen entry content.
+   * @param digest Lowercase SHA-256 of that content.
+   * @param recorded_at Projection time.
+   * @return The revision in force and whether it already existed, or a store error.
+   *
+   * The revision number is assigned here rather than by the caller: it is the
+   * next one for this entry, and a caller choosing it could reuse or skip.
+   */
+  auto project(std::string_view id, std::string_view entry_name, std::string_view content_json, std::string_view digest,
+               timestamp recorded_at) -> std::expected<projected_command_policy, error>;
+
+  /**
+   * @brief Read the revision an execution names.
+   * @param entry_name Policy entry name.
+   * @param digest Digest recorded on the execution.
+   * @return The revision, empty when none was ever projected, or a store error.
+   */
+  [[nodiscard]] auto find(std::string_view entry_name, std::string_view digest) const
+      -> std::expected<std::optional<command_policy>, error>;
+
+  /**
+   * @brief Read the most recent revision of one entry.
+   * @param entry_name Policy entry name.
+   * @return The highest revision, empty when the entry has none, or a store error.
+   */
+  [[nodiscard]] auto current(std::string_view entry_name) const -> std::expected<std::optional<command_policy>, error>;
 };
 
 /** @brief What kind of child a supervised execution started (migration 0029). */

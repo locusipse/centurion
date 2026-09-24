@@ -345,7 +345,12 @@ TEST_CASE("populated bundle history survives a migration 0026 roundtrip and bloc
     REQUIRE(migrations.run(connection).has_value());
     centurion::store::bundle_repository bundles(connection);
     REQUIRE(bundles.install(install_request(bundle_uuid(0x80), reindex_identity(), reindex_definition())).has_value());
-    // Step past 0030 first, which only drops a recorded column.
+    // Step past 0031 first, which drops the policy table.
+    auto stepped_past_policies = migrations.revert(connection);
+    REQUIRE(stepped_past_policies.has_value());
+    REQUIRE(stepped_past_policies->has_value());
+    CHECK(**stepped_past_policies == 31);
+    // Then past 0030, which only drops a recorded column.
     auto stepped_past_network = migrations.revert(connection);
     REQUIRE(stepped_past_network.has_value());
     REQUIRE(stepped_past_network->has_value());
@@ -384,6 +389,10 @@ TEST_CASE("populated bundle history survives a migration 0026 roundtrip and bloc
   // every identity it had.
   // Prepended, not renumbered: incrementing the first step would silently shorten
   // this ladder by one while still passing.
+  auto reverted_policies = migrations.revert(connection);
+  REQUIRE(reverted_policies.has_value());
+  REQUIRE(reverted_policies->has_value());
+  CHECK(**reverted_policies == 31);
   auto reverted_network = migrations.revert(connection);
   INFO((reverted_network.has_value() ? std::string_view{} : reverted_network.error().message()));
   REQUIRE(reverted_network.has_value());
@@ -934,8 +943,11 @@ TEST_CASE("migration 0028 refuses a downgrade that would return a withdrawn bund
   centurion::store::bundle_repository bundles(connection);
   REQUIRE(install_version(bundles, 1, 0x110, 0x111).id_ == bundle_uuid(0x110));
 
-  // 0030 and 0029 sit above 0028 and this database ran no command, so both
-  // step down cleanly and leave 0028 as the migration under test.
+  // 0031, 0030 and 0029 sit above 0028 and this database ran no command, so
+  // all step down cleanly and leave 0028 as the migration under test.
+  auto stepped_past_policy_table = migrations.revert(connection);
+  REQUIRE(stepped_past_policy_table.has_value());
+  REQUIRE(stepped_past_policy_table->has_value());
   auto stepped_past_network_column = migrations.revert(connection);
   REQUIRE(stepped_past_network_column.has_value());
   REQUIRE(stepped_past_network_column->has_value());
@@ -956,6 +968,9 @@ TEST_CASE("migration 0028 refuses a downgrade that would return a withdrawn bund
   // started, so discarding it would silently re-admit a version an operator
   // withdrew. The downgrade aborts instead.
   REQUIRE(bundles.retire("acme.reindex", 1, bundle_time(1)).has_value());
+  auto stepped_past_policy_again = migrations.revert(connection);
+  REQUIRE(stepped_past_policy_again.has_value());
+  REQUIRE(stepped_past_policy_again->has_value());
   auto stepped_past_network_again = migrations.revert(connection);
   REQUIRE(stepped_past_network_again.has_value());
   REQUIRE(stepped_past_network_again->has_value());

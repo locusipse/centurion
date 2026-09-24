@@ -1910,7 +1910,7 @@ append-only ledger rather than runtime state.
 | `activity_id`, `attempt_id` | Owning activity and the concrete attempt that ran it |
 | `workspace_id` | Workspace the command ran in, when it ran in one |
 | `kind` | `command` or `provider_agent`; ceilings and network posture are chosen per kind |
-| `policy_entry_name`, `policy_digest` | The frozen policy entry this command was admitted under |
+| `policy_entry_name`, `policy_digest` | The `command_policies` revision this command was admitted under (migration 0031) |
 | `executable_path` | Absolute executable, never a searched name |
 | `argument_digest` | Digest of the canonical argument vector — never the arguments |
 | `intent_operation_key` | The `activity_effect_records` intent this execution was admitted under |
@@ -1959,6 +1959,36 @@ capability. The column defaults to `none` and is not nullable: a row written
 without an explicit posture is one nobody authorized for the network, and NULL
 would create an "unknown" third state that every reader would have to guess
 about.
+
+#### `command_policies` (migration 0031 schema)
+
+Migration 0031 projects the validated startup command policy durably, so an
+execution can say what the rules WERE when it ran rather than what they are
+now. See [ADR-0065](adr/0065-projected-command-policy.md).
+
+| Column | Meaning |
+|---|---|
+| `id` | Revision identifier |
+| `entry_name` | Policy entry this is a revision of |
+| `revision` | Monotonic within the entry; for humans, not identity |
+| `digest` | Lowercase SHA-256 of the frozen content — this IS the identity |
+| `content_json` | The frozen entry, readable without the configuration that produced it |
+| `recorded_at` | When the revision was first projected |
+
+A row is one revision, **immutable** once written: editing one in place would
+rewrite the rules past executions were admitted under, which is the single
+thing this table exists to prevent. Content decides identity, so re-projecting
+an unchanged policy recovers the same row — a daemon restarting with unchanged
+configuration must not invent revisions, or the number would count restarts
+rather than changes. A changed policy under the same name becomes a new
+revision and the earlier one stays readable.
+
+**The reference migration 0029 promised is enforced by trigger.** SQLite cannot
+add a foreign key to an existing table, so
+`command_executions_require_a_projected_policy` refuses an execution naming a
+revision nobody projected, and `command_policies_stay_while_referenced` refuses
+to delete a revision that executions point at. The effect is what a REFERENCES
+clause would have given.
 
 ### Writing the ledger
 

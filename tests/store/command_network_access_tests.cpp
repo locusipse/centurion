@@ -115,6 +115,12 @@ insert into activities (
           '{{}}', '{}', '{{}}', {});
 )sql",
                            activity_id, network_uuid(0x02), sha, now));
+    // Migration 0031: an execution may not name an unprojected policy revision.
+    seed(path, std::format(R"sql(
+insert into command_policies (id, entry_name, revision, digest, content_json, recorded_at)
+values ('{}', 'planar.cli', 1, '{}', '{{}}', {});
+)sql",
+                           network_uuid(0x05), sha, now));
     seed(path, std::format(R"sql(
 insert into activity_attempts (
   id, activity_id, ordinal, worker_id, lease_generation, dispatch_state, status, started_at
@@ -262,6 +268,8 @@ TEST_CASE("migration 0030 survives an up, down and up roundtrip", "[store][exec]
 
   // Reverting drops the column; the lineage that has nothing to do with it
   // must survive, which is the half worth asserting.
+  // 0031 sits above 0030, so it steps down first.
+  REQUIRE(migrations->revert(fx.connection).has_value());
   REQUIRE(migrations->revert(fx.connection).has_value());
   CHECK(column_count() == 0);
   CHECK(scalar_text(fx.path(), "select count(*) from activity_attempts") == "1");
