@@ -932,6 +932,7 @@ TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generali
     // this ladder by one while still passing.
     // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses
     // nothing here because no database in this case withdrew a bundle version.
+    REQUIRE(**migrations->revert(*database) == 30);
     REQUIRE(**migrations->revert(*database) == 29);
     REQUIRE(**migrations->revert(*database) == 28);
     auto reverted_bundle_authorization = migrations->revert(*database);

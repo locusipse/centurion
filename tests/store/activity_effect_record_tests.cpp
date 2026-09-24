@@ -523,7 +523,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   REQUIRE(migrations.has_value());
   auto applied = migrations->run(connection);
   REQUIRE(applied.has_value());
-  CHECK(*applied == 29U);
+  CHECK(*applied == 30U);
   centurion::store::workflow_repository workflows(connection);
   centurion::store::activity_repository activities(connection);
   auto                                  run = prepare_running_workflow(workflows, evidence_uuid(0x20));
@@ -541,6 +541,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   // stopped one short of 0025.
   // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
   // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrations->revert(connection) == 30);
   REQUIRE(**migrations->revert(connection) == 29);
   REQUIRE(**migrations->revert(connection) == 28);
   auto reverted_bundle_authorization = migrations->revert(connection);
@@ -578,6 +579,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   // this ladder by one while still passing.
   // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
   // here because no database in this case withdrew a bundle version.
+  REQUIRE(**migrations->revert(legacy) == 30);
   REQUIRE(**migrations->revert(legacy) == 29);
   REQUIRE(**migrations->revert(legacy) == 28);
   auto legacy_bundle_authorization = migrations->revert(legacy);
@@ -597,7 +599,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   CHECK(**reverted == 25);
   auto reapplied = migrations->run(legacy);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 5U);
+  CHECK(*reapplied == 6U);
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activities") == activities_before);
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activity_effect_records") == 0);
 }

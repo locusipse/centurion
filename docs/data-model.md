@@ -1918,6 +1918,7 @@ append-only ledger rather than runtime state.
 | `exit_status`, `termination_signal` | How a child that actually ran ended |
 | `transcript_artifact_id` | Staged transcript, when output was captured |
 | `usage_json` | Provider-reported usage, for `provider_agent` rows |
+| `network_access` | `none` or `outbound`: the posture this command was ADMITTED under (migration 0030) |
 | `started_at`, `completed_at` | Epoch-millisecond lifecycle timestamps |
 
 **Arguments are never stored, only their digest.** An argument tail can carry a
@@ -1943,6 +1944,21 @@ states, and a CHECK ties them together: a row carrying an outcome without a
 completion time, or a completion time without an outcome, is neither running
 nor over and is refused. A running row also carries no exit status and no
 signal.
+
+**`network_access` records authorization, not containment.** Host-native the
+child runs as the daemon's uid in the daemon's network namespace, so `none`
+means no network capability was declared or granted — NOT that the kernel would
+stop the command opening a socket. Enforcement is policy-level here, exactly as
+ADR-0058's pinned working directory is explicitly not a filesystem boundary.
+The column answers "was this command supposed to reach the network", which is
+what an audit needs; see [ADR-0062](adr/0062-command-network-posture.md).
+
+`command` is network-off by default (Planar plan 983 task 5801) and
+`provider_agent` declares `outbound`, naming the existing `network.outbound`
+capability. The column defaults to `none` and is not nullable: a row written
+without an explicit posture is one nobody authorized for the network, and NULL
+would create an "unknown" third state that every reader would have to guess
+about.
 
 ### Writing the ledger
 

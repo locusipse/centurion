@@ -228,6 +228,10 @@ values ('{}', '{}', '{}', {}, {});
   // migration's and must be untouched, which is the interesting half: a down
   // that took activities or workspaces with it would destroy history the
   // ledger merely referenced.
+  // 0030 only adds a recorded column, so it steps down first and leaves 0029
+  // as the migration under test. Prepended rather than renumbered, per this
+  // repository's convention for a ladder.
+  REQUIRE(migrations.revert(connection).has_value());
   REQUIRE(migrations.revert(connection).has_value());
   CHECK_FALSE(table_exists(path, "command_executions"));
   CHECK_FALSE(table_exists(path, "workspace_execution_leases"));

@@ -4140,6 +4140,37 @@ export enum class command_terminal_class {
   cancelled,      /**< The child was ended by a cancellation. */
 };
 
+/**
+ * @brief What network access a supervised command was admitted under.
+ *
+ * **This records authorization, not containment.** In the host-native
+ * topology the child runs as the daemon's uid on the daemon's network
+ * namespace, so `none` means no network capability was granted and none was
+ * declared — not that the kernel would stop the command opening a socket.
+ * Enforcement is policy-level here, in the same way ADR-0058's pinned working
+ * directory is explicitly not a filesystem boundary. The value answers "was
+ * this command supposed to reach the network", which is what an audit needs.
+ */
+export enum class network_access {
+  none,     /**< No network capability declared or granted. The default. */
+  outbound, /**< Outbound network declared as a required capability. */
+};
+
+/**
+ * @brief The network posture a kind of command gets unless told otherwise.
+ * @param kind What sort of child this is.
+ * @return Its default posture.
+ *
+ * `command` is network-off by default (plan 983 task 5801): a workflow's own
+ * command has no business reaching the network unless something says so.
+ * `provider_agent` declares `outbound`, because reaching a model endpoint is
+ * the whole point of that process.
+ */
+export [[nodiscard]] auto default_network_access(command_kind kind) noexcept -> network_access;
+
+/** @brief The capability string a posture declares, empty when it declares none. */
+export [[nodiscard]] auto network_capability(network_access access) noexcept -> std::string_view;
+
 /** @brief The frozen description of one command, recorded before it runs. */
 export struct command_execution_request {
   std::string                id_;                   /**< Canonical UUIDv7 execution identity. */
@@ -4152,6 +4183,8 @@ export struct command_execution_request {
   std::string                executable_path_;      /**< Absolute executable, never a searched name. */
   std::string                argument_digest_;      /**< Lowercase SHA-256 of the canonical argv. */
   std::string                intent_operation_key_; /**< Attempt-scoped intent this was admitted under. */
+  /** Network posture this command was admitted under; authorization, not containment. */
+  network_access             network_access_{network_access::none};
   timestamp                  started_at_{};         /**< When supervision began. */
 };
 
@@ -4265,6 +4298,18 @@ public:
    */
   [[nodiscard]] auto terminal_class_of(std::string_view execution_id) const
       -> std::expected<std::optional<command_terminal_class>, error>;
+
+  /**
+   * @brief Read the network posture one execution was admitted under.
+   * @param execution_id Execution identity.
+   * @return The posture, empty when no such execution exists, or a classified store error.
+   *
+   * Recording it would be pointless if nothing could read it back: this is the
+   * accessor an audit uses to answer whether a command was authorized to reach
+   * the network. It does not answer whether it did.
+   */
+  [[nodiscard]] auto network_access_of(std::string_view execution_id) const
+      -> std::expected<std::optional<network_access>, error>;
 };
 
 } // namespace centurion::store

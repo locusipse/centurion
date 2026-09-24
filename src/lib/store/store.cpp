@@ -21117,6 +21117,17 @@ auto terminal_class_name(command_terminal_class terminal) noexcept -> std::strin
   return "failed";
 }
 
+/** @brief The stored spelling of a network posture. */
+auto network_access_name(network_access access) noexcept -> std::string_view {
+  switch (access) {
+  case network_access::none:
+    return "none";
+  case network_access::outbound:
+    return "outbound";
+  }
+  return "none";
+}
+
 /** @brief Parse a stored terminal classification, refusing an unknown spelling. */
 auto parse_terminal_class(std::string_view stored) -> std::expected<command_terminal_class, error> {
   if (stored == "completed") {
@@ -21188,8 +21199,8 @@ auto insert_command_execution(sqlite3* connection, const command_execution_reque
 INSERT INTO command_executions (
     id, activity_id, attempt_id, workspace_id, kind, policy_entry_name, policy_digest,
     executable_path, argument_digest, intent_operation_key, terminal_class,
-    exit_status, termination_signal, started_at, completed_at
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?13)
+    exit_status, termination_signal, started_at, completed_at, network_access
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?13, ?14)
 )sql");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
@@ -21233,6 +21244,11 @@ INSERT INTO command_executions (
       !bound) {
     return std::unexpected(std::move(bound.error()));
   }
+  if (auto bound = bind_text(connection, insert.get(), 14, network_access_name(request.network_access_),
+                             "bind command execution network access");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
   if (sqlite3_step(insert.get()) != SQLITE_DONE) {
     return std::unexpected(sqlite_error(connection, "record command execution"));
   }
@@ -21240,6 +21256,28 @@ INSERT INTO command_executions (
 }
 
 } // namespace
+
+auto default_network_access(command_kind kind) noexcept -> network_access {
+  switch (kind) {
+  case command_kind::provider_agent:
+    // Reaching a model endpoint is the whole point of the process.
+    return network_access::outbound;
+  case command_kind::command:
+    break;
+  }
+  // Network-off by default (plan 983 task 5801).
+  return network_access::none;
+}
+
+auto network_capability(network_access access) noexcept -> std::string_view {
+  switch (access) {
+  case network_access::outbound:
+    return "network.outbound";
+  case network_access::none:
+    break;
+  }
+  return {};
+}
 
 command_execution_repository::command_execution_repository(database& target) noexcept : _database(&target) {
 }
@@ -21485,6 +21523,39 @@ UPDATE command_executions
     return std::unexpected(std::move(committed.error()));
   }
   return {};
+}
+
+auto command_execution_repository::network_access_of(std::string_view execution_id) const
+    -> std::expected<std::optional<network_access>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a command execution from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT network_access FROM command_executions WHERE id = ?1"); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, execution_id, "bind command execution identity"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<network_access>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read command execution"));
+  }
+  auto stored = required_text(query.get(), 0, "command execution network access");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored == "outbound") {
+    return std::optional<network_access>{network_access::outbound};
+  }
+  if (*stored == "none") {
+    return std::optional<network_access>{network_access::none};
+  }
+  return std::unexpected(error(error_code::sqlite, std::format("unknown network access '{}'", *stored)));
 }
 
 auto command_execution_repository::lease_for(std::string_view workspace_id) const
