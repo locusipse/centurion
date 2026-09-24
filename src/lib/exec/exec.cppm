@@ -118,6 +118,46 @@ struct limit_outcome {
   bool           applied_{}; /**< Whether the kernel accepted it for this child. */
 };
 
+/**
+ * @brief Where to stage a command's stdout transcript, when one should be kept.
+ *
+ * The directory is runtime-owned and confined by the caller; this supervisor
+ * writes one file in it and never chooses the location itself.
+ */
+struct transcript_staging {
+  /** @brief Runtime-owned staging directory. Must already exist. */
+  std::filesystem::path directory_;
+  /** @brief File name within it. The caller owns the key space. */
+  std::string object_key_;
+};
+
+/** @brief What was staged, and how far it can be trusted. */
+struct staged_transcript {
+  /** @brief The key the caller supplied. */
+  std::string object_key_;
+  /** @brief Full path to the staged file, which is retained even when incomplete. */
+  std::filesystem::path path_;
+  /** @brief Bytes on disk. */
+  std::size_t bytes_{};
+  /** @brief Lowercase SHA-256 of exactly those bytes. */
+  std::string digest_;
+  /** @brief Whether the transcript is valid UTF-8 or had to be repaired to be. */
+  stream_encoding encoding_{stream_encoding::utf8};
+  /** @brief Whether the byte ceiling cut it short. */
+  bool truncated_{};
+  /**
+   * @brief Whether staging itself did not complete.
+   *
+   * A write failed, or the file could not be finalized. The file is RETAINED
+   * and marked rather than deleted: a partial transcript of a command that
+   * really ran is evidence, and discarding it would leave the operator with
+   * nothing at the moment they most need something.
+   *
+   * Distinct from `truncated_`, which is the ceiling doing its job.
+   */
+  bool partial_{};
+};
+
 /** @brief What to run, where, with what, and for how long. */
 struct command_request {
   /** Absolute path to the executable. A relative path is refused, never searched. */
@@ -136,6 +176,13 @@ struct command_request {
   std::size_t output_limit_{1U << 20U};
   /** Ceilings established on the child between fork and exec. */
   resource_limits limits_;
+  /**
+   * @brief Where to stage the stdout transcript, when one should be kept.
+   *
+   * Absent means no transcript is staged and stdout is only captured in
+   * memory, bounded by `output_limit_` as before.
+   */
+  std::optional<transcript_staging> transcript_;
 };
 
 /** @brief Whether the supervisor could confirm the child's process group is gone. */
@@ -187,6 +234,8 @@ struct command_outcome {
    * this is `confirmed` only when no group member remained.
    */
   termination_confirmation termination_{termination_confirmation::not_required};
+  /** @brief The staged transcript, when the request asked for one. */
+  std::optional<staged_transcript> transcript_;
 };
 
 /**

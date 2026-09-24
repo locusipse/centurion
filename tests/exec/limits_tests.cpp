@@ -62,7 +62,8 @@ auto request_in(const scratch_directory& scratch, std::filesystem::path executab
                          .deadline_          = std::chrono::seconds{30},
                          .termination_grace_ = std::chrono::milliseconds{250},
                          .output_limit_      = 1U << 16U,
-                         .limits_            = {}};
+                         .limits_            = {},
+                         .transcript_        = std::nullopt};
 }
 
 /** @brief Find what became of one requested ceiling. */

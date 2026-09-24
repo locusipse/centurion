@@ -14,6 +14,7 @@ module;
 
 module centurion.exec;
 
+import centurion.crypto;
 import std;
 
 namespace centurion::exec {
@@ -42,9 +43,34 @@ struct supervision {
   pid_t        child_pid{};
 
   std::vector<limit_outcome> limits;
+
+  // Streamed transcript. Open for the whole run so a partial transcript exists
+  // on disk if this process dies — which is the reason to stream at all, given
+  // the in-memory capture is already bounded by the same ceiling.
+  std::optional<std::ofstream> transcript_file;
+  bool                         transcript_write_failed{};
 };
 
 /** @brief Append to a captured stream, stopping at the limit rather than growing without bound. */
+/** @brief Append to the streamed transcript, remembering a failure rather than throwing. */
+auto stream_transcript(supervision& state, const char* data, std::size_t length) -> void {
+  if (!state.transcript_file || length == 0U) {
+    return;
+  }
+  state.transcript_file->write(data, static_cast<std::streamsize>(length));
+  // Flushed per chunk, which is the entire point of streaming: a buffered
+  // stream keeps the transcript in this process's memory until close, so a
+  // supervisor that died mid-run would leave an EMPTY file rather than the
+  // partial transcript that is most wanted at exactly that moment. The cost is
+  // one write syscall per chunk, and chunks are already bounded at 64 KiB.
+  state.transcript_file->flush();
+  if (!state.transcript_file->good()) {
+    // Marked, never fatal: a command that is running must not be torn down
+    // because we could not record what it said.
+    state.transcript_write_failed = true;
+  }
+}
+
 auto append_bounded(std::string& sink, bool& truncated, std::size_t limit, const char* data, std::size_t length) -> void {
   if (sink.size() >= limit) {
     truncated = true;
@@ -337,6 +363,18 @@ auto run(const command_request& request, const launch_observer& observer) -> std
   auto state          = std::make_unique<supervision>();
   state->output_limit = request.output_limit_;
 
+  if (request.transcript_) {
+    const auto path = request.transcript_->directory_ / request.transcript_->object_key_;
+    state->transcript_file.emplace(path, std::ios::binary | std::ios::trunc);
+    if (!state->transcript_file->is_open()) {
+      // Marked, not fatal. Refusing to run a command because its transcript
+      // could not be opened would trade a recorded effect for no effect at
+      // all, and the caller asked for the command, not for the file.
+      state->transcript_file.reset();
+      state->transcript_write_failed = true;
+    }
+  }
+
   if (uv_loop_init(&state->loop) != 0) {
     return std::unexpected(error{.code_ = error_code::supervisor, .message_ = "cannot initialize the supervisor loop"});
   }
@@ -542,9 +580,16 @@ auto run(const command_request& request, const launch_observer& observer) -> std
     auto*      self   = static_cast<supervision*>(stream->loop->data);
     const bool is_out = stream == reinterpret_cast<uv_stream_t*>(&self->out_pipe);
     if (count > 0) {
-      append_bounded(is_out ? self->standard_output : self->standard_error,
-                     is_out ? self->output_truncated : self->error_truncated, self->output_limit, buffer->base,
+      auto&      sink   = is_out ? self->standard_output : self->standard_error;
+      const auto before = sink.size();
+      append_bounded(sink, is_out ? self->output_truncated : self->error_truncated, self->output_limit, buffer->base,
                      static_cast<std::size_t>(count));
+      if (is_out && sink.size() > before) {
+        // Exactly the bytes that were KEPT, so the file and the buffer cannot
+        // diverge — including when the ceiling's character-boundary backoff
+        // drops part of this chunk.
+        stream_transcript(*self, sink.data() + before, sink.size() - before);
+      }
     } else if (count < 0) {
       uv_read_stop(stream);
       close_handle(reinterpret_cast<uv_handle_t*>(stream));
@@ -672,6 +717,45 @@ auto run(const command_request& request, const launch_observer& observer) -> std
   outcome.disposition_ = state->deadline_expired          ? disposition::timed_out
                          : state->termination_signal != 0 ? disposition::signalled
                                                           : disposition::exited;
+  if (request.transcript_) {
+    staged_transcript staged;
+    staged.object_key_ = request.transcript_->object_key_;
+    staged.path_       = request.transcript_->directory_ / request.transcript_->object_key_;
+    staged.truncated_  = outcome.output_truncated_;
+    staged.partial_    = state->transcript_write_failed;
+
+    if (state->transcript_file) {
+      state->transcript_file->flush();
+      if (!state->transcript_file->good()) {
+        staged.partial_ = true;
+      }
+      state->transcript_file->close();
+      state->transcript_file.reset();
+    }
+
+    // The digest covers exactly the bytes that were kept, which are the same
+    // bytes streamed to the file: the sink writes only what `append_bounded`
+    // actually appended, so the two cannot diverge.
+    staged.bytes_  = outcome.standard_output_.size();
+    staged.digest_ = crypto::sha256_hex(outcome.standard_output_);
+
+    // The encoding marker describes the staged transcript, so a reader knows
+    // whether it is a faithful copy of what the command wrote or a repaired
+    // one, without having to re-scan the file.
+    staged.encoding_ = encode_stream(outcome.standard_output_, outcome.output_truncated_).encoding_;
+
+    // A size mismatch means the file is not what the digest describes. The
+    // transcript is retained and marked rather than discarded or silently
+    // re-digested against the file, because a partial transcript of a command
+    // that really ran is evidence.
+    std::error_code sized;
+    const auto      on_disk = std::filesystem::file_size(staged.path_, sized);
+    if (sized || on_disk != staged.bytes_) {
+      staged.partial_ = true;
+    }
+    outcome.transcript_ = std::move(staged);
+  }
+
   // Once, after the child is reaped, with exactly the outcome the caller gets.
   if (observer.after_exit) {
     observer.after_exit(outcome);

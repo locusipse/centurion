@@ -38,6 +38,7 @@ auto leaky_request() -> command_request {
       .termination_grace_ = std::chrono::milliseconds{250},
       .output_limit_      = 1U << 16U,
       .limits_            = {},
+      .transcript_        = std::nullopt,
   };
 }
 
@@ -54,6 +55,8 @@ auto leaky_outcome() -> command_outcome {
       .duration_           = std::chrono::milliseconds{1234},
       .limits_             = {limit_outcome{.limit_ = resource_limit::cpu_time, .applied_ = true},
                               limit_outcome{.limit_ = resource_limit::address_space, .applied_ = false}},
+      .termination_        = centurion::exec::termination_confirmation::not_required,
+      .transcript_         = std::nullopt,
   };
 }
 
