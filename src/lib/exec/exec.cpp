@@ -271,8 +271,21 @@ auto validate(const command_request& request) -> std::expected<void, error> {
 }
 
 auto run(const command_request& request) -> std::expected<command_outcome, error> {
+  return run(request, launch_observer{});
+}
+
+auto run(const command_request& request, const launch_observer& observer) -> std::expected<command_outcome, error> {
   if (auto checked = validate(request); !checked) {
     return std::unexpected(checked.error());
+  }
+
+  // Before ANYTHING is forked. A failure here aborts the launch, which is what
+  // keeps "no intent record" a proof that the command never ran.
+  if (observer.before_spawn) {
+    if (auto admitted = observer.before_spawn(); !admitted) {
+      return std::unexpected(error{.code_    = error_code::invalid_request,
+                                   .message_ = std::format("launch refused before spawn: {}", admitted.error())});
+    }
   }
 
   auto state          = std::make_unique<supervision>();
@@ -415,6 +428,13 @@ auto run(const command_request& request) -> std::expected<command_outcome, error
 
   // ---- PARENT ----
   state->child_pid = child;
+
+  // Immediately: attesting a process start reads a marker that exists only
+  // while the process does. This runs before the pipes are adopted and before
+  // any other parent-side work that could fail or block.
+  if (observer.after_spawn) {
+    observer.after_spawn(static_cast<std::int64_t>(child));
+  }
   close_fd(out_fds[1]);
   close_fd(err_fds[1]);
   close_fd(status_fds[1]);
@@ -596,6 +616,10 @@ auto run(const command_request& request) -> std::expected<command_outcome, error
   outcome.disposition_ = state->deadline_expired          ? disposition::timed_out
                          : state->termination_signal != 0 ? disposition::signalled
                                                           : disposition::exited;
+  // Once, after the child is reaped, with exactly the outcome the caller gets.
+  if (observer.after_exit) {
+    observer.after_exit(outcome);
+  }
   return outcome;
 }
 

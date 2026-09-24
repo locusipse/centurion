@@ -298,6 +298,79 @@ struct command_telemetry {
  * @param request What to run.
  * @return How it ended, or why it could not be supervised.
  */
+/**
+ * @brief Hooks the supervisor calls at the three fixed points of a launch.
+ *
+ * The supervisor owns the ORDER; the caller owns what happens at each point.
+ * That inversion is deliberate: publishing durable evidence needs the store,
+ * and `centurion.exec` must not depend on it to run a process. The sequence —
+ * intent committed before any child exists, identity captured the instant one
+ * does, outcome recorded once it is reaped — is a property of this supervisor
+ * and not of whoever calls it.
+ *
+ * Every hook is optional. A default-constructed observer makes `run` behave
+ * exactly as the single-argument overload.
+ */
+struct launch_observer {
+  /**
+   * @brief Called BEFORE anything is forked.
+   *
+   * This is where an intent record is committed. Returning an error ABORTS the
+   * launch and nothing is spawned, which is what makes a missing intent proof
+   * that the command never started — the only negative knowledge recovery has
+   * (ADR-0045/0046). A supervisor that spawned anyway would destroy it.
+   */
+  std::function<std::expected<void, std::string>()> before_spawn;
+
+  /**
+   * @brief Called immediately after the fork, with the child's pid.
+   *
+   * Immediately, because attesting a process start reads a marker that only
+   * exists while the process does. A failure here does NOT abort: the child is
+   * already running, and refusing to acknowledge it would be the one outcome
+   * worse than an unattested checkpoint.
+   */
+  std::function<void(std::int64_t)> after_spawn;
+
+  /** @brief Called once after the child is reaped, with the outcome that will be returned. */
+  std::function<void(const command_outcome&)> after_exit;
+};
+
+/**
+ * @name What the hooks mean when a launch fails
+ *
+ * Two failure shapes are worth stating, because each leaves a different and
+ * deliberately honest trace:
+ *
+ *  - **Failing before the fork** — the pipes could not be created, or
+ *    `before_spawn` refused. `after_spawn` never runs, so no checkpoint
+ *    exists, and the absence IS the proof that nothing started.
+ *  - **Failing after the fork** — the child could not `execve`. `after_spawn`
+ *    has already run, because a process really was started; it simply never
+ *    became the command. `after_exit` does NOT run, because the supervisor
+ *    produces no outcome, and the operation is left for reconciliation to
+ *    resolve rather than closed with an outcome nobody observed.
+ *
+ * Reporting a synthesized outcome in the second case was rejected: the child
+ * does exit 127, but recording that as the command's result would erase the
+ * distinction between "the tool said no" and "we could not run the tool" that
+ * ADR-0058 exists to keep.
+ * @{
+ */
+/** @} */
+
 [[nodiscard]] auto run(const command_request& request) -> std::expected<command_outcome, error>;
+
+/**
+ * @brief Supervise one command, publishing launch evidence around it.
+ * @param request What to run.
+ * @param observer Hooks invoked before the fork, after it, and after the reap.
+ * @return The outcome, or a classified supervision failure.
+ *
+ * When `before_spawn` reports an error the result is `invalid_request` and NO
+ * process is started — not a spawn failure, because nothing was spawned.
+ */
+[[nodiscard]] auto run(const command_request& request, const launch_observer& observer)
+    -> std::expected<command_outcome, error>;
 
 } // namespace centurion::exec
