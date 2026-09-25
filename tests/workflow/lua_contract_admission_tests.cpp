@@ -13,6 +13,8 @@
 
 import centurion.activity;
 import centurion.async;
+import centurion.command_exec;
+import centurion.exec;
 import centurion.extension;
 import centurion.lua;
 import centurion.runtime.policy;
@@ -805,4 +807,207 @@ return workflow.complete(result))lua");
   auto finished = find_run(fixture.workflows_, "019e1000-0000-7000-8000-000000000010");
   CHECK(finished.status_ == centurion::store::run_status::completed);
   CHECK(finished.result_json_ == R"json({"shipped":true})json");
+}
+
+namespace {
+
+/** @brief A validated policy granting one command per effect class, all through /bin/echo. */
+auto stock_command_policy() -> centurion::exec::command_policy {
+  auto parsed = centurion::exec::parse_command_policy(R"json({
+    "entries": [
+      {"name": "echo.idempotent",   "binary": "/bin/echo", "verb": ["read"],  "effect": "idempotent",   "workspace_cwd": false},
+      {"name": "echo.reconcilable", "binary": "/bin/echo", "verb": ["write"], "effect": "reconcilable", "workspace_cwd": false}
+    ]
+  })json");
+  REQUIRE(parsed.has_value());
+  return std::move(*parsed);
+}
+
+/** @brief Everything one end-to-end command.exec run needs, driven the way the daemon drives it. */
+struct stock_command_run {
+  centurion::store::activity                scheduled_;
+  std::optional<centurion::store::activity> finished_;
+  centurion::store::workflow_run            run_;
+};
+
+/**
+ * @brief Schedule `command.exec` from Lua, dispatch it, and replay the run to its end.
+ *
+ * Registration goes through the EXTENSION registry exactly as the runtime does
+ * it, because that is the path the Lua contract resolver reads. Registering
+ * straight into the activity registry would test a composition the daemon does
+ * not use.
+ */
+auto run_stock_command(std::string_view qualified_name, std::string_view input_json, std::uint64_t id_base)
+    -> stock_command_run {
+  rig fixture;
+
+  centurion::extension::registry    extensions;
+  centurion::async::manual_executor activity_executor;
+  const auto kind = qualified_name.starts_with("command.exec.read") ? centurion::command_exec::descriptor_kind::read
+                                                                   : centurion::command_exec::descriptor_kind::write;
+  for (const auto each : {centurion::command_exec::descriptor_kind::read, centurion::command_exec::descriptor_kind::write}) {
+    auto descriptor = centurion::command_exec::descriptor(each);
+    const auto name = descriptor.qualified_name();
+    REQUIRE(extensions
+                .register_extension(std::move(descriptor),
+                                    centurion::command_exec::extension_factory(
+                                        each, centurion::command_exec::handler_settings{
+                                                  .policy_           = stock_command_policy(),
+                                                  .daemon_directory_ = std::filesystem::temp_directory_path(),
+                                                  .deadline_         = std::chrono::seconds{15},
+                                                  .output_limit_     = 1U << 16U}),
+                                    activity_executor)
+                .has_value());
+    REQUIRE(extensions.authorize(name, {}).has_value());
+  }
+  static_cast<void>(kind);
+
+  deterministic_ids contract_ids_source(id_base + 0x1000);
+  auto              contract_ids = centurion::extension::record_contract_ids(
+      extensions, fixture.activities_, [&] { return contract_ids_source(); }, admission_time());
+  REQUIRE(contract_ids.has_value());
+  REQUIRE(contract_ids->contains(std::string(qualified_name)));
+
+  auto resolver  = centurion::lua::make_contract_resolver(extensions, *contract_ids);
+  auto evaluator = centurion::lua::make_evaluator(centurion::lua::host_api::durable_v3, resolver);
+  REQUIRE(evaluator.has_value());
+  centurion::workflow::evaluator_registry evaluators;
+  REQUIRE(evaluators
+              .register_evaluator(
+                  {.engine_version_ = std::string(centurion::lua::engine_version(centurion::lua::host_api::durable_v3)),
+                   .handler_        = std::move(*evaluator)})
+              .has_value());
+
+  // The workflow names the qualified contract and passes the invocation as
+  // input; it says NOTHING about the effect class. That is the point.
+  const auto source = std::format(R"lua(local result = workflow.activity("run", "{}", '{}')
+return workflow.complete(result))lua",
+                                  qualified_name, input_json);
+  const auto definition_id = std::format("019e1000-0000-7000-8000-{:012x}", id_base + 0x01);
+  const auto run_id        = std::format("019e1000-0000-7000-8000-{:012x}", id_base + 0x10);
+  insert_definition(fixture.workflows_, definition_id,
+                    std::string(centurion::lua::engine_version(centurion::lua::host_api::durable_v3)), source);
+  create_runnable_run(fixture.workflows_, run_id, definition_id, "{}", id_base + 0x100);
+
+  deterministic_ids workflow_ids(id_base + 0x2000);
+  auto              worker = centurion::workflow::workflow_worker::create(
+      fixture.workflows_, fixture.activities_, evaluators, [] { return admission_time(10); }, [&] { return workflow_ids(); });
+  REQUIRE(worker.has_value());
+  centurion::async::manual_executor workflow_executor;
+  centurion::async::task_scope      workflow_scope(workflow_executor);
+  REQUIRE(worker->dispatch_one(workflow_scope).value());
+  CHECK(workflow_scope.join().failures_.empty());
+
+  auto scheduled = activities_for_run(fixture.workflows_, fixture.activities_, run_id);
+  REQUIRE(scheduled.size() == 1U);
+  stock_command_run observed{.scheduled_ = find_activity("run", scheduled), .finished_ = std::nullopt, .run_ = {}};
+
+  centurion::activity::activity_registry activity_registrations;
+  for (const auto& [name, id] : *contract_ids) {
+    auto adapted = extensions.adapt(name);
+    REQUIRE(adapted.has_value());
+    REQUIRE(activity_registrations.register_activity(std::move(*adapted)).has_value());
+  }
+  deterministic_ids activity_ids(id_base + 0x3000);
+  auto              resolvable = [contract_ids] {
+    std::vector<std::string> ids;
+    for (auto& [name, id] : *contract_ids)
+      ids.push_back(id);
+    return ids;
+  };
+  auto activity_worker = centurion::activity::activity_worker::create(
+      fixture.activities_, activity_registrations,
+      centurion::activity::worker_config{.worker_id_            = "command-exec-worker",
+                                         .lease_duration_       = std::chrono::milliseconds(5000),
+                                         .heartbeat_interval_   = std::chrono::milliseconds(500),
+                                         .resolvable_contracts_ = resolvable},
+      [&activity_executor] {
+        return admission_time(20) +
+               std::chrono::duration_cast<std::chrono::milliseconds>(activity_executor.now().time_since_epoch());
+      },
+      [&] { return activity_ids(); });
+  REQUIRE(activity_worker.has_value());
+  centurion::async::task_scope activity_scope(activity_executor);
+  REQUIRE(activity_worker->dispatch_one(activity_scope).value());
+  REQUIRE(activity_executor.run_until_idle() > 0U);
+
+  auto finished = fixture.activities_.find(observed.scheduled_.id_);
+  REQUIRE(finished.has_value());
+  REQUIRE(finished->has_value());
+  observed.finished_ = **finished;
+
+  centurion::async::task_scope replay_scope(workflow_executor);
+  REQUIRE(worker->dispatch_one(replay_scope).value());
+  CHECK(replay_scope.join().failures_.empty());
+  observed.run_ = find_run(fixture.workflows_, run_id);
+  return observed;
+}
+
+} // namespace
+
+TEST_CASE("a Lua workflow runs command.exec and receives the command's result", "[lua][contract][command_exec][6933]") {
+  // The whole composition in one case: a workflow names the contract, the
+  // resolver supplies the effect, the adapted handler runs a real child through
+  // the supervisor, and replay hands the command's result back to the workflow.
+  // Each link has its own tests; this is where a naming or contract-id
+  // mismatch between them would show up.
+  const auto observed = run_stock_command("command.exec.write@1", R"json({"entry":"echo.reconcilable","arguments":["hello"]})json",
+                                          0x40000);
+
+  // The effect came from the DESCRIPTOR, not the `pure` placeholder the Lua
+  // path starts from — the assertion the two-descriptor design exists for.
+  CHECK(observed.scheduled_.effect_ == centurion::store::activity_effect::reconcilable);
+  CHECK(observed.scheduled_.contract_id_.has_value());
+
+  REQUIRE(observed.finished_.has_value());
+  CHECK(observed.finished_->status_ == centurion::store::activity_status::completed);
+  REQUIRE(observed.finished_->result_json_.has_value());
+  INFO(*observed.finished_->result_json_);
+  // The entry's verb path, then the caller's argument: a real child ran.
+  CHECK(observed.finished_->result_json_->contains("write hello"));
+  CHECK(observed.finished_->result_json_->contains("\"exit_status\":0"));
+
+  // And the workflow itself completed with that result.
+  CHECK(observed.run_.status_ == centurion::store::run_status::completed);
+  REQUIRE(observed.run_.result_json_.has_value());
+  CHECK(observed.run_.result_json_->contains("write hello"));
+}
+
+TEST_CASE("the read descriptor is scheduled idempotent and still runs its entry", "[lua][contract][command_exec][6933]") {
+  const auto observed = run_stock_command("command.exec.read@1", R"json({"entry":"echo.idempotent"})json", 0x50000);
+  CHECK(observed.scheduled_.effect_ == centurion::store::activity_effect::idempotent);
+  REQUIRE(observed.finished_.has_value());
+  CHECK(observed.finished_->status_ == centurion::store::activity_status::completed);
+  REQUIRE(observed.finished_->result_json_.has_value());
+  CHECK(observed.finished_->result_json_->contains("read"));
+}
+
+TEST_CASE("a workflow cannot run a reconcilable command through the read descriptor",
+          "[lua][contract][command_exec][6933]") {
+  // Choosing the descriptor is the only effect-related choice a workflow makes,
+  // and choosing the laxer one must not let a reconcilable command run as if
+  // repeating it were safe. The refusal must survive the whole path, not only
+  // the unit that implements it.
+  const auto observed = run_stock_command("command.exec.read@1", R"json({"entry":"echo.reconcilable"})json", 0x60000);
+  CHECK(observed.scheduled_.effect_ == centurion::store::activity_effect::idempotent);
+  REQUIRE(observed.finished_.has_value());
+  CHECK(observed.finished_->status_ == centurion::store::activity_status::failed);
+  REQUIRE(observed.finished_->error_json_.has_value());
+  INFO(*observed.finished_->error_json_);
+  CHECK(observed.finished_->error_json_->contains("command_exec.not_permitted"));
+}
+
+TEST_CASE("a malformed invocation fails with its own class, not as an internal error",
+          "[lua][contract][command_exec][6933]") {
+  // The activity runtime rewrites a failed result it considers malformed into
+  // `internal`. A handler refusal must survive that validation with its class
+  // intact, or every command.exec failure reads as a Centurion bug.
+  const auto observed =
+      run_stock_command("command.exec.write@1", R"json({"entry":"echo.reconcilable","argumnets":["x"]})json", 0x70000);
+  REQUIRE(observed.finished_.has_value());
+  CHECK(observed.finished_->status_ == centurion::store::activity_status::failed);
+  REQUIRE(observed.finished_->error_json_.has_value());
+  INFO(*observed.finished_->error_json_);
+  CHECK(observed.finished_->error_json_->contains("command_exec.invalid_input"));
 }
