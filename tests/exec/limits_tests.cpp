@@ -88,14 +88,24 @@ auto lines_of(std::string_view text) -> std::vector<std::string> {
   return lines;
 }
 
+/**
+ * @brief Shell text that prints the process-count ceiling on bash and dash alike.
+ *
+ * `/bin/sh` is bash on macOS and dash on Debian. bash spells the ceiling
+ * `ulimit -u`; dash rejects `-u` and spells it `-p`, which bash in turn uses
+ * for the pipe size. Trying `-u` first and falling back reads RLIMIT_NPROC on
+ * both, where either spelling alone reads nothing or the wrong limit.
+ */
+constexpr std::string_view print_process_ceiling = "{ ulimit -u 2>/dev/null || ulimit -p; }";
+
 } // namespace
 
 TEST_CASE("the child runs under the ceilings the request asked for", "[exec][limits][5799]") {
   // The child reports its OWN limits, so this is what the kernel established
   // for it rather than what the supervisor believes it sent.
   const scratch_directory scratch("reported");
-  auto                    request = request_in(scratch, "/bin/sh", {"-c", "ulimit -t; ulimit -n; ulimit -u"});
-  request.limits_                 = resource_limits{
+  auto request    = request_in(scratch, "/bin/sh", {"-c", std::format("ulimit -t; ulimit -n; {}", print_process_ceiling)});
+  request.limits_ = resource_limits{
       .cpu_time_            = std::chrono::seconds{77},
       .address_space_bytes_ = std::nullopt,
       .descriptors_         = 123U,
@@ -260,7 +270,7 @@ TEST_CASE("the per-kind defaults are the ceilings the child actually gets", "[ex
   // The defaults are only meaningful if they survive the trip into the child,
   // so this runs one rather than comparing two structs.
   const scratch_directory scratch("defaults");
-  auto                    request = request_in(scratch, "/bin/sh", {"-c", "ulimit -n; ulimit -u"});
+  auto                    request = request_in(scratch, "/bin/sh", {"-c", std::format("ulimit -n; {}", print_process_ceiling)});
   request.limits_                 = default_limits(workload_kind::provider_agent);
 
   auto outcome = run(request);
