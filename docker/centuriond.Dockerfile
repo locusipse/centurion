@@ -59,6 +59,12 @@ RUN apt-get update -qq \
          -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc \
     && echo "deb http://apt.llvm.org/trixie/ llvm-toolchain-trixie-${LLVM_MAJOR} main" \
          > /etc/apt/sources.list.d/llvm.list \
+    # Debian trixie's own updates now ship LLVM ${LLVM_MAJOR} too, versioned
+    # above apt.llvm.org's, and resolving to it paired libc++-22-dev headers
+    # with Debian's libc++1-19 runtime (Debian's libc++-22-dev declares that
+    # dependency): protoc then failed to link on std::__1::__hash_memory.
+    # Every package from apt.llvm.org wins outright.
+    && printf 'Package: *\nPin: origin apt.llvm.org\nPin-Priority: 1001\n' > /etc/apt/preferences.d/apt-llvm-org \
     && apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
          binutils \
@@ -67,6 +73,9 @@ RUN apt-get update -qq \
          "libc++-${LLVM_MAJOR}-dev" \
          "libc++abi-${LLVM_MAJOR}-dev" \
          "libunwind-${LLVM_MAJOR}-dev" \
+    # Headers and runtime must be one build; a mismatch links at best by luck.
+    && test "$(dpkg-query -W -f='${Version}' libc++1)" = \
+            "$(dpkg-query -W -f='${Version}' "libc++-${LLVM_MAJOR}-dev")" \
     && rm -rf /var/lib/apt/lists/*
 
 # CMake — official Kitware Linux release tarball, pinned by exact version and
