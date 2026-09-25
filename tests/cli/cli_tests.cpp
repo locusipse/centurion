@@ -152,11 +152,16 @@ public:
   centurion::cli::grpc_endpoint endpoint_;
 
   explicit client_grpc_fixture(reconnecting_run_service& runs) : _runs(runs) {
-    _socket_directory = std::filesystem::temp_directory_path() /
-                        std::format("centurion-client-grpc-{}", std::chrono::steady_clock::now().time_since_epoch().count());
-    std::filesystem::create_directories(_socket_directory);
-    std::filesystem::permissions(_socket_directory, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
-    const auto            target = std::format("unix:{}", (_socket_directory / "client-test.sock").string());
+    // A fixed short root, not temp_directory_path(): a Unix socket path must
+    // fit sun_path, and TMPDIR alone can exceed it on macOS (task 6921).
+    // mkdtemp creates the directory owner-only and unique.
+    std::string socket_template("/tmp/ccg-XXXXXX");
+    REQUIRE(::mkdtemp(socket_template.data()) != nullptr);
+    _socket_directory      = socket_template;
+    const auto socket_path = (_socket_directory / "client-test.sock").string();
+    INFO(socket_path);
+    REQUIRE(socket_path.size() < sizeof(sockaddr_un{}.sun_path));
+    const auto            target = std::format("unix:{}", socket_path);
     ::grpc::ServerBuilder builder;
     builder.AddListeningPort(target, ::grpc::InsecureServerCredentials());
     builder.RegisterService(&_runs);
