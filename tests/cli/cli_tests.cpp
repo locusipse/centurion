@@ -28,6 +28,7 @@
 #include <signal.h>
 #include <sqlite3.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -1529,6 +1530,51 @@ TEST_CASE("gRPC run watch reconnects from only the last sink-accepted durable cu
   REQUIRE(watched.has_value());
   CHECK(runs.requested_cursors_ == std::vector<std::uint64_t>{5U, 6U});
   CHECK(accepted == std::vector<std::uint64_t>{6U, 7U});
+}
+
+TEST_CASE("the gRPC fixture serves under a TMPDIR too deep for a Unix socket path", "[cli][grpc][fixture][6921]") {
+  // macOS points TMPDIR at a ~49-byte per-user folder, and a socket path built
+  // beneath it overran sun_path's 103 bytes: every case using this fixture
+  // failed for anyone without TMPDIR=/tmp. Recreate a deeper one and require
+  // the fixture to start anyway, so the socket location cannot drift back to
+  // depending on the environment.
+  std::string deep_template("/tmp/ctd-XXXXXX");
+  REQUIRE(::mkdtemp(deep_template.data()) != nullptr);
+  const std::filesystem::path deep_root(deep_template);
+  const auto                  deep = deep_root / std::string(90, 'd');
+  std::filesystem::create_directories(deep);
+
+  // Restored on every exit, including a failed REQUIRE, so a direct run of
+  // this binary does not carry the deep TMPDIR into later cases.
+  struct tmpdir_override {
+    std::optional<std::string> previous_;
+    explicit tmpdir_override(const std::filesystem::path& value) {
+      if (const char* const current = std::getenv("TMPDIR"); current != nullptr) {
+        previous_ = current;
+      }
+      REQUIRE(::setenv("TMPDIR", value.c_str(), 1) == 0);
+    }
+    tmpdir_override(const tmpdir_override&)                    = delete;
+    auto operator=(const tmpdir_override&) -> tmpdir_override& = delete;
+    ~tmpdir_override() {
+      if (previous_) {
+        ::setenv("TMPDIR", previous_->c_str(), 1);
+      } else {
+        ::unsetenv("TMPDIR");
+      }
+    }
+  };
+
+  {
+    const tmpdir_override override_tmpdir(deep);
+    REQUIRE(std::filesystem::temp_directory_path() == deep);
+    reconnecting_run_service runs;
+    client_grpc_fixture      fixture(runs);
+    CHECK(fixture.endpoint_.target_.size() - std::string_view("unix:").size() < sizeof(sockaddr_un{}.sun_path));
+  }
+
+  std::error_code ignored;
+  std::filesystem::remove_all(deep_root, ignored);
 }
 
 TEST_CASE("active gRPC run watch observes stop cancellation without waiting for its deadline",
