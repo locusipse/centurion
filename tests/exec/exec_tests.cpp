@@ -240,8 +240,8 @@ TEST_CASE("a group member that ignores SIGTERM is killed even after the command 
   // Otherwise the helper outlives the command and holds its output pipe open.
   const scratch_directory scratch("stubborn-helper");
   const auto              pid_file = scratch.path() / "helper.pid";
-  const auto              parent   = scratch.script(
-      "parent.sh", std::format("(trap '' TERM; exec sleep 30) &\necho $! > {}\nsleep 30\n", pid_file.string()));
+  const auto              parent =
+      scratch.script("parent.sh", std::format("(trap '' TERM; exec sleep 30) &\necho $! > {}\nsleep 30\n", pid_file.string()));
 
   auto request               = request_in(scratch, parent, {});
   request.deadline_          = std::chrono::seconds{2};

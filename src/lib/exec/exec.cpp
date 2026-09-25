@@ -724,20 +724,27 @@ auto run(const command_request& request, const launch_observer& observer) -> std
   uv_timer_start(
       &state->reap_timer,
       [](uv_timer_t* timer) {
-        auto*      self   = static_cast<supervision*>(timer->loop->data);
-        int        status = 0;
-        const auto reaped = ::waitpid(self->child_pid, &status, WNOHANG);
-        if (reaped != self->child_pid) {
+        auto* self = static_cast<supervision*>(timer->loop->data);
+        if (!self->exited) {
+          int        status = 0;
+          const auto reaped = ::waitpid(self->child_pid, &status, WNOHANG);
+          if (reaped != self->child_pid) {
+            return;
+          }
+          self->exited = true;
+          if (WIFEXITED(status)) {
+            self->exit_status = WEXITSTATUS(status);
+          } else if (WIFSIGNALED(status)) {
+            self->termination_signal = WTERMSIG(status);
+          }
+        }
+        // The deadline and its grace own the GROUP, not the direct child
+        // (ADR-0058). A member that outlived the child, such as a helper that
+        // ignored SIGTERM, still holds the output pipes, and only these timers
+        // can end it. They stand down once nothing of the group is left.
+        if (group_survives(self->child_pid)) {
           return;
         }
-        self->exited = true;
-        if (WIFEXITED(status)) {
-          self->exit_status = WEXITSTATUS(status);
-        } else if (WIFSIGNALED(status)) {
-          self->termination_signal = WTERMSIG(status);
-        }
-        // Same shape as the exit callback this replaces: once the child is
-        // reaped the deadline and its grace period have nothing left to end.
         uv_timer_stop(&self->deadline_timer);
         uv_timer_stop(&self->grace_timer);
         uv_timer_stop(timer);
@@ -768,7 +775,7 @@ auto run(const command_request& request, const launch_observer& observer) -> std
       &state->grace_timer,
       [](uv_timer_t* timer) {
         auto* self = static_cast<supervision*>(timer->loop->data);
-        if (!self->exited) {
+        if (!self->exited || group_survives(self->child_pid)) {
           self->killed_hard = true;
           terminate_group(*self, SIGKILL);
         }
