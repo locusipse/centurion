@@ -277,7 +277,7 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
   // used to live below the fork and ::setenv can wedge it on an inherited
   // allocator or environ lock. HOME is substituted into a copy of the parent's
   // environment here and handed to execve, so the child's whole path from fork to
-  // exec is open/dup2/close/execve and nothing else. The fork-failure REQUIRE sits
+  // exec is open/dup2/close/chdir/execve and nothing else. The fork-failure REQUIRE sits
   // *below* the child block for the same reason: pid == 0 satisfies pid >= 0, so
   // placing it above would run Catch2's assertion machinery — allocation, shared
   // run-context mutation, stream formatting — inside the child.
@@ -311,11 +311,18 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
     envp.push_back(variable.data());
   }
   envp.push_back(nullptr);
+  // The child runs in its scratch HOME so a relative default — the daemon's
+  // `centurion.db` among them — resolves inside the workspace instead of in
+  // ctest's working directory, where it would outlive the run (task 6934).
+  const std::string working_directory = home.string();
 
   const auto pid = ::fork();
   if (pid == 0) {
     if (!redirect_to(out_path, STDOUT_FILENO) || !redirect_to(err_path, STDERR_FILENO)) {
       ::_exit(126);
+    }
+    if (::chdir(working_directory.c_str()) != 0) {
+      ::_exit(125);
     }
     ::execve(argv.front(), argv.data(), envp.data());
     ::_exit(127);
