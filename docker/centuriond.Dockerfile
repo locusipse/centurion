@@ -176,30 +176,15 @@ RUN set -eu; \
     test -x /opt/centurion-smoke/bin/centuriond; \
     migration_dir=/opt/centurion-smoke/share/centurion/migrations; \
     test -d "$migration_dir"; \
-    for migration in \
-      0001_workflow_core 0002_activities 0003_durable_timers \
-      0004_rpc_requests 0005_console_sessions \
-      0006_agent_context_snapshots 0007_chat_agent_lineage \
-      0008_model_registry_discovery 0009_run_control 0010_interactions \
-      0011_workspace_registry_tools 0012_tool_call_retention_invariants \
-      0013_agent_tool_snapshot_authority 0014_workflow_agent_context \
-      0015_trusted_model_console_selection 0016_generalized_agent_turns \
-      0017_generalized_agent_admission_lineage \
-      0018_generalized_checkpoint_authority \
-      0019_adapter_response_schema_snapshot \
-      0020_reconstructable_adapter_authority \
-      0021_artifact_upload_commit_object_key \
-      0022_checkpoint_history_authority \
-      0023_run_resource_reservations \
-      0024_activity_contract_references \
-      0025_durable_extension_evidence \
-      0026_workflow_bundles \
-      0027_bundle_admission_authorization \
-      0028_bundle_admission_lifecycle; do \
-      test -f "$migration_dir/${migration}.up.sql"; \
-      test -f "$migration_dir/${migration}.down.sql"; \
-    done; \
-    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 56; \
+    # The installed set must be exactly the source tree's migrations: every one
+    # shipped, nothing extra. Derived rather than listed, so a new migration
+    # needs no edit here (task 6928; this list had stalled at 0028 unnoticed).
+    ( cd /src/migrations && find . -maxdepth 1 -type f -name '*.sql' -printf '%f\n' | sort ) \
+      > /tmp/expected-migrations; \
+    ( cd "$migration_dir" && find . -maxdepth 1 -type f -printf '%f\n' | sort ) \
+      > /tmp/installed-migrations; \
+    test -s /tmp/expected-migrations; \
+    diff -u /tmp/expected-migrations /tmp/installed-migrations; \
     set +e; \
     /opt/centurion-smoke/bin/centurion --help >/tmp/centurion-cli-probe.out 2>&1; \
     cli_status=$?; \
@@ -222,7 +207,16 @@ connection = sqlite3.connect("file:/tmp/centurion-smoke.db?mode=ro", uri=True)
 rows = connection.execute(
     "SELECT version, success FROM _sqlx_migrations ORDER BY version"
 ).fetchall()
-expected = [(version, 1) for version in range(1, 29)]
+import pathlib
+
+# Every source migration, applied and successful, in order. Derived from the
+# source tree so a new migration needs no edit here (task 6928).
+versions = sorted(
+    int(path.name.split("_", 1)[0]) for path in pathlib.Path("/src/migrations").glob("*.up.sql")
+)
+if not versions:
+    raise SystemExit("no source migrations found under /src/migrations")
+expected = [(version, 1) for version in versions]
 if rows != expected:
     raise SystemExit(f"unexpected installed migration history: {rows!r}")
 failed = connection.execute(
