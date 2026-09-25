@@ -28,8 +28,7 @@ class observation_workspace {
 public:
   explicit observation_workspace(std::string_view name)
       : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-observe-{}-{}", name,
-                          std::chrono::steady_clock::now().time_since_epoch().count())) {
+              std::format("centurion-observe-{}-{}", name, std::chrono::steady_clock::now().time_since_epoch().count())) {
     std::filesystem::create_directories(_path);
   }
   ~observation_workspace() {
@@ -172,14 +171,13 @@ TEST_CASE("how much a command said is recorded per stream", "[store][observation
   REQUIRE(executions.begin(fx.request(observe_uuid(0x100)), observe_time(1))->admitted_);
   REQUIRE(executions.finish(observe_uuid(0x100), ended(2048, 17, false, false)).has_value());
 
-  CHECK(scalar(fx.path(), std::format("select standard_output_bytes from command_executions where id = '{}'",
-                                      observe_uuid(0x100))) == 2048);
-  CHECK(scalar(fx.path(), std::format("select standard_error_bytes from command_executions where id = '{}'",
-                                      observe_uuid(0x100))) == 17);
+  CHECK(scalar(fx.path(),
+               std::format("select standard_output_bytes from command_executions where id = '{}'", observe_uuid(0x100))) == 2048);
+  CHECK(scalar(fx.path(),
+               std::format("select standard_error_bytes from command_executions where id = '{}'", observe_uuid(0x100))) == 17);
 }
 
-TEST_CASE("truncation is recorded per stream, not inferred from the byte count",
-          "[store][observation][5794]") {
+TEST_CASE("truncation is recorded per stream, not inferred from the byte count", "[store][observation][5794]") {
   // A count sitting exactly at the ceiling cannot be told from a command that
   // happened to stop there, and one stream can be cut while the other is
   // whole — "the transcript is short" reads differently depending on which.
@@ -188,10 +186,10 @@ TEST_CASE("truncation is recorded per stream, not inferred from the byte count",
   REQUIRE(executions.begin(fx.request(observe_uuid(0x110)), observe_time(1))->admitted_);
   REQUIRE(executions.finish(observe_uuid(0x110), ended(1024, 1024, true, false)).has_value());
 
-  CHECK(scalar(fx.path(), std::format("select output_truncated from command_executions where id = '{}'",
-                                      observe_uuid(0x110))) == 1);
-  CHECK(scalar(fx.path(), std::format("select error_truncated from command_executions where id = '{}'",
-                                      observe_uuid(0x110))) == 0);
+  CHECK(scalar(fx.path(), std::format("select output_truncated from command_executions where id = '{}'", observe_uuid(0x110))) ==
+        1);
+  CHECK(scalar(fx.path(), std::format("select error_truncated from command_executions where id = '{}'", observe_uuid(0x110))) ==
+        0);
 }
 
 TEST_CASE("a running execution has recorded no observations yet", "[store][observation][5794]") {
@@ -201,10 +199,10 @@ TEST_CASE("a running execution has recorded no observations yet", "[store][obser
   command_execution_repository executions(fx.connection);
   REQUIRE(executions.begin(fx.request(observe_uuid(0x120)), observe_time(1))->admitted_);
 
-  CHECK(scalar(fx.path(), std::format("select standard_output_bytes from command_executions where id = '{}'",
-                                      observe_uuid(0x120))) == 0);
-  CHECK(scalar(fx.path(), std::format("select output_truncated from command_executions where id = '{}'",
-                                      observe_uuid(0x120))) == 0);
+  CHECK(scalar(fx.path(),
+               std::format("select standard_output_bytes from command_executions where id = '{}'", observe_uuid(0x120))) == 0);
+  CHECK(scalar(fx.path(), std::format("select output_truncated from command_executions where id = '{}'", observe_uuid(0x120))) ==
+        0);
 }
 
 TEST_CASE("nobody having looked is not a recovery conclusion", "[store][observation][5794]") {
@@ -249,8 +247,7 @@ TEST_CASE("a proven conclusion cannot be replaced", "[store][observation][5794]"
 
   REQUIRE(executions.begin(fx.request(observe_uuid(0x150)), observe_time(1))->admitted_);
   REQUIRE(executions.resolve_recovery(observe_uuid(0x150), recovery_resolution::resolved, observe_time(10)).has_value());
-  auto overwritten =
-      executions.resolve_recovery(observe_uuid(0x150), recovery_resolution::ambiguous_start, observe_time(20));
+  auto overwritten = executions.resolve_recovery(observe_uuid(0x150), recovery_resolution::ambiguous_start, observe_time(20));
   REQUIRE_FALSE(overwritten.has_value());
 
   auto kept = executions.recovery_resolution_of(observe_uuid(0x150));
@@ -261,10 +258,8 @@ TEST_CASE("a proven conclusion cannot be replaced", "[store][observation][5794]"
   SECTION("including the proof that nothing started") {
     REQUIRE(executions.begin(fx.request(observe_uuid(0x151)), observe_time(1))->admitted_);
     REQUIRE(
-        executions.resolve_recovery(observe_uuid(0x151), recovery_resolution::no_effect_admitted, observe_time(10))
-            .has_value());
-    CHECK_FALSE(
-        executions.resolve_recovery(observe_uuid(0x151), recovery_resolution::unresolved, observe_time(20)).has_value());
+        executions.resolve_recovery(observe_uuid(0x151), recovery_resolution::no_effect_admitted, observe_time(10)).has_value());
+    CHECK_FALSE(executions.resolve_recovery(observe_uuid(0x151), recovery_resolution::unresolved, observe_time(20)).has_value());
   }
 
   SECTION("but re-recording the same proof is not a replacement") {
@@ -290,8 +285,8 @@ TEST_CASE("the ledger refuses a recovery conclusion nobody defined", "[store][ob
   sqlite3*   connection{};
   const auto path = fx.path();
   REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
-  const auto statement = std::format(
-      "update command_executions set recovery_resolution = 'probably-fine' where id = '{}';", observe_uuid(0x160));
+  const auto statement =
+      std::format("update command_executions set recovery_resolution = 'probably-fine' where id = '{}';", observe_uuid(0x160));
   CHECK(sqlite3_exec(connection, statement.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK);
   REQUIRE(sqlite3_close(connection) == SQLITE_OK);
 }

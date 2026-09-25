@@ -945,7 +945,7 @@ TEST_CASE("a configured command policy is validated and projected at startup", "
   REQUIRE(result.has_value());
 
   // Projected, and readable by the digest an execution would record.
-  auto database = open_database(workspace.database_path());
+  auto                                        database = open_database(workspace.database_path());
   centurion::store::command_policy_repository policies(database);
   auto                                        current = policies.current("command.exec");
   REQUIRE(current.has_value());
@@ -955,8 +955,7 @@ TEST_CASE("a configured command policy is validated and projected at startup", "
   CHECK((*current)->content_json_.contains("planar.cli.read"));
 }
 
-TEST_CASE("a workflow can resolve command.exec with the effect its descriptor promises",
-          "[daemon][command_exec][6931]") {
+TEST_CASE("a workflow can resolve command.exec with the effect its descriptor promises", "[daemon][command_exec][6931]") {
   // The assertion the whole two-descriptor design exists for, and the one
   // nothing covered before: the Lua contract resolver reads the EXTENSION
   // registry, so a descriptor registered only in the activity registry is
@@ -1075,7 +1074,7 @@ TEST_CASE("no configured policy projects nothing and still starts", "[daemon][co
   INFO((result.has_value() ? std::string_view{} : result.error()));
   REQUIRE(result.has_value());
 
-  auto database = open_database(workspace.database_path());
+  auto                                        database = open_database(workspace.database_path());
   centurion::store::command_policy_repository policies(database);
   auto                                        none = policies.current("command.exec");
   REQUIRE(none.has_value());

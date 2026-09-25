@@ -99,13 +99,13 @@ auto scalar(const std::filesystem::path& path, std::string_view sql) -> std::int
 constexpr std::string_view sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 struct lineage {
-  std::string definition_id    = lease_uuid(0x01);
-  std::string run_id           = lease_uuid(0x02);
-  std::string activity_id      = lease_uuid(0x03);
-  std::string first_attempt    = lease_uuid(0x04);
-  std::string second_attempt   = lease_uuid(0x05);
-  std::string workspace_id     = lease_uuid(0x06);
-  std::string other_workspace  = lease_uuid(0x07);
+  std::string definition_id   = lease_uuid(0x01);
+  std::string run_id          = lease_uuid(0x02);
+  std::string activity_id     = lease_uuid(0x03);
+  std::string first_attempt   = lease_uuid(0x04);
+  std::string second_attempt  = lease_uuid(0x05);
+  std::string workspace_id    = lease_uuid(0x06);
+  std::string other_workspace = lease_uuid(0x07);
 };
 
 /** @brief Create the rows a command execution and a lease must reference. */
@@ -164,8 +164,8 @@ insert into workspaces (
 }
 
 /** @brief A valid request, varying only what a case is about. */
-auto command_for(const lineage& ids, std::string_view id, std::optional<std::string> workspace,
-                 std::string_view attempt) -> command_execution_request {
+auto command_for(const lineage& ids, std::string_view id, std::optional<std::string> workspace, std::string_view attempt)
+    -> command_execution_request {
   return command_execution_request{
       .id_                   = std::string(id),
       .activity_id_          = ids.activity_id,
@@ -194,9 +194,9 @@ auto completed_at(std::int64_t offset) -> command_execution_outcome {
 
 /** @brief A database with migrations applied and lineage seeded. */
 struct fixture {
-  lease_workspace           workspace;
+  lease_workspace            workspace;
   centurion::store::database connection;
-  lineage                   ids;
+  lineage                    ids;
 
   explicit fixture(std::string_view name) : workspace(name), connection(open_database(workspace.database_path())) {
     auto migrations = load_migrations();
@@ -212,11 +212,11 @@ struct fixture {
 } // namespace
 
 TEST_CASE("a second command in a leased workspace is refused rather than queued", "[store][exec][lease][5805]") {
-  fixture                     fx("busy");
+  fixture                      fx("busy");
   command_execution_repository executions(fx.connection);
 
-  auto first = executions.begin(command_for(fx.ids, lease_uuid(0x100), fx.ids.workspace_id, fx.ids.first_attempt),
-                                lease_time(30'000));
+  auto first =
+      executions.begin(command_for(fx.ids, lease_uuid(0x100), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000));
   INFO((first.has_value() ? std::string_view{} : first.error().message()));
   REQUIRE(first.has_value());
   REQUIRE(first->admitted_);
@@ -226,8 +226,8 @@ TEST_CASE("a second command in a leased workspace is refused rather than queued"
   // The owner is what reconciliation keys on when a daemon dies holding this.
   CHECK(first->lease_->owning_attempt_id_ == fx.ids.first_attempt);
 
-  auto second = executions.begin(command_for(fx.ids, lease_uuid(0x101), fx.ids.workspace_id, fx.ids.second_attempt),
-                                 lease_time(30'000));
+  auto second =
+      executions.begin(command_for(fx.ids, lease_uuid(0x101), fx.ids.workspace_id, fx.ids.second_attempt), lease_time(30'000));
   INFO((second.has_value() ? std::string_view{} : second.error().message()));
   REQUIRE(second.has_value());
   CHECK_FALSE(second->admitted_);
@@ -260,13 +260,12 @@ TEST_CASE("exclusivity holds across connections, not just within one", "[store][
   command_execution_repository first(fx.connection);
   command_execution_repository second(second_connection);
 
-  auto taken = first.begin(command_for(fx.ids, lease_uuid(0x1a0), fx.ids.workspace_id, fx.ids.first_attempt),
-                           lease_time(30'000));
+  auto taken = first.begin(command_for(fx.ids, lease_uuid(0x1a0), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000));
   REQUIRE(taken.has_value());
   REQUIRE(taken->admitted_);
 
-  auto contended = second.begin(command_for(fx.ids, lease_uuid(0x1a1), fx.ids.workspace_id, fx.ids.second_attempt),
-                                lease_time(30'000));
+  auto contended =
+      second.begin(command_for(fx.ids, lease_uuid(0x1a1), fx.ids.workspace_id, fx.ids.second_attempt), lease_time(30'000));
   INFO((contended.has_value() ? std::string_view{} : contended.error().message()));
   REQUIRE(contended.has_value());
   CHECK_FALSE(contended->admitted_);
@@ -275,8 +274,8 @@ TEST_CASE("exclusivity holds across connections, not just within one", "[store][
   // And the release is visible across the boundary too: the second connection
   // takes the workspace once the first gives it back.
   REQUIRE(first.finish(lease_uuid(0x1a0), completed_at(50)).has_value());
-  auto after_release = second.begin(command_for(fx.ids, lease_uuid(0x1a2), fx.ids.workspace_id, fx.ids.second_attempt),
-                                    lease_time(30'000));
+  auto after_release =
+      second.begin(command_for(fx.ids, lease_uuid(0x1a2), fx.ids.workspace_id, fx.ids.second_attempt), lease_time(30'000));
   REQUIRE(after_release.has_value());
   CHECK(after_release->admitted_);
   CHECK((*second.lease_for(fx.ids.workspace_id))->execution_id_ == lease_uuid(0x1a2));
@@ -284,21 +283,20 @@ TEST_CASE("exclusivity holds across connections, not just within one", "[store][
 
 TEST_CASE("a busy workspace does not block a different one", "[store][exec][lease][5805]") {
   // The lease is per workspace, so serialising one must not serialise the host.
-  fixture                     fx("independent");
+  fixture                      fx("independent");
   command_execution_repository executions(fx.connection);
 
-  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x110), fx.ids.workspace_id, fx.ids.first_attempt),
-                           lease_time(30'000))
+  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x110), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000))
               ->admitted_);
-  auto elsewhere = executions.begin(command_for(fx.ids, lease_uuid(0x111), fx.ids.other_workspace, fx.ids.second_attempt),
-                                    lease_time(30'000));
+  auto elsewhere =
+      executions.begin(command_for(fx.ids, lease_uuid(0x111), fx.ids.other_workspace, fx.ids.second_attempt), lease_time(30'000));
   REQUIRE(elsewhere.has_value());
   CHECK(elsewhere->admitted_);
   CHECK(scalar(fx.path(), "select count(*) from workspace_execution_leases") == 2);
 }
 
 TEST_CASE("a command with no workspace takes no lease and is always admitted", "[store][exec][lease][5805]") {
-  fixture                     fx("workspaceless");
+  fixture                      fx("workspaceless");
   command_execution_repository executions(fx.connection);
 
   auto first  = executions.begin(command_for(fx.ids, lease_uuid(0x120), std::nullopt, fx.ids.first_attempt), lease_time(1));
@@ -317,8 +315,8 @@ TEST_CASE("every terminal outcome releases the workspace", "[store][exec][lease]
   // because "the path is shared" is an implementation claim, and the contract
   // is that the workspace is free afterwards.
   struct ending {
-    std::string_view       name;
-    command_terminal_class terminal;
+    std::string_view            name;
+    command_terminal_class      terminal;
     std::optional<std::int64_t> exit_status;
     std::optional<std::int64_t> signal;
   };
@@ -332,11 +330,11 @@ TEST_CASE("every terminal outcome releases the workspace", "[store][exec][lease]
 
   for (const auto& ended : endings) {
     INFO(ended.name);
-    fixture                     fx("release");
+    fixture                      fx("release");
     command_execution_repository executions(fx.connection);
-    REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x130), fx.ids.workspace_id, fx.ids.first_attempt),
-                             lease_time(30'000))
-                ->admitted_);
+    REQUIRE(
+        executions.begin(command_for(fx.ids, lease_uuid(0x130), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000))
+            ->admitted_);
     REQUIRE(scalar(fx.path(), "select count(*) from workspace_execution_leases") == 1);
 
     auto finished = executions.finish(lease_uuid(0x130), command_execution_outcome{
@@ -357,8 +355,8 @@ TEST_CASE("every terminal outcome releases the workspace", "[store][exec][lease]
     CHECK(**recorded == ended.terminal);
 
     // The workspace is genuinely free: the next command takes it.
-    auto next = executions.begin(command_for(fx.ids, lease_uuid(0x131), fx.ids.workspace_id, fx.ids.second_attempt),
-                                 lease_time(30'000));
+    auto next =
+        executions.begin(command_for(fx.ids, lease_uuid(0x131), fx.ids.workspace_id, fx.ids.second_attempt), lease_time(30'000));
     REQUIRE(next.has_value());
     CHECK(next->admitted_);
   }
@@ -368,10 +366,9 @@ TEST_CASE("an unfinished execution does not read as a completed one", "[store][e
   // `terminal_class` is NOT NULL, so a running row must store something. An
   // execution interrupted by a crash and never finished must not be readable
   // as a success nobody observed.
-  fixture                     fx("running");
+  fixture                      fx("running");
   command_execution_repository executions(fx.connection);
-  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x140), fx.ids.workspace_id, fx.ids.first_attempt),
-                           lease_time(30'000))
+  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x140), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000))
               ->admitted_);
 
   auto running = executions.terminal_class_of(lease_uuid(0x140));
@@ -381,10 +378,9 @@ TEST_CASE("an unfinished execution does not read as a completed one", "[store][e
 }
 
 TEST_CASE("an outcome is recorded once", "[store][exec][lease][5805]") {
-  fixture                     fx("once");
+  fixture                      fx("once");
   command_execution_repository executions(fx.connection);
-  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x150), fx.ids.workspace_id, fx.ids.first_attempt),
-                           lease_time(30'000))
+  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x150), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000))
               ->admitted_);
   REQUIRE(executions.finish(lease_uuid(0x150), completed_at(50)).has_value());
 
@@ -410,14 +406,13 @@ TEST_CASE("finishing one command frees only its own workspace", "[store][exec][l
   // holds — so this case does not discriminate between them, and no comment
   // here should claim otherwise. The execution key is kept because it stays
   // correct if that guard is ever relaxed.
-  fixture                     fx("targeted");
+  fixture                      fx("targeted");
   command_execution_repository executions(fx.connection);
-  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x160), fx.ids.workspace_id, fx.ids.first_attempt),
-                           lease_time(30'000))
+  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x160), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000))
               ->admitted_);
-  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x161), fx.ids.other_workspace, fx.ids.second_attempt),
-                           lease_time(30'000))
-              ->admitted_);
+  REQUIRE(
+      executions.begin(command_for(fx.ids, lease_uuid(0x161), fx.ids.other_workspace, fx.ids.second_attempt), lease_time(30'000))
+          ->admitted_);
 
   REQUIRE(executions.finish(lease_uuid(0x160), completed_at(50)).has_value());
 
@@ -434,10 +429,9 @@ TEST_CASE("an expired lease is still held", "[store][exec][lease][5805]") {
   // Expiry bounds how long a caller waits. It is not evidence the holder is
   // gone — it cannot tell a crashed daemon from a slow command — so it never
   // frees the workspace on its own.
-  fixture                     fx("expiry");
+  fixture                      fx("expiry");
   command_execution_repository executions(fx.connection);
-  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x170), fx.ids.workspace_id, fx.ids.first_attempt),
-                           lease_time(1))
+  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x170), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(1))
               ->admitted_);
 
   auto held = executions.lease_for(fx.ids.workspace_id);
@@ -446,15 +440,15 @@ TEST_CASE("an expired lease is still held", "[store][exec][lease][5805]") {
   CHECK((*held)->expires_at_ == lease_time(1));
 
   // Long past that expiry, the workspace is still busy.
-  auto later = executions.begin(command_for(fx.ids, lease_uuid(0x171), fx.ids.workspace_id, fx.ids.second_attempt),
-                                lease_time(9'000'000));
+  auto later =
+      executions.begin(command_for(fx.ids, lease_uuid(0x171), fx.ids.workspace_id, fx.ids.second_attempt), lease_time(9'000'000));
   REQUIRE(later.has_value());
   CHECK_FALSE(later->admitted_);
 }
 
 TEST_CASE("a command execution is refused before it is recorded when its frozen description is wrong",
           "[store][exec][lease][5805]") {
-  fixture                     fx("validation");
+  fixture                      fx("validation");
   command_execution_repository executions(fx.connection);
 
   const auto refused = [&](command_execution_request request, std::string_view because) {
@@ -464,7 +458,7 @@ TEST_CASE("a command execution is refused before it is recorded when its frozen 
     CHECK(result.error().code() == error_code::invalid_data);
   };
 
-  auto relative      = command_for(fx.ids, lease_uuid(0x180), fx.ids.workspace_id, fx.ids.first_attempt);
+  auto relative             = command_for(fx.ids, lease_uuid(0x180), fx.ids.workspace_id, fx.ids.first_attempt);
   relative.executable_path_ = "echo";
   // PATH is never consulted (ADR-0058), so a relative name has no meaning here.
   refused(relative, "a relative executable");
@@ -486,10 +480,9 @@ TEST_CASE("a command execution is refused before it is recorded when its frozen 
 }
 
 TEST_CASE("an outcome that describes no real process is refused", "[store][exec][lease][5805]") {
-  fixture                     fx("outcome-validation");
+  fixture                      fx("outcome-validation");
   command_execution_repository executions(fx.connection);
-  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x190), fx.ids.workspace_id, fx.ids.first_attempt),
-                           lease_time(30'000))
+  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x190), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000))
               ->admitted_);
 
   const auto refused = [&](command_execution_outcome outcome, std::string_view because) {

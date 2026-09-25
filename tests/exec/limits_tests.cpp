@@ -68,8 +68,7 @@ auto request_in(const scratch_directory& scratch, std::filesystem::path executab
 }
 
 /** @brief Find what became of one requested ceiling. */
-auto outcome_for(const std::vector<centurion::exec::limit_outcome>& limits, resource_limit which)
-    -> std::optional<bool> {
+auto outcome_for(const std::vector<centurion::exec::limit_outcome>& limits, resource_limit which) -> std::optional<bool> {
   const auto found = std::ranges::find(limits, which, &centurion::exec::limit_outcome::limit_);
   if (found == limits.end()) {
     return std::nullopt;
@@ -97,10 +96,10 @@ TEST_CASE("the child runs under the ceilings the request asked for", "[exec][lim
   const scratch_directory scratch("reported");
   auto                    request = request_in(scratch, "/bin/sh", {"-c", "ulimit -t; ulimit -n; ulimit -u"});
   request.limits_                 = resource_limits{
-                      .cpu_time_            = std::chrono::seconds{77},
-                      .address_space_bytes_ = std::nullopt,
-                      .descriptors_         = 123U,
-                      .processes_           = 45U,
+      .cpu_time_            = std::chrono::seconds{77},
+      .address_space_bytes_ = std::nullopt,
+      .descriptors_         = 123U,
+      .processes_           = 45U,
   };
 
   auto outcome = run(request);
@@ -125,10 +124,10 @@ TEST_CASE("a ceiling the request did not set is left alone and not reported", "[
   const scratch_directory scratch("untouched");
   auto                    request = request_in(scratch, "/bin/sh", {"-c", "ulimit -n"});
   request.limits_                 = resource_limits{
-                      .cpu_time_            = std::nullopt,
-                      .address_space_bytes_ = std::nullopt,
-                      .descriptors_         = std::nullopt,
-                      .processes_           = std::nullopt,
+      .cpu_time_            = std::nullopt,
+      .address_space_bytes_ = std::nullopt,
+      .descriptors_         = std::nullopt,
+      .processes_           = std::nullopt,
   };
 
   auto outcome = run(request);
@@ -172,10 +171,10 @@ TEST_CASE("a refused ceiling is recorded as not applied rather than hidden", "[e
   const scratch_directory scratch("refused");
   auto                    request = request_in(scratch, "/bin/echo", {"ran"});
   request.limits_                 = resource_limits{
-                      .cpu_time_            = std::nullopt,
-                      .address_space_bytes_ = 512U * 1024U * 1024U,
-                      .descriptors_         = std::nullopt,
-                      .processes_           = std::nullopt,
+      .cpu_time_            = std::nullopt,
+      .address_space_bytes_ = 512U * 1024U * 1024U,
+      .descriptors_         = std::nullopt,
+      .processes_           = std::nullopt,
   };
 
   auto outcome = run(request);

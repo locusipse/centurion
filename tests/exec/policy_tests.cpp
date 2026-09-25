@@ -217,9 +217,9 @@ TEST_CASE("the digest counts changes, not reformatting", "[exec][policy][6929]")
       {"name": "a", "binary": "/bin/echo", "verb": [], "effect": "unsafe", "workspace_cwd": true}
     ]
   })json");
-  const auto spelled_another = parsed(
-      R"json({"entries":[{"workspace_cwd":true,"effect":"unsafe","verb":[],"binary":"/bin/echo","name":"a"},)json"
-      R"json({"verb":["x"],"name":"b","workspace_cwd":false,"binary":"/bin/cat","effect":"pure"}]})json");
+  const auto spelled_another =
+      parsed(R"json({"entries":[{"workspace_cwd":true,"effect":"unsafe","verb":[],"binary":"/bin/echo","name":"a"},)json"
+             R"json({"verb":["x"],"name":"b","workspace_cwd":false,"binary":"/bin/cat","effect":"pure"}]})json");
 
   CHECK(spelled_one.canonical_json_ == spelled_another.canonical_json_);
   CHECK(spelled_one.digest_ == spelled_another.digest_);
@@ -281,7 +281,7 @@ TEST_CASE("a binary is resolved, and a missing one is refused at host start", "[
         {"name": "dir", "binary": "/tmp", "verb": [], "effect": "pure", "workspace_cwd": false}
       ]
     })json");
-    auto refused = resolve_binary(*find_entry(policy_with_directory, "dir"), scratch.path());
+    auto       refused               = resolve_binary(*find_entry(policy_with_directory, "dir"), scratch.path());
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().message_.contains("regular file"));
   }

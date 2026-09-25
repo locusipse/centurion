@@ -138,7 +138,7 @@ auto parse_command_policy(std::string_view document) -> std::expected<command_po
     };
 
     policy_entry entry;
-    const auto   name = member_of("name");
+    const auto   name      = member_of("name");
     auto         name_text = typed_member<std::string>(name);
     if (!name_text) {
       return refuse({}, "every command policy entry requires a string 'name'");
@@ -263,12 +263,12 @@ auto resolve_binary(const policy_entry& entry, const std::filesystem::path& daem
     // Refused at host start rather than at the call site. An entry naming a
     // binary that is not there grants nothing, and finding that out hours
     // later looks like a permission puzzle.
-    return std::unexpected(policy_error{.entry_name_ = entry.name_,
-                                        .message_    = std::format("binary '{}' does not exist", resolved.string())});
+    return std::unexpected(
+        policy_error{.entry_name_ = entry.name_, .message_ = std::format("binary '{}' does not exist", resolved.string())});
   }
   if (!std::filesystem::is_regular_file(resolved, failure)) {
     return std::unexpected(policy_error{.entry_name_ = entry.name_,
-                                        .message_ = std::format("binary '{}' is not a regular file", resolved.string())});
+                                        .message_    = std::format("binary '{}' is not a regular file", resolved.string())});
   }
   return resolved;
 }

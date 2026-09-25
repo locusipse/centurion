@@ -124,16 +124,20 @@ TEST_CASE("a refused entry names the reason without leaking a host path", "[comm
   const scratch_directory scratch;
   const auto              settings = settings_in(scratch);
 
-  auto ungranted = build_request(descriptor_kind::read, settings, invocation{.entry_name_ = "not.in.policy", .arguments_ = {}, .workspace_root_ = std::nullopt});
+  auto ungranted = build_request(descriptor_kind::read, settings,
+                                 invocation{.entry_name_ = "not.in.policy", .arguments_ = {}, .workspace_root_ = std::nullopt});
   REQUIRE_FALSE(ungranted.has_value());
   CHECK(ungranted.error().contains("not.in.policy"));
 
-  auto too_lax = build_request(descriptor_kind::read, settings, invocation{.entry_name_ = "reconcilable.entry", .arguments_ = {}, .workspace_root_ = std::nullopt});
+  auto too_lax =
+      build_request(descriptor_kind::read, settings,
+                    invocation{.entry_name_ = "reconcilable.entry", .arguments_ = {}, .workspace_root_ = std::nullopt});
   REQUIRE_FALSE(too_lax.has_value());
   CHECK(too_lax.error().contains("reconcilable"));
   CHECK(too_lax.error().contains("command.exec.read"));
 
-  auto never = build_request(descriptor_kind::write, settings, invocation{.entry_name_ = "unsafe.entry", .arguments_ = {}, .workspace_root_ = std::nullopt});
+  auto never = build_request(descriptor_kind::write, settings,
+                             invocation{.entry_name_ = "unsafe.entry", .arguments_ = {}, .workspace_root_ = std::nullopt});
   REQUIRE_FALSE(never.has_value());
 }
 
@@ -141,8 +145,9 @@ TEST_CASE("the caller's arguments follow the verb path and never replace it", "[
   // The reason the verb path is fixed by the entry: an entry for `task show`
   // must not be turnable into `task delete` by a caller.
   const scratch_directory scratch;
-  auto                    built = build_request(descriptor_kind::read, settings_in(scratch),
-                                                invocation{.entry_name_ = "idempotent.entry", .arguments_ = {"--force", "x"}, .workspace_root_ = std::nullopt});
+  auto                    built = build_request(
+      descriptor_kind::read, settings_in(scratch),
+      invocation{.entry_name_ = "idempotent.entry", .arguments_ = {"--force", "x"}, .workspace_root_ = std::nullopt});
   REQUIRE(built.has_value());
 
   REQUIRE(built->arguments_.size() == 3U);
@@ -158,7 +163,8 @@ TEST_CASE("an entry that runs in the workspace requires one", "[command_exec][67
   const scratch_directory scratch;
   const auto              settings = settings_in(scratch);
 
-  auto without = build_request(descriptor_kind::read, settings, invocation{.entry_name_ = "in.workspace", .arguments_ = {}, .workspace_root_ = std::nullopt});
+  auto without = build_request(descriptor_kind::read, settings,
+                               invocation{.entry_name_ = "in.workspace", .arguments_ = {}, .workspace_root_ = std::nullopt});
   REQUIRE_FALSE(without.has_value());
   CHECK(without.error().contains("workspace"));
 
@@ -224,7 +230,8 @@ TEST_CASE("the result carries what the command did, encoded", "[command_exec][67
     // The result must satisfy `result_json`'s json_valid CHECK however the
     // command behaved, and say whether the text is faithful or repaired.
     centurion::exec::command_outcome noisy;
-    noisy.standard_output_ = std::string("ok\xff\xfe" "bad");
+    noisy.standard_output_ = std::string("ok\xff\xfe"
+                                         "bad");
     const auto repaired    = result_json(noisy);
     INFO(repaired);
     CHECK(repaired.contains("\"standard_output_encoding\":\"lossy_utf8\""));
@@ -253,8 +260,9 @@ TEST_CASE("a built request really runs under the supervisor", "[command_exec][67
   // the supervisor accepts, so this drives a real child rather than inspecting
   // the struct.
   const scratch_directory scratch;
-  auto                    built = build_request(descriptor_kind::read, settings_in(scratch),
-                                                invocation{.entry_name_ = "idempotent.entry", .arguments_ = {"world"}, .workspace_root_ = std::nullopt});
+  auto                    built =
+      build_request(descriptor_kind::read, settings_in(scratch),
+                    invocation{.entry_name_ = "idempotent.entry", .arguments_ = {"world"}, .workspace_root_ = std::nullopt});
   REQUIRE(built.has_value());
 
   auto outcome = centurion::exec::run(*built);
@@ -282,7 +290,8 @@ TEST_CASE("an entry naming a binary that is gone is refused, not attempted", "[c
                             .deadline_         = std::chrono::seconds{5},
                             .output_limit_     = 1024};
 
-  auto refused = build_request(descriptor_kind::read, settings, invocation{.entry_name_ = "missing", .arguments_ = {}, .workspace_root_ = std::nullopt});
+  auto refused = build_request(descriptor_kind::read, settings,
+                               invocation{.entry_name_ = "missing", .arguments_ = {}, .workspace_root_ = std::nullopt});
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().contains("does not exist"));
 }

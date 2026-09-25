@@ -7,7 +7,6 @@
 // with the file on disk would be worse than no record.
 
 #include <catch2/catch_test_macros.hpp>
-
 #include <unistd.h>
 
 import centurion.crypto;
@@ -27,8 +26,7 @@ class scratch_directory {
 public:
   explicit scratch_directory(std::string_view tag)
       : _root(std::filesystem::temp_directory_path() /
-              std::format("centurion-transcript-{}-{}", tag,
-                          std::chrono::steady_clock::now().time_since_epoch().count())) {
+              std::format("centurion-transcript-{}-{}", tag, std::chrono::steady_clock::now().time_since_epoch().count())) {
     std::filesystem::create_directories(_root);
     std::filesystem::create_directories(_root / "staging");
   }
@@ -54,8 +52,7 @@ public:
   }
 };
 
-auto request_in(const scratch_directory& scratch, std::filesystem::path executable, std::string_view key)
-    -> command_request {
+auto request_in(const scratch_directory& scratch, std::filesystem::path executable, std::string_view key) -> command_request {
   return command_request{
       .executable_        = std::move(executable),
       .arguments_         = {},
@@ -110,8 +107,7 @@ TEST_CASE("the staged file holds exactly what the command wrote", "[exec][transc
   }
 }
 
-TEST_CASE("a transcript is staged while the command runs, not written at the end",
-          "[exec][transcript][6588]") {
+TEST_CASE("a transcript is staged while the command runs, not written at the end", "[exec][transcript][6588]") {
   // This is the whole reason to stream. If the supervisor died mid-run, a
   // transcript written only at the end would leave nothing behind; a streamed
   // one leaves what the command had said so far.
@@ -201,8 +197,7 @@ TEST_CASE("an unreadable transcript is marked, and the command still runs", "[ex
   CHECK(outcome->transcript_->partial_);
 }
 
-TEST_CASE("a stale file left at the key does not pass for this run's transcript",
-          "[exec][transcript][6588]") {
+TEST_CASE("a stale file left at the key does not pass for this run's transcript", "[exec][transcript][6588]") {
   // The size check alone cannot catch this: if staging fails to open but a
   // file of exactly the right length is already sitting at the key — a reused
   // key, a previous run — then size and digest agree while the CONTENT belongs
@@ -217,7 +212,7 @@ TEST_CASE("a stale file left at the key does not pass for this run's transcript"
   const auto              talker = scratch.script("talk.sh", "echo ran\n");
   const auto              key    = std::string{"stale.log"};
   static_assert(std::string_view{"ran\n"}.size() == 4U, "the stale file below must match this length");
-  const auto              path   = scratch.staging() / key;
+  const auto path = scratch.staging() / key;
 
   // Same length as this command's output, different content, and unwritable so
   // the open fails.

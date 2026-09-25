@@ -57,7 +57,8 @@ TEST_CASE("invalid bytes are replaced and the stream says so", "[exec][encoding]
   const auto encoded = encode_stream(bytes({'a', 0xFF, 'b'}));
   CHECK(encoded.encoding_ == stream_encoding::lossy_utf8);
   CHECK(encoded.replacements_ == 1U);
-  CHECK(encoded.text_ == "a\xEF\xBF\xBD" "b");
+  CHECK(encoded.text_ == "a\xEF\xBF\xBD"
+                         "b");
 }
 
 TEST_CASE("a run of invalid bytes collapses to one replacement", "[exec][encoding][5806]") {
@@ -67,7 +68,8 @@ TEST_CASE("a run of invalid bytes collapses to one replacement", "[exec][encodin
   const auto encoded = encode_stream(bytes({0xE0, 0x80, 0x80, 'x'}));
   CHECK(encoded.encoding_ == stream_encoding::lossy_utf8);
   CHECK(encoded.replacements_ == 1U);
-  CHECK(encoded.text_ == "\xEF\xBF\xBD" "x");
+  CHECK(encoded.text_ == "\xEF\xBF\xBD"
+                         "x");
 }
 
 TEST_CASE("a truncated multi-byte sequence at the end is replaced, not dropped", "[exec][encoding][5806]") {
@@ -136,7 +138,7 @@ TEST_CASE("a byte ceiling never splits a character", "[exec][encoding][5806]") {
   // Cutting mid-sequence would invent invalid UTF-8 the command never wrote,
   // and the stream would then be marked lossy because of our limit rather than
   // its output.
-  const std::string text = "aé日";   // 1 + 2 + 3 bytes.
+  const std::string text = "aé日"; // 1 + 2 + 3 bytes.
   REQUIRE(text.size() == 6U);
 
   CHECK(boundary_before(text, 0U) == 0U);
@@ -193,7 +195,7 @@ TEST_CASE("encoded text is always valid UTF-8, whatever went in", "[exec][encodi
   const auto validate = [](std::string_view text) {
     std::size_t offset = 0U;
     while (offset < text.size()) {
-      const auto lead = static_cast<unsigned char>(text[offset]);
+      const auto  lead   = static_cast<unsigned char>(text[offset]);
       std::size_t length = 0U;
       if (lead < 0x80U) {
         length = 1U;
@@ -231,8 +233,8 @@ TEST_CASE("encoded text is always valid UTF-8, whatever went in", "[exec][encodi
 
   // And a deterministic pseudo-random byte soup, which is what a command that
   // writes binary to stdout actually produces.
-  std::mt19937                                 generator(20260923U);
-  std::uniform_int_distribution<unsigned>      byte_value(0U, 255U);
+  std::mt19937                            generator(20260923U);
+  std::uniform_int_distribution<unsigned> byte_value(0U, 255U);
   for (int trial = 0; trial < 200; ++trial) {
     std::string soup;
     for (int index = 0; index < 64; ++index) {

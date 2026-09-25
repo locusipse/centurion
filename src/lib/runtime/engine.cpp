@@ -2540,13 +2540,12 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
     auto policy = exec::parse_command_policy(buffer.str());
     if (!policy) {
       // Named entry first, because that is what the author can act on.
-      return std::unexpected(error(error_code::registration,
-                                   policy.error().entry_name_.empty()
-                                       ? std::format("command policy {}: {}",
-                                                     configuration.command_policy_path_.string(), policy.error().message_)
-                                       : std::format("command policy {} entry '{}': {}",
-                                                     configuration.command_policy_path_.string(),
-                                                     policy.error().entry_name_, policy.error().message_)));
+      return std::unexpected(
+          error(error_code::registration,
+                policy.error().entry_name_.empty()
+                    ? std::format("command policy {}: {}", configuration.command_policy_path_.string(), policy.error().message_)
+                    : std::format("command policy {} entry '{}': {}", configuration.command_policy_path_.string(),
+                                  policy.error().entry_name_, policy.error().message_)));
     }
 
     const auto daemon_directory = configuration.command_policy_path_.parent_path();
@@ -2554,9 +2553,9 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
     // is a startup failure rather than a puzzle at the call site.
     for (const auto& entry : policy->entries_) {
       if (auto resolved = exec::resolve_binary(entry, daemon_directory); !resolved) {
-        return std::unexpected(error(error_code::registration,
-                                     std::format("command policy entry '{}': {}", resolved.error().entry_name_,
-                                                 resolved.error().message_)));
+        return std::unexpected(
+            error(error_code::registration,
+                  std::format("command policy entry '{}': {}", resolved.error().entry_name_, resolved.error().message_)));
       }
     }
 
@@ -2589,16 +2588,16 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       runtime._configuration.extensions_ = std::make_shared<extension::registry>();
     }
     for (const auto kind : {command_exec::descriptor_kind::read, command_exec::descriptor_kind::write}) {
-      auto stock_descriptor = command_exec::descriptor(kind);
-      const auto qualified  = stock_descriptor.qualified_name();
+      auto       stock_descriptor = command_exec::descriptor(kind);
+      const auto qualified        = stock_descriptor.qualified_name();
       // Named for what it is rather than `registered`, which an enclosing
       // evaluator registration already holds in this function.
       auto stock_registered = runtime._configuration.extensions_->register_extension(
           stock_descriptor,
           command_exec::extension_factory(kind, command_exec::handler_settings{.policy_           = *policy,
-                                                                                    .daemon_directory_ = daemon_directory,
-                                                                                    .deadline_ = std::chrono::seconds{120},
-                                                                                    .output_limit_ = 1U << 20U}),
+                                                                               .daemon_directory_ = daemon_directory,
+                                                                               .deadline_         = std::chrono::seconds{120},
+                                                                               .output_limit_     = 1U << 20U}),
           *runtime._executor);
       if (!stock_registered) {
         return std::unexpected(

@@ -381,8 +381,7 @@ struct command_telemetry {
  * paths come from it, and reducing them is the whole point of doing this in
  * one place.
  */
-[[nodiscard]] auto telemetry_for(const command_request& request, const command_outcome& outcome)
-    -> command_telemetry;
+[[nodiscard]] auto telemetry_for(const command_request& request, const command_outcome& outcome) -> command_telemetry;
 
 /**
  * @brief Render a telemetry record as canonical JSON.
@@ -548,7 +547,6 @@ struct launch_observer {
  * When `before_spawn` reports an error the result is `invalid_request` and NO
  * process is started — not a spawn failure, because nothing was spawned.
  */
-[[nodiscard]] auto run(const command_request& request, const launch_observer& observer)
-    -> std::expected<command_outcome, error>;
+[[nodiscard]] auto run(const command_request& request, const launch_observer& observer) -> std::expected<command_outcome, error>;
 
 } // namespace centurion::exec

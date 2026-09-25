@@ -21263,8 +21263,7 @@ INSERT INTO command_executions (
   // A running execution has no terminal class yet, and says so by storing
   // NULL: a placeholder would make an execution interrupted by a crash read as
   // an ending somebody observed.
-  const auto stored_terminal =
-      terminal ? std::optional<std::string>(std::string(terminal_class_name(*terminal))) : std::nullopt;
+  const auto stored_terminal = terminal ? std::optional<std::string>(std::string(terminal_class_name(*terminal))) : std::nullopt;
   if (auto bound = bind_optional_text(connection, insert.get(), 11, stored_terminal, "bind command execution terminal class");
       !bound) {
     return std::unexpected(std::move(bound.error()));
@@ -21354,9 +21353,9 @@ auto command_policy_repository::project(std::string_view id, std::string_view en
   // daemon restarting with the same configuration must not invent a revision.
   {
     statement existing;
-    if (auto prepared = existing.prepare(
-            connection,
-            std::format("SELECT {} FROM command_policies WHERE entry_name = ?1 AND digest = ?2", command_policy_columns));
+    if (auto prepared =
+            existing.prepare(connection, std::format("SELECT {} FROM command_policies WHERE entry_name = ?1 AND digest = ?2",
+                                                     command_policy_columns));
         !prepared) {
       rollback(connection);
       return std::unexpected(std::move(prepared.error()));
@@ -21470,9 +21469,9 @@ auto command_policy_repository::find(std::string_view entry_name, std::string_vi
   }
   auto*     connection = _database->_impl->connection;
   statement query;
-  if (auto prepared = query.prepare(
-          connection,
-          std::format("SELECT {} FROM command_policies WHERE entry_name = ?1 AND digest = ?2", command_policy_columns));
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT {} FROM command_policies WHERE entry_name = ?1 AND digest = ?2",
+                                                command_policy_columns));
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }
@@ -21575,8 +21574,7 @@ auto command_execution_repository::begin(const command_execution_request& reques
   bool workspace_is_busy = false;
   if (request.workspace_id_) {
     statement held;
-    if (auto prepared = held.prepare(connection, "SELECT 1 FROM workspace_execution_leases WHERE workspace_id = ?1");
-        !prepared) {
+    if (auto prepared = held.prepare(connection, "SELECT 1 FROM workspace_execution_leases WHERE workspace_id = ?1"); !prepared) {
       rollback(connection);
       return std::unexpected(std::move(prepared.error()));
     }
@@ -21744,8 +21742,8 @@ UPDATE command_executions
       rollback(connection);
       return std::unexpected(std::move(failure));
     }
-    if (auto bound = bind_optional_text(connection, update.get(), 5, outcome.transcript_artifact_id_,
-                                        "bind command execution transcript");
+    if (auto bound =
+            bind_optional_text(connection, update.get(), 5, outcome.transcript_artifact_id_, "bind command execution transcript");
         !bound) {
       rollback(connection);
       return std::unexpected(std::move(bound.error()));
@@ -21874,8 +21872,7 @@ auto command_execution_repository::recovery_resolution_of(std::string_view execu
   }
   auto*     connection = _database->_impl->connection;
   statement query;
-  if (auto prepared = query.prepare(connection, "SELECT recovery_resolution FROM command_executions WHERE id = ?1");
-      !prepared) {
+  if (auto prepared = query.prepare(connection, "SELECT recovery_resolution FROM command_executions WHERE id = ?1"); !prepared) {
     return std::unexpected(std::move(prepared.error()));
   }
   if (auto bound = bind_text(connection, query.get(), 1, execution_id, "bind command execution identity"); !bound) {

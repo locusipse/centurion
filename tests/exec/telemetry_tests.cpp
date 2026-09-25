@@ -132,8 +132,7 @@ TEST_CASE("absolute host paths are reduced wherever they appear in free text", "
   // A supervisor diagnostic names the executable it could not start, which is
   // absolute by construction — that is the path which would otherwise reach a
   // log verbatim.
-  CHECK(redact_host_paths("cannot start /Users/someone/bin/tool: No such file") ==
-        "cannot start tool: No such file");
+  CHECK(redact_host_paths("cannot start /Users/someone/bin/tool: No such file") == "cannot start tool: No such file");
   CHECK(redact_host_paths("/home/deploy/app and /var/run/x.sock") == "app and x.sock");
   CHECK(redact_host_paths("no paths here") == "no paths here");
   CHECK(redact_host_paths("") == "");
@@ -207,8 +206,7 @@ TEST_CASE("a signalled command reports its signal and no exit status", "[exec][t
   CHECK(rendered.find("\"exit_status\":null") != std::string::npos);
 }
 
-TEST_CASE("truncation is reported so a short byte count is not mistaken for quiet",
-          "[exec][telemetry][5808]") {
+TEST_CASE("truncation is reported so a short byte count is not mistaken for quiet", "[exec][telemetry][5808]") {
   auto outcome              = leaky_outcome();
   outcome.output_truncated_ = true;
   const auto rendered       = telemetry_json(telemetry_for(leaky_request(), outcome));

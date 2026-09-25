@@ -111,7 +111,7 @@ export struct runtime_configuration {
    * 0031 refuses an execution naming a revision nobody projected — so startup
    * is the only place that ordering can be established.
    */
-  std::filesystem::path command_policy_path_{};
+  std::filesystem::path                            command_policy_path_{};
   std::vector<runtime_policy::configuration_entry> profile_configuration_{}; /**< Selected closed profile settings. */
   std::vector<runtime_policy::configuration_entry>
       invocation_configuration_{}; /**< Explicit settings that override the profile. */

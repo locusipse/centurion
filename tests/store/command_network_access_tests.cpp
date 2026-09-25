@@ -213,17 +213,17 @@ TEST_CASE("an execution stored without a posture reads as network-off", "[store]
   // must land on the restrictive value. An unknown posture that read as
   // `outbound` would silently widen what the record claims was authorized.
   fixture fx("default");
-  seed(fx.path(), std::format(R"sql(
+  seed(fx.path(),
+       std::format(R"sql(
 insert into command_executions (
   id, activity_id, attempt_id, kind, policy_entry_name, policy_digest, executable_path,
   argument_digest, intent_operation_key, started_at
 ) values ('{}', '{}', '{}', 'command', 'planar.cli', '{}', '/bin/echo', '{}', 'exec-1/attempt-1', {});
 )sql",
-                              network_uuid(0x110), fx.activity_id, fx.attempt_id, sha, sha,
-                              network_time().time_since_epoch().count()));
+                   network_uuid(0x110), fx.activity_id, fx.attempt_id, sha, sha, network_time().time_since_epoch().count()));
 
-  CHECK(scalar_text(fx.path(), std::format("select network_access from command_executions where id = '{}'",
-                                           network_uuid(0x110))) == "none");
+  CHECK(scalar_text(fx.path(),
+                    std::format("select network_access from command_executions where id = '{}'", network_uuid(0x110))) == "none");
 }
 
 TEST_CASE("the ledger refuses a network posture nobody defined", "[store][exec][network][6586]") {
@@ -233,14 +233,14 @@ TEST_CASE("the ledger refuses a network posture nobody defined", "[store][exec][
   sqlite3*   connection{};
   const auto path = fx.path();
   REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
-  const auto statement = std::format(R"sql(
+  const auto statement =
+      std::format(R"sql(
 insert into command_executions (
   id, activity_id, attempt_id, kind, policy_entry_name, policy_digest, executable_path,
   argument_digest, intent_operation_key, started_at, network_access
 ) values ('{}', '{}', '{}', 'command', 'planar.cli', '{}', '/bin/echo', '{}', 'exec-1/attempt-1', {}, 'everything');
 )sql",
-                                     network_uuid(0x120), fx.activity_id, fx.attempt_id, sha, sha,
-                                     network_time().time_since_epoch().count());
+                  network_uuid(0x120), fx.activity_id, fx.attempt_id, sha, sha, network_time().time_since_epoch().count());
   CHECK(sqlite3_exec(connection, statement.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK);
   REQUIRE(sqlite3_close(connection) == SQLITE_OK);
 }
@@ -255,8 +255,8 @@ TEST_CASE("migration 0030 survives an up, down and up roundtrip", "[store][exec]
     REQUIRE(sqlite3_open_v2(fx.path().c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
     sqlite3_stmt* query{};
     REQUIRE(sqlite3_prepare_v2(connection,
-                               "select count(*) from pragma_table_info('command_executions') where name = 'network_access'",
-                               -1, &query, nullptr) == SQLITE_OK);
+                               "select count(*) from pragma_table_info('command_executions') where name = 'network_access'", -1,
+                               &query, nullptr) == SQLITE_OK);
     REQUIRE(sqlite3_step(query) == SQLITE_ROW);
     const auto value = sqlite3_column_int64(query, 0);
     sqlite3_finalize(query);

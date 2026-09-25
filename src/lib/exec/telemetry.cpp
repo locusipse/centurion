@@ -29,8 +29,8 @@ auto is_path_character(char value) noexcept -> bool {
  * distinction existed.
  */
 auto is_token_boundary(char value) noexcept -> bool {
-  return std::isspace(static_cast<unsigned char>(value)) != 0 || value == '"' || value == '\'' || value == '(' ||
-         value == '[' || value == '=' || value == ':' || value == ',';
+  return std::isspace(static_cast<unsigned char>(value)) != 0 || value == '"' || value == '\'' || value == '(' || value == '[' ||
+         value == '=' || value == ':' || value == ',';
 }
 
 /** @brief The final component of a path-like token, or the token when it has none. */

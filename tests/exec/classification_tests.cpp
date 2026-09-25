@@ -186,10 +186,10 @@ TEST_CASE("a process that LEFT the group is not a group survivor", "[exec][class
   const auto              escape_marker = scratch.path() / "escapee.pid";
   // macOS ships no `setsid` binary; perl's POSIX::setsid does it on both
   // platforms this project targets.
-  const auto parent = scratch.script(
-      "parent.sh", std::format("perl -e 'use POSIX; POSIX::setsid(); exec \"sleep\", \"3\";' & echo $! > {}\n"
-                               "trap '' TERM\nwhile : ; do : ; done\n",
-                               escape_marker.string()));
+  const auto parent =
+      scratch.script("parent.sh", std::format("perl -e 'use POSIX; POSIX::setsid(); exec \"sleep\", \"3\";' & echo $! > {}\n"
+                                              "trap '' TERM\nwhile : ; do : ; done\n",
+                                              escape_marker.string()));
 
   auto request               = request_in(scratch, parent);
   request.deadline_          = std::chrono::milliseconds{1500};
@@ -216,8 +216,7 @@ TEST_CASE("a process that LEFT the group is not a group survivor", "[exec][class
   }
 }
 
-TEST_CASE("classification never reports confirmed for a run that was not terminated",
-          "[exec][classification][6587]") {
+TEST_CASE("classification never reports confirmed for a run that was not terminated", "[exec][classification][6587]") {
   // `not_required` and `confirmed` mean different things, and collapsing them
   // would make the confirmed answer meaningless: every clean exit would count
   // as a successful kill.

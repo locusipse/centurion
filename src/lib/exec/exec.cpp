@@ -104,7 +104,6 @@ auto on_allocate(uv_handle_t* /*handle*/, std::size_t suggested, uv_buf_t* buffe
   buffer->len                 = buffer->base == nullptr ? 0 : size;
 }
 
-
 /** @brief The rlimit resource each ceiling maps to, and whether this platform names it. */
 struct limit_binding {
   resource_limit limit;
@@ -153,7 +152,6 @@ auto apply_limits(const resource_limits& limits) noexcept -> std::uint32_t {
   }
   return refused;
 }
-
 
 /**
  * @brief Close every descriptor above stderr except `keep`, in the child.
@@ -247,7 +245,6 @@ auto group_survives(pid_t child_pid) noexcept -> bool {
   return errno != ESRCH;
 }
 
-
 /** @brief Name of the marker written into every scratch directory this supervisor creates. */
 constexpr std::string_view scratch_marker = ".centurion-attempt-scratch";
 
@@ -264,13 +261,13 @@ auto create_one_scratch(const std::filesystem::path& directory) -> std::expected
                                                          directory.string())});
   }
   if (!std::filesystem::create_directories(directory, failure) || failure) {
-    return std::unexpected(
-        error{.code_ = error_code::supervisor, .message_ = std::format("cannot create attempt scratch '{}'", directory.string())});
+    return std::unexpected(error{.code_    = error_code::supervisor,
+                                 .message_ = std::format("cannot create attempt scratch '{}'", directory.string())});
   }
   std::ofstream marker(directory / scratch_marker);
   if (!marker.is_open()) {
-    return std::unexpected(error{.code_    = error_code::supervisor,
-                                 .message_ = std::format("cannot mark attempt scratch '{}'", directory.string())});
+    return std::unexpected(
+        error{.code_ = error_code::supervisor, .message_ = std::format("cannot mark attempt scratch '{}'", directory.string())});
   }
   return {};
 }
@@ -286,9 +283,9 @@ auto remove_one_scratch(const std::filesystem::path& directory) -> std::expected
   if (!std::filesystem::exists(directory / scratch_marker, failure)) {
     // The path no longer means what the caller thinks. Deleting it anyway is
     // the worst available response, so it is left alone and reported.
-    return std::unexpected(error{.code_    = error_code::invalid_request,
-                                 .message_ = std::format("refusing to remove '{}': it carries no attempt-scratch marker",
-                                                         directory.string())});
+    return std::unexpected(
+        error{.code_    = error_code::invalid_request,
+              .message_ = std::format("refusing to remove '{}': it carries no attempt-scratch marker", directory.string())});
   }
   std::filesystem::remove_all(directory, failure);
   if (failure) {
@@ -338,8 +335,7 @@ auto remove_attempt_scratch(const attempt_scratch& scratch) -> std::expected<voi
   return temp;
 }
 
-auto classify_run(const command_outcome& outcome, std::optional<std::chrono::milliseconds> terminal_object_seen)
-    -> run_result {
+auto classify_run(const command_outcome& outcome, std::optional<std::chrono::milliseconds> terminal_object_seen) -> run_result {
   run_result result;
   result.termination_ = outcome.termination_;
 
@@ -715,8 +711,8 @@ auto run(const command_request& request, const launch_observer& observer) -> std
   uv_timer_start(
       &state->reap_timer,
       [](uv_timer_t* timer) {
-        auto*     self   = static_cast<supervision*>(timer->loop->data);
-        int       status = 0;
+        auto*      self   = static_cast<supervision*>(timer->loop->data);
+        int        status = 0;
         const auto reaped = ::waitpid(self->child_pid, &status, WNOHANG);
         if (reaped != self->child_pid) {
           return;
@@ -796,8 +792,7 @@ auto run(const command_request& request, const launch_observer& observer) -> std
   // what remains, if anything, is a descendant that outlived the signal.
   auto confirmation = termination_confirmation::not_required;
   if (state->killed_hard) {
-    confirmation = group_survives(state->child_pid) ? termination_confirmation::unconfirmed
-                                                    : termination_confirmation::confirmed;
+    confirmation = group_survives(state->child_pid) ? termination_confirmation::unconfirmed : termination_confirmation::confirmed;
   }
 
   const auto finished = std::chrono::steady_clock::now();

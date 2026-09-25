@@ -73,9 +73,9 @@ TEST_CASE("the child sees its own HOME and TMPDIR", "[exec][scratch][6590]") {
   const scratch_directory scratch("visible");
   const auto              reporter = scratch.script("env.sh", "echo \"$HOME\"\necho \"$TMPDIR\"\n");
 
-  auto request      = request_in(scratch, reporter, {});
-  request.scratch_  = scratch.attempt("a1");
-  const auto paths  = *request.scratch_;
+  auto request     = request_in(scratch, reporter, {});
+  request.scratch_ = scratch.attempt("a1");
+  const auto paths = *request.scratch_;
 
   auto outcome = run(request);
   INFO((outcome.has_value() ? std::string{} : outcome.error().message_));
@@ -182,7 +182,7 @@ TEST_CASE("a path that already exists is refused rather than adopted", "[exec][s
   CHECK(std::filesystem::exists(precious / "irreplaceable.txt"));
 
   SECTION("and the same refusal reaches a caller through run") {
-    const auto talker = scratch.script("talk.sh", "echo hi\n");
+    const auto talker  = scratch.script("talk.sh", "echo hi\n");
     auto       request = request_in(scratch, talker, {});
     request.scratch_   = reusing;
 

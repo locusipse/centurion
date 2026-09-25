@@ -257,11 +257,11 @@ export struct parse_exit {
  * they do not enter the transport phase.
  */
 export struct invocation_configuration {
-  std::filesystem::path       database_path_;     /**< SQLite database path selected by the invocation. */
-  std::filesystem::path       migrations_path_{}; /**< SQL migration directory; empty selects the build default. */
-  std::filesystem::path       bundles_path_{};    /**< Workflow-bundle directory installed at startup; empty installs none. */
+  std::filesystem::path database_path_;     /**< SQLite database path selected by the invocation. */
+  std::filesystem::path migrations_path_{}; /**< SQL migration directory; empty selects the build default. */
+  std::filesystem::path bundles_path_{};    /**< Workflow-bundle directory installed at startup; empty installs none. */
   /** @brief Command policy document validated and projected at startup; empty grants no commands. */
-  std::filesystem::path command_policy_path_{};
+  std::filesystem::path       command_policy_path_{};
   run_mode                    mode_{run_mode::continuous};            /**< Requested daemon lifecycle mode. */
   std::size_t                 max_activity_concurrency_{4};           /**< Logical activity admission limit. */
   std::size_t                 max_workflow_concurrency_{1};           /**< Workflow evaluation admission limit. */

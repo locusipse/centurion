@@ -273,7 +273,7 @@ TEST_CASE("the output ceiling never splits a multi-byte character", "[exec][supe
     // What survived is whole characters and nothing else.
     std::size_t offset = 0U;
     while (offset < captured.size()) {
-      const auto lead   = static_cast<unsigned char>(captured[offset]);
+      const auto  lead  = static_cast<unsigned char>(captured[offset]);
       std::size_t width = 0U;
       if (lead < 0x80U) {
         width = 1U;

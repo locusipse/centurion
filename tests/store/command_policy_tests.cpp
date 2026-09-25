@@ -144,11 +144,11 @@ private:
 TEST_CASE("projecting an unchanged policy recovers its revision", "[store][policy][5793]") {
   // A daemon restarting with unchanged configuration must not invent a
   // revision, or the revision number would count restarts rather than changes.
-  fixture                  fx("idempotent");
+  fixture                   fx("idempotent");
   command_policy_repository policies(fx.connection);
 
-  auto first = policies.project(policy_uuid(0x100), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('b'),
-                                policy_time());
+  auto first =
+      policies.project(policy_uuid(0x100), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('b'), policy_time());
   INFO((first.has_value() ? std::string_view{} : first.error().message()));
   REQUIRE(first.has_value());
   CHECK_FALSE(first->reprojected_);
@@ -156,8 +156,8 @@ TEST_CASE("projecting an unchanged policy recovers its revision", "[store][polic
 
   // A different identity for the same content: content decides identity, so
   // the minted id is ignored and the existing row comes back.
-  auto again = policies.project(policy_uuid(0x101), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('b'),
-                                policy_time(10));
+  auto again =
+      policies.project(policy_uuid(0x101), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('b'), policy_time(10));
   REQUIRE(again.has_value());
   CHECK(again->reprojected_);
   CHECK(again->policy_.id_ == first->policy_.id_);
@@ -165,11 +165,10 @@ TEST_CASE("projecting an unchanged policy recovers its revision", "[store][polic
 }
 
 TEST_CASE("a changed policy becomes a new revision", "[store][policy][5793]") {
-  fixture                  fx("revisions");
+  fixture                   fx("revisions");
   command_policy_repository policies(fx.connection);
 
-  REQUIRE(policies.project(policy_uuid(0x110), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('c'),
-                           policy_time())
+  REQUIRE(policies.project(policy_uuid(0x110), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('c'), policy_time())
               .has_value());
   auto changed = policies.project(policy_uuid(0x111), "planar.cli", R"json({"allow":["/bin/echo","/bin/cat"]})json",
                                   digest_of('d'), policy_time(10));
@@ -199,13 +198,13 @@ TEST_CASE("a changed policy becomes a new revision", "[store][policy][5793]") {
 TEST_CASE("a projected revision cannot be edited", "[store][policy][5793]") {
   // Editing one in place would rewrite the rules past executions were admitted
   // under, which is the one thing this table exists to make impossible.
-  fixture                  fx("immutable");
+  fixture                   fx("immutable");
   command_policy_repository policies(fx.connection);
-  REQUIRE(policies.project(policy_uuid(0x120), "planar.cli", R"json({"allow":[]})json", digest_of('e'), policy_time())
-              .has_value());
+  REQUIRE(
+      policies.project(policy_uuid(0x120), "planar.cli", R"json({"allow":[]})json", digest_of('e'), policy_time()).has_value());
 
-  run_sql(fx.path(), R"sql(update command_policies set content_json = '{"allow":["/bin/sh"]}' where entry_name = 'planar.cli';)sql",
-          false);
+  run_sql(fx.path(),
+          R"sql(update command_policies set content_json = '{"allow":["/bin/sh"]}' where entry_name = 'planar.cli';)sql", false);
 }
 
 TEST_CASE("an execution cannot name a policy revision that was never projected", "[store][policy][5793]") {
@@ -222,9 +221,9 @@ TEST_CASE("an execution cannot name a policy revision that was never projected",
 
   SECTION("and is admitted once the policy is projected") {
     command_policy_repository policies(fx.connection);
-    REQUIRE(policies.project(policy_uuid(0x131), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('f'),
-                             policy_time())
-                .has_value());
+    REQUIRE(
+        policies.project(policy_uuid(0x131), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('f'), policy_time())
+            .has_value());
 
     auto admitted = executions.begin(fx.execution(policy_uuid(0x132), "planar.cli", digest_of('f')), policy_time(1));
     INFO((admitted.has_value() ? std::string_view{} : admitted.error().message()));
@@ -240,8 +239,7 @@ TEST_CASE("a revision with recorded executions cannot be deleted", "[store][poli
   command_policy_repository    policies(fx.connection);
   command_execution_repository executions(fx.connection);
 
-  REQUIRE(policies.project(policy_uuid(0x140), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('1'),
-                           policy_time())
+  REQUIRE(policies.project(policy_uuid(0x140), "planar.cli", R"json({"allow":["/bin/echo"]})json", digest_of('1'), policy_time())
               .has_value());
   REQUIRE(executions.begin(fx.execution(policy_uuid(0x141), "planar.cli", digest_of('1')), policy_time(1))->admitted_);
 
@@ -255,7 +253,7 @@ TEST_CASE("a revision with recorded executions cannot be deleted", "[store][poli
 }
 
 TEST_CASE("a policy projection is refused before anything is written", "[store][policy][5793]") {
-  fixture                  fx("validation");
+  fixture                   fx("validation");
   command_policy_repository policies(fx.connection);
 
   const auto refused = [&](std::string_view id, std::string_view entry, std::string_view content, std::string_view digest,
@@ -279,7 +277,7 @@ TEST_CASE("a policy projection is refused before anything is written", "[store][
 TEST_CASE("an entry with no revisions has no current one", "[store][policy][5793]") {
   // Returning an empty policy rather than nothing would read as a policy that
   // allows nothing, which is a different and dangerous answer.
-  fixture                  fx("absent");
+  fixture                   fx("absent");
   command_policy_repository policies(fx.connection);
 
   auto current = policies.current("never.projected");

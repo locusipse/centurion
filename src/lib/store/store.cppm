@@ -4128,17 +4128,17 @@ public:
 
 /** @brief One immutable revision of one command policy entry. */
 export struct command_policy {
-  std::string id_;           /**< Canonical UUIDv7 identity of this revision. */
-  std::string entry_name_;   /**< Policy entry this is a revision of. */
-  std::uint64_t revision_{}; /**< Monotonic within the entry; for humans, not identity. */
-  std::string digest_;       /**< Lowercase SHA-256 of the frozen content; this IS the identity. */
-  std::string content_json_; /**< The frozen entry, so a reader needs no configuration file. */
-  timestamp   recorded_at_{}; /**< When this revision was first projected. */
+  std::string   id_;            /**< Canonical UUIDv7 identity of this revision. */
+  std::string   entry_name_;    /**< Policy entry this is a revision of. */
+  std::uint64_t revision_{};    /**< Monotonic within the entry; for humans, not identity. */
+  std::string   digest_;        /**< Lowercase SHA-256 of the frozen content; this IS the identity. */
+  std::string   content_json_;  /**< The frozen entry, so a reader needs no configuration file. */
+  timestamp     recorded_at_{}; /**< When this revision was first projected. */
 };
 
 /** @brief The result of projecting one policy entry. */
 export struct projected_command_policy {
-  command_policy policy_;      /**< The revision now in force for this entry. */
+  command_policy policy_;        /**< The revision now in force for this entry. */
   bool           reprojected_{}; /**< True when an identical revision already existed. */
 };
 
@@ -4254,8 +4254,8 @@ export struct command_execution_request {
   std::string                argument_digest_;      /**< Lowercase SHA-256 of the canonical argv. */
   std::string                intent_operation_key_; /**< Attempt-scoped intent this was admitted under. */
   /** Network posture this command was admitted under; authorization, not containment. */
-  network_access             network_access_{network_access::none};
-  timestamp                  started_at_{};         /**< When supervision began. */
+  network_access network_access_{network_access::none};
+  timestamp      started_at_{}; /**< When supervision began. */
 };
 
 /**
@@ -4276,11 +4276,11 @@ export enum class recovery_resolution {
 
 /** @brief How a supervised execution ended, recorded when it does. */
 export struct command_execution_outcome {
-  command_terminal_class      terminal_class_{};         /**< Constrained terminal classification. */
-  std::optional<std::int64_t> exit_status_;              /**< Status of a child that exited. */
-  std::optional<std::int64_t> termination_signal_;       /**< Signal that ended a child. */
-  std::optional<std::string>  transcript_artifact_id_;   /**< Staged transcript, when captured. */
-  std::optional<std::string>  usage_json_;               /**< Provider-reported usage, when any. */
+  command_terminal_class      terminal_class_{};       /**< Constrained terminal classification. */
+  std::optional<std::int64_t> exit_status_;            /**< Status of a child that exited. */
+  std::optional<std::int64_t> termination_signal_;     /**< Signal that ended a child. */
+  std::optional<std::string>  transcript_artifact_id_; /**< Staged transcript, when captured. */
+  std::optional<std::string>  usage_json_;             /**< Provider-reported usage, when any. */
   /** @brief Bytes KEPT from stdout, which is not what the command wrote when a ceiling applied. */
   std::size_t standard_output_bytes_{};
   /** @brief Bytes kept from stderr. */
@@ -4357,8 +4357,7 @@ public:
    *
    * A command with no workspace takes no lease and is always admitted.
    */
-  auto begin(const command_execution_request& request, timestamp lease_expires_at)
-      -> std::expected<command_admission, error>;
+  auto begin(const command_execution_request& request, timestamp lease_expires_at) -> std::expected<command_admission, error>;
 
   /**
    * @brief Record how one command ended and release its lease, atomically.

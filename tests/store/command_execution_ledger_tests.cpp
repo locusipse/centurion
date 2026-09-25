@@ -24,8 +24,7 @@ class ledger_workspace {
 public:
   explicit ledger_workspace(std::string_view tag)
       : _root(std::filesystem::temp_directory_path() /
-              std::format("centurion-ledger-{}-{}", tag,
-                          std::chrono::steady_clock::now().time_since_epoch().count())) {
+              std::format("centurion-ledger-{}-{}", tag, std::chrono::steady_clock::now().time_since_epoch().count())) {
     std::filesystem::create_directories(_root);
   }
 
@@ -101,8 +100,7 @@ auto scalar(const std::filesystem::path& path, std::string_view sql) -> std::int
 }
 
 auto table_exists(const std::filesystem::path& path, std::string_view name) -> bool {
-  return scalar(path, std::format("select count(*) from sqlite_master where type = 'table' and name = '{}'", name)) ==
-         1;
+  return scalar(path, std::format("select count(*) from sqlite_master where type = 'table' and name = '{}'", name)) == 1;
 }
 
 constexpr std::string_view sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -110,12 +108,12 @@ constexpr std::int64_t     now = 1'790'000'000'000;
 
 /** @brief The identifiers a command execution and a lease must reference. */
 struct lineage {
-  std::string definition_id = ledger_uuid(0x01);
-  std::string run_id        = ledger_uuid(0x02);
-  std::string activity_id   = ledger_uuid(0x03);
-  std::string attempt_id    = ledger_uuid(0x04);
+  std::string definition_id     = ledger_uuid(0x01);
+  std::string run_id            = ledger_uuid(0x02);
+  std::string activity_id       = ledger_uuid(0x03);
+  std::string attempt_id        = ledger_uuid(0x04);
   std::string second_attempt_id = ledger_uuid(0x05);
-  std::string workspace_id  = ledger_uuid(0x06);
+  std::string workspace_id      = ledger_uuid(0x06);
 };
 
 /**
@@ -203,9 +201,8 @@ insert into command_executions (
 ) values ('{}', '{}', '{}', '{}', '{}', 'planar.cli', '{}', '/bin/echo', '{}', 'exec-1/attempt-1',
           '{}', {}, {}, {}, {});
 )sql",
-                                   row.id, ids.activity_id, ids.attempt_id, ids.workspace_id, row.kind,
-                                   row.policy_digest, row.argument_digest, row.terminal_class, row.exit_status,
-                                   row.signal, now, now + 50));
+                                   row.id, ids.activity_id, ids.attempt_id, ids.workspace_id, row.kind, row.policy_digest,
+                                   row.argument_digest, row.terminal_class, row.exit_status, row.signal, now, now + 50));
 }
 
 } // namespace
@@ -288,17 +285,15 @@ TEST_CASE("the ledger refuses executions no reader could interpret", "[store][mi
   }
 
   SECTION("an unknown terminal class is refused") {
-    CHECK_FALSE(
-        insert_execution(path, ids, execution_row{.id = ledger_uuid(0x203), .terminal_class = "mysteriously-gone"}));
+    CHECK_FALSE(insert_execution(path, ids, execution_row{.id = ledger_uuid(0x203), .terminal_class = "mysteriously-gone"}));
   }
 
   SECTION("a digest that is not a lowercase sha256 is refused") {
+    CHECK_FALSE(insert_execution(path, ids, execution_row{.id = ledger_uuid(0x204), .argument_digest = "not-a-digest"}));
     CHECK_FALSE(
-        insert_execution(path, ids, execution_row{.id = ledger_uuid(0x204), .argument_digest = "not-a-digest"}));
-    CHECK_FALSE(insert_execution(
-        path, ids,
-        execution_row{.id              = ledger_uuid(0x205),
-                      .argument_digest = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"}));
+        insert_execution(path, ids,
+                         execution_row{.id              = ledger_uuid(0x205),
+                                       .argument_digest = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"}));
     CHECK_FALSE(insert_execution(path, ids, execution_row{.id = ledger_uuid(0x206), .policy_digest = "short"}));
   }
 
@@ -307,37 +302,28 @@ TEST_CASE("the ledger refuses executions no reader could interpret", "[store][mi
     // next to either would be a number with nothing behind it.
     for (const auto never_ran : {"spawn_failed", "workspace_busy"}) {
       INFO(never_ran);
+      CHECK_FALSE(
+          insert_execution(path, ids, execution_row{.id = ledger_uuid(0x210), .terminal_class = never_ran, .exit_status = "0"}));
       CHECK_FALSE(insert_execution(
-          path, ids, execution_row{.id = ledger_uuid(0x210), .terminal_class = never_ran, .exit_status = "0"}));
-      CHECK_FALSE(insert_execution(path, ids,
-                                   execution_row{.id             = ledger_uuid(0x211),
-                                                 .terminal_class = never_ran,
-                                                 .exit_status    = "null",
-                                                 .signal         = "9"}));
+          path, ids, execution_row{.id = ledger_uuid(0x211), .terminal_class = never_ran, .exit_status = "null", .signal = "9"}));
     }
-    CHECK(insert_execution(path, ids,
-                           execution_row{.id             = ledger_uuid(0x212),
-                                         .terminal_class = "spawn_failed",
-                                         .exit_status    = "null",
-                                         .signal         = "null"}));
+    CHECK(insert_execution(
+        path, ids,
+        execution_row{.id = ledger_uuid(0x212), .terminal_class = "spawn_failed", .exit_status = "null", .signal = "null"}));
   }
 
   SECTION("a command that ran ended exactly one way") {
     // A child either exited with a status or died of a signal. Both at once,
     // or neither, describes no process that ever existed.
-    CHECK_FALSE(insert_execution(
-        path, ids, execution_row{.id = ledger_uuid(0x218), .exit_status = "0", .signal = "9"}));
-    CHECK_FALSE(insert_execution(
-        path, ids, execution_row{.id = ledger_uuid(0x219), .exit_status = "null", .signal = "null"}));
+    CHECK_FALSE(insert_execution(path, ids, execution_row{.id = ledger_uuid(0x218), .exit_status = "0", .signal = "9"}));
+    CHECK_FALSE(insert_execution(path, ids, execution_row{.id = ledger_uuid(0x219), .exit_status = "null", .signal = "null"}));
   }
 
   SECTION("a command that ran records how it ended") {
     CHECK(insert_execution(path, ids, execution_row{.id = ledger_uuid(0x220), .terminal_class = "failed", .exit_status = "3"}));
-    CHECK(insert_execution(path, ids,
-                           execution_row{.id             = ledger_uuid(0x221),
-                                         .terminal_class = "timed_out",
-                                         .exit_status    = "null",
-                                         .signal         = "15"}));
+    CHECK(insert_execution(
+        path, ids,
+        execution_row{.id = ledger_uuid(0x221), .terminal_class = "timed_out", .exit_status = "null", .signal = "15"}));
     CHECK(scalar(path, "select count(*) from command_executions") == 3);
   }
 
