@@ -233,6 +233,42 @@ TEST_CASE("the whole process group dies, not just the command", "[exec][supervis
   CHECK_FALSE(alive(grandchild));
 }
 
+TEST_CASE("a group member that ignores SIGTERM is killed even after the command itself died", "[exec][supervisor]") {
+  // The direct child dies on the deadline's SIGTERM; a helper in its group
+  // ignores it. The grace period exists for exactly this member, so it must
+  // still end in SIGKILL even though the child the supervisor reaps is gone.
+  // Otherwise the helper outlives the command and holds its output pipe open.
+  const scratch_directory scratch("stubborn-helper");
+  const auto              pid_file = scratch.path() / "helper.pid";
+  const auto              parent   = scratch.script(
+      "parent.sh", std::format("(trap '' TERM; exec sleep 30) &\necho $! > {}\nsleep 30\n", pid_file.string()));
+
+  auto request               = request_in(scratch, parent, {});
+  request.deadline_          = std::chrono::seconds{2};
+  request.termination_grace_ = std::chrono::milliseconds{300};
+
+  const auto started = std::chrono::steady_clock::now();
+  auto       outcome = run(request);
+  const auto elapsed = std::chrono::steady_clock::now() - started;
+  REQUIRE(outcome.has_value());
+  CHECK(outcome->disposition_ == disposition::timed_out);
+  // Well under the helper's own 30s: a supervisor that leaves it alive blocks
+  // on the pipe the helper holds until the helper exits by itself.
+  CHECK(elapsed < std::chrono::seconds{10});
+  // A member needed SIGKILL, so the outcome must say whether the group is gone.
+  CHECK(outcome->termination_ == centurion::exec::termination_confirmation::confirmed);
+
+  REQUIRE(std::filesystem::exists(pid_file));
+  std::ifstream in(pid_file);
+  pid_t         helper = 0;
+  in >> helper;
+  REQUIRE(helper > 0);
+  for (int attempt = 0; attempt < 250 && alive(helper); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+  }
+  CHECK_FALSE(alive(helper));
+}
+
 TEST_CASE("output beyond the limit is dropped and marked truncated", "[exec][supervisor]") {
   const scratch_directory scratch("truncate");
   const auto              noisy = scratch.script("noisy.sh", "i=0\nwhile [ $i -lt 400 ]; do echo aaaaaaaaaaaaaaaaaaaa; "
