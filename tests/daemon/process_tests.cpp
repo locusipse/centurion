@@ -713,6 +713,20 @@ TEST_CASE("non-transport daemon invocations leave the bearer token untouched", "
   CHECK(exited_successfully(once.status));
 }
 
+TEST_CASE("a daemon run with default settings keeps its database inside the workspace",
+          "[daemon][process][configuration][6934]") {
+  // The default database is the relative path `centurion.db`. A child that
+  // inherits ctest's working directory therefore migrates a file in the build
+  // tree, which outlives the run and fails later ones once the migration set
+  // changes. Every spawned daemon must resolve relative paths in its own
+  // scratch workspace.
+  process_workspace workspace;
+  const auto        migrated = run_command(workspace, CENTURION_DAEMON_BINARY, {"--migrate-only"});
+  INFO(migrated.err);
+  CHECK(exited_successfully(migrated.status));
+  CHECK(std::filesystem::exists(workspace.home_directory() / "centurion.db"));
+}
+
 TEST_CASE("an invalid workspace-tool configuration fails startup with a redacted diagnostic",
           "[daemon][process][configuration][workspace]") {
   process_workspace workspace;
