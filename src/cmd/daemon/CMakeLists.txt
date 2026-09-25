@@ -83,7 +83,7 @@ set_target_properties(centuriond PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centuriond
   PRIVATE centurion::runtime centurion::daemon_lifecycle centurion::daemon_healthcheck
-          centurion::daemon_bundles
+          centurion::daemon_bundles centurion::crypto
           # ADR-0056: the daemon composes an empty extension registry when it
           # serves bundles, which is what turns on the lua-5.5-v3/v4 evaluators.
           centurion::extension

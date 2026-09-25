@@ -1269,6 +1269,94 @@ TEST_CASE("a negative, unparseable or over-ceiling idle grace is refused at star
   }
 }
 
+namespace {
+
+/** @brief Write an owner-only provider document naming the fixture vendor with `credential`. */
+auto write_provider_document(const process_workspace& workspace, std::string_view credential) -> std::filesystem::path {
+  const auto file = workspace.home_directory() / "providers.json";
+  {
+    std::ofstream document(file, std::ios::binary | std::ios::trunc);
+    document << std::format(R"({{"schema_version": 1, "providers": {{"fixture": {{
+        "command": "/opt/vendor/bin/fixture-vendor", "credential": "{}",
+        "state_dir": "/opt/vendor/state", "path": ["/usr/bin", "/bin"],
+        "version_range": {{"at_least": "1.4.0", "below": "2.0.0"}}}}}}}})",
+                            credential);
+  }
+  std::filesystem::permissions(file, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace);
+  return file;
+}
+
+} // namespace
+
+TEST_CASE("configured providers enter the fingerprint by credential name, never by value",
+          "[daemon][process][configuration][providers][6592]") {
+  // Scenario "provider configuration validates and excludes credentials",
+  // through the real daemon: its startup line is the fingerprint a joining
+  // host is checked against.
+  process_workspace workspace;
+  const auto        unconfigured = report_configuration(workspace, "{}").fingerprint;
+
+  const auto document = write_provider_document(workspace, "env:CENTURION_6592_TOKEN");
+  const auto config   = std::format(R"({{"providers": "{}"}})", document.string());
+
+  const auto launch = [&](std::string_view token_value) {
+    write_daemon_config(workspace, config);
+    const auto result =
+        run_command(workspace, CENTURION_DAEMON_BINARY,
+                    {"--migrate-only", "--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS},
+                    std::chrono::seconds(10), {std::format("CENTURION_6592_TOKEN={}", token_value)});
+    INFO(result.out + result.err);
+    REQUIRE(exited_successfully(result.status));
+    // The value is in the daemon's environment; it must reach no output.
+    CHECK_FALSE((result.out + result.err).contains(token_value));
+    auto parsed = parse_reported_configuration(result.out + result.err);
+    REQUIRE(parsed.has_value());
+    return parsed->fingerprint;
+  };
+  const auto first  = launch("canary-token-one-6592");
+  const auto second = launch("canary-token-two-6592");
+
+  CHECK(first.size() == 64U);
+  CHECK(first == second);       // a different secret value is not a different configuration
+  CHECK(first != unconfigured); // but configured providers are
+
+  write_provider_document(workspace, "env:CENTURION_6592_RENAMED");
+  CHECK(report_configuration(workspace, config).fingerprint != first); // and the name is part of it
+}
+
+TEST_CASE("a daemon with no providers keeps the fingerprint it had", "[daemon][process][configuration][providers][6592]") {
+  // An empty `providers` key must not move the fingerprint: existing hosts are
+  // checked against it, and a daemon configuring nothing new is the same host.
+  process_workspace workspace;
+  CHECK(report_configuration(workspace, "{}").fingerprint == report_configuration(workspace, R"({"providers": ""})").fingerprint);
+}
+
+TEST_CASE("a malformed provider document fails startup by name", "[daemon][process][configuration][providers][6592]") {
+  process_workspace workspace;
+  struct refusal {
+    std::string_view credential;
+    std::string_view named;
+  };
+  for (const auto& [credential, named] : std::array{refusal{"env:A=B", "no '='"}, refusal{"keychain:x", "\"keychain\""}}) {
+    INFO(credential);
+    const auto document   = write_provider_document(workspace, credential);
+    const auto refused    = refuse_configuration(workspace, std::format(R"({{"providers": "{}"}})", document.string()));
+    const auto diagnostic = refused.out + refused.err;
+    INFO(diagnostic);
+    REQUIRE(WIFEXITED(refused.status));
+    CHECK(WEXITSTATUS(refused.status) == 2);
+    CHECK(diagnostic.contains("providers.fixture"));
+    CHECK(diagnostic.contains(named));
+    CHECK_FALSE(parse_reported_configuration(diagnostic).has_value());
+  }
+
+  const auto missing = refuse_configuration(
+      workspace, std::format(R"({{"providers": "{}"}})", (workspace.home_directory() / "absent.json").string()));
+  REQUIRE(WIFEXITED(missing.status));
+  CHECK(WEXITSTATUS(missing.status) == 2);
+}
+
 TEST_CASE("an unknown configuration key is refused, including the policy snapshot's own field name",
           "[daemon][process][configuration][policy][SCN-2916]") {
   process_workspace workspace;

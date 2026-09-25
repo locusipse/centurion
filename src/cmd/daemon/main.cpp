@@ -263,7 +263,12 @@ auto main(int argc, char** argv) -> int {
   // "nobody chose anything". Neither can disclose a secret: `api_key` and
   // `credential` are excluded from both the provenance list and the canonical
   // string the fingerprint digests.
-  etc::log::info("centuriond effective configuration: fingerprint {}, idle_grace {}ms (provenance {})", policy->fingerprint_,
+  // Runtime policy fingerprints its own closed keys; the providers a host may
+  // launch are folded in on top (task 6592). With none configured this is
+  // exactly `policy->fingerprint_`, so existing hosts keep their identity.
+  const auto fingerprint =
+      daemon::config_policy::effective_fingerprint(policy->fingerprint_, invocation->configuration_.providers_);
+  etc::log::info("centuriond effective configuration: fingerprint {}, idle_grace {}ms (provenance {})", fingerprint,
                  policy->idle_grace_.count(),
                  runtime_policy::configuration_source_name(runtime_policy::configuration_provenance_of(*policy, "idle_grace")));
 
@@ -346,7 +351,7 @@ auto main(int argc, char** argv) -> int {
         .layout_              = *layout,
         .database_path_       = runtime_configuration.database_path_,
         .socket_path_         = socket_path,
-        .profile_fingerprint_ = policy->fingerprint_,
+        .profile_fingerprint_ = fingerprint,
         .required_holds_      = {},
         .idle_grace_          = policy->idle_grace_,
         .graceful_            = policy->graceful_shutdown_,

@@ -14,6 +14,7 @@ export module centurion.daemon.config;
 export import centurion.daemon.workspace_tool_config;
 
 import centurion.config;
+import centurion.crypto;
 import centurion.daemon;
 import centurion.runtime.policy;
 import centurion.store;
@@ -78,6 +79,12 @@ constexpr std::array process_entries{
     ecfg::entry{.key_         = "command_policy",
                 .default_     = ecfg::value{std::string_view{""}},
                 .description_ = "command policy document validated at startup (empty grants no commands)"},
+    // Empty configures no vendor agent CLIs, keeping a daemon without the key
+    // exactly as it was. A configured document that is malformed fails
+    // startup by name, like `command_policy` (plan 1045 task 6592).
+    ecfg::entry{.key_         = "providers",
+                .default_     = ecfg::value{std::string_view{""}},
+                .description_ = "provider configuration document naming the vendor agent CLIs this host may launch"},
     ecfg::entry{.key_ = "listen", .default_ = ecfg::value{true}, .description_ = "start the loopback TCP listener"},
     ecfg::entry{.key_         = "max_activities",
                 .default_     = ecfg::value{std::int64_t{4}},
@@ -261,14 +268,16 @@ export struct invocation_configuration {
   std::filesystem::path migrations_path_{}; /**< SQL migration directory; empty selects the build default. */
   std::filesystem::path bundles_path_{};    /**< Workflow-bundle directory installed at startup; empty installs none. */
   /** @brief Command policy document validated and projected at startup; empty grants no commands. */
-  std::filesystem::path       command_policy_path_{};
-  run_mode                    mode_{run_mode::continuous};            /**< Requested daemon lifecycle mode. */
-  std::size_t                 max_activity_concurrency_{4};           /**< Logical activity admission limit. */
-  std::size_t                 max_workflow_concurrency_{1};           /**< Workflow evaluation admission limit. */
-  std::chrono::milliseconds   activity_poll_interval_{250};           /**< Activity-supervisor polling interval. */
-  std::chrono::milliseconds   workflow_poll_interval_{250};           /**< Workflow-supervisor polling interval. */
-  std::chrono::milliseconds   console_projection_poll_interval_{250}; /**< Console projection polling interval. */
-  std::stop_token             shutdown_token_{};                      /**< Edge-provided cancellation token. */
+  std::filesystem::path command_policy_path_{};
+  /** @brief Validated provider configuration; absent when the `providers` key is empty. */
+  std::optional<cfg::provider_configuration> providers_{};
+  run_mode                                   mode_{run_mode::continuous};            /**< Requested daemon lifecycle mode. */
+  std::size_t                                max_activity_concurrency_{4};           /**< Logical activity admission limit. */
+  std::size_t                                max_workflow_concurrency_{1};           /**< Workflow evaluation admission limit. */
+  std::chrono::milliseconds                  activity_poll_interval_{250};           /**< Activity-supervisor polling interval. */
+  std::chrono::milliseconds                  workflow_poll_interval_{250};           /**< Workflow-supervisor polling interval. */
+  std::chrono::milliseconds                  console_projection_poll_interval_{250}; /**< Console projection polling interval. */
+  std::stop_token                            shutdown_token_{};                      /**< Edge-provided cancellation token. */
   bool                        start_run_{false};       /**< Whether to begin the builtin workflow through the embedded service. */
   std::string                 start_input_json_{"{}"}; /**< Canonical JSON input for the embedded start. */
   std::optional<std::string>  start_request_id_{};     /**< Optional UUIDv7 idempotency key for the embedded start. */
@@ -307,6 +316,29 @@ export struct invocation {
 };
 
 /**
+ * @brief The effective-configuration fingerprint a daemon publishes.
+ * @param policy_fingerprint `runtime_policy::effective_configuration::fingerprint_`.
+ * @param providers The validated provider configuration, when one is configured.
+ * @return `policy_fingerprint` unchanged when no providers are configured;
+ *   otherwise SHA-256 over it and the provider digest.
+ *
+ * Runtime policy owns a closed set of lifecycle and budget keys and
+ * fingerprints only those. Which vendor CLIs a host may launch is also part of
+ * what makes two hosts interchangeable, so it is folded in here rather than
+ * widening that closed set. A daemon with no providers keeps exactly the
+ * fingerprint it had before, so existing hosts stay compatible. The provider
+ * digest carries credential names and never values (task 6592).
+ */
+export auto effective_fingerprint(std::string_view                                  policy_fingerprint,
+                                  const std::optional<cfg::provider_configuration>& providers) -> std::string {
+  if (!providers) {
+    return std::string(policy_fingerprint);
+  }
+  return crypto::sha256_hex(std::format("centurion.effective.v1\npolicy:{}\nproviders:{}\n", policy_fingerprint,
+                                        cfg::provider_configuration_digest(*providers)));
+}
+
+/**
  * @brief Map one resolved edge invocation into the runtime's injected settings.
  * @param configuration Fully resolved daemon-edge invocation to map.
  * @return Runtime settings populated from the resolved invocation.
@@ -321,6 +353,7 @@ export auto to_runtime_configuration(invocation_configuration configuration) -> 
       .migrations_path_                  = std::move(configuration.migrations_path_),
       .bundles_path_                     = std::move(configuration.bundles_path_),
       .command_policy_path_              = std::move(configuration.command_policy_path_),
+      .providers_                        = std::move(configuration.providers_),
       .profile_configuration_            = std::move(configuration.profile_configuration_),
       .invocation_configuration_         = std::move(configuration.invocation_configuration_),
       .mode_                             = configuration.mode_,
@@ -532,11 +565,25 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
     }
   }
 
-  const auto effective                          = std::move(assembling).freeze();
-  configuration.database_path_                  = std::string(effective.get<"database">());
-  configuration.migrations_path_                = std::string(effective.get<"migrations">());
-  configuration.bundles_path_                   = std::string(effective.get<"bundles_dir">());
-  configuration.command_policy_path_            = std::string(effective.get<"command_policy">());
+  const auto effective               = std::move(assembling).freeze();
+  configuration.database_path_       = std::string(effective.get<"database">());
+  configuration.migrations_path_     = std::string(effective.get<"migrations">());
+  configuration.bundles_path_        = std::string(effective.get<"bundles_dir">());
+  configuration.command_policy_path_ = std::string(effective.get<"command_policy">());
+  // Loaded and validated here, with every other configuration refusal, so a
+  // malformed document exits 2 in every mode, `--migrate-only` included. The
+  // document holds credential REFERENCES; nothing here reads a secret.
+  if (const auto providers_path = effective.get<"providers">(); !providers_path.empty()) {
+    auto providers = cfg::load_provider_configuration(std::filesystem::path(std::string(providers_path)));
+    if (!providers) {
+      auto diagnostic = std::format("configuration is invalid: {}", providers.error().message());
+      if (diagnostic.size() > maximum_configuration_diagnostic_bytes) {
+        diagnostic.resize(maximum_configuration_diagnostic_bytes);
+      }
+      return std::unexpected(parse_exit{.help_ = false, .message_ = std::move(diagnostic)});
+    }
+    configuration.providers_ = std::move(*providers);
+  }
   configuration.transport_.enabled_             = effective.get<"listen">();
   configuration.transport_.port_                = static_cast<std::uint16_t>(effective.get<"port">());
   configuration.transport_.bind_all_interfaces_ = container_bind_opt_in();
