@@ -54,6 +54,29 @@ auto disposition_name(exec::disposition how) noexcept -> std::string_view {
   return "exited";
 }
 
+/**
+ * @brief A failed result the activity runtime will record as given.
+ * @param error_class Stable `command_exec.*` classification.
+ * @param message Redacted diagnostic.
+ * @return A terminal, non-retryable failure.
+ *
+ * The runtime rewrites a failed result without `error_json` into an
+ * `internal` failure, so the class must be carried in BOTH fields or every
+ * refusal reads as a Centurion bug. None is retried: each names a fixed
+ * mistake — bad input, a disallowed entry, an unrunnable binary — that will
+ * not correct itself, and retrying would only burn attempts.
+ */
+auto refusal(std::string_view error_class, std::string message) -> activity::execution_result {
+  return activity::execution_result{
+      .status_        = activity::execution_status::failed,
+      .result_json_   = std::nullopt,
+      .error_class_   = std::string(error_class),
+      .error_message_ = std::move(message),
+      .error_json_    = std::format(R"json({{"code":"{}","retryable":false}})json", error_class),
+      .retry_after_   = std::nullopt,
+  };
+}
+
 } // namespace
 
 auto descriptor_type(descriptor_kind kind) noexcept -> std::string_view {
@@ -150,9 +173,8 @@ auto build_request(descriptor_kind descriptor, const handler_settings& settings,
     return std::unexpected(std::format("command policy grants no entry '{}'", request.entry_name_));
   }
   if (!admits(descriptor, entry->effect_)) {
-    return std::unexpected(std::format("entry '{}' declares effect '{}', which {} does not contract for",
-                                       entry->name_, exec::policy_effect_name(entry->effect_),
-                                       descriptor_type(descriptor)));
+    return std::unexpected(std::format("entry '{}' declares effect '{}', which {} does not contract for", entry->name_,
+                                       exec::policy_effect_name(entry->effect_), descriptor_type(descriptor)));
   }
 
   auto binary = exec::resolve_binary(*entry, settings.daemon_directory_);
@@ -169,8 +191,8 @@ auto build_request(descriptor_kind descriptor, const handler_settings& settings,
   std::filesystem::path working_directory;
   if (entry->workspace_cwd_) {
     if (!request.workspace_root_) {
-      return std::unexpected(std::format("entry '{}' runs in the workspace root, which this invocation did not name",
-                                         entry->name_));
+      return std::unexpected(
+          std::format("entry '{}' runs in the workspace root, which this invocation did not name", entry->name_));
     }
     working_directory = *request.workspace_root_;
   } else {
@@ -226,7 +248,6 @@ auto result_json(const exec::command_outcome& outcome) -> std::string {
   return *rendered;
 }
 
-
 namespace {
 
 /** @brief The input schema one invocation is validated against, as frozen text. */
@@ -244,8 +265,7 @@ class stock_handler final : public extension::activity_handler {
   std::shared_ptr<handler_settings> _settings;
 
 public:
-  stock_handler(descriptor_kind kind, std::shared_ptr<handler_settings> settings)
-      : _kind(kind), _settings(std::move(settings)) {
+  stock_handler(descriptor_kind kind, std::shared_ptr<handler_settings> settings) : _kind(kind), _settings(std::move(settings)) {
   }
 
   auto execute(async::task_scope& /*owned_work*/, activity::activity_context context)
@@ -282,9 +302,8 @@ auto descriptor(descriptor_kind kind) -> extension::activity_descriptor {
 
 auto extension_factory(descriptor_kind kind, handler_settings settings) -> extension::activity_factory {
   auto shared = std::make_shared<handler_settings>(std::move(settings));
-  return [kind, shared]() -> std::unique_ptr<extension::activity_handler> {
-    return std::make_unique<stock_handler>(kind, shared);
-  };
+  return
+      [kind, shared]() -> std::unique_ptr<extension::activity_handler> { return std::make_unique<stock_handler>(kind, shared); };
 }
 
 auto registration(descriptor_kind kind, handler_settings settings) -> activity::activity_registration {
@@ -292,32 +311,15 @@ auto registration(descriptor_kind kind, handler_settings settings) -> activity::
   return activity::activity_registration{
       .activity_type_ = std::string(descriptor_type(kind)),
       .effect_        = descriptor_effect(kind),
-      .handler_ =
-          [kind, shared](activity::activity_context context) -> async::task<activity::execution_result> {
+      .handler_       = [kind, shared](activity::activity_context context) -> async::task<activity::execution_result> {
         auto request = parse_invocation(context.claim_.activity_.input_json_);
         if (!request) {
-          co_return activity::execution_result{
-              .status_        = activity::execution_status::failed,
-              .result_json_   = std::nullopt,
-              .error_class_   = "command_exec.invalid_input",
-              .error_message_ = request.error(),
-              .error_json_    = std::nullopt,
-              // No retry: the input will not become valid on its own, and
-              // retrying it would burn attempts against a fixed mistake.
-              .retry_after_ = std::nullopt,
-          };
+          co_return refusal("command_exec.invalid_input", request.error());
         }
 
         auto built = build_request(kind, *shared, *request);
         if (!built) {
-          co_return activity::execution_result{
-              .status_        = activity::execution_status::failed,
-              .result_json_   = std::nullopt,
-              .error_class_   = "command_exec.not_permitted",
-              .error_message_ = built.error(),
-              .error_json_    = std::nullopt,
-              .retry_after_   = std::nullopt,
-          };
+          co_return refusal("command_exec.not_permitted", built.error());
         }
 
         auto outcome = exec::run(*built);
@@ -325,14 +327,7 @@ auto registration(descriptor_kind kind, handler_settings settings) -> activity::
           // The command could not be RUN, which is not the same as the command
           // failing — ADR-0058 keeps those apart, and so does this: the
           // diagnostic is redacted because it names the executable by path.
-          co_return activity::execution_result{
-              .status_        = activity::execution_status::failed,
-              .result_json_   = std::nullopt,
-              .error_class_   = "command_exec.spawn_failed",
-              .error_message_ = exec::redacted_message(outcome.error()),
-              .error_json_    = std::nullopt,
-              .retry_after_   = std::nullopt,
-          };
+          co_return refusal("command_exec.spawn_failed", exec::redacted_message(outcome.error()));
         }
 
         // A command that ran and failed is a RESULT. The exit status is in the

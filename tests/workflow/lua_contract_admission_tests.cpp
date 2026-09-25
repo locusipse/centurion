@@ -838,27 +838,27 @@ struct stock_command_run {
  * straight into the activity registry would test a composition the daemon does
  * not use.
  */
-auto run_stock_command(std::string_view qualified_name, std::string_view input_json, std::uint64_t id_base)
-    -> stock_command_run {
+auto run_stock_command(std::string_view qualified_name, std::string_view input_json, std::uint64_t id_base) -> stock_command_run {
   rig fixture;
 
   centurion::extension::registry    extensions;
   centurion::async::manual_executor activity_executor;
   const auto kind = qualified_name.starts_with("command.exec.read") ? centurion::command_exec::descriptor_kind::read
-                                                                   : centurion::command_exec::descriptor_kind::write;
+                                                                    : centurion::command_exec::descriptor_kind::write;
   for (const auto each : {centurion::command_exec::descriptor_kind::read, centurion::command_exec::descriptor_kind::write}) {
-    auto descriptor = centurion::command_exec::descriptor(each);
-    const auto name = descriptor.qualified_name();
-    REQUIRE(extensions
-                .register_extension(std::move(descriptor),
-                                    centurion::command_exec::extension_factory(
-                                        each, centurion::command_exec::handler_settings{
-                                                  .policy_           = stock_command_policy(),
-                                                  .daemon_directory_ = std::filesystem::temp_directory_path(),
-                                                  .deadline_         = std::chrono::seconds{15},
-                                                  .output_limit_     = 1U << 16U}),
-                                    activity_executor)
-                .has_value());
+    auto       descriptor = centurion::command_exec::descriptor(each);
+    const auto name       = descriptor.qualified_name();
+    REQUIRE(
+        extensions
+            .register_extension(
+                std::move(descriptor),
+                centurion::command_exec::extension_factory(
+                    each, centurion::command_exec::handler_settings{.policy_           = stock_command_policy(),
+                                                                    .daemon_directory_ = std::filesystem::temp_directory_path(),
+                                                                    .deadline_         = std::chrono::seconds{15},
+                                                                    .output_limit_     = 1U << 16U}),
+                activity_executor)
+            .has_value());
     REQUIRE(extensions.authorize(name, {}).has_value());
   }
   static_cast<void>(kind);
@@ -881,9 +881,9 @@ auto run_stock_command(std::string_view qualified_name, std::string_view input_j
 
   // The workflow names the qualified contract and passes the invocation as
   // input; it says NOTHING about the effect class. That is the point.
-  const auto source = std::format(R"lua(local result = workflow.activity("run", "{}", '{}')
+  const auto source        = std::format(R"lua(local result = workflow.activity("run", "{}", '{}')
 return workflow.complete(result))lua",
-                                  qualified_name, input_json);
+                                         qualified_name, input_json);
   const auto definition_id = std::format("019e1000-0000-7000-8000-{:012x}", id_base + 0x01);
   const auto run_id        = std::format("019e1000-0000-7000-8000-{:012x}", id_base + 0x10);
   insert_definition(fixture.workflows_, definition_id,
@@ -952,8 +952,8 @@ TEST_CASE("a Lua workflow runs command.exec and receives the command's result", 
   // the supervisor, and replay hands the command's result back to the workflow.
   // Each link has its own tests; this is where a naming or contract-id
   // mismatch between them would show up.
-  const auto observed = run_stock_command("command.exec.write@1", R"json({"entry":"echo.reconcilable","arguments":["hello"]})json",
-                                          0x40000);
+  const auto observed =
+      run_stock_command("command.exec.write@1", R"json({"entry":"echo.reconcilable","arguments":["hello"]})json", 0x40000);
 
   // The effect came from the DESCRIPTOR, not the `pure` placeholder the Lua
   // path starts from — the assertion the two-descriptor design exists for.
@@ -983,8 +983,7 @@ TEST_CASE("the read descriptor is scheduled idempotent and still runs its entry"
   CHECK(observed.finished_->result_json_->contains("read"));
 }
 
-TEST_CASE("a workflow cannot run a reconcilable command through the read descriptor",
-          "[lua][contract][command_exec][6933]") {
+TEST_CASE("a workflow cannot run a reconcilable command through the read descriptor", "[lua][contract][command_exec][6933]") {
   // Choosing the descriptor is the only effect-related choice a workflow makes,
   // and choosing the laxer one must not let a reconcilable command run as if
   // repeating it were safe. The refusal must survive the whole path, not only
@@ -998,8 +997,7 @@ TEST_CASE("a workflow cannot run a reconcilable command through the read descrip
   CHECK(observed.finished_->error_json_->contains("command_exec.not_permitted"));
 }
 
-TEST_CASE("a malformed invocation fails with its own class, not as an internal error",
-          "[lua][contract][command_exec][6933]") {
+TEST_CASE("a malformed invocation fails with its own class, not as an internal error", "[lua][contract][command_exec][6933]") {
   // The activity runtime rewrites a failed result it considers malformed into
   // `internal`. A handler refusal must survive that validation with its class
   // intact, or every command.exec failure reads as a Centurion bug.
