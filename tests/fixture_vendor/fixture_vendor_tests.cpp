@@ -360,7 +360,7 @@ TEST_CASE("the fixture takes its shape and behaviour from an adapter's real argv
   }
 }
 
-TEST_CASE("--version answers the readiness probe", "[fixture_vendor][6595]") {
+TEST_CASE("the readiness probe gets the fixture version", "[fixture_vendor][6595]") {
   const scratch_directory scratch("version");
   const auto              outcome = run_fixture(scratch, {"--version"});
   CHECK(outcome.exit_status_ == 0);
