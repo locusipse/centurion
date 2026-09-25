@@ -1,6 +1,6 @@
 # 0061 — Per-child resource ceilings, and the fork/exec this required
 
-- Status: accepted
+- Status: superseded by 0066
 - Date: 2026-09-23
 - Author: Claude Code agent, Centurion tasks 5799/6585
 - Accepted-by: Operator, Centurion tasks 5799/6585

@@ -115,6 +115,9 @@ constexpr auto limit_bit(resource_limit limit) noexcept -> std::uint32_t {
   return 1U << static_cast<std::uint32_t>(limit);
 }
 
+/** @brief CPU seconds a child may run past its SIGXCPU before the hard limit kills it. */
+constexpr std::uint64_t cpu_hard_limit_grace_seconds = 5U;
+
 /**
  * @brief Apply one ceiling in the child, recording failure in `mask`.
  *
@@ -122,10 +125,13 @@ constexpr auto limit_bit(resource_limit limit) noexcept -> std::uint32_t {
  * async-signal-safe. `setrlimit` is; allocation and formatting are not, which
  * is why a failure is reported as a bit rather than as a message.
  */
-auto apply_limit(std::uint32_t& mask, resource_limit limit, int resource, std::uint64_t value) noexcept -> void {
+auto apply_limit(std::uint32_t& mask, resource_limit limit, int resource, std::uint64_t value,
+                 std::uint64_t hard_margin = 0U) noexcept -> void {
   ::rlimit bound{};
   bound.rlim_cur = static_cast<::rlim_t>(value);
-  bound.rlim_max = static_cast<::rlim_t>(value);
+  bound.rlim_max = static_cast<::rlim_t>(value > std::numeric_limits<std::uint64_t>::max() - hard_margin
+                                             ? std::numeric_limits<std::uint64_t>::max()
+                                             : value + hard_margin);
   if (::setrlimit(resource, &bound) != 0) {
     mask |= limit_bit(limit);
   }
@@ -135,7 +141,14 @@ auto apply_limit(std::uint32_t& mask, resource_limit limit, int resource, std::u
 auto apply_limits(const resource_limits& limits) noexcept -> std::uint32_t {
   std::uint32_t refused = 0U;
   if (limits.cpu_time_) {
-    apply_limit(refused, resource_limit::cpu_time, RLIMIT_CPU, static_cast<std::uint64_t>(limits.cpu_time_->count()));
+    // The ceiling is the SOFT limit; the hard limit sits a grace period above
+    // it. At the soft limit both Linux and macOS send SIGXCPU, which names the
+    // cause. With soft equal to hard, Linux checks the hard limit first and
+    // sends SIGKILL instead, indistinguishable from any other kill. A child that
+    // ignores SIGXCPU still reaches the hard limit and is killed there, so the
+    // grace bounds how long it can outrun its ceiling (ADR-0066).
+    apply_limit(refused, resource_limit::cpu_time, RLIMIT_CPU, static_cast<std::uint64_t>(limits.cpu_time_->count()),
+                cpu_hard_limit_grace_seconds);
   }
   if (limits.address_space_bytes_) {
     // macOS refuses this outright with EINVAL, where RLIMIT_AS is an alias for

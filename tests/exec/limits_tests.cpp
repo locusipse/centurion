@@ -173,6 +173,41 @@ TEST_CASE("a CPU ceiling is enforced by the kernel, not merely recorded", "[exec
   CHECK(elapsed < std::chrono::seconds{20});
 }
 
+TEST_CASE("a child that ignores SIGXCPU is bounded differently by each kernel", "[exec][limits][5799]") {
+  // SIGXCPU can be caught or ignored, so the soft limit alone bounds nothing
+  // against a child that chooses to. What happens next is the kernel's, and the
+  // two differ (ADR-0066): Linux kills at the hard limit, which the supervisor
+  // sets a grace period above the ceiling; macOS never kills at the hard limit,
+  // so there only the supervisor's own deadline ends the child. Both are pinned
+  // so a change on either side is noticed rather than assumed.
+  const scratch_directory scratch("cpu-ignored");
+  const auto              spinner = scratch.script("spin.sh", "trap '' XCPU\nwhile : ; do : ; done\n");
+
+  auto request    = request_in(scratch, spinner, {});
+  request.limits_ = resource_limits{
+      .cpu_time_            = std::chrono::seconds{1},
+      .address_space_bytes_ = std::nullopt,
+      .descriptors_         = std::nullopt,
+      .processes_           = std::nullopt,
+  };
+#ifdef __APPLE__
+  request.deadline_ = std::chrono::seconds{3};
+#endif
+
+  const auto started = std::chrono::steady_clock::now();
+  auto       outcome = run(request);
+  const auto elapsed = std::chrono::steady_clock::now() - started;
+  REQUIRE(outcome.has_value());
+
+#ifdef __APPLE__
+  CHECK(outcome->disposition_ == disposition::timed_out);
+#else
+  CHECK(outcome->disposition_ == disposition::signalled);
+  CHECK(outcome->termination_signal_ == SIGKILL);
+#endif
+  CHECK(elapsed < std::chrono::seconds{20});
+}
+
 TEST_CASE("a refused ceiling is recorded as not applied rather than hidden", "[exec][limits][6585]") {
   // macOS refuses RLIMIT_AS outright with EINVAL — there RLIMIT_AS is an alias
   // for RLIMIT_RSS. The command still runs, per the decision that a host which
