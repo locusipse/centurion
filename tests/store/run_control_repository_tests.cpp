@@ -9,6 +9,7 @@
 #include <sqlite3.h>
 
 import centurion.store;
+import centurion.test.migration_ladder;
 import std;
 
 namespace {
@@ -231,26 +232,9 @@ TEST_CASE("run-control migration is reversible and preserves prior rows", "[stor
   control_workspace workspace("migration");
   auto              database = open_database(workspace.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 32U);
+  REQUIRE(migrator.run(database).value() == centurion::test::migration_count(migrator));
 
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrator.revert(database) == 32);
-  REQUIRE(**migrator.revert(database) == 31);
-  REQUIRE(**migrator.revert(database) == 30);
-  REQUIRE(**migrator.revert(database) == 29);
-  REQUIRE(**migrator.revert(database) == 28);
-  REQUIRE(**migrator.revert(database) == 27);
-  REQUIRE(**migrator.revert(database) == 26);
-  REQUIRE(**migrator.revert(database) == 25);
-  REQUIRE(**migrator.revert(database) == 24);
-  REQUIRE(**migrator.revert(database) == 23);
-  REQUIRE(**migrator.revert(database) == 22);
-  REQUIRE(**migrator.revert(database) == 21);
-  REQUIRE(**migrator.revert(database) == 20);
-  REQUIRE(**migrator.revert(database) == 19);
+  centurion::test::revert_to(migrator, database, 18);
 
   auto reverted_checkpoint_authority = migrator.revert(database);
   REQUIRE(reverted_checkpoint_authority.has_value());
@@ -341,25 +325,8 @@ insert into activities (
    'completed-activity', 'legacy.activity', 'pure', '{}', '{}', 'completed', '{}',
    'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', '{}', '{}', 60, 61);
 )sql");
-  REQUIRE(migrator.run(database).value() == 24U);
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrator.revert(database) == 32);
-  REQUIRE(**migrator.revert(database) == 31);
-  REQUIRE(**migrator.revert(database) == 30);
-  REQUIRE(**migrator.revert(database) == 29);
-  REQUIRE(**migrator.revert(database) == 28);
-  REQUIRE(**migrator.revert(database) == 27);
-  REQUIRE(**migrator.revert(database) == 26);
-  REQUIRE(**migrator.revert(database) == 25);
-  REQUIRE(**migrator.revert(database) == 24);
-  REQUIRE(**migrator.revert(database) == 23);
-  REQUIRE(**migrator.revert(database) == 22);
-  REQUIRE(**migrator.revert(database) == 21);
-  REQUIRE(**migrator.revert(database) == 20);
-  REQUIRE(**migrator.revert(database) == 19);
+  REQUIRE(migrator.run(database).value() == centurion::test::migrations_from(migrator, 9));
+  centurion::test::revert_to(migrator, database, 18);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from workflow_runs where status = 'paused' and control_intent = 'pause' "
                "and control_generation = 1 and control_origin_run_id = id and control_requested_at = updated_at") == 1);
@@ -434,7 +401,7 @@ insert into activities (
   REQUIRE(second_revert.has_value());
   REQUIRE(second_revert->has_value());
   CHECK(**second_revert == 9);
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == centurion::test::migrations_from(migrator, 9));
   CHECK(scalar(workspace.database_path(),
                "select count(*) from workflow_runs where control_generation = 1 and control_origin_run_id = id") == 2);
   CHECK(scalar(workspace.database_path(), "select cancellation_generation from activities where id = "

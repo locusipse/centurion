@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.store;
+import centurion.test.migration_ladder;
 import centurion.crypto;
 import std;
 
@@ -150,21 +151,13 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 32U);
+  CHECK(*applied == centurion::test::migration_count(*migrations));
 
   auto repeated = migrations->run(connection);
   REQUIRE(repeated.has_value());
   CHECK(*repeated == 0U);
 
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations->revert(connection) == 32);
-  REQUIRE(**migrations->revert(connection) == 31);
-  REQUIRE(**migrations->revert(connection) == 30);
-  REQUIRE(**migrations->revert(connection) == 29);
-  REQUIRE(**migrations->revert(connection) == 28);
+  centurion::test::revert_to(*migrations, connection, 27);
   auto reverted_bundle_authorization = migrations->revert(connection);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -316,7 +309,7 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto reapplied = migrations->run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 32U);
+  CHECK(*reapplied == centurion::test::migration_count(*migrations));
 }
 
 TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][workflow]") {

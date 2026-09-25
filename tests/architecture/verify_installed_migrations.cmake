@@ -1,5 +1,5 @@
-if(NOT DEFINED BUILD_DIR OR NOT DEFINED INSTALL_DATADIR OR NOT DEFINED STAGING_DIR)
-  message(FATAL_ERROR "BUILD_DIR, INSTALL_DATADIR, and STAGING_DIR are required")
+if(NOT DEFINED BUILD_DIR OR NOT DEFINED INSTALL_DATADIR OR NOT DEFINED STAGING_DIR OR NOT DEFINED MIGRATION_SOURCE_DIR)
+  message(FATAL_ERROR "BUILD_DIR, INSTALL_DATADIR, STAGING_DIR, and MIGRATION_SOURCE_DIR are required")
 endif()
 
 file(REMOVE_RECURSE "${STAGING_DIR}")
@@ -13,71 +13,17 @@ if(NOT install_result EQUAL 0)
           "Isolated native install failed.\n${install_output}${install_error}")
 endif()
 
-set(expected_migrations
-    0001_workflow_core.down.sql
-    0001_workflow_core.up.sql
-    0002_activities.down.sql
-    0002_activities.up.sql
-    0003_durable_timers.down.sql
-    0003_durable_timers.up.sql
-    0004_rpc_requests.down.sql
-    0004_rpc_requests.up.sql
-    0005_console_sessions.down.sql
-    0005_console_sessions.up.sql
-    0006_agent_context_snapshots.down.sql
-    0006_agent_context_snapshots.up.sql
-    0007_chat_agent_lineage.down.sql
-    0007_chat_agent_lineage.up.sql
-    0008_model_registry_discovery.down.sql
-    0008_model_registry_discovery.up.sql
-    0009_run_control.down.sql
-    0009_run_control.up.sql
-    0010_interactions.down.sql
-    0010_interactions.up.sql
-    0011_workspace_registry_tools.down.sql
-    0011_workspace_registry_tools.up.sql
-    0012_tool_call_retention_invariants.down.sql
-    0012_tool_call_retention_invariants.up.sql
-    0013_agent_tool_snapshot_authority.down.sql
-    0013_agent_tool_snapshot_authority.up.sql
-    0014_workflow_agent_context.down.sql
-    0014_workflow_agent_context.up.sql
-    0015_trusted_model_console_selection.down.sql
-    0015_trusted_model_console_selection.up.sql
-    0016_generalized_agent_turns.down.sql
-    0016_generalized_agent_turns.up.sql
-    0017_generalized_agent_admission_lineage.down.sql
-    0017_generalized_agent_admission_lineage.up.sql
-    0018_generalized_checkpoint_authority.down.sql
-    0018_generalized_checkpoint_authority.up.sql
-    0019_adapter_response_schema_snapshot.down.sql
-    0019_adapter_response_schema_snapshot.up.sql
-    0020_reconstructable_adapter_authority.down.sql
-    0020_reconstructable_adapter_authority.up.sql
-    0021_artifact_upload_commit_object_key.down.sql
-    0021_artifact_upload_commit_object_key.up.sql
-    0022_checkpoint_history_authority.down.sql
-    0022_checkpoint_history_authority.up.sql
-    0023_run_resource_reservations.down.sql
-    0023_run_resource_reservations.up.sql
-    0024_activity_contract_references.down.sql
-    0024_activity_contract_references.up.sql
-    0025_durable_extension_evidence.down.sql
-    0025_durable_extension_evidence.up.sql
-    0026_workflow_bundles.down.sql
-    0026_workflow_bundles.up.sql
-    0027_bundle_admission_authorization.down.sql
-    0027_bundle_admission_authorization.up.sql
-    0028_bundle_admission_lifecycle.down.sql
-    0028_bundle_admission_lifecycle.up.sql
-    0029_command_execution_ledger.down.sql
-    0029_command_execution_ledger.up.sql
-    0030_command_network_access.down.sql
-    0030_command_network_access.up.sql
-    0031_command_policies.down.sql
-    0031_command_policies.up.sql
-    0032_command_execution_observations.down.sql
-    0032_command_execution_observations.up.sql)
+# The expected set is the source tree's, not a list kept by hand: the install
+# must ship every migration the repository has and nothing else, and a new
+# migration should not need an edit here to be covered (task 6928).
+file(GLOB expected_migrations RELATIVE "${MIGRATION_SOURCE_DIR}"
+     "${MIGRATION_SOURCE_DIR}/*.down.sql" "${MIGRATION_SOURCE_DIR}/*.up.sql")
+list(SORT expected_migrations)
+list(LENGTH expected_migrations expected_file_count)
+math(EXPR expected_pair_count "${expected_file_count} / 2")
+if(expected_pair_count LESS 1)
+  message(FATAL_ERROR "No migrations found under ${MIGRATION_SOURCE_DIR}")
+endif()
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -111,4 +57,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 32 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified ${expected_pair_count} reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

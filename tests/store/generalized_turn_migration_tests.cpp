@@ -9,6 +9,7 @@
 #include <sqlite3.h>
 
 import centurion.store;
+import centurion.test.migration_ladder;
 import std;
 
 namespace {
@@ -255,7 +256,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto applied = migrations.run(database);
   INFO((applied ? std::string{} : std::string(applied.error().message())));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 32U);
+  CHECK(*applied == centurion::test::migration_count(migrations));
   CHECK(scalar(workspace.database_path(),
                "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_schema where type = 'table' and name in "
@@ -277,17 +278,10 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   database            = open_database(workspace.database_path());
   const auto verified = migrations.status(database);
   REQUIRE(verified.has_value());
-  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 32);
+  CHECK(std::cmp_equal(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }),
+                       centurion::test::migration_count(migrations)));
 
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(database) == 32);
-  REQUIRE(**migrations.revert(database) == 31);
-  REQUIRE(**migrations.revert(database) == 30);
-  REQUIRE(**migrations.revert(database) == 29);
-  REQUIRE(**migrations.revert(database) == 28);
+  centurion::test::revert_to(migrations, database, 27);
   const auto reverted_bundle_authorization = migrations.revert(database);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -360,7 +354,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto reapplied = migrations.run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 17U);
+  CHECK(*reapplied == centurion::test::migrations_from(migrations, 16));
   CHECK(scalar(workspace.database_path(), "select count(*) from _sqlx_migrations where version = 16") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 1);
@@ -391,15 +385,7 @@ TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 through 00
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(database) == 32);
-  REQUIRE(**migrations.revert(database) == 31);
-  REQUIRE(**migrations.revert(database) == 30);
-  REQUIRE(**migrations.revert(database) == 29);
-  REQUIRE(**migrations.revert(database) == 28);
+  centurion::test::revert_to(migrations, database, 27);
   const auto reverted_bundle_authorization = migrations.revert(database);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -422,13 +408,7 @@ TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 through 00
   REQUIRE(reverted_checkpoint_history.has_value());
   REQUIRE(reverted_checkpoint_history->has_value());
   CHECK(**reverted_checkpoint_history == 23);
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
+  centurion::test::revert_to(migrations, database, 15);
   CHECK(scalar(workspace.database_path(), "select max(version) from _sqlx_migrations") == 15);
 
   execute_raw(workspace.database_path(), R"sql(
@@ -481,22 +461,14 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
 
   const auto upgraded = migrations.run(database);
   REQUIRE(upgraded.has_value());
-  CHECK(*upgraded == 17);
+  CHECK(*upgraded == centurion::test::migrations_from(migrations, 16));
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from model_attempts where turn_id is null and input_checkpoint_id is null and "
                "adapter_snapshot_id is null") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(database) == 32);
-  REQUIRE(**migrations.revert(database) == 31);
-  REQUIRE(**migrations.revert(database) == 30);
-  REQUIRE(**migrations.revert(database) == 29);
-  REQUIRE(**migrations.revert(database) == 28);
+  centurion::test::revert_to(migrations, database, 27);
   const auto reverted_bundle_authorization_again = migrations.revert(database);
   REQUIRE(reverted_bundle_authorization_again.has_value());
   REQUIRE(reverted_bundle_authorization_again->has_value());
@@ -519,16 +491,12 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
   REQUIRE(reverted_checkpoint_history_again.has_value());
   REQUIRE(reverted_checkpoint_history_again->has_value());
   CHECK(**reverted_checkpoint_history_again == 23);
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
+  centurion::test::revert_to(migrations, database, 17);
   CHECK(scalar(workspace.database_path(), "select count(*) from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
   const auto reapplied = migrations.run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 15);
+  CHECK(*reapplied == centurion::test::migrations_from(migrations, 18));
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
@@ -555,24 +523,7 @@ VALUES ('019f2000-0000-7000-8000-00000000000a','019f2000-0000-7000-8000-00000000
 COMMIT;
 )sql");
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
-  // One step per migration above 0016; prepended, never renumbered, because a
-  // ladder one step short stops reaching the migration whose refusal is asserted.
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
-  REQUIRE(migrations.revert(database).has_value());
+  centurion::test::revert_to(migrations, database, 16);
   const auto refused = migrations.revert(database);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().code() == centurion::store::error_code::sqlite);
@@ -589,15 +540,7 @@ TEST_CASE("migration 0016 downgrade failure preserves generalized rows, schema, 
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
 
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(database) == 32);
-  REQUIRE(**migrations.revert(database) == 31);
-  REQUIRE(**migrations.revert(database) == 30);
-  REQUIRE(**migrations.revert(database) == 29);
-  REQUIRE(**migrations.revert(database) == 28);
+  centurion::test::revert_to(migrations, database, 27);
   const auto reverted_bundle_authorization = migrations.revert(database);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());

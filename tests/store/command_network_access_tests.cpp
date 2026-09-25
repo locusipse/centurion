@@ -13,6 +13,7 @@
 #include <sqlite3.h>
 
 import centurion.store;
+import centurion.test.migration_ladder;
 import std;
 
 namespace {
@@ -268,10 +269,11 @@ TEST_CASE("migration 0030 survives an up, down and up roundtrip", "[store][exec]
 
   // Reverting drops the column; the lineage that has nothing to do with it
   // must survive, which is the half worth asserting.
-  // 0032 and 0031 sit above 0030, so both step down first.
-  REQUIRE(migrations->revert(fx.connection).has_value());
-  REQUIRE(migrations->revert(fx.connection).has_value());
-  REQUIRE(migrations->revert(fx.connection).has_value());
+  centurion::test::revert_to(*migrations, fx.connection, 30);
+  const auto reverted = migrations->revert(fx.connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
+  CHECK(**reverted == 30);
   CHECK(column_count() == 0);
   CHECK(scalar_text(fx.path(), "select count(*) from activity_attempts") == "1");
 

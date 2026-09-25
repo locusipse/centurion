@@ -9,6 +9,7 @@
 #include <sqlite3.h>
 
 import centurion.store;
+import centurion.test.migration_ladder;
 import centurion.crypto;
 import std;
 
@@ -1488,15 +1489,7 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
   REQUIRE(migrations.has_value());
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations->revert(database) == 32);
-  REQUIRE(**migrations->revert(database) == 31);
-  REQUIRE(**migrations->revert(database) == 30);
-  REQUIRE(**migrations->revert(database) == 29);
-  REQUIRE(**migrations->revert(database) == 28);
+  centurion::test::revert_to(*migrations, database, 27);
   const auto reverted_bundle_authorization = migrations->revert(database);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -1526,7 +1519,7 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   const auto reapplied = migrations->run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 11U);
+  CHECK(*reapplied == centurion::test::migrations_from(*migrations, 22));
   auto admitted = turns.admit(request);
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());

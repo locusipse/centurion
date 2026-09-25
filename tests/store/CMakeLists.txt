@@ -17,7 +17,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_store_tests
-  PRIVATE centurion::crypto centurion::store centurion::options centurion::warnings SQLite::SQLite3
+  PRIVATE centurion::crypto centurion::store centurion::test_migration_ladder centurion::options centurion::warnings SQLite::SQLite3
           Catch2::Catch2 centurion_catch2_compat)
 
 catch_discover_tests(

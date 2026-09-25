@@ -9,6 +9,7 @@
 #include <sqlite3.h>
 
 import centurion.store;
+import centurion.test.migration_ladder;
 import std;
 
 namespace {
@@ -1284,24 +1285,7 @@ TEST_CASE("migration 0015 downgrade and re-upgrade preserve populated qualified 
   REQUIRE(repository.activate_refresh(succeeded).has_value());
   auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
   REQUIRE(migrations.has_value());
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations->revert(database) == 32);
-  REQUIRE(**migrations->revert(database) == 31);
-  REQUIRE(**migrations->revert(database) == 30);
-  REQUIRE(**migrations->revert(database) == 29);
-  REQUIRE(**migrations->revert(database) == 28);
-  REQUIRE(**migrations->revert(database) == 27);
-  REQUIRE(**migrations->revert(database) == 26);
-  REQUIRE(**migrations->revert(database) == 25);
-  REQUIRE(**migrations->revert(database) == 24);
-  REQUIRE(**migrations->revert(database) == 23);
-  REQUIRE(**migrations->revert(database) == 22);
-  REQUIRE(**migrations->revert(database) == 21);
-  REQUIRE(**migrations->revert(database) == 20);
-  REQUIRE(**migrations->revert(database) == 19);
+  centurion::test::revert_to(*migrations, database, 18);
   auto reverted_checkpoint_authority = migrations->revert(database);
   REQUIRE(reverted_checkpoint_authority.has_value());
   REQUIRE(reverted_checkpoint_authority->has_value());
@@ -1338,7 +1322,7 @@ TEST_CASE("migration 0015 downgrade and re-upgrade preserve populated qualified 
   auto reapplied = migrations->run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 18U);
+  CHECK(*reapplied == centurion::test::migrations_from(*migrations, 15));
   retained = repository.qualified_routes(succeeded.generation_.id_);
   REQUIRE(retained.has_value());
   CHECK(retained->size() == 1U);
@@ -1369,24 +1353,7 @@ TEST_CASE("migration 0015 checked rebuild rolls back an injected populated-child
   REQUIRE(repository.activate_refresh(succeeded).has_value());
   auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
   REQUIRE(migrations.has_value());
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations->revert(database) == 32);
-  REQUIRE(**migrations->revert(database) == 31);
-  REQUIRE(**migrations->revert(database) == 30);
-  REQUIRE(**migrations->revert(database) == 29);
-  REQUIRE(**migrations->revert(database) == 28);
-  REQUIRE(**migrations->revert(database) == 27);
-  REQUIRE(**migrations->revert(database) == 26);
-  REQUIRE(**migrations->revert(database) == 25);
-  REQUIRE(**migrations->revert(database) == 24);
-  REQUIRE(**migrations->revert(database) == 23);
-  REQUIRE(**migrations->revert(database) == 22);
-  REQUIRE(**migrations->revert(database) == 21);
-  REQUIRE(**migrations->revert(database) == 20);
-  REQUIRE(**migrations->revert(database) == 19);
+  centurion::test::revert_to(*migrations, database, 18);
   const auto reverted_checkpoint_authority = migrations->revert(database);
   REQUIRE(reverted_checkpoint_authority.has_value());
   REQUIRE(reverted_checkpoint_authority->has_value());

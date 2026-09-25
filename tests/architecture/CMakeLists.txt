@@ -23,6 +23,7 @@ add_test(
     "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
     "-DINSTALL_DATADIR=${CMAKE_INSTALL_DATADIR}"
     "-DSTAGING_DIR=${CMAKE_CURRENT_BINARY_DIR}/installed-prefix"
+    "-DMIGRATION_SOURCE_DIR=${PROJECT_SOURCE_DIR}/migrations"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/verify_installed_migrations.cmake")
 set_tests_properties(centurion.install.reversible-migrations
                      PROPERTIES LABELS "architecture;cmake;install;migration")

@@ -9,6 +9,7 @@
 #include <sqlite3.h>
 
 import centurion.store;
+import centurion.test.migration_ladder;
 import std;
 
 namespace {
@@ -125,26 +126,9 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 32U);
+  CHECK(*applied == centurion::test::migration_count(migrations));
 
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(connection) == 32);
-  REQUIRE(**migrations.revert(connection) == 31);
-  REQUIRE(**migrations.revert(connection) == 30);
-  REQUIRE(**migrations.revert(connection) == 29);
-  REQUIRE(**migrations.revert(connection) == 28);
-  REQUIRE(**migrations.revert(connection) == 27);
-  REQUIRE(**migrations.revert(connection) == 26);
-  REQUIRE(**migrations.revert(connection) == 25);
-  REQUIRE(**migrations.revert(connection) == 24);
-  REQUIRE(**migrations.revert(connection) == 23);
-  REQUIRE(**migrations.revert(connection) == 22);
-  REQUIRE(**migrations.revert(connection) == 21);
-  REQUIRE(**migrations.revert(connection) == 20);
-  REQUIRE(**migrations.revert(connection) == 19);
+  centurion::test::revert_to(migrations, connection, 18);
 
   {
     raw_database raw(workspace.database_path());
@@ -251,26 +235,9 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 25U);
+  CHECK(*reapplied_registry == centurion::test::migrations_from(migrations, 8));
 
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(connection) == 32);
-  REQUIRE(**migrations.revert(connection) == 31);
-  REQUIRE(**migrations.revert(connection) == 30);
-  REQUIRE(**migrations.revert(connection) == 29);
-  REQUIRE(**migrations.revert(connection) == 28);
-  REQUIRE(**migrations.revert(connection) == 27);
-  REQUIRE(**migrations.revert(connection) == 26);
-  REQUIRE(**migrations.revert(connection) == 25);
-  REQUIRE(**migrations.revert(connection) == 24);
-  REQUIRE(**migrations.revert(connection) == 23);
-  REQUIRE(**migrations.revert(connection) == 22);
-  REQUIRE(**migrations.revert(connection) == 21);
-  REQUIRE(**migrations.revert(connection) == 20);
-  REQUIRE(**migrations.revert(connection) == 19);
+  centurion::test::revert_to(migrations, connection, 18);
 
   auto reverted_checkpoint_authority_again = migrations.revert(connection);
   REQUIRE(reverted_checkpoint_authority_again.has_value());
@@ -368,26 +335,9 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 28U);
+  CHECK(*reapplied == centurion::test::migrations_from(migrations, 5));
 
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(connection) == 32);
-  REQUIRE(**migrations.revert(connection) == 31);
-  REQUIRE(**migrations.revert(connection) == 30);
-  REQUIRE(**migrations.revert(connection) == 29);
-  REQUIRE(**migrations.revert(connection) == 28);
-  REQUIRE(**migrations.revert(connection) == 27);
-  REQUIRE(**migrations.revert(connection) == 26);
-  REQUIRE(**migrations.revert(connection) == 25);
-  REQUIRE(**migrations.revert(connection) == 24);
-  REQUIRE(**migrations.revert(connection) == 23);
-  REQUIRE(**migrations.revert(connection) == 22);
-  REQUIRE(**migrations.revert(connection) == 21);
-  REQUIRE(**migrations.revert(connection) == 20);
-  REQUIRE(**migrations.revert(connection) == 19);
+  centurion::test::revert_to(migrations, connection, 18);
 
   auto reverted_checkpoint_authority_final = migrations.revert(connection);
   REQUIRE(reverted_checkpoint_authority_final.has_value());
@@ -405,15 +355,7 @@ TEST_CASE("workflow context migration preserves populated agent lineage across u
   auto             connection = open_database(workspace.database_path());
   auto             migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(connection) == 32);
-  REQUIRE(**migrations.revert(connection) == 31);
-  REQUIRE(**migrations.revert(connection) == 30);
-  REQUIRE(**migrations.revert(connection) == 29);
-  REQUIRE(**migrations.revert(connection) == 28);
+  centurion::test::revert_to(migrations, connection, 27);
   auto reverted_bundle_authorization = migrations.revert(connection);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -533,25 +475,8 @@ insert into model_attempts (
   auto upgraded = migrations.run(connection);
   INFO((upgraded.has_value() ? std::string_view{} : upgraded.error().message()));
   REQUIRE(upgraded.has_value());
-  REQUIRE(*upgraded == 19U);
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(connection) == 32);
-  REQUIRE(**migrations.revert(connection) == 31);
-  REQUIRE(**migrations.revert(connection) == 30);
-  REQUIRE(**migrations.revert(connection) == 29);
-  REQUIRE(**migrations.revert(connection) == 28);
-  REQUIRE(**migrations.revert(connection) == 27);
-  REQUIRE(**migrations.revert(connection) == 26);
-  REQUIRE(**migrations.revert(connection) == 25);
-  REQUIRE(**migrations.revert(connection) == 24);
-  REQUIRE(**migrations.revert(connection) == 23);
-  REQUIRE(**migrations.revert(connection) == 22);
-  REQUIRE(**migrations.revert(connection) == 21);
-  REQUIRE(**migrations.revert(connection) == 20);
-  REQUIRE(**migrations.revert(connection) == 19);
+  REQUIRE(*upgraded == centurion::test::migrations_from(migrations, 14));
+  centurion::test::revert_to(migrations, connection, 18);
   auto reverted_checkpoint_authority = migrations.revert(connection);
   REQUIRE(reverted_checkpoint_authority.has_value());
   REQUIRE(reverted_checkpoint_authority->has_value());
@@ -595,7 +520,7 @@ insert into model_attempts (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 19U);
+  CHECK(*reapplied == centurion::test::migrations_from(migrations, 14));
 }
 
 TEST_CASE(
@@ -734,15 +659,7 @@ TEST_CASE("workflow context rejects reserved identity and official digest paired
   auto             connection = open_database(workspace.database_path());
   auto             migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations.revert(connection) == 32);
-  REQUIRE(**migrations.revert(connection) == 31);
-  REQUIRE(**migrations.revert(connection) == 30);
-  REQUIRE(**migrations.revert(connection) == 29);
-  REQUIRE(**migrations.revert(connection) == 28);
+  centurion::test::revert_to(migrations, connection, 27);
   auto reverted_bundle_authorization = migrations.revert(connection);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -842,7 +759,7 @@ insert into activities (
   }
   auto reapplied = migrations.run(connection);
   REQUIRE(reapplied.has_value());
-  REQUIRE(*reapplied == 19U);
+  REQUIRE(*reapplied == centurion::test::migrations_from(migrations, 14));
 
   centurion::store::console_repository repository(connection);
   auto                                 prepared = repository.prepare_agent_context({

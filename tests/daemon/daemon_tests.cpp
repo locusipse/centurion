@@ -41,6 +41,7 @@ import centurion.http;
 import centurion.notify;
 import centurion.runtime.policy;
 import centurion.store;
+import centurion.test.migration_ladder;
 import centurion.test.ephemeral_port;
 import std;
 
@@ -1097,15 +1098,7 @@ TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generali
     auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
     REQUIRE(migrations.has_value());
     REQUIRE(migrations->run(*database).has_value());
-    // Prepended, not renumbered: incrementing the first step would silently shorten
-    // this ladder by one while still passing.
-    // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses
-    // nothing here because no database in this case withdrew a bundle version.
-    REQUIRE(**migrations->revert(*database) == 32);
-    REQUIRE(**migrations->revert(*database) == 31);
-    REQUIRE(**migrations->revert(*database) == 30);
-    REQUIRE(**migrations->revert(*database) == 29);
-    REQUIRE(**migrations->revert(*database) == 28);
+    centurion::test::revert_to(*migrations, *database, 27);
     auto reverted_bundle_authorization = migrations->revert(*database);
     REQUIRE(reverted_bundle_authorization.has_value());
     REQUIRE(reverted_bundle_authorization->has_value());

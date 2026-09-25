@@ -13,6 +13,7 @@
 #include <sqlite3.h>
 
 import centurion.store;
+import centurion.test.migration_ladder;
 import std;
 
 namespace {
@@ -233,13 +234,11 @@ values ('{}', '{}', '{}', {}, {});
   // migration's and must be untouched, which is the interesting half: a down
   // that took activities or workspaces with it would destroy history the
   // ledger merely referenced.
-  // 0032, 0031 and 0030 sit above 0029 — recorded columns, a policy table and
-  // another column — so all step down first and leave 0029 under test. Prepended
-  // rather than renumbered, per this repository's convention for a ladder.
-  REQUIRE(migrations.revert(connection).has_value());
-  REQUIRE(migrations.revert(connection).has_value());
-  REQUIRE(migrations.revert(connection).has_value());
-  REQUIRE(migrations.revert(connection).has_value());
+  centurion::test::revert_to(migrations, connection, 29);
+  const auto reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
+  CHECK(**reverted == 29);
   CHECK_FALSE(table_exists(path, "command_executions"));
   CHECK_FALSE(table_exists(path, "workspace_execution_leases"));
   CHECK(scalar(path, "select count(*) from activities") == 1);

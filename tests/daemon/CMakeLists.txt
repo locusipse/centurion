@@ -14,6 +14,7 @@ target_link_libraries(
   centurion_daemon_tests
   PRIVATE centurion::runtime centurion::daemon_service centurion::daemon_model centurion::notify
           centurion::store centurion::options centurion::warnings centurion::test_support
+          centurion::test_migration_ladder
           SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(

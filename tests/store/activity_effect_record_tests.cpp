@@ -14,6 +14,7 @@
 
 import centurion.crypto;
 import centurion.store;
+import centurion.test.migration_ladder;
 import std;
 
 namespace {
@@ -523,7 +524,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   REQUIRE(migrations.has_value());
   auto applied = migrations->run(connection);
   REQUIRE(applied.has_value());
-  CHECK(*applied == 32U);
+  CHECK(*applied == centurion::test::migration_count(*migrations));
   centurion::store::workflow_repository workflows(connection);
   centurion::store::activity_repository activities(connection);
   auto                                  run = prepare_running_workflow(workflows, evidence_uuid(0x20));
@@ -534,18 +535,9 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
                                                  R"json({"argv":["build"]})json", 20))
               .has_value());
 
-  // Step past 0027 and 0026 first, neither of which this database installed a bundle for, so the
-  // refusal under test is 0025's own. Prepended rather than renumbered: renumbering would test the
-  // wrong migration. Each step pins the version it reverted, exactly as the sibling ladders do: a
-  // bare has_value() would still pass if a later migration were added and this ladder silently
-  // stopped one short of 0025.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations->revert(connection) == 32);
-  REQUIRE(**migrations->revert(connection) == 31);
-  REQUIRE(**migrations->revert(connection) == 30);
-  REQUIRE(**migrations->revert(connection) == 29);
-  REQUIRE(**migrations->revert(connection) == 28);
+  // Step past everything above 0025, none of which this database installed a bundle for,
+  // so the refusal under test is 0025's own.
+  centurion::test::revert_to(*migrations, connection, 27);
   auto reverted_bundle_authorization = migrations->revert(connection);
   REQUIRE(reverted_bundle_authorization.has_value());
   REQUIRE(reverted_bundle_authorization->has_value());
@@ -577,15 +569,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   schedule_effect(legacy_activities, legacy_run, 0x40, centurion::store::activity_effect::at_most_once, 0x50);
   const auto activities_before = scalar(legacy_workspace.database_path(), "select count(*) from activities");
 
-  // Prepended, not renumbered: incrementing the first step would silently shorten
-  // this ladder by one while still passing.
-  // Prepended for migration 0028: its lifecycle slice is dropped first, and it refuses nothing
-  // here because no database in this case withdrew a bundle version.
-  REQUIRE(**migrations->revert(legacy) == 32);
-  REQUIRE(**migrations->revert(legacy) == 31);
-  REQUIRE(**migrations->revert(legacy) == 30);
-  REQUIRE(**migrations->revert(legacy) == 29);
-  REQUIRE(**migrations->revert(legacy) == 28);
+  centurion::test::revert_to(*migrations, legacy, 27);
   auto legacy_bundle_authorization = migrations->revert(legacy);
   INFO((legacy_bundle_authorization.has_value() ? std::string_view{} : legacy_bundle_authorization.error().message()));
   REQUIRE(legacy_bundle_authorization.has_value());
@@ -603,7 +587,7 @@ TEST_CASE("published effect records refuse a migration 0025 downgrade while lega
   CHECK(**reverted == 25);
   auto reapplied = migrations->run(legacy);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 8U);
+  CHECK(*reapplied == centurion::test::migrations_from(*migrations, 25));
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activities") == activities_before);
   CHECK(scalar(legacy_workspace.database_path(), "select count(*) from activity_effect_records") == 0);
 }
