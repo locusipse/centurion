@@ -1,0 +1,126 @@
+/**
+ * @file
+ * @brief Implements the provider child's closed environment and credential reading.
+ * @see centurion.provider
+ */
+module;
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+module centurion.provider;
+
+import centurion.config;
+import centurion.exec;
+import std;
+
+namespace centurion::provider {
+namespace {
+
+/// Locale variables are the one thing D5 lets the child inherit from the
+/// daemon: a CLI that prints or parses text should agree with the host on
+/// its encoding, and none of these can carry a secret.
+constexpr std::array locale_variables{std::string_view{"LANG"}, std::string_view{"LC_ALL"}, std::string_view{"LC_CTYPE"}};
+
+auto read_credential_file(const std::filesystem::path& file) -> std::expected<secret, std::string> {
+  struct stat metadata{};
+  if (::lstat(file.c_str(), &metadata) != 0) {
+    return std::unexpected(std::format("credential file {} cannot be inspected", file.string()));
+  }
+  // Re-checked at launch: the file may have been replaced or loosened since
+  // the configuration was loaded, and it is read NOW.
+  if (!S_ISREG(metadata.st_mode) || metadata.st_nlink != 1 || metadata.st_uid != ::geteuid() || (metadata.st_mode & 0077) != 0) {
+    return std::unexpected(
+        std::format("credential file {} is no longer a private regular file owned by this user", file.string()));
+  }
+  std::ifstream input(file, std::ios::binary);
+  if (!input) {
+    return std::unexpected(std::format("credential file {} is unreadable", file.string()));
+  }
+  std::string value((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  // A file written by an editor or `echo` ends in a newline that is not part
+  // of the token.
+  while (!value.empty() && (value.back() == '\n' || value.back() == '\r')) {
+    value.pop_back();
+  }
+  if (value.empty()) {
+    return std::unexpected(std::format("credential file {} is empty", file.string()));
+  }
+  return secret(std::move(value));
+}
+
+} // namespace
+
+auto credential_variable(std::string_view vendor) noexcept -> std::string_view {
+  if (vendor == "claude") {
+    return "ANTHROPIC_API_KEY";
+  }
+  if (vendor == "codex") {
+    return "CODEX_API_KEY";
+  }
+  return "FIXTURE_VENDOR_TOKEN";
+}
+
+auto state_variable(std::string_view vendor) noexcept -> std::string_view {
+  if (vendor == "claude") {
+    return "CLAUDE_CONFIG_DIR";
+  }
+  if (vendor == "codex") {
+    return "CODEX_HOME";
+  }
+  return "FIXTURE_VENDOR_HOME";
+}
+
+auto read_credential(const config::provider_credential& credential) -> std::expected<std::optional<secret>, std::string> {
+  switch (credential.source_) {
+  case config::credential_source::none:
+    return std::optional<secret>{};
+  case config::credential_source::environment: {
+    const char* const value = std::getenv(credential.variable_.c_str());
+    if (value == nullptr || *value == '\0') {
+      return std::unexpected(std::format("credential variable {} is not set", credential.variable_));
+    }
+    return std::optional<secret>{secret(value)};
+  }
+  case config::credential_source::file: {
+    auto read = read_credential_file(credential.file_);
+    if (!read) {
+      return std::unexpected(read.error());
+    }
+    return std::optional<secret>{std::move(*read)};
+  }
+  }
+  return std::unexpected(std::string{"unknown credential source"});
+}
+
+auto provider_environment(const config::provider_settings& settings, const std::optional<secret>& credential)
+    -> std::vector<exec::environment_entry> {
+  std::vector<exec::environment_entry> environment;
+
+  std::string path;
+  for (const auto& directory : settings.path_) {
+    if (!path.empty()) {
+      path += ':';
+    }
+    path += directory.string();
+  }
+  environment.push_back({.name_ = "PATH", .value_ = std::move(path)});
+  environment.push_back({.name_ = std::string(state_variable(settings.vendor_)), .value_ = settings.state_dir_.string()});
+  if (credential) {
+    environment.push_back(
+        {.name_ = std::string(credential_variable(settings.vendor_)), .value_ = std::string(credential->reveal())});
+  }
+  for (const auto name : locale_variables) {
+    if (const char* const value = std::getenv(std::string(name).c_str()); value != nullptr) {
+      environment.push_back({.name_ = std::string(name), .value_ = value});
+    }
+  }
+  std::ranges::sort(environment, {}, &exec::environment_entry::name_);
+  return environment;
+}
+
+auto attempt_scratch_for(const std::filesystem::path& attempt_root) -> exec::attempt_scratch {
+  return exec::attempt_scratch{.home_ = attempt_root / "home", .temp_ = attempt_root / "tmp"};
+}
+
+} // namespace centurion::provider

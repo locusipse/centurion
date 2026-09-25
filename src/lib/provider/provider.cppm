@@ -15,6 +15,8 @@
  */
 export module centurion.provider;
 
+import centurion.config;
+import centurion.exec;
 import centurion.extension;
 import centurion.store;
 import std;
@@ -83,5 +85,72 @@ struct request {
  * @return `provider.agent.<vendor>` at contract version 1, or why the vendor has none.
  */
 [[nodiscard]] auto descriptor(std::string_view vendor) -> std::expected<extension::activity_descriptor, std::string>;
+
+/**
+ * @brief A credential value, deliberately unprintable.
+ *
+ * There is no formatter and no stream operator, so a secret cannot reach a
+ * diagnostic, a log line or a JSON document through `std::format` or `<<`:
+ * such code does not compile. `reveal()` is the one way out, and its only
+ * caller is the environment handed to the child (task 6599).
+ */
+class secret {
+  std::string _value;
+
+public:
+  /** @brief Hold `value`. */
+  explicit secret(std::string value) : _value(std::move(value)) {
+  }
+
+  /** @brief The value, for the one place it may go: the child's environment. */
+  [[nodiscard]] auto reveal() const noexcept -> std::string_view {
+    return _value;
+  }
+};
+
+/**
+ * @brief The variable a vendor CLI reads its credential from.
+ *
+ * The credential reaches the child ONLY under this name, whatever variable
+ * the host itself read it from (task 6599). `claude` reads
+ * `ANTHROPIC_API_KEY`. `codex` is given `CODEX_API_KEY`, the variable
+ * `codex exec` documents for non-interactive use; the Codex adapter (task
+ * 6597) confirms it against a real CLI. `fixture` uses its own name.
+ */
+[[nodiscard]] auto credential_variable(std::string_view vendor) noexcept -> std::string_view;
+
+/** @brief The variable that points a vendor CLI at its state directory (tech spec D5). */
+[[nodiscard]] auto state_variable(std::string_view vendor) noexcept -> std::string_view;
+
+/**
+ * @brief Read a configured credential, at launch and never earlier.
+ * @param credential The configured reference.
+ * @return No secret for `none`; the secret; or a diagnostic naming the
+ *   source, never containing the value.
+ *
+ * A `file:` source is inspected again here, owner and mode included,
+ * because it may have changed since the configuration was loaded. A missing
+ * or empty credential is an error: the caller classifies it `blocked`
+ * (tech spec D8), and the vendor is never started without it.
+ */
+[[nodiscard]] auto read_credential(const config::provider_credential& credential)
+    -> std::expected<std::optional<secret>, std::string>;
+
+/**
+ * @brief The child's environment, apart from `HOME` and `TMPDIR`.
+ * @param settings The vendor's configuration.
+ * @param credential The credential read by `read_credential`, if any.
+ * @return `PATH`, the vendor's state-directory variable, the credential under
+ *   the vendor's variable, and the daemon's locale variables, sorted by name.
+ *
+ * Nothing else is inherited (tech spec D5). `HOME` and `TMPDIR` are left to
+ * the request's `scratch_` (`attempt_scratch_for`), because the supervisor
+ * creates those directories and removes them on every terminal path.
+ */
+[[nodiscard]] auto provider_environment(const config::provider_settings& settings, const std::optional<secret>& credential)
+    -> std::vector<exec::environment_entry>;
+
+/** @brief The per-attempt `HOME` and `TMPDIR` under `attempt_root`, for `command_request::scratch_`. */
+[[nodiscard]] auto attempt_scratch_for(const std::filesystem::path& attempt_root) -> exec::attempt_scratch;
 
 } // namespace centurion::provider

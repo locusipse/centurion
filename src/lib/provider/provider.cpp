@@ -5,6 +5,7 @@
  */
 module centurion.provider;
 
+import centurion.config;
 import centurion.crypto;
 import centurion.extension;
 import centurion.store;
