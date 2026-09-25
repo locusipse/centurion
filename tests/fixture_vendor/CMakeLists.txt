@@ -16,7 +16,8 @@ add_dependencies(centurion_fixture_vendor_tests centurion_fixture_vendor)
 set_target_properties(centurion_fixture_vendor_tests PROPERTIES CXX_MODULE_STD ON)
 
 target_compile_definitions(centurion_fixture_vendor_tests
-                           PRIVATE CENTURION_FIXTURE_VENDOR="$<TARGET_FILE:centurion_fixture_vendor>")
+                           PRIVATE CENTURION_FIXTURE_VENDOR="$<TARGET_FILE:centurion_fixture_vendor>"
+                                   CENTURION_PROVIDER_CAPTURES="${PROJECT_SOURCE_DIR}/tests/provider/captures")
 
 target_link_libraries(
   centurion_fixture_vendor_tests

@@ -195,9 +195,13 @@ TEST_CASE("blocked behaviours carry the structured status each vendor reports", 
       CHECK(outcome.exit_status_ == 1);
       const auto events = events_of(outcome.standard_output_);
       CHECK(field(events.back(), "type") == "turn.failed");
-      REQUIRE(count_type(events, "error") == 1U);
-      const auto error = *std::ranges::find_if(events, [](const event& each) { return field(each, "type") == "error"; });
+      // Reconnect attempts arrive as `error` events too (as recorded from
+      // codex-cli 0.157.0); the final one, just before turn.failed, is the verdict.
+      REQUIRE(count_type(events, "error") >= 1U);
+      const auto error =
+          *std::ranges::find_if(events | std::views::reverse, [](const event& each) { return field(each, "type") == "error"; });
       CHECK(field(error, "message").contains(status));
+      CHECK_FALSE(field(error, "message").starts_with("Reconnecting"));
       CHECK_FALSE(has_terminal(events, "codex"));
     }
   }
@@ -373,4 +377,65 @@ TEST_CASE("an unknown behaviour is refused rather than silently succeeding", "[f
   const auto              outcome = run_fixture(scratch, {"--behaviour", "succed"});
   CHECK(outcome.exit_status_ == 64);
   CHECK(outcome.standard_output_.empty());
+}
+
+namespace {
+
+/// An event's kind: its type, plus its subtype where Claude uses one.
+auto kind_of(const event& each) -> std::string {
+  const auto subtype = field(each, "subtype");
+  return subtype == "<absent>" ? field(each, "type") : std::format("{}:{}", field(each, "type"), subtype);
+}
+
+auto capture(std::string_view name) -> std::string {
+  std::ifstream input(std::filesystem::path(CENTURION_PROVIDER_CAPTURES) / std::format("{}.jsonl", name), std::ios::binary);
+  INFO(name);
+  REQUIRE(input);
+  return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+} // namespace
+
+TEST_CASE("the fixture's streams conform to recorded vendor captures", "[fixture_vendor][6595][captures]") {
+  // What a parser relies on must match a real CLI: the first and last event
+  // kinds, no event kind the real CLI never sends, and the decisive fields of
+  // the terminal object. Transport noise (Codex's WebSocket fallback item) may
+  // differ; everything the adapters read may not.
+  struct pairing {
+    std::string_view shape;
+    std::string_view behaviour;
+    std::string_view recorded;
+  };
+  const scratch_directory scratch("conformance");
+  for (const auto& [shape, behaviour, recorded] :
+       {pairing{"claude", "succeed", "claude-2.1.282-succeed"}, pairing{"claude", "blocked-auth", "claude-2.1.282-blocked-auth"},
+        pairing{"codex", "succeed", "codex-0.157.0-succeed"}, pairing{"codex", "blocked-auth", "codex-0.157.0-blocked-auth"}}) {
+    INFO(recorded);
+    const auto real = events_of(capture(recorded));
+    const auto fixture =
+        events_of(run_fixture(scratch, {"--shape", std::string(shape), "--behaviour", std::string(behaviour)}).standard_output_);
+    REQUIRE_FALSE(real.empty());
+    REQUIRE_FALSE(fixture.empty());
+    CHECK(kind_of(fixture.front()) == kind_of(real.front()));
+    CHECK(kind_of(fixture.back()) == kind_of(real.back()));
+    std::set<std::string> real_kinds;
+    for (const auto& each : real) {
+      real_kinds.insert(kind_of(each));
+    }
+    for (const auto& each : fixture) {
+      INFO(kind_of(each));
+      CHECK(real_kinds.contains(kind_of(each)));
+    }
+    for (const std::string key : {"is_error", "api_error_status", "subtype"}) {
+      INFO(key);
+      CHECK(field(fixture.back(), key) == field(real.back(), key));
+    }
+    // A retried authentication failure is announced mid-stream with its HTTP
+    // status, which is what lets blocked detection act before the retries end.
+    if (behaviour == "blocked-auth" && shape == "claude") {
+      const auto retry = std::ranges::find_if(fixture, [](const event& each) { return kind_of(each) == "system:api_retry"; });
+      REQUIRE(retry != fixture.end());
+      CHECK(field(*retry, "error_status") == "401");
+    }
+  }
 }

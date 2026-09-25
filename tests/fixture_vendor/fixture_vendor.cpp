@@ -3,10 +3,10 @@
 // task 6595). Provider-activity tests run it where a real `claude` or `codex`
 // would run, so they need no network, no credentials and no model.
 //
-// The stream shapes follow the vendors' documented formats. They are NOT
-// captures of a real CLI: recorded streams, with the CLI version they came
-// from, belong to the adapter tasks (6596, 6597), which should correct this
-// file wherever a capture disagrees with it.
+// The succeed and blocked-auth streams are checked against real captures in
+// tests/provider/captures (claude 2.1.282, codex-cli 0.157.0): the fixture
+// tests require the same sequence of event kinds. Other behaviours are
+// shaped by analogy and marked where they are not captured.
 //
 // Selection, in order of precedence:
 //   shape      `--shape claude|codex`, else `codex` when argv[1] is `exec`
@@ -162,13 +162,24 @@ auto claude_rate_limit(std::string_view status) -> void {
 
 auto claude_success(std::string_view text) -> void {
   emit(std::format(
-      R"({{"type":"result","subtype":"success","is_error":false,"result":{},"session_id":{},"usage":{{"input_tokens":12,"output_tokens":7}},"total_cost_usd":0.0001}})",
+      R"({{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"result":{},"session_id":{},"usage":{{"input_tokens":12,"output_tokens":7}},"total_cost_usd":0.0001}})",
       json_string(text), json_string(session_id)));
 }
 
 auto claude_error(int status, std::string_view text) -> void {
   emit(std::format(R"({{"type":"result","subtype":"success","is_error":true,"api_error_status":{},"result":{},"session_id":{}}})",
                    status, json_string(text), json_string(session_id)));
+}
+
+/// Claude 2.1.282 retries an authentication or rate-limit failure up to ten
+/// times with backoff before its terminal result, announcing each retry.
+/// The fixture sends two, without the real delays.
+auto claude_retries(int status, std::string_view error) -> void {
+  for (int attempt = 1; attempt <= 2; ++attempt) {
+    emit(std::format(
+        R"({{"type":"system","subtype":"api_retry","attempt":{},"max_retries":10,"retry_delay_ms":1,"error_status":{},"error":{},"session_id":{}}})",
+        attempt, status, json_string(error), json_string(session_id)));
+  }
 }
 
 // ---- Codex `exec --json` ----------------------------------------------------
@@ -190,6 +201,15 @@ auto codex_completed() -> void {
 auto codex_failed(std::string_view message) -> void {
   emit(std::format(R"({{"type":"error","message":{}}})", json_string(message)));
   emit(std::format(R"({{"type":"turn.failed","error":{{"message":{}}}}})", json_string(message)));
+}
+
+/// Codex 0.157.0 reconnects on the same failure, announcing each attempt as
+/// an `error` event, before the final `error` and `turn.failed`.
+auto codex_reconnects(std::string_view message) -> void {
+  for (int attempt = 1; attempt <= 2; ++attempt) {
+    emit(std::format(R"({{"type":"error","message":{}}})",
+                     json_string(std::format("Reconnecting... {}/5 ({})", attempt, message))));
+  }
 }
 
 // ---- Shape-neutral building blocks ------------------------------------------
@@ -275,17 +295,23 @@ auto succeed(const invocation& call) -> int {
 
 auto blocked(const invocation& call, int status) -> int {
   start(call);
+  // Authentication follows the recorded captures in tests/provider/captures.
+  // Rate limiting is shaped by analogy and has NOT been captured.
   if (call.shape_ == shape::claude) {
     if (status == 429) {
       claude_rate_limit("rejected");
+      claude_retries(429, "rate_limit");
       claude_error(429, "API Error: 429 rate limit exceeded");
     } else {
-      claude_error(401, "Invalid API key \xc2\xb7 Please run /login");
+      claude_retries(401, "authentication_failed");
+      claude_error(401, "Failed to authenticate. API Error: 401 API key is invalid.");
     }
   } else if (status == 429) {
+    codex_reconnects("unexpected status 429 Too Many Requests");
     codex_failed("exceeded retry limit, last status: 429 Too Many Requests");
   } else {
-    codex_failed("unexpected status 401 Unauthorized: invalid api key");
+    codex_reconnects("unexpected status 401 Unauthorized: Incorrect API key provided");
+    codex_failed("unexpected status 401 Unauthorized: Incorrect API key provided");
   }
   return 1;
 }
