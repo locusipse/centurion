@@ -19,9 +19,16 @@ add_test(
     "-DCMAKE_CXX_STDLIB_MODULES_JSON=${CMAKE_CXX_STDLIB_MODULES_JSON}"
     "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/run_source_consumer.cmake")
+# Both tests in this file build Centurion from source in their own trees, so
+# each is among the longest cases in the suite: 825s to 1082s isolated, and
+# over 1500s when the two overlap under a parallel ctest. RESOURCE_LOCK keeps
+# them from overlapping without serialising the rest of the suite, and the
+# timeout leaves room for a loaded machine rather than a quiet one (task 6924).
 set_tests_properties(
   centurion.source-consumer.runtime
-  PROPERTIES LABELS "consumer;cmake;scenario-2648;scenario-2650;scenario-2651")
+  PROPERTIES LABELS "consumer;cmake;scenario-2648;scenario-2650;scenario-2651"
+             RESOURCE_LOCK centurion-source-consumer-build
+             TIMEOUT 3600)
 
 # Independent-consumer acceptance (scenario 2687, task 6477): the same
 # source-consumption boundary as above, now proving the *whole* public
@@ -48,4 +55,6 @@ add_test(
     -P "${CMAKE_CURRENT_SOURCE_DIR}/run_extension_consumer.cmake")
 set_tests_properties(
   centurion.source-consumer.independent-acceptance
-  PROPERTIES LABELS "consumer;cmake;scenario-2687" TIMEOUT 1800)
+  PROPERTIES LABELS "consumer;cmake;scenario-2687"
+             RESOURCE_LOCK centurion-source-consumer-build
+             TIMEOUT 3600)
