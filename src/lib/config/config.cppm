@@ -10,6 +10,7 @@ export module centurion.config;
 
 export import :error;
 export import :service_plane;
+export import :providers;
 
 import std;
 

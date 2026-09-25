@@ -1,4 +1,4 @@
-add_executable(centurion_config_tests config_tests.cpp schema_tests.cpp loader_tests.cpp service_plane_tests.cpp)
+add_executable(centurion_config_tests config_tests.cpp schema_tests.cpp loader_tests.cpp provider_tests.cpp service_plane_tests.cpp)
 
 set_target_properties(centurion_config_tests PROPERTIES CXX_MODULE_STD ON)
 

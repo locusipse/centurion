@@ -13,85 +13,25 @@ module;
 
 module centurion.config;
 
+import :fields;
 import etc.json;
 import std;
 
 namespace centurion::config {
 namespace {
 
+using fields::invalid;
+using fields::member_at;
+using fields::read_bool;
+using fields::read_object;
+using fields::read_string;
+using fields::validate_keys;
+
 constexpr std::size_t max_configuration_bytes = 256U * 1024U;
 constexpr std::size_t max_principals          = 256U;
 constexpr std::size_t max_scopes              = 64U;
 constexpr std::size_t max_identity_bytes      = 128U;
 constexpr std::size_t max_bind_bytes          = 512U;
-
-auto invalid(std::string message) -> std::unexpected<error> {
-  return std::unexpected(error(error_code::invalid_configuration, std::move(message)));
-}
-
-auto member_at(const etc::json::object& object, std::string_view key) -> std::optional<etc::json::value> {
-  for (const auto& member : object) {
-    if (member.key_ == key) {
-      return member.value_;
-    }
-  }
-  return std::nullopt;
-}
-
-auto validate_keys(const etc::json::object& object, std::span<const std::string_view> allowed, std::string_view context)
-    -> std::expected<void, error> {
-  std::vector<std::string_view> observed;
-  observed.reserve(object.size());
-  for (const auto& member : object) {
-    if (!std::ranges::contains(allowed, member.key_)) {
-      return invalid(std::format("{}: unknown key \"{}\"", context, member.key_));
-    }
-    if (std::ranges::contains(observed, member.key_)) {
-      return invalid(std::format("{}: duplicate key \"{}\"", context, member.key_));
-    }
-    observed.push_back(member.key_);
-  }
-  return {};
-}
-
-auto read_object(const etc::json::object& parent, std::string_view key, std::string_view context)
-    -> std::expected<std::optional<etc::json::object>, error> {
-  const auto value = member_at(parent, key);
-  if (!value) {
-    return std::optional<etc::json::object>{};
-  }
-  auto object = value->get_object();
-  if (!object) {
-    return invalid(std::format("{}: \"{}\" must be an object", context, key));
-  }
-  return std::optional<etc::json::object>{*object};
-}
-
-auto read_string(const etc::json::object& object, std::string_view key, std::string_view context)
-    -> std::expected<std::optional<std::string>, error> {
-  const auto value = member_at(object, key);
-  if (!value) {
-    return std::optional<std::string>{};
-  }
-  auto text = value->get<std::string>();
-  if (!text) {
-    return invalid(std::format("{}: \"{}\" must be a string", context, key));
-  }
-  return std::optional<std::string>{std::move(*text)};
-}
-
-auto read_bool(const etc::json::object& object, std::string_view key, std::string_view context)
-    -> std::expected<std::optional<bool>, error> {
-  const auto value = member_at(object, key);
-  if (!value) {
-    return std::optional<bool>{};
-  }
-  auto flag = value->get<bool>();
-  if (!flag) {
-    return invalid(std::format("{}: \"{}\" must be a boolean", context, key));
-  }
-  return std::optional<bool>{*flag};
-}
 
 auto read_positive_integer(const etc::json::object& object, std::string_view key, std::string_view context)
     -> std::expected<std::optional<std::uint64_t>, error> {
