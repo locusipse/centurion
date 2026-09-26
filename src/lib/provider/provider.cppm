@@ -293,6 +293,33 @@ struct launch_setting {
 [[nodiscard]] auto run_provider(const config::provider_settings& settings, const request& request, const launch_setting& launch)
     -> provider_outcome;
 
+/**
+ * @brief The first dotted numeric version in a CLI's `--version` output.
+ * @return e.g. `2.1.282` from "2.1.282 (Claude Code)", `0.157.0` from
+ *   "codex-cli 0.157.0", or nothing when the text names none.
+ */
+[[nodiscard]] auto extract_version(std::string_view text) -> std::optional<std::string>;
+
+/** @brief Whether a vendor may be admitted on this host (tech spec D3/D15). */
+struct vendor_readiness {
+  bool                       available_{false}; /**< The CLI ran and its version is inside the range. */
+  std::optional<std::string> version_;          /**< What `--version` reported, when it reported one. */
+  std::string                diagnostic_;       /**< Why it is unavailable, naming the executable. */
+};
+
+/**
+ * @brief Run a vendor's `--version` once and compare it with its range.
+ * @param settings The vendor's configuration.
+ * @return Available with the version, or unavailable with a diagnostic.
+ *
+ * The probe runs under the same supervisor and closed environment as a real
+ * launch, with a short deadline and no credential: a version probe needs
+ * none, and must not be the one launch that holds a secret it does not use.
+ * A missing executable, a failure to report a version, and a version outside
+ * `version_range` are all `unavailable`, never a configuration error.
+ */
+[[nodiscard]] auto probe_vendor(const config::provider_settings& settings) -> vendor_readiness;
+
 } // namespace centurion::provider
 
 namespace centurion::provider {
