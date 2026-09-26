@@ -153,4 +153,74 @@ public:
 /** @brief The per-attempt `HOME` and `TMPDIR` under `attempt_root`, for `command_request::scratch_`. */
 [[nodiscard]] auto attempt_scratch_for(const std::filesystem::path& attempt_root) -> exec::attempt_scratch;
 
+/** @brief Why a vendor refused to work (tech spec D8). */
+enum class blocked_reason : std::uint8_t {
+  authentication, /**< Credentials missing, invalid or not permitted (401/403). */
+  rate_limit,     /**< Rate or usage limit reached (429, or a rejected rate-limit status). */
+};
+
+/** @brief Token and cost figures a vendor reported. Absent means unknown, never zero. */
+struct stream_usage {
+  std::optional<std::uint64_t> input_tokens_;          /**< Uncached input tokens. */
+  std::optional<std::uint64_t> output_tokens_;         /**< Output tokens. */
+  std::optional<std::uint64_t> cache_read_tokens_;     /**< Input tokens served from cache. */
+  std::optional<std::uint64_t> cache_creation_tokens_; /**< Input tokens written to cache. */
+  std::optional<double>        cost_usd_;              /**< Vendor-reported cost; Claude only. */
+};
+
+/**
+ * @brief What a vendor stream established, as far as it has been read.
+ *
+ * Built incrementally, one line at a time, so blocked detection can act on
+ * the first retry announcement instead of waiting out a vendor's backoff
+ * (recorded: about three minutes for Claude 2.1.282).
+ */
+struct stream_verdict {
+  bool                          terminal_{false};       /**< The vendor's terminal object has been parsed. */
+  bool                          terminal_error_{false}; /**< That object reported an error. */
+  std::optional<std::string>    final_text_;            /**< The terminal answer, when it succeeded. */
+  std::optional<std::string>    session_id_;            /**< Vendor session or thread identity. */
+  std::optional<stream_usage>   usage_;                 /**< Usage from the terminal object, when reported. */
+  std::optional<blocked_reason> blocked_;               /**< Set as soon as the stream shows a refusal. */
+  std::optional<int>            error_status_;          /**< The HTTP status behind a refusal, when stated. */
+};
+
+/** @brief Feeds a vendor's stream, line by line, into a verdict. */
+class stream_parser {
+public:
+  /** @brief Parsers are polymorphic. */
+  virtual ~stream_parser() = default;
+  /** @brief Consume one complete line. A line that is not JSON is ignored, never fatal. */
+  virtual auto consume(std::string_view line) -> void = 0;
+  /** @brief What has been established so far. */
+  [[nodiscard]] virtual auto verdict() const -> const stream_verdict& = 0;
+};
+
+/** @brief Feed a whole transcript through `parser`, splitting it into lines. */
+auto consume_transcript(stream_parser& parser, std::string_view transcript) -> void;
+
+/**
+ * @brief Classify refusal text by tech spec D8's textual fallback.
+ * @return The reason, when the text names one. Matches "session limit",
+ *   "api_error_status ... 429" and "rate limit exceeded|reached", and never
+ *   the bare token "rate_limit", which appears in routine telemetry.
+ */
+[[nodiscard]] auto blocked_by_text(std::string_view text) -> std::optional<blocked_reason>;
+
+/**
+ * @brief The Claude CLI argv for one request, executable excluded.
+ * @param request The validated request.
+ * @param model The model to name: the request's, else the configured default.
+ * @return `[--model M] -p --output-format stream-json --verbose
+ *   --permission-mode dontAsk --allowedTools=<list> -- <brief>`.
+ *
+ * The allowed tools are ONE token (`--allowedTools=A,B`), so the list cannot
+ * swallow the next argument, and the brief follows `--`, so a brief that
+ * begins with `-` is data rather than an option (tech spec D10).
+ */
+[[nodiscard]] auto claude_argv(const request& request, const std::optional<std::string>& model) -> std::vector<std::string>;
+
+/** @brief A parser for Claude's `stream-json`, as recorded from Claude Code 2.1.282. */
+[[nodiscard]] auto claude_parser() -> std::unique_ptr<stream_parser>;
+
 } // namespace centurion::provider

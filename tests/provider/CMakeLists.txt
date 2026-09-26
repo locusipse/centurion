@@ -1,11 +1,12 @@
-add_executable(centurion_provider_tests environment_tests.cpp provider_tests.cpp)
+add_executable(centurion_provider_tests claude_tests.cpp environment_tests.cpp provider_tests.cpp)
 
 add_dependencies(centurion_provider_tests centurion_fixture_vendor)
 
 set_target_properties(centurion_provider_tests PROPERTIES CXX_MODULE_STD ON)
 
 target_compile_definitions(centurion_provider_tests
-                           PRIVATE CENTURION_FIXTURE_VENDOR="$<TARGET_FILE:centurion_fixture_vendor>")
+                           PRIVATE CENTURION_FIXTURE_VENDOR="$<TARGET_FILE:centurion_fixture_vendor>"
+                                   CENTURION_PROVIDER_CAPTURES="${PROJECT_SOURCE_DIR}/tests/provider/captures")
 
 target_link_libraries(
   centurion_provider_tests
