@@ -462,6 +462,17 @@ auto main(int argc, char** argv) -> int {
     finish(call, environment);
     return 0;
   }
+  if (behaviour == "echo-masked") {
+    // What codex 0.157.0 does with a rejected key (tests/provider/captures):
+    // it echoes the first 8 and last 4 characters around asterisks.
+    start(call);
+    const char* token  = std::getenv("FIXTURE_VENDOR_TOKEN");
+    const auto  value  = std::string(token == nullptr ? "" : token);
+    const auto  masked = value.size() >= 12U ? value.substr(0, 8) + "***" + value.substr(value.size() - 4) : std::string{};
+    message(call, std::format("using key {}", masked));
+    finish(call, std::format("answered with key {}", masked));
+    return 0;
+  }
   if (behaviour == "spawn-children") {
     return spawn_children(call);
   }

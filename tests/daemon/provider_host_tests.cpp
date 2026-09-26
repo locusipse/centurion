@@ -7,9 +7,12 @@
 #include <chrono>
 #include <coroutine>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <sqlite3.h>
@@ -195,6 +198,9 @@ values ('{3}', '{0}', 1, 'worker-1', 1, 'dispatched', 'running', 1),
 
   [[nodiscard]] auto database_path() const -> std::filesystem::path {
     return _root / "centurion.db";
+  }
+  [[nodiscard]] auto root() const -> const std::filesystem::path& {
+    return _root;
   }
 
   [[nodiscard]] auto context(std::string input_json, std::string run_id = {}) const -> centurion::activity::activity_context {
@@ -382,4 +388,75 @@ TEST_CASE("a vendor whose CLI could not report a version is refused as spawn_fai
   CHECK(result.error_class_ == "provider.spawn_failed");
   CHECK(result.error_message_.contains("/opt/none/claude"));
   CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+}
+
+namespace {
+
+/** @brief Every byte persisted under `root`: the database, its journal, and any file an attempt left. */
+auto persisted_bytes(const std::filesystem::path& root) -> std::string {
+  std::string bytes;
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+    if (entry.is_regular_file()) {
+      std::ifstream input(entry.path(), std::ios::binary);
+      bytes.append(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }
+  }
+  return bytes;
+}
+
+auto hex_of(std::string_view text) -> std::string {
+  std::string out;
+  for (const char character : text) {
+    out += std::format("{:02x}", static_cast<unsigned>(static_cast<unsigned char>(character)));
+  }
+  return out;
+}
+
+auto base64_of(std::string_view text) -> std::string {
+  constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string                out;
+  std::uint32_t              buffer = 0;
+  int                        bits   = 0;
+  for (const char character : text) {
+    buffer = (buffer << 8U) | static_cast<unsigned char>(character);
+    bits += 8;
+    while (bits >= 6) {
+      bits -= 6;
+      out += alphabet[(buffer >> static_cast<unsigned>(bits)) & 0x3FU];
+    }
+  }
+  return out; // unpadded prefix: enough to find an encoding of the value
+}
+
+} // namespace
+
+TEST_CASE("a vendor that echoes its credential leaves no trace of it on any persisted surface",
+          "[provider][host][canary][6599]") {
+  // Vendor output is not under our control: echo-env writes the child's whole
+  // environment into the answer, and codex echoes a masked fragment of a
+  // rejected key. Absent BY CONSTRUCTION means the handler scrubs what the
+  // vendor says before any of it is persisted.
+  constexpr std::string_view canary = "cnry-6599-Q7vX2kLpT9wZ4mNb";
+  REQUIRE(::setenv("CENTURION_6599_CANARY", std::string(canary).c_str(), 1) == 0);
+  for (const auto* behaviour : {"echo-env", "echo-masked"}) {
+    INFO(behaviour);
+    fixture test(std::format("canary-{}", behaviour));
+    test.host_.settings_.credential_ = centurion::config::provider_credential{
+        .source_ = centurion::config::credential_source::environment, .variable_ = "CENTURION_6599_CANARY", .file_ = {}};
+    const auto result = execute(test, test.context(test.input(behaviour, test.owner_workspace_)));
+    REQUIRE(result.status_ == centurion::activity::execution_status::succeeded);
+    // The vendor DID see the credential (the scan is not vacuous) ...
+    REQUIRE(result.result_json_.has_value());
+    CHECK(result.result_json_->contains("[redacted]"));
+
+    // ... and nothing that left the handler, or reached disk, carries it.
+    const auto masked   = std::format("{}***{}", canary.substr(0, 8), canary.substr(canary.size() - 4));
+    const auto surfaces = persisted_bytes(test.root()) + *result.result_json_ + result.error_message_;
+    CHECK_FALSE(surfaces.contains(canary));
+    CHECK_FALSE(surfaces.contains(masked));
+    CHECK_FALSE(surfaces.contains(canary.substr(0, 8)));
+    CHECK_FALSE(surfaces.contains(hex_of(canary)));
+    CHECK_FALSE(surfaces.contains(base64_of(canary)));
+  }
+  ::unsetenv("CENTURION_6599_CANARY");
 }
