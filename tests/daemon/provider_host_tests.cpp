@@ -1,0 +1,361 @@
+// The provider activity handler (plan 1045, tasks 6591/6600): ownership,
+// workspace, recorded launch, driven with the fixture vendor.
+
+#include "run_service.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <coroutine>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <format>
+#include <memory>
+#include <optional>
+#include <sqlite3.h>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+import centurion.activity;
+import centurion.async;
+import centurion.config;
+import centurion.crypto;
+import centurion.extension;
+import centurion.notify;
+import centurion.provider;
+import centurion.store;
+
+namespace {
+
+namespace cs = centurion::service;
+
+constexpr std::string_view owner      = "centurion:host:a";
+constexpr std::string_view stranger   = "centurion:host:b";
+constexpr std::string_view definition = "019a0000-0000-7000-8000-000000000001";
+
+auto uuid(std::uint64_t value) -> std::string {
+  return std::format("019a2000-0000-7000-8000-{:012x}", value);
+}
+
+constexpr auto fixed_time() -> centurion::store::timestamp {
+  return centurion::store::timestamp(std::chrono::milliseconds(1'793'000'000'000));
+}
+
+auto sql_text(const std::filesystem::path& path, std::string_view sql) -> std::string {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query{};
+  REQUIRE(sqlite3_prepare_v2(connection, std::string(sql).c_str(), -1, &query, nullptr) == SQLITE_OK);
+  std::string value = "<no row>";
+  if (sqlite3_step(query) == SQLITE_ROW) {
+    const auto* text = sqlite3_column_text(query, 0);
+    value            = text == nullptr ? "<null>" : reinterpret_cast<const char*>(text);
+  }
+  sqlite3_finalize(query);
+  sqlite3_close(connection);
+  return value;
+}
+
+void seed(const std::filesystem::path& path, std::string_view sql) {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_exec(connection, "pragma foreign_keys = on", nullptr, nullptr, nullptr) == SQLITE_OK);
+  char*      message{};
+  const auto status   = sqlite3_exec(connection, std::string(sql).c_str(), nullptr, nullptr, &message);
+  const auto reported = message == nullptr ? std::string{} : std::string(message);
+  sqlite3_free(message);
+  sqlite3_close(connection);
+  INFO(reported);
+  REQUIRE(status == SQLITE_OK);
+}
+
+/**
+ * @brief A migrated database holding one bundle run the owner admitted, one
+ *   activity and attempt in it, a workspace for each principal, and the
+ *   fixture vendor's projected provider policy.
+ */
+class fixture {
+  std::filesystem::path _root;
+
+public:
+  std::string                        run_id_;
+  std::string                        owner_workspace_    = uuid(0x70);
+  std::string                        stranger_workspace_ = uuid(0x71);
+  centurion::provider::host_settings host_;
+
+  explicit fixture(std::string_view name)
+      : _root(std::filesystem::temp_directory_path() /
+              std::format("centurion-provider-host-{}-{}", name, std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(_root / "owner-workspace");
+    std::filesystem::create_directories(_root / "stranger-workspace");
+    std::filesystem::create_directories(_root / "attempts");
+    auto database = centurion::store::database::open({.path_ = database_path()});
+    REQUIRE(database.has_value());
+    auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+    REQUIRE(migrations.has_value());
+    REQUIRE(migrations->run(*database).has_value());
+
+    // A bundle run the OWNER admitted, through the real service path.
+    centurion::store::bundle_repository   bundles(*database);
+    centurion::store::workflow_repository workflows(*database);
+    auto                                  installed = bundles.install(centurion::store::install_workflow_bundle_request{
+        .id_ = uuid(0x01),
+        .identity_ =
+            centurion::store::workflow_bundle_identity{
+                .name_                  = "acme.agent",
+                .version_               = 1,
+                .input_contract_json_   = R"json({"schema_version":1,"required":{},"additional_properties":true})json",
+                .input_contract_sha256_ = std::string(64, 'c'),
+                .authorized_principals_ = {std::string(owner)}},
+        .definition_   = centurion::store::workflow_definition{.id_                    = std::string(definition),
+                                                               .name_                  = "acme.agent",
+                                                               .version_               = 1,
+                                                               .source_                = "return true\n",
+                                                               .source_sha256_         = std::string(64, 'b'),
+                                                               .lua_version_           = "5.5",
+                                                               .engine_version_        = "1",
+                                                               .capabilities_json_     = "{}",
+                                                               .default_policy_json_   = "{}",
+                                                               .origin_                = centurion::store::workflow_origin::file,
+                                                               .created_by_session_id_ = std::nullopt,
+                                                               .created_at_            = fixed_time(),
+                                                               .capability_grants_     = {"process.provider.agent"}},
+        .installed_at_ = fixed_time()});
+    INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
+    REQUIRE(installed.has_value());
+    cs::run_service service(
+        workflows, [] { return fixed_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+    cs::start_bundle_run_request start;
+    start.set_request_id(uuid(0x10));
+    start.set_bundle_name("acme.agent");
+    start.set_bundle_version(1);
+    auto started = service.start_bundle_run(start, owner);
+    INFO((started.has_value() ? std::string_view{} : started.error().message()));
+    REQUIRE(started.has_value());
+    run_id_ = started->run().id();
+
+    seed(database_path(), std::format(R"sql(
+insert into activities (id, run_id, command_key, activity_type, effect_class, reconciliation_policy_json,
+  late_result_policy_json, status, input_json, input_sha256, retry_policy_json, created_at)
+values ('{0}', '{1}', 'agent-1', 'provider.agent.fixture@1', 'at_most_once', '{{}}', '{{}}', 'pending', '{{}}', '{2}', '{{}}', 1);
+insert into activity_attempts (id, activity_id, ordinal, worker_id, lease_generation, dispatch_state, status, started_at)
+values ('{3}', '{0}', 1, 'worker-1', 1, 'dispatched', 'running', 1),
+       ('{4}', '{0}', 2, 'worker-1', 2, 'dispatched', 'running', 1);
+)sql",
+                                      uuid(0x20), run_id_, std::string(64, 'a'), uuid(0x21), uuid(0x22)));
+
+    centurion::store::workspace_repository workspaces(*database);
+    for (const auto& [workspace, grant, principal, directory] :
+         {std::tuple{owner_workspace_, uuid(0x72), owner, std::string("owner-workspace")},
+          std::tuple{stranger_workspace_, uuid(0x73), stranger, std::string("stranger-workspace")}}) {
+      REQUIRE(workspaces
+                  .register_root(centurion::store::workspace_registration{
+                      .id_                    = workspace,
+                      .grant_id_              = grant,
+                      .workspace_key_         = std::format("registered:{}", directory),
+                      .display_name_          = std::nullopt,
+                      .canonical_host_path_   = (_root / directory).string(),
+                      .canonical_daemon_path_ = (_root / directory).string(),
+                      .mount_mode_            = centurion::store::workspace_mount_mode::read_write,
+                      .registration_mode_     = centurion::store::workspace_registration_mode::host_native,
+                      .owner_principal_       = std::string(principal),
+                      .created_at_            = fixed_time()})
+                  .has_value());
+    }
+
+    host_.settings_          = centurion::config::provider_settings{.vendor_           = "fixture",
+                                                                    .command_          = CENTURION_FIXTURE_VENDOR,
+                                                                    .credential_       = {},
+                                                                    .state_dir_        = (_root / "state").string(),
+                                                                    .path_             = {"/usr/bin", "/bin"},
+                                                                    .version_range_    = {.at_least_ = "1.4.0", .below_ = "2.0.0"},
+                                                                    .default_model_    = std::nullopt,
+                                                                    .default_deadline_ = std::nullopt,
+                                                                    .usage_trusted_    = std::nullopt};
+    host_.database_          = centurion::store::options{.path_ = database_path()};
+    host_.attempts_root_     = _root / "attempts";
+    host_.default_deadline_  = std::chrono::seconds{20};
+    host_.termination_grace_ = std::chrono::milliseconds{300};
+    const auto policy        = centurion::provider::provider_policy_json(host_.settings_);
+    host_.policy_digest_     = centurion::crypto::sha256_hex(policy);
+    centurion::store::command_policy_repository policies(*database);
+    REQUIRE(policies
+                .project(uuid(0x30), centurion::provider::provider_policy_entry("fixture"), policy, host_.policy_digest_,
+                         fixed_time())
+                .has_value());
+  }
+  ~fixture() {
+    std::error_code ignored;
+    std::filesystem::remove_all(_root, ignored);
+  }
+  fixture(const fixture&)                    = delete;
+  auto operator=(const fixture&) -> fixture& = delete;
+
+  [[nodiscard]] auto database_path() const -> std::filesystem::path {
+    return _root / "centurion.db";
+  }
+
+  [[nodiscard]] auto context(std::string input_json, std::string run_id = {}) const -> centurion::activity::activity_context {
+    const auto at = fixed_time();
+    return centurion::activity::activity_context{
+        .claim_ =
+            centurion::store::activity_claim{
+                .activity_ = centurion::store::activity{.id_              = uuid(0x20),
+                                                        .run_id_          = run_id.empty() ? run_id_ : run_id,
+                                                        .command_key_     = "agent-1",
+                                                        .activity_type_   = "provider.agent.fixture@1",
+                                                        .effect_          = centurion::store::activity_effect::at_most_once,
+                                                        .idempotency_key_ = std::nullopt,
+                                                        .reconciliation_policy_json_ = "{}",
+                                                        .late_result_policy_json_    = "{}",
+                                                        .status_                     = centurion::store::activity_status::running,
+                                                        .input_json_                 = std::move(input_json),
+                                                        .input_sha256_               = "0",
+                                                        .result_json_                = std::nullopt,
+                                                        .error_json_                 = std::nullopt,
+                                                        .retry_policy_json_          = "{}",
+                                                        .timeout_at_                 = std::nullopt,
+                                                        .next_attempt_at_            = std::nullopt,
+                                                        .lease_owner_                = "worker-1",
+                                                        .lease_expires_at_           = at,
+                                                        .heartbeat_at_               = std::nullopt,
+                                                        .lease_generation_           = 1,
+                                                        .cancellation_generation_    = 1,
+                                                        .attempt_count_              = 1,
+                                                        .created_at_                 = at,
+                                                        .started_at_                 = at,
+                                                        .completed_at_               = std::nullopt,
+                                                        .contract_id_                = std::nullopt},
+                .attempt_ =
+                    centurion::store::activity_attempt{.id_               = uuid(0x21),
+                                                       .activity_id_      = uuid(0x20),
+                                                       .ordinal_          = 1,
+                                                       .worker_id_        = "worker-1",
+                                                       .lease_generation_ = 1,
+                                                       .dispatch_         = centurion::store::dispatch_state::dispatched,
+                                                       .status_           = centurion::store::attempt_status::running,
+                                                       .error_class_      = std::nullopt,
+                                                       .error_message_    = std::nullopt,
+                                                       .retry_after_at_   = std::nullopt,
+                                                       .started_at_       = at,
+                                                       .heartbeat_at_     = std::nullopt,
+                                                       .completed_at_     = std::nullopt},
+                .reservation_ = std::nullopt},
+        .cancellation_ = std::stop_token(),
+    };
+  }
+
+  [[nodiscard]] auto input(std::string_view behaviour, std::string_view workspace) const -> std::string {
+    return std::format(R"json({{"vendor":"fixture","brief":"fixture:{}","workspace":"{}","tool_access":"read-only"}})json",
+                       behaviour, workspace);
+  }
+};
+
+auto run_attempt(centurion::extension::activity_handler& handler, centurion::async::task_scope& owned,
+                 centurion::activity::activity_context context, std::optional<centurion::activity::execution_result>& result)
+    -> centurion::async::task<void> {
+  result = co_await handler.execute(owned, std::move(context));
+}
+
+auto execute(const fixture& test, centurion::activity::activity_context context) -> centurion::activity::execution_result {
+  auto                                                 handler = centurion::provider::extension_factory(test.host_)();
+  centurion::async::thread_executor                    executor;
+  centurion::async::task_scope                         scope(executor);
+  centurion::async::task_scope                         owned(executor);
+  std::optional<centurion::activity::execution_result> result;
+  REQUIRE(scope.spawn(run_attempt(*handler, owned, std::move(context), result)));
+  CHECK(scope.join().failures_.empty());
+  CHECK(owned.join().failures_.empty());
+  REQUIRE(result.has_value());
+  return std::move(*result);
+}
+
+} // namespace
+
+TEST_CASE("an owned attempt runs the vendor in its workspace and leaves ledger evidence", "[provider][host][6591]") {
+  const fixture test("success");
+  const auto    result = execute(test, test.context(test.input("succeed", test.owner_workspace_)));
+  INFO((result.error_message_.empty() ? std::string{} : result.error_message_));
+  REQUIRE(result.status_ == centurion::activity::execution_status::succeeded);
+  REQUIRE(result.result_json_.has_value());
+  CHECK(result.result_json_->contains(R"("final_text":"fixture reply")"));
+  CHECK(result.result_json_->contains(R"("session_id":"fixture-session-0001")"));
+  CHECK(result.result_json_->contains(R"("output_tokens":7)"));
+
+  const auto row = [&](std::string_view column) {
+    return sql_text(test.database_path(), std::format("select {} from command_executions", column));
+  };
+  CHECK(row("kind") == "provider_agent");
+  CHECK(row("policy_entry_name") == "provider.agent.fixture");
+  CHECK(row("policy_digest") == test.host_.policy_digest_);
+  CHECK(row("workspace_id") == test.owner_workspace_);
+  CHECK(row("terminal_class") == "completed");
+  CHECK(row("network_access") == "outbound");
+  CHECK(row("usage_json").contains(R"("input_tokens":12)"));
+  CHECK(sql_text(test.database_path(), "select count(*) from workspace_execution_leases") == "0");
+}
+
+TEST_CASE("another principal's workspace is refused as if it did not exist", "[provider][host][6591]") {
+  // The workspace exists and is active, but belongs to someone else. The
+  // refusal must not reveal that: the answer is the one a missing id gets,
+  // and nothing is launched or recorded.
+  const fixture test("stranger");
+  const auto    stranger_workspace = execute(test, test.context(test.input("succeed", test.stranger_workspace_)));
+  const auto    missing_workspace  = execute(test, test.context(test.input("succeed", uuid(0x7f))));
+  CHECK(stranger_workspace.error_class_ == "provider.unknown_workspace");
+  CHECK(missing_workspace.error_class_ == "provider.unknown_workspace");
+  CHECK(stranger_workspace.error_message_ == missing_workspace.error_message_);
+  CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+}
+
+TEST_CASE("a run no principal admitted cannot launch a vendor", "[provider][host][6591]") {
+  const fixture test("unowned");
+  const auto    result = execute(test, test.context(test.input("succeed", test.owner_workspace_), uuid(0x99)));
+  CHECK(result.error_class_ == "provider.unowned_run");
+  CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+}
+
+TEST_CASE("a held workspace is refused as workspace_busy, without queueing", "[provider][host][6591]") {
+  const fixture test("busy");
+  auto          database = centurion::store::database::open({.path_ = test.database_path()});
+  REQUIRE(database.has_value());
+  centurion::store::command_execution_repository ledger(*database);
+  REQUIRE(ledger
+              .begin(centurion::store::command_execution_request{.id_           = uuid(0x40),
+                                                                 .activity_id_  = uuid(0x20),
+                                                                 .attempt_id_   = uuid(0x22),
+                                                                 .workspace_id_ = test.owner_workspace_,
+                                                                 .kind_         = centurion::store::command_kind::provider_agent,
+                                                                 .policy_entry_name_    = "provider.agent.fixture",
+                                                                 .policy_digest_        = test.host_.policy_digest_,
+                                                                 .executable_path_      = CENTURION_FIXTURE_VENDOR,
+                                                                 .argument_digest_      = std::string(64, 'e'),
+                                                                 .intent_operation_key_ = "holder",
+                                                                 .network_access_ = centurion::store::network_access::outbound,
+                                                                 .started_at_     = fixed_time()},
+                     fixed_time() + std::chrono::hours{1})
+              ->admitted_);
+  const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_)));
+  CHECK(result.error_class_ == "provider.workspace_busy");
+}
+
+TEST_CASE("a vendor refusal is classified blocked and recorded as failed", "[provider][host][6600]") {
+  const fixture test("blocked");
+  const auto    result = execute(test, test.context(test.input("blocked-auth", test.owner_workspace_)));
+  INFO(result.error_message_);
+  CHECK(result.error_class_ == "provider.blocked");
+  REQUIRE(result.error_json_.has_value());
+  CHECK(result.error_json_->contains("provider.blocked"));
+  CHECK(sql_text(test.database_path(), "select terminal_class from command_executions") == "failed");
+}
+
+TEST_CASE("an owned workspace that is not active is refused", "[provider][host][6591]") {
+  const fixture test("inactive");
+  seed(test.database_path(), std::format("update workspaces set status = 'unavailable', revision = revision + 1 where id = '{}'",
+                                         test.owner_workspace_));
+  const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_)));
+  CHECK(result.error_class_ == "provider.unknown_workspace");
+  CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+}

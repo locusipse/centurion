@@ -336,3 +336,23 @@ catch_discover_tests(
   centurion_bundle_loading_tests
   TEST_PREFIX "centurion.daemon.bundles."
   PROPERTIES LABELS "daemon")
+
+add_executable(centurion_provider_host_tests provider_host_tests.cpp)
+
+add_dependencies(centurion_provider_host_tests centurion_fixture_vendor)
+
+target_compile_definitions(
+  centurion_provider_host_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations"
+          CENTURION_FIXTURE_VENDOR="$<TARGET_FILE:centurion_fixture_vendor>")
+
+target_link_libraries(
+  centurion_provider_host_tests
+  PRIVATE centurion::provider centurion::daemon_service centurion::daemon_model centurion::host centurion::notify
+          centurion::runtime_policy centurion::crypto centurion::store centurion::options centurion::warnings SQLite::SQLite3
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_provider_host_tests
+  TEST_PREFIX "centurion.provider.host."
+  PROPERTIES LABELS "provider;daemon;unit")

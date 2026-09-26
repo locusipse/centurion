@@ -15,6 +15,8 @@
  */
 export module centurion.provider;
 
+import centurion.activity;
+import centurion.async;
 import centurion.config;
 import centurion.exec;
 import centurion.extension;
@@ -369,6 +371,42 @@ struct vendor_readiness {
  * `version_range` are all `unavailable`, never a configuration error.
  */
 [[nodiscard]] auto probe_vendor(const config::provider_settings& settings) -> vendor_readiness;
+
+/**
+ * @brief The canonical, secret-free JSON of one vendor's configuration.
+ *
+ * This is the policy a provider launch is admitted under, projected at
+ * startup like the command policy, so every ledger row names the exact
+ * configuration it ran with (ADR-0065). A credential appears as its source
+ * and variable name or file path, never its value (ADR-0067).
+ */
+[[nodiscard]] auto provider_policy_json(const config::provider_settings& settings) -> std::string;
+
+/** @brief The ledger's entry name for one vendor: `provider.agent.<vendor>`. */
+[[nodiscard]] auto provider_policy_entry(std::string_view vendor) -> std::string;
+
+/** @brief Everything a vendor's handler needs beyond the activity itself. */
+struct host_settings {
+  config::provider_settings settings_;      /**< The vendor's configuration. */
+  store::options            database_;      /**< Opened per attempt for ownership, workspace and ledger. */
+  std::filesystem::path     attempts_root_; /**< Daemon-owned; each attempt gets a directory under it. */
+  std::string               policy_digest_; /**< Digest of the projected `provider_policy_json`. */
+  std::chrono::milliseconds default_deadline_{std::chrono::minutes{30}}; /**< When neither request nor configuration sets one. */
+  std::chrono::milliseconds termination_grace_{std::chrono::seconds{5}}; /**< SIGTERM to SIGKILL. */
+  std::size_t               output_limit_{16U << 20U};                   /**< Transcript bytes retained. */
+};
+
+/**
+ * @brief The per-attempt handler factory for one vendor's descriptor.
+ *
+ * Each attempt validates the request; resolves the run's owner from its
+ * bundle admission and the workspace as that owner, so a workflow can reach
+ * only its owner's workspaces; launches through the recorded launch (the
+ * workspace lease, a `provider_agent` ledger row, the activity's cancellation
+ * as the supervisor's stop); and returns the answer, session and usage, or
+ * the attempt's class as the error.
+ */
+[[nodiscard]] auto extension_factory(host_settings settings) -> extension::activity_factory;
 
 } // namespace centurion::provider
 
