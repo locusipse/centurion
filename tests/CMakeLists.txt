@@ -41,6 +41,7 @@ add_subdirectory(exec)
 add_subdirectory(command_exec)
 add_subdirectory(fixture_vendor)
 add_subdirectory(provider)
+add_subdirectory(recorded_launch)
 add_subdirectory(grpc_vendor)
 add_subdirectory(grpc_runtime)
 
