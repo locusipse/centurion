@@ -50,6 +50,8 @@ auto disposition_name(exec::disposition how) noexcept -> std::string_view {
     return "signalled";
   case exec::disposition::timed_out:
     return "timed_out";
+  case exec::disposition::cancelled:
+    return "cancelled";
   }
   return "exited";
 }

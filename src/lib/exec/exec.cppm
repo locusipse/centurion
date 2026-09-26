@@ -265,6 +265,7 @@ enum class disposition : std::uint8_t {
   exited,    /**< The child exited on its own, with `exit_status_`. */
   signalled, /**< The child was terminated by a signal it did not choose. */
   timed_out, /**< The deadline expired and the supervisor ended the process group. */
+  cancelled, /**< The caller asked the supervisor to stop, and it ended the process group. */
 };
 
 /** @brief What one supervised command produced. */
@@ -414,6 +415,8 @@ enum class run_classification : std::uint8_t {
   timeout,
   /** @brief The group could not be confirmed dead; defer to the survivor check. */
   termination_unconfirmed,
+  /** @brief The caller stopped the run before any terminal object was parsed. */
+  cancelled,
 };
 
 /** @brief The classification of one run, keeping the facts it rests on visible. */
@@ -511,6 +514,25 @@ struct launch_observer {
 
   /** @brief Called once after the child is reaped, with the outcome that will be returned. */
   std::function<void(const command_outcome&)> after_exit;
+
+  /**
+   * @brief Called with each chunk of stdout as it arrives, before retention.
+   *
+   * Every byte the child writes is offered, including any beyond
+   * `output_limit_`. Returning `false` asks the supervisor to stop: the group
+   * is ended as for a deadline (SIGTERM, grace, SIGKILL) and the outcome is
+   * `cancelled`. This is how a caller that recognises a terminal condition in
+   * the stream, such as a vendor refusing its credentials, ends the run
+   * without waiting for the child's own retries or its deadline.
+   */
+  std::function<bool(std::string_view)> on_output;
+
+  /**
+   * @brief A stop request from the caller: an activity cancelled, a host
+   *   shutting down. Honoured within a few milliseconds of being requested,
+   *   exactly as `on_output` returning `false` is.
+   */
+  std::stop_token stop;
 };
 
 /**

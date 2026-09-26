@@ -369,7 +369,12 @@ auto classify_run(const command_outcome& outcome, std::optional<std::chrono::mil
   // An agent that printed its result and then declined to exit has still done
   // the work. Calling that a timeout would discard a real result and invite a
   // retry that repeats the effect.
-  result.classification_ = result.succeeded_ ? run_classification::succeeded : run_classification::timeout;
+  // A run the caller stopped is not a timeout: nothing ran out of time, and a
+  // caller that stopped it (a refusal it recognised, a cancelled activity)
+  // must not be told to retry as if one had.
+  result.classification_ = result.succeeded_                                ? run_classification::succeeded
+                           : outcome.disposition_ == disposition::cancelled ? run_classification::cancelled
+                                                                            : run_classification::timeout;
   return result;
 }
 

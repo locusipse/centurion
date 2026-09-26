@@ -58,6 +58,8 @@ auto disposition_name(disposition how) noexcept -> std::string_view {
     return "signalled";
   case disposition::timed_out:
     return "timed_out";
+  case disposition::cancelled:
+    return "cancelled";
   }
   return "exited";
 }

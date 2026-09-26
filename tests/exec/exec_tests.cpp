@@ -311,6 +311,88 @@ TEST_CASE("a child starts with default signal dispositions and an empty mask", "
   CHECK(termed->termination_signal_ == SIGTERM);
 }
 
+TEST_CASE("a stop request ends the whole group promptly", "[exec][supervisor][cancel]") {
+  // A cancelled activity or a host shutting down must be able to end a
+  // command before its deadline, and the group with it, not just the child.
+  const scratch_directory scratch("stop");
+  const auto              pid_file = scratch.path() / "helper.pid";
+  const auto              parent =
+      scratch.script("parent.sh", std::format("sleep 30 &\necho $! > {}\necho started\nsleep 30\n", pid_file.string()));
+
+  std::stop_source stop;
+  std::jthread     requester([&stop, &pid_file] {
+    for (int attempt = 0; attempt < 500 && !std::filesystem::exists(pid_file); ++attempt) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    stop.request_stop();
+  });
+
+  auto request                             = request_in(scratch, parent, {});
+  request.deadline_                        = std::chrono::seconds{30};
+  const auto                       started = std::chrono::steady_clock::now();
+  centurion::exec::launch_observer observer;
+  observer.stop      = stop.get_token();
+  auto       outcome = centurion::exec::run(request, observer);
+  const auto elapsed = std::chrono::steady_clock::now() - started;
+  REQUIRE(outcome.has_value());
+  CHECK(outcome->disposition_ == disposition::cancelled);
+  CHECK(elapsed < std::chrono::seconds{10});
+
+  REQUIRE(std::filesystem::exists(pid_file));
+  std::ifstream in(pid_file);
+  pid_t         helper = 0;
+  in >> helper;
+  REQUIRE(helper > 0);
+  for (int attempt = 0; attempt < 250 && alive(helper); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+  }
+  CHECK_FALSE(alive(helper));
+}
+
+TEST_CASE("an output observer can end a run on what it reads", "[exec][supervisor][cancel]") {
+  // How a vendor refusal ends an attempt without waiting out the vendor's
+  // retries: the caller recognises it in the stream and says stop.
+  const scratch_directory scratch("observe-stop");
+  const auto              chatty = scratch.script("chatty.sh", "echo working\necho REFUSED\nsleep 30\n");
+
+  bool                             saw_refusal = false;
+  auto                             request     = request_in(scratch, chatty, {});
+  const auto                       started     = std::chrono::steady_clock::now();
+  centurion::exec::launch_observer observer;
+  observer.on_output = [&saw_refusal](std::string_view chunk) {
+    saw_refusal = saw_refusal || chunk.contains("REFUSED");
+    return !saw_refusal;
+  };
+  auto outcome = centurion::exec::run(request, observer);
+  REQUIRE(outcome.has_value());
+  CHECK(saw_refusal);
+  CHECK(outcome->disposition_ == disposition::cancelled);
+  CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds{10});
+  // What was read before the stop is still the outcome's.
+  CHECK(outcome->standard_output_.contains("REFUSED"));
+  CHECK(centurion::exec::classify_run(*outcome, std::nullopt).classification_ == centurion::exec::run_classification::cancelled);
+}
+
+TEST_CASE("the output observer is offered every byte, even past the retention limit", "[exec][supervisor][cancel]") {
+  const scratch_directory scratch("observe-all");
+  const auto              noisy = scratch.script(
+      "noisy.sh", "i=0\nwhile [ $i -lt 2000 ]; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; i=$((i+1)); done\n");
+  std::size_t seen      = 0;
+  auto        request   = request_in(scratch, noisy, {});
+  request.output_limit_ = 1024;
+  centurion::exec::launch_observer observer;
+  observer.on_output = [&seen](std::string_view chunk) {
+    seen += chunk.size();
+    return true;
+  };
+  auto outcome = centurion::exec::run(request, observer);
+  REQUIRE(outcome.has_value());
+  CHECK(outcome->disposition_ == disposition::exited);
+  CHECK(outcome->output_truncated_);
+  CHECK(seen == 2000U * 49U);
+}
+
 TEST_CASE("output beyond the limit is dropped and marked truncated", "[exec][supervisor]") {
   const scratch_directory scratch("truncate");
   const auto              noisy = scratch.script("noisy.sh", "i=0\nwhile [ $i -lt 400 ]; do echo aaaaaaaaaaaaaaaaaaaa; "
