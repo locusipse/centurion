@@ -262,9 +262,20 @@ each hold a `bundle.json` manifest beside the Lua the manifest names:
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v4",
   "input_contract": {"schema_version": 1, "required": {"subject": "string"}},
-  "authorized_principals": ["acme-client"]
+  "authorized_principals": ["acme-client"],
+  "capabilities": ["process.provider.agent"]
 }
 ```
+
+`capabilities` is optional and absent means none. It lists what this bundle's
+runs are **granted** (ADR-0068): a contract that requires a capability, such as
+the `provider.agent.<vendor>` family requiring `process.provider.agent`, is
+refused to a workflow whose installed definition does not grant it, as a
+terminal authority violation before any activity exists. Host authorization
+still applies too; a grant does not authorize a contract the host has not.
+Each entry must be in the gap register's vocabulary (docs/gap-analysis.md,
+GAP-005), listed once. Changing a bundle's grants is a new bundle version,
+never an edit of an installed one.
 
 The daemon installs and publishes each bundle after it migrates and before it
 serves, so a caller that reaches a ready daemon reaches a populated catalog. The

@@ -289,3 +289,46 @@ TEST_CASE("the manifest parser canonicalizes the input contract", "[daemon][bund
   REQUIRE(tighter.has_value());
   CHECK(spaced->input_contract_json_ == tighter->input_contract_json_);
 }
+
+// ADR-0068 (task 6935): a manifest's capabilities become its definition's grants.
+
+TEST_CASE("a manifest's capabilities are installed as its definition's grants", "[daemon][bundles][grants][6935]") {
+  const bundle_workspace workspace("grants");
+  // Listed out of order: stored sorted, so one set has one stored form.
+  workspace.write_bundle("supervision", manifest_text(1, "planar.supervision",
+                                                      R"json(,"capabilities":["process.provider.agent","git.local.read"])json"));
+  auto installed = workspace.install();
+  INFO((installed.has_value() ? std::string{} : installed.error().text()));
+  REQUIRE(installed.has_value());
+
+  auto connection = centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path()});
+  REQUIRE(connection.has_value());
+  centurion::store::bundle_repository   repository(*connection);
+  centurion::store::workflow_repository workflows(*connection);
+  auto                                  found = repository.find("planar.supervision", 1);
+  REQUIRE(found.has_value());
+  REQUIRE(found->has_value());
+  auto definition = workflows.definition((*found)->definition_id_);
+  REQUIRE(definition.has_value());
+  REQUIRE(definition->has_value());
+  CHECK((*definition)->capability_grants_ == std::vector<std::string>{"git.local.read", "process.provider.agent"});
+}
+
+TEST_CASE("a manifest without capabilities is granted nothing", "[daemon][bundles][grants][6935]") {
+  auto manifest = parse_bundle_manifest(manifest_text());
+  REQUIRE(manifest.has_value());
+  CHECK(manifest->capabilities_.empty());
+}
+
+TEST_CASE("a manifest's capabilities must be registered, unique strings", "[daemon][bundles][grants][6935]") {
+  for (const auto& [capabilities, named] :
+       {std::pair{R"json(,"capabilities":["process.provider.agent","shell"])json", "'shell' is not in the gap register"},
+        std::pair{R"json(,"capabilities":["git.local.read","git.local.read"])json", "listed twice"},
+        std::pair{R"json(,"capabilities":"process.provider.agent")json", "must be an array"},
+        std::pair{R"json(,"capabilities":[7])json", "must hold strings"}}) {
+    INFO(capabilities);
+    auto refused = parse_bundle_manifest(manifest_text(1, "planar.supervision", capabilities));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().text().contains(named));
+  }
+}

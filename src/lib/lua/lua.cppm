@@ -56,6 +56,7 @@ export struct contract_lookup {
   bool                       authorized_{}; /**< Whether that descriptor has a recorded capability grant. */
   store::activity_effect     effect_{store::activity_effect::unsafe}; /**< Frozen effect; valid only when `registered_`. */
   std::optional<std::string> contract_id_{}; /**< Durable contract row id; valid only when `registered_ && authorized_`. */
+  std::vector<std::string>   required_capabilities_{}; /**< What the contract requires a workflow be granted (ADR-0068). */
 };
 
 /**

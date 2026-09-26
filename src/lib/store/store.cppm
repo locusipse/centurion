@@ -307,7 +307,25 @@ export struct workflow_definition {
   workflow_origin            origin_;                /**< Definition provenance. */
   std::optional<std::string> created_by_session_id_; /**< Optional authoring session identifier. */
   timestamp                  created_at_;            /**< Definition creation time. */
+  /**
+   * @brief Capabilities this definition is GRANTED, sorted and unique (ADR-0068).
+   *
+   * Distinct from `capabilities_json_`, which describes what the workflow
+   * uses. Written only by bundle installation; empty, the default, grants
+   * nothing, so a contract requiring any capability is refused to this
+   * definition at resolution.
+   */
+  std::vector<std::string> capability_grants_{};
 };
+
+/**
+ * @brief Whether `capability` is in the gap register's vocabulary (docs/gap-analysis.md, GAP-005).
+ *
+ * The fixed capabilities, plus `secret.use:<name>` with a non-empty name of
+ * lowercase letters, digits, `.`, `_` and `-`. A grant outside the register
+ * is refused wherever grants are written (ADR-0068).
+ */
+export [[nodiscard]] auto registered_capability(std::string_view capability) noexcept -> bool;
 
 /** @brief Bounded workflow-definition metadata safe for discovery pages. */
 export struct workflow_definition_summary {

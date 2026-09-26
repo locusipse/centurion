@@ -269,6 +269,7 @@ and any real violation rolls back schema, data, and migration metadata together.
 | `origin` | `builtin`, `file`, `generated`, or `imported` |
 | `created_by_session_id` | Optional authoring agent session |
 | `created_at` | Creation time |
+| `capability_grants_json` | Capabilities this definition is granted: a sorted, unique JSON array of registered capability strings, written only by bundle installation, `[]` otherwise (migration 0033, ADR-0068) |
 
 Constraints:
 

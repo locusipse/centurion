@@ -61,6 +61,7 @@ struct bundle_manifest {
   std::string              input_contract_json_;   /**< Declared input contract as canonical JSON text. */
   std::string              input_contract_sha256_; /**< Digest of `input_contract_json_`, computed here. */
   std::vector<std::string> authorized_principals_; /**< Exactly the principals allowed to start it; empty is inert. */
+  std::vector<std::string> capabilities_;          /**< Capabilities its runs are granted, sorted and unique (ADR-0068). */
 };
 
 /** @brief What one installed bundle reports to the startup log and the readiness line. */

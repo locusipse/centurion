@@ -143,6 +143,28 @@ auto parse_bundle_manifest(std::string_view text) -> std::expected<bundle_manife
         }
         manifest.authorized_principals_.push_back(*value);
       }
+    } else if (key == "capabilities") {
+      // What this bundle's runs may exercise through gated contracts
+      // (ADR-0068). Optional, and absent means none. Installing the manifest is
+      // the operator's grant, so an unregistered capability refuses the bundle
+      // by name rather than being dropped.
+      auto capabilities = member.value_.get_array();
+      if (!capabilities) {
+        return fail(bundle_load_failure::malformed, {}, "capabilities must be an array of strings");
+      }
+      for (auto capability : *capabilities) {
+        auto value = capability.get<std::string>();
+        if (!value || !store::registered_capability(*value)) {
+          return fail(bundle_load_failure::malformed, {},
+                      value ? std::format("capability '{}' is not in the gap register", *value)
+                            : std::string{"capabilities must hold strings"});
+        }
+        if (std::ranges::contains(manifest.capabilities_, *value)) {
+          return fail(bundle_load_failure::malformed, {}, std::format("capability '{}' is listed twice", *value));
+        }
+        manifest.capabilities_.push_back(*value);
+      }
+      std::ranges::sort(manifest.capabilities_);
     } else {
       return fail(bundle_load_failure::malformed, {}, std::format("unknown manifest key '{}'", key));
     }
@@ -267,6 +289,7 @@ auto install_bundles(const std::filesystem::path& directory, const std::filesyst
                 .origin_                = store::workflow_origin::file,
                 .created_by_session_id_ = std::nullopt,
                 .created_at_            = installed_at,
+                .capability_grants_     = manifest->capabilities_,
             },
         .installed_at_ = installed_at,
     });

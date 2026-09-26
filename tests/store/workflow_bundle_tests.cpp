@@ -913,3 +913,96 @@ TEST_CASE("migration 0028 refuses a downgrade that would return a withdrawn bund
   REQUIRE_FALSE(refused.has_value());
   CHECK(scalar(workspace.database_path(), "select count(*) from workflow_bundle_lifecycle") == 1);
 }
+
+// ADR-0068 (task 6935): what an installed bundle's runs are granted.
+
+TEST_CASE("the gap register is the capability vocabulary", "[store][bundle][grants][6935]") {
+  for (const std::string_view registered :
+       {"filesystem.workspace.read", "filesystem.workspace.write", "process.build", "process.test", "process.project_script",
+        "process.provider.agent", "git.local.read", "git.local.write", "git.remote.push", "network.github",
+        "network.package_registry", "secret.use:github_token", "secret.use:npm.registry-1"}) {
+    INFO(registered);
+    CHECK(centurion::store::registered_capability(registered));
+  }
+  for (const std::string_view unregistered : {"", "process", "process.provider", "process.provider.agent ", "network.*",
+                                              "secret.use:", "secret.use:UPPER", "secret.use:a b", "shell"}) {
+    INFO(unregistered);
+    CHECK_FALSE(centurion::store::registered_capability(unregistered));
+  }
+}
+
+TEST_CASE("an installed bundle's grants are stored and read back", "[store][bundle][grants][6935]") {
+  bundle_workspace workspace("grants");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository   bundles(connection);
+  centurion::store::workflow_repository workflows(connection);
+
+  auto definition               = reindex_definition();
+  definition.capability_grants_ = {"git.local.read", "process.provider.agent"};
+  auto installed                = bundles.install(install_request(bundle_uuid(0x40), reindex_identity(), definition));
+  INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
+  REQUIRE(installed.has_value());
+
+  auto stored = workflows.definition(installed->bundle_.definition_id_);
+  REQUIRE(stored.has_value());
+  REQUIRE(stored->has_value());
+  CHECK((*stored)->capability_grants_ == std::vector<std::string>{"git.local.read", "process.provider.agent"});
+}
+
+TEST_CASE("changing a bundle's grants is a new version, never an edit", "[store][bundle][grants][6935]") {
+  bundle_workspace workspace("grants-redefine");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository bundles(connection);
+  REQUIRE(bundles.install(install_request(bundle_uuid(0x50), reindex_identity(), reindex_definition())).has_value());
+
+  // Same name@version and source, now claiming a grant: a redefinition.
+  auto widened               = reindex_definition(bundle_uuid(0x02));
+  widened.capability_grants_ = {"process.provider.agent"};
+  auto refused               = bundles.install(install_request(bundle_uuid(0x51), reindex_identity(), widened));
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == centurion::store::error_code::conflict);
+}
+
+TEST_CASE("only registered, sorted, unique grants are stored", "[store][bundle][grants][6935]") {
+  bundle_workspace workspace("grants-invalid");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::bundle_repository bundles(connection);
+  std::uint64_t                       id = 0x60;
+  for (const auto& grants : std::vector<std::vector<std::string>>{
+           {"shell"}, {"process.provider.agent", "git.local.read"}, {"git.local.read", "git.local.read"}}) {
+    auto definition               = reindex_definition();
+    definition.capability_grants_ = grants;
+    auto refused                  = bundles.install(install_request(bundle_uuid(id++), reindex_identity(), definition));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == centurion::store::error_code::invalid_data);
+  }
+}
+
+TEST_CASE("only bundle installation may write grants", "[store][bundle][grants][6935]") {
+  // The general definition path serves authoring and service requests. ADR-0068:
+  // no RPC or Lua path writes the list, so a definition that claims grants is
+  // refused there, and a definition written there is granted nothing.
+  bundle_workspace workspace("grants-general");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  centurion::store::workflow_repository workflows(connection);
+
+  auto claiming               = reindex_definition(bundle_uuid(0x70));
+  claiming.capability_grants_ = {"process.provider.agent"};
+  auto refused                = workflows.insert_definition(claiming);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == centurion::store::error_code::invalid_data);
+
+  REQUIRE(workflows.insert_definition(reindex_definition(bundle_uuid(0x71))).has_value());
+  auto stored = workflows.definition(bundle_uuid(0x71));
+  REQUIRE(stored.has_value());
+  REQUIRE(stored->has_value());
+  CHECK((*stored)->capability_grants_.empty());
+}

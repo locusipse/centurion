@@ -596,6 +596,58 @@ auto transition_allowed(run_status from, run_status to) noexcept -> bool {
   std::unreachable();
 }
 
+/// Grants are stored as a JSON array of registered capability strings, sorted
+/// and unique. Registered strings contain no character JSON would escape, so
+/// the stored form is exactly `["a","b"]`, and anything else is malformed.
+auto render_grants(const std::vector<std::string>& grants) -> std::string {
+  std::string json = "[";
+  for (const auto& grant : grants) {
+    json += std::format("{}\"{}\"", json.size() > 1 ? "," : "", grant);
+  }
+  return json + "]";
+}
+
+auto parse_grants(std::string_view json) -> std::optional<std::vector<std::string>> {
+  if (json.size() < 2 || json.front() != '[' || json.back() != ']') {
+    return std::nullopt;
+  }
+  std::vector<std::string> grants;
+  auto                     rest = json.substr(1, json.size() - 2);
+  while (!rest.empty()) {
+    if (rest.front() != '"') {
+      return std::nullopt;
+    }
+    const auto close = rest.find('"', 1);
+    if (close == std::string_view::npos) {
+      return std::nullopt;
+    }
+    grants.emplace_back(rest.substr(1, close - 1));
+    rest.remove_prefix(close + 1);
+    if (!rest.empty()) {
+      if (rest.front() != ',') {
+        return std::nullopt;
+      }
+      rest.remove_prefix(1);
+    }
+  }
+  return grants;
+}
+
+/// Every grant registered, and the list sorted and unique, so one set of
+/// grants has exactly one stored form.
+auto validate_grants(const std::vector<std::string>& grants) -> std::expected<void, error> {
+  for (std::size_t index = 0; index < grants.size(); ++index) {
+    if (!registered_capability(grants[index])) {
+      return std::unexpected(
+          error(error_code::invalid_data, std::format("capability '{}' is not in the gap register", grants[index])));
+    }
+    if (index > 0 && !(grants[index - 1] < grants[index])) {
+      return std::unexpected(error(error_code::invalid_data, "capability grants must be sorted and unique"));
+    }
+  }
+  return {};
+}
+
 auto read_definition_row(sqlite3_stmt* row) -> std::expected<workflow_definition, error> {
   auto id                  = required_text(row, 0, "workflow_definitions.id");
   auto name                = required_text(row, 1, "workflow_definitions.name");
@@ -614,6 +666,11 @@ auto read_definition_row(sqlite3_stmt* row) -> std::expected<workflow_definition
   if (!parsed_origin) {
     return std::unexpected(std::move(parsed_origin.error()));
   }
+  const auto grants_json = required_text(row, 12, "workflow_definitions.capability_grants_json");
+  auto       grants      = grants_json ? parse_grants(*grants_json) : std::nullopt;
+  if (!grants) {
+    return std::unexpected(error(error_code::sqlite, "workflow definition capability grants are malformed"));
+  }
   return workflow_definition{
       .id_                    = std::move(*id),
       .name_                  = std::move(*name),
@@ -627,6 +684,7 @@ auto read_definition_row(sqlite3_stmt* row) -> std::expected<workflow_definition
       .origin_                = *parsed_origin,
       .created_by_session_id_ = optional_text(row, 10),
       .created_at_            = from_milliseconds(sqlite3_column_int64(row, 11)),
+      .capability_grants_     = std::move(*grants),
   };
 }
 
@@ -3020,6 +3078,34 @@ auto migrator::source() const noexcept -> const std::filesystem::path& {
   return _impl == nullptr ? empty_path : _impl->source;
 }
 
+auto registered_capability(std::string_view capability) noexcept -> bool {
+  // docs/gap-analysis.md, GAP-005, verbatim; process.provider.agent entered by
+  // ADR-0068 and tech spec D7. A capability named here and not there, or the
+  // reverse, is a drift the register test catches.
+  constexpr std::array fixed{std::string_view{"filesystem.workspace.read"},
+                             std::string_view{"filesystem.workspace.write"},
+                             std::string_view{"process.build"},
+                             std::string_view{"process.test"},
+                             std::string_view{"process.project_script"},
+                             std::string_view{"process.provider.agent"},
+                             std::string_view{"git.local.read"},
+                             std::string_view{"git.local.write"},
+                             std::string_view{"git.remote.push"},
+                             std::string_view{"network.github"},
+                             std::string_view{"network.package_registry"}};
+  if (std::ranges::contains(fixed, capability)) {
+    return true;
+  }
+  constexpr std::string_view secret = "secret.use:";
+  if (!capability.starts_with(secret) || capability.size() == secret.size()) {
+    return false;
+  }
+  return std::ranges::all_of(capability.substr(secret.size()), [](char character) {
+    return (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '.' ||
+           character == '_' || character == '-';
+  });
+}
+
 workflow_repository::workflow_repository(database& target, event_hook hook, definition_lookup_hook definition_hook) noexcept
     : _database(std::addressof(target)), _hook(std::move(hook)), _definition_lookup_hook(std::move(definition_hook)) {
 }
@@ -3027,6 +3113,14 @@ workflow_repository::workflow_repository(database& target, event_hook hook, defi
 auto workflow_repository::insert_definition(const workflow_definition& definition) -> std::expected<void, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot insert a workflow definition into a closed database"));
+  }
+  // ADR-0068: grants are written only by bundle installation. This path serves
+  // authoring and service requests, which must not be able to grant a
+  // definition authority by constructing one that claims it. It therefore
+  // never names the grants column: the schema's default, '[]', is the only
+  // value it can produce.
+  if (!definition.capability_grants_.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "capability grants are written only by bundle installation"));
   }
   auto version = sqlite_integer(definition.version_, "workflow definition version");
   if (!version) {
@@ -3087,6 +3181,7 @@ INSERT INTO workflow_definitions (
   if (sqlite3_bind_int64(value, 12, to_milliseconds(definition.created_at_)) != SQLITE_OK) {
     return std::unexpected(sqlite_error(connection, "bind workflow definition timestamp"));
   }
+
   if (sqlite3_step(value) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "insert workflow definition"));
   }
@@ -3109,7 +3204,8 @@ auto workflow_repository::definition(std::string_view id) const -> std::expected
   statement query;
   if (auto prepared = query.prepare(connection, R"sql(
 SELECT id, name, version, source, source_sha256, lua_version, engine_version,
-       capabilities_json, default_policy_json, origin, created_by_session_id, created_at
+       capabilities_json, default_policy_json, origin, created_by_session_id, created_at,
+       capability_grants_json
 FROM workflow_definitions
 WHERE id = ?1
 )sql");
@@ -16735,7 +16831,7 @@ auto ensure_interactive_chat_workflow_definition(workflow_repository& workflows,
         frozen.lua_version_ != expected.lua_version_ || frozen.engine_version_ != expected.engine_version_ ||
         frozen.capabilities_json_ != expected.capabilities_json_ ||
         frozen.default_policy_json_ != expected.default_policy_json_ || frozen.origin_ != expected.origin_ ||
-        frozen.created_by_session_id_) {
+        frozen.capability_grants_ != expected.capability_grants_ || frozen.created_by_session_id_) {
       return std::unexpected(
           error(error_code::conflict,
                 std::format("builtin interactive.chat.turn version {} does not match its frozen definition contract",
@@ -19137,7 +19233,7 @@ auto ensure_workflow_agent_run_definition(workflow_repository& workflows, timest
         frozen.lua_version_ != expected.lua_version_ || frozen.engine_version_ != expected.engine_version_ ||
         frozen.capabilities_json_ != expected.capabilities_json_ ||
         frozen.default_policy_json_ != expected.default_policy_json_ || frozen.origin_ != expected.origin_ ||
-        frozen.created_by_session_id_)
+        frozen.capability_grants_ != expected.capability_grants_ || frozen.created_by_session_id_)
       return std::unexpected(error(
           error_code::conflict,
           std::format("builtin workflow agent.run version {} does not match its frozen definition contract", expected.version_)));
@@ -20218,14 +20314,18 @@ auto same_definition_content(const workflow_definition& left, const workflow_def
   return left.name_ == right.name_ && left.version_ == right.version_ && left.source_sha256_ == right.source_sha256_ &&
          left.source_ == right.source_ && left.lua_version_ == right.lua_version_ &&
          left.engine_version_ == right.engine_version_ && left.capabilities_json_ == right.capabilities_json_ &&
-         left.default_policy_json_ == right.default_policy_json_ && left.origin_ == right.origin_;
+         left.default_policy_json_ == right.default_policy_json_ && left.origin_ == right.origin_ &&
+         // ADR-0068: changing what a bundle is granted is a new version, never
+         // an in-place edit of one already installed.
+         left.capability_grants_ == right.capability_grants_;
 }
 
 auto read_definition_by_id(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_definition>, error> {
   statement query;
   if (auto prepared = query.prepare(connection, R"sql(
 SELECT id, name, version, source, source_sha256, lua_version, engine_version,
-       capabilities_json, default_policy_json, origin, created_by_session_id, created_at
+       capabilities_json, default_policy_json, origin, created_by_session_id, created_at,
+       capability_grants_json
 FROM workflow_definitions
 WHERE id = ?1
 )sql");
@@ -20254,7 +20354,8 @@ auto read_definition_by_name(sqlite3* connection, std::string_view name, std::in
   statement query;
   if (auto prepared = query.prepare(connection, R"sql(
 SELECT id, name, version, source, source_sha256, lua_version, engine_version,
-       capabilities_json, default_policy_json, origin, created_by_session_id, created_at
+       capabilities_json, default_policy_json, origin, created_by_session_id, created_at,
+       capability_grants_json
 FROM workflow_definitions
 WHERE name = ?1 AND version = ?2
 )sql");
@@ -20287,8 +20388,9 @@ auto insert_bundle_definition(sqlite3* connection, const workflow_definition& de
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO workflow_definitions (
     id, name, version, source, source_sha256, lua_version, engine_version,
-    capabilities_json, default_policy_json, origin, created_by_session_id, created_at
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+    capabilities_json, default_policy_json, origin, created_by_session_id, created_at,
+    capability_grants_json
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
 )sql");
       !prepared) {
     return prepared;
@@ -20308,6 +20410,15 @@ INSERT INTO workflow_definitions (
     if (auto bound = bind_text(connection, insert.get(), index, text, context); !bound) {
       return bound;
     }
+  }
+  // The one path that writes grants (ADR-0068): the installed manifest's.
+  if (auto valid = validate_grants(definition.capability_grants_); !valid) {
+    return valid;
+  }
+  if (auto bound =
+          bind_text(connection, insert.get(), 13, render_grants(definition.capability_grants_), "bind bundle definition grants");
+      !bound) {
+    return bound;
   }
   if (auto bound =
           bind_optional_text(connection, insert.get(), 11, definition.created_by_session_id_, "bind bundle definition author");

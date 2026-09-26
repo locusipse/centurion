@@ -605,3 +605,77 @@ return workflow.complete("{{}}"))lua",
     CHECK(accepted == centurion::workflow::is_permitted_liveness_byte(value));
   }
 }
+
+// ------------------------------------------------------------------------------------------------
+// ADR-0068: a capability-gated contract is refused to a definition that does not grant it.
+
+namespace {
+
+/** @brief A resolver that authorizes one contract, requiring `required` of the workflow. */
+auto gated_resolver(std::vector<std::string> required) -> centurion::lua::contract_resolver {
+  return [required = std::move(required)](std::string_view name) {
+    if (name != "provider.agent.fixture@1") {
+      return centurion::lua::contract_lookup{.registered_ = false, .authorized_ = false};
+    }
+    return centurion::lua::contract_lookup{.registered_            = true,
+                                           .authorized_            = true,
+                                           .effect_                = centurion::store::activity_effect::at_most_once,
+                                           .contract_id_           = std::string{"019e0000-0000-7000-8000-00000000c0de"},
+                                           .required_capabilities_ = required};
+  };
+}
+
+auto evaluate_granted(centurion::lua::contract_resolver resolver, std::vector<std::string> grants)
+    -> centurion::workflow::evaluation_result {
+  auto evaluator = centurion::lua::make_evaluator(centurion::lua::host_api::durable_v3, std::move(resolver));
+  REQUIRE(evaluator.has_value());
+  auto context = context_with_source(R"lua(local result = workflow.activity("launch", "provider.agent.fixture@1", "{}")
+return workflow.complete(result))lua");
+  context.definition_.engine_version_    = "lua-5.5-v3";
+  context.definition_.capability_grants_ = std::move(grants);
+  centurion::async::manual_executor                     executor;
+  centurion::async::task_scope                          scope(executor);
+  std::optional<centurion::workflow::evaluation_result> result;
+  REQUIRE(scope.spawn(consume(*evaluator, std::move(context), result)));
+  CHECK(scope.join().failures_.empty());
+  REQUIRE(result.has_value());
+  return std::move(*result);
+}
+
+} // namespace
+
+TEST_CASE("a gated contract is refused to a definition that does not grant its capability", "[lua][contract][6935]") {
+  // The host authorized the contract; the definition granted nothing. The
+  // refusal is terminal and names what is missing, and no activity command is
+  // emitted, so no activity row can exist.
+  const auto refused = evaluate_granted(gated_resolver({"process.provider.agent"}), {});
+  CHECK(refused.status_ == centurion::workflow::evaluation_status::failed);
+  CHECK_FALSE(refused.activity_.has_value());
+  REQUIRE(refused.error_json_.has_value());
+  INFO(*refused.error_json_);
+  CHECK(refused.error_json_->contains("ungranted_capability"));
+  CHECK(refused.error_json_->contains("process.provider.agent"));
+  CHECK(refused.error_json_->contains("\"retryable\":false"));
+
+  // A grant for something else does not stand in for the one required.
+  CHECK_FALSE(evaluate_granted(gated_resolver({"process.provider.agent"}), {"git.local.read"}).activity_.has_value());
+}
+
+TEST_CASE("a definition that grants the capability schedules the contract", "[lua][contract][6935]") {
+  const auto granted = evaluate_granted(gated_resolver({"process.provider.agent"}), {"process.provider.agent"});
+  INFO((granted.error_json_ ? *granted.error_json_ : std::string{}));
+  REQUIRE(granted.activity_.has_value());
+  CHECK(granted.activity_->effect_ == centurion::store::activity_effect::at_most_once);
+  CHECK(granted.activity_->contract_id_ == std::optional<std::string>{"019e0000-0000-7000-8000-00000000c0de"});
+
+  // Every required capability must be granted, not just one of them.
+  const auto partial = evaluate_granted(gated_resolver({"process.provider.agent", "git.local.read"}), {"process.provider.agent"});
+  CHECK_FALSE(partial.activity_.has_value());
+  REQUIRE(partial.error_json_.has_value());
+  CHECK(partial.error_json_->contains("git.local.read"));
+}
+
+TEST_CASE("a contract that requires nothing needs no grant", "[lua][contract][6935]") {
+  // command.exec and every pre-ADR-0068 contract: nothing changes for them.
+  CHECK(evaluate_granted(gated_resolver({}), {}).activity_.has_value());
+}

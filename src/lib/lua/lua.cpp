@@ -58,6 +58,7 @@ struct evaluation_state {
   std::optional<std::string>                   result_json_;
   std::optional<std::string>                   error_json_;
   const contract_resolver*                     contract_resolver_{};
+  std::span<const std::string>                 capability_grants_; /**< The running definition's grants (ADR-0068). */
 };
 
 int activity_boundary_sentinel;
@@ -325,6 +326,17 @@ auto run_activity(lua_State* state) -> int {
             R"json({"code":"unauthorized_contract","message":"Extension is registered but not authorized to invoke","retryable":false})json";
         return stop_evaluation(state, contract_refused_sentinel);
       }
+      // ADR-0068: the host authorized the contract; the running definition
+      // must ALSO grant every capability it requires. A refusal is terminal,
+      // like an unauthorized contract, and comes before any activity row.
+      for (const auto& required : lookup.required_capabilities_) {
+        if (!std::ranges::contains(evaluation.capability_grants_, required)) {
+          evaluation.error_json_ = std::format(
+              R"json({{"code":"ungranted_capability","message":"This workflow is not granted capability '{}', which the contract requires","retryable":false}})json",
+              required);
+          return stop_evaluation(state, contract_refused_sentinel);
+        }
+      }
       command.effect_      = lookup.effect_;
       command.contract_id_ = lookup.contract_id_;
     }
@@ -518,6 +530,7 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
       .result_json_            = std::nullopt,
       .error_json_             = std::nullopt,
       .contract_resolver_      = resolver,
+      .capability_grants_      = context.definition_.capability_grants_,
   };
   *static_cast<evaluation_state**>(lua_getextraspace(state)) = std::addressof(execution);
   lua_sethook(state, instruction_hook, LUA_MASKCOUNT, static_cast<int>(hook_granularity));
@@ -718,10 +731,11 @@ auto make_contract_resolver(const extension::registry& source, std::unordered_ma
     const auto authorized = source.is_authorized(qualified_name);
     const auto found      = contract_ids.find(std::string(qualified_name));
     return contract_lookup{
-        .registered_  = true,
-        .authorized_  = authorized,
-        .effect_      = descriptor->effect_,
-        .contract_id_ = (authorized && found != contract_ids.end()) ? std::optional{found->second} : std::nullopt,
+        .registered_            = true,
+        .authorized_            = authorized,
+        .effect_                = descriptor->effect_,
+        .contract_id_           = (authorized && found != contract_ids.end()) ? std::optional{found->second} : std::nullopt,
+        .required_capabilities_ = descriptor->required_capabilities_,
     };
   };
 }

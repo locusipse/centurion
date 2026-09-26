@@ -517,6 +517,7 @@ filesystem.workspace.write
 process.build
 process.test
 process.project_script
+process.provider.agent
 git.local.read
 git.local.write
 git.remote.push
@@ -524,6 +525,12 @@ network.github
 network.package_registry
 secret.use:<name>
 ```
+
+`process.provider.agent` (plan 1045, tech spec D7) is the capability the
+`provider.agent.<vendor>` activity family requires. A workflow exercises a
+capability-gated contract only if its installed definition grants it: bundles
+grant through their manifest's `capabilities`, and absent means none
+([ADR-0068](adr/0068-workflow-capability-grants.md)).
 
 Every process activity declares workspace, executable policy, environment
 allowlist, secret references, network policy, CPU/memory/output/time limits, and
