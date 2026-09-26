@@ -1145,7 +1145,7 @@ TEST_CASE("a workflow's command.exec launch leaves a ledger row naming its polic
   CHECK(recorded[0][2] == (*current)->digest_);
   CHECK(recorded[0][3] == "completed");
   CHECK(recorded[0][4] == "0");
-  CHECK(recorded[0][5] == "9"); // "task show\n"
+  CHECK(recorded[0][5] == "10"); // "task show\n"
   CHECK(recorded[0][6] == "/bin/echo");
 }
 

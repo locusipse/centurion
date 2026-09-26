@@ -2424,6 +2424,11 @@ auto engine::recover_and_reconcile(state& runtime) -> std::expected<void, error>
 }
 
 auto engine::register_activities(state& runtime) -> std::expected<void, error> {
+  // Created FIRST: registrations below bind handlers to these executors by
+  // reference, and a reference to a not-yet-created executor is a reference
+  // to null, which segfaulted the first command.exec launch (task 6937).
+  runtime._executor    = std::make_unique<async::thread_executor>();
+  runtime._io_executor = std::make_unique<async::io_executor>();
   if (runtime._configuration.test_.on_phase_enter_) {
     runtime._configuration.test_.on_phase_enter_("register_activities");
   }
@@ -2672,9 +2677,7 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
     return std::unexpected(error(error_code::registration, std::format("register console response activity prerequisite: {}",
                                                                        response_activity_probe.error())));
   }
-  runtime._executor    = std::make_unique<async::thread_executor>();
-  runtime._io_executor = std::make_unique<async::io_executor>();
-  auto refreshed       = runtime._model_refresh->refresh(
+  auto refreshed = runtime._model_refresh->refresh(
       {.source_         = store::model_discovery_source::startup,
        .principal_      = std::nullopt,
        .request_id_     = std::nullopt,
