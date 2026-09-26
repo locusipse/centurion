@@ -51,6 +51,43 @@ auto read_credential_file(const std::filesystem::path& file) -> std::expected<se
 
 } // namespace
 
+auto redact(std::string_view text, const secret& credential) -> std::string {
+  constexpr std::string_view replacement = "[redacted]";
+  const auto                 value       = credential.reveal();
+  if (value.empty()) {
+    return std::string(text);
+  }
+  const auto  masked = value.size() >= 12U;
+  const auto  prefix = value.substr(0, 8);
+  const auto  suffix = value.substr(value.size() - 4);
+  std::string out;
+  std::size_t at = 0;
+  while (at < text.size()) {
+    if (text.substr(at).starts_with(value)) {
+      out += replacement;
+      at += value.size();
+      continue;
+    }
+    if (masked && text.substr(at).starts_with(prefix)) {
+      // The prefix, then a run of '*' and the suffix when they follow.
+      auto end   = at + prefix.size();
+      auto stars = end;
+      while (stars < text.size() && text[stars] == '*') {
+        ++stars;
+      }
+      if (stars > end && text.substr(stars).starts_with(suffix)) {
+        end = stars + suffix.size();
+      }
+      out += replacement;
+      at = end;
+      continue;
+    }
+    out += text[at];
+    ++at;
+  }
+  return out;
+}
+
 auto credential_variable(std::string_view vendor) noexcept -> std::string_view {
   if (vendor == "claude") {
     return "ANTHROPIC_API_KEY";

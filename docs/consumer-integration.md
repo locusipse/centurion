@@ -306,6 +306,13 @@ once as `provider.workspace_busy` and is never queued. Each launch leaves a
 `provider_agent` row in the command execution ledger, naming the projected
 policy digest.
 
+A vendor's credential reaches only its child, under the vendor's own
+variable. Vendor output is not trusted to keep it private: every string the
+vendor produces is scrubbed of the whole value before anything is returned or
+persisted. That covers the answer, the session id, the captured output and
+the diagnostics. The masked `first8***last4` form a vendor may echo for a
+rejected key is scrubbed too, and so is the first-8 prefix on its own.
+
 The daemon installs and publishes each bundle after it migrates and before it
 serves, so a caller that reaches a ready daemon reaches a populated catalog. The
 manifest is closed — an unknown key is refused — and both digests are computed

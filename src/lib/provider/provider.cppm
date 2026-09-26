@@ -94,7 +94,8 @@ struct request {
  * There is no formatter and no stream operator, so a secret cannot reach a
  * diagnostic, a log line or a JSON document through `std::format` or `<<`:
  * such code does not compile. `reveal()` is the one way out, and its only
- * caller is the environment handed to the child (task 6599).
+ * callers are the environment handed to the child and `redact`, which
+ * removes the value from what the child says back (task 6599).
  */
 class secret {
   std::string _value;
@@ -109,6 +110,23 @@ public:
     return _value;
   }
 };
+
+/**
+ * @brief `text` with every form of `credential` a vendor is known to echo replaced by `[redacted]`.
+ *
+ * Vendor output is not under Centurion's control, so a credential is kept out
+ * of what is persisted by scrubbing what the vendor said, not by trusting it:
+ *
+ * - the whole value;
+ * - the masked form codex 0.157.0 echoes for a rejected key: the first 8
+ *   characters, a run of `*`, and the last 4 (tests/provider/captures);
+ * - the first 8 characters on their own, since a masked form in any other
+ *   shape still starts with them.
+ *
+ * The masked forms apply only to a value of at least 12 characters: for a
+ * shorter one, 8 characters would reveal most of it and are removed with it.
+ */
+[[nodiscard]] auto redact(std::string_view text, const secret& credential) -> std::string;
 
 /**
  * @brief The variable a vendor CLI reads its credential from.
@@ -294,8 +312,12 @@ public:
   exec::command_request request_;  /**< What to supervise. */
   exec::launch_observer observer_; /**< Stream parsing, early stop, and the caller's cancellation. */
 
-  /** @brief Build around one vendor's parser; use `prepare_provider`. */
-  prepared_launch(std::string vendor, std::unique_ptr<stream_parser> parser);
+  /**
+   * @brief Build around one vendor's parser; use `prepare_provider`.
+   * @param credential The secret handed to the child, if any: `finish` scrubs
+   *   it from everything the vendor said before the outcome leaves.
+   */
+  prepared_launch(std::string vendor, std::unique_ptr<stream_parser> parser, std::optional<secret> credential = std::nullopt);
   ~prepared_launch();
   prepared_launch(const prepared_launch&)                    = delete;
   auto operator=(const prepared_launch&) -> prepared_launch& = delete;
@@ -312,7 +334,9 @@ public:
   /**
    * @brief Classify the finished run.
    * @param process What the supervisor returned, or why it could not start.
-   * @return The attempt's outcome; `process` is moved into it.
+   * @return The attempt's outcome; `process` is moved into it. Its final
+   *   text, session id, diagnostic, and captured stdout and stderr have the
+   *   credential redacted.
    */
   [[nodiscard]] auto finish(std::expected<exec::command_outcome, exec::error> process) -> provider_outcome;
 };

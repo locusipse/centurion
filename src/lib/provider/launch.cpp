@@ -133,14 +133,35 @@ struct prepared_launch::state {
   std::string                    vendor_;
   std::unique_ptr<stream_parser> parser_;
   line_feed                      feed_;
+  std::optional<secret>          credential_;
 
-  state(std::string vendor, std::unique_ptr<stream_parser> parser)
-      : vendor_(std::move(vendor)), parser_(std::move(parser)), feed_(*parser_) {
+  state(std::string vendor, std::unique_ptr<stream_parser> parser, std::optional<secret> credential)
+      : vendor_(std::move(vendor)), parser_(std::move(parser)), feed_(*parser_), credential_(std::move(credential)) {
+  }
+
+  /** @brief Scrub the credential from everything the vendor said. */
+  auto scrub(provider_outcome& outcome) const -> void {
+    if (!credential_) {
+      return;
+    }
+    const auto clean          = [this](std::string& text) { text = redact(text, *credential_); };
+    const auto clean_optional = [&clean](std::optional<std::string>& text) {
+      if (text) {
+        clean(*text);
+      }
+    };
+    clean_optional(outcome.stream_.final_text_);
+    clean_optional(outcome.stream_.session_id_);
+    clean(outcome.diagnostic_);
+    if (outcome.process_) {
+      clean(outcome.process_->standard_output_);
+      clean(outcome.process_->standard_error_);
+    }
   }
 };
 
-prepared_launch::prepared_launch(std::string vendor, std::unique_ptr<stream_parser> parser)
-    : _state(std::make_unique<state>(std::move(vendor), std::move(parser))) {
+prepared_launch::prepared_launch(std::string vendor, std::unique_ptr<stream_parser> parser, std::optional<secret> credential)
+    : _state(std::make_unique<state>(std::move(vendor), std::move(parser), std::move(credential))) {
 }
 
 prepared_launch::~prepared_launch() = default;
@@ -163,6 +184,7 @@ auto prepared_launch::finish(std::expected<exec::command_outcome, exec::error> p
   if (!process) {
     outcome.class_      = provider_class::spawn_failed;
     outcome.diagnostic_ = exec::redacted_message(process.error());
+    _state->scrub(outcome);
     return outcome;
   }
   // The terminal object must be PROVABLE: present in the transcript that was
@@ -181,6 +203,7 @@ auto prepared_launch::finish(std::expected<exec::command_outcome, exec::error> p
   outcome.class_      = classify(outcome.stream_, *process);
   outcome.diagnostic_ = diagnostic_for(outcome.class_, outcome.stream_, *process);
   outcome.process_    = std::move(*process);
+  _state->scrub(outcome);
   return outcome;
 }
 
@@ -197,12 +220,13 @@ auto prepare_provider(const config::provider_settings& settings, const request& 
     return std::unexpected(std::move(refused));
   }
 
-  auto prepared      = std::make_unique<prepared_launch>(settings.vendor_, parser_for(settings.vendor_));
+  auto environment   = provider_environment(settings, *credential);
+  auto prepared      = std::make_unique<prepared_launch>(settings.vendor_, parser_for(settings.vendor_), std::move(*credential));
   prepared->request_ = exec::command_request{
       .executable_        = settings.command_,
       .arguments_         = argv_for(settings, request),
       .working_directory_ = launch.workspace_root_,
-      .environment_       = provider_environment(settings, *credential),
+      .environment_       = std::move(environment),
       .deadline_          = request.deadline_.value_or(settings.default_deadline_.value_or(launch.default_deadline_)),
       .termination_grace_ = launch.termination_grace_,
       .output_limit_      = launch.output_limit_,

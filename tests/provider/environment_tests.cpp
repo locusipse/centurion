@@ -252,3 +252,22 @@ TEST_CASE("a file credential is re-checked when it is read", "[provider][credent
   REQUIRE_FALSE(empty.has_value());
   CHECK(empty.error().contains("empty"));
 }
+
+TEST_CASE("redact removes every form of a credential a vendor is known to echo", "[provider][credential][6599]") {
+  const centurion::provider::secret key("sk-inval-0123456789-6599");
+  using centurion::provider::redact;
+  CHECK(redact("key sk-inval-0123456789-6599 rejected", key) == "key [redacted] rejected");
+  // codex 0.157.0's masked form, and the same shape with any run of stars.
+  CHECK(redact("Incorrect API key provided: sk-inval***6599.", key) == "Incorrect API key provided: [redacted].");
+  CHECK(redact("sk-inval*6599 and sk-inval**********6599", key) == "[redacted] and [redacted]");
+  // A masked form in another shape still starts with the prefix.
+  CHECK(redact("key sk-inval...6599", key) == "key [redacted]...6599");
+  CHECK(redact("twice: sk-inval-0123456789-6599sk-inval-0123456789-6599", key) == "twice: [redacted][redacted]");
+  CHECK(redact("nothing to see", key) == "nothing to see");
+  CHECK(redact("", key).empty());
+
+  // A short value: the prefix would be most of it, so only the whole value
+  // is matched, and text sharing its first characters is left alone.
+  const centurion::provider::secret short_key("abcdefgh12");
+  CHECK(redact("abcdefgh12 and abcdefghXY", short_key) == "[redacted] and abcdefghXY");
+}

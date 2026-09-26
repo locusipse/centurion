@@ -458,6 +458,8 @@ auto main(int argc, char** argv) -> int {
   if (behaviour == "echo-env") {
     start(call);
     const auto environment = environment_json();
+    // On stderr too, so a test can see what reaches both captured streams.
+    std::fprintf(stderr, "%s\n", environment.c_str());
     message(call, environment);
     finish(call, environment);
     return 0;

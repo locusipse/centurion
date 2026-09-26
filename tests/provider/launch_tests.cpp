@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <csignal>
+#include <cstdlib>
 
 import centurion.config;
 import centurion.exec;
@@ -220,4 +221,42 @@ TEST_CASE("a caller's stop is cancelled, not timeout", "[provider][launch][6600]
   const auto outcome = run_provider(fixture_settings(), *request, launch);
   CHECK(name_of(outcome) == "cancelled");
   CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds{10});
+}
+
+TEST_CASE("the outcome carries no credential the vendor echoed, in any field", "[provider][launch][credential][6599]") {
+  // finish() is the one place every vendor-derived string passes, so it is
+  // where the credential is scrubbed: the answer, the captured stdout and
+  // stderr, and a diagnostic that quotes the supervisor.
+  constexpr std::string_view canary = "cnry-launch-6599-R2mW8qZt";
+  REQUIRE(::setenv("CENTURION_6599_LAUNCH", std::string(canary).c_str(), 1) == 0);
+  auto settings        = fixture_settings();
+  settings.credential_ = centurion::config::provider_credential{
+      .source_ = centurion::config::credential_source::environment, .variable_ = "CENTURION_6599_LAUNCH", .file_ = {}};
+
+  SECTION("an answer echoing the environment") {
+    const scratch_directory scratch("canary-echo");
+    auto                    request = parse_request(
+        "fixture", R"json({"vendor":"fixture","brief":"fixture:echo-env","workspace":"w","tool_access":"read-only"})json");
+    REQUIRE(request.has_value());
+    const auto outcome = run_provider(settings, *request, launch_in(scratch));
+    REQUIRE(name_of(outcome) == "succeeded");
+    REQUIRE(outcome.process_.has_value());
+    CHECK(outcome.process_->standard_output_.contains("[redacted]"));
+    CHECK_FALSE(outcome.process_->standard_output_.contains(canary));
+    CHECK(outcome.process_->standard_error_.contains("[redacted]"));
+    CHECK_FALSE(outcome.process_->standard_error_.contains(canary));
+    CHECK_FALSE(outcome.stream_.final_text_.value_or("").contains(canary));
+  }
+  SECTION("a diagnostic quoting a path that contains it") {
+    const scratch_directory scratch("canary-spawn");
+    settings.command_ = scratch.path() / std::string(canary);
+    auto request =
+        parse_request("fixture", R"json({"vendor":"fixture","brief":"b","workspace":"w","tool_access":"read-only"})json");
+    REQUIRE(request.has_value());
+    const auto outcome = run_provider(settings, *request, launch_in(scratch));
+    REQUIRE(name_of(outcome) == "spawn_failed");
+    CHECK(outcome.diagnostic_.contains("[redacted]"));
+    CHECK_FALSE(outcome.diagnostic_.contains(canary));
+  }
+  ::unsetenv("CENTURION_6599_LAUNCH");
 }
