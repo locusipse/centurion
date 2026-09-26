@@ -1256,3 +1256,46 @@ TEST_CASE("token reservations share one ceiling, settle once, and charge overrun
   CHECK_FALSE(activities.settle_tokens(settlement(d, 1U, token_settlement_basis::reported)).has_value());
   CHECK(tokens_used(activities, run) == 125U);
 }
+
+TEST_CASE("a completion larger than its reservation is refused, not silently left reserved", "[store][activity][budget][6941]") {
+  // ADR-0043: completion records actual BOUNDED usage. A result over its
+  // reservation used to commit anyway while its settlement matched no row,
+  // so the reservation stayed `reserved` forever and the run was never
+  // charged for what it consumed.
+  activity_workspace workspace("oversized-completion");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  const auto run = create_running_run(workflows, "019a7100-0001-7000-8000-000000000001", "019a7100-0001-7000-8000-000000000002",
+                                      "019a7100-0001-7000-8000-000000000003", "019a7100-0001-7000-8000-000000000004",
+                                      "019a7100-0001-7000-8000-000000000005");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "019a7100-0001-7000-8000-000000000010", "019a7100-0001-7000-8000-000000000011",
+                                         "oversized", centurion::store::activity_effect::idempotent, 'd', 10))
+              .has_value());
+  auto request                      = claim_request("019a7100-0001-7000-8000-000000000012", "worker-oversized", 20, 600);
+  request.result_bytes_reservation_ = 4U;
+  auto claimed                      = activities.claim_next(request);
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  REQUIRE((**claimed).reservation_.has_value());
+  CHECK((**claimed).reservation_->result_bytes_reserved_ == 4U);
+
+  // {"value":"done"} is 16 bytes against a 4-byte reservation.
+  auto completion           = complete_request(**claimed, "019a7100-0001-7000-8000-000000000013", 30);
+  completion.evidence_json_ = "0";
+  auto completed            = activities.complete(completion);
+  REQUIRE_FALSE(completed.has_value());
+  CHECK(completed.error().message().contains("reservation"));
+  // Nothing moved: the activity is still running and the reservation held.
+  auto activity = activities.find("019a7100-0001-7000-8000-000000000010");
+  REQUIRE(activity.has_value());
+  REQUIRE(activity->has_value());
+  CHECK((**activity).status_ == centurion::store::activity_status::running);
+  auto reservation = activities.resource_reservation((**claimed).attempt_.id_);
+  REQUIRE(reservation.has_value());
+  REQUIRE(reservation->has_value());
+  CHECK((**reservation).status_ == "reserved");
+}
