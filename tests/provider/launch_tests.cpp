@@ -176,6 +176,23 @@ TEST_CASE("a transcript that outgrows its ceiling is output_limit", "[provider][
   CHECK(name_of(outcome) == "output_limit");
 }
 
+TEST_CASE("an answer inside the ceiling still succeeds when later output overflows it", "[provider][launch][6600]") {
+  // The complement of output_limit: the terminal object is in the retained
+  // transcript, so it is provable, whatever was cut after it.
+  const scratch_directory scratch("chatter");
+  auto                    launch = launch_in(scratch);
+  launch.output_limit_           = 64U * 1024U;
+  auto request = parse_request("fixture", R"json({"vendor":"fixture","brief":"fixture:succeed-then-chatter","workspace":"w",
+      "tool_access":"read-only"})json");
+  REQUIRE(request.has_value());
+  const auto outcome = run_provider(fixture_settings(), *request, launch);
+  INFO(outcome.diagnostic_);
+  REQUIRE(outcome.process_.has_value());
+  CHECK(outcome.process_->output_truncated_);
+  CHECK(name_of(outcome) == "succeeded");
+  CHECK(outcome.stream_.final_text_ == std::optional<std::string>{"fixture reply"});
+}
+
 TEST_CASE("a CLI that cannot be started is spawn_failed", "[provider][launch][6600]") {
   const scratch_directory scratch("spawn");
   auto                    settings = fixture_settings();

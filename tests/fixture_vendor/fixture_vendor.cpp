@@ -385,6 +385,16 @@ auto main(int argc, char** argv) -> int {
   if (behaviour == "succeed") {
     return succeed(call);
   }
+  if (behaviour == "succeed-then-chatter") {
+    // Answers first, then keeps writing: the answer is inside any ceiling that
+    // holds the first few lines, even though the transcript overflows later.
+    succeed(call);
+    const std::string filler(1024, 'x');
+    for (int line = 0; line < 512; ++line) {
+      message(call, filler);
+    }
+    return 0;
+  }
   if (behaviour == "succeed-then-hang") {
     succeed(call);
     hang_forever();

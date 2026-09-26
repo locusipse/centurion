@@ -63,6 +63,8 @@ auto classify(const stream_verdict& stream, const exec::command_outcome& process
   if (stream.terminal_) {
     return stream.terminal_error_ ? provider_class::vendor_error : provider_class::succeeded;
   }
+  // No provable terminal object: a ceiling that cut the transcript is the
+  // reason, ahead of however the process then ended.
   if (process.output_truncated_) {
     return provider_class::output_limit;
   }
@@ -172,6 +174,19 @@ auto run_provider(const config::provider_settings& settings, const request& requ
     outcome.class_      = provider_class::spawn_failed;
     outcome.diagnostic_ = exec::redacted_message(process.error());
     return outcome;
+  }
+  // The terminal object must be PROVABLE: present in the transcript that was
+  // retained, which is the evidence (tech spec D4/D6). The live parser was
+  // offered every byte, including any past the ceiling, so its terminal
+  // fields are re-derived from what was kept. Refusal detection keeps the
+  // live answer: stopping early was right whatever the ceiling later cut.
+  if (process->output_truncated_) {
+    const auto live = outcome.stream_;
+    auto       kept = parser_for(settings.vendor_);
+    consume_transcript(*kept, process->standard_output_);
+    outcome.stream_               = kept->verdict();
+    outcome.stream_.blocked_      = live.blocked_;
+    outcome.stream_.error_status_ = live.error_status_;
   }
   outcome.class_      = classify(outcome.stream_, *process);
   outcome.diagnostic_ = diagnostic_for(outcome.class_, outcome.stream_, *process);
