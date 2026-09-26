@@ -129,47 +129,37 @@ auto provider_class_name(provider_class which) noexcept -> std::string_view {
   return "unproven";
 }
 
-auto run_provider(const config::provider_settings& settings, const request& request, const launch_setting& launch)
-    -> provider_outcome {
-  auto credential = read_credential(settings.credential_);
-  if (!credential) {
-    // Credentials missing is a refusal like any other (tech spec D8), and
-    // nothing is started without them.
-    provider_outcome refused;
-    refused.class_           = provider_class::blocked;
-    refused.stream_.blocked_ = blocked_reason::authentication;
-    refused.diagnostic_      = credential.error();
-    return refused;
+struct prepared_launch::state {
+  std::string                    vendor_;
+  std::unique_ptr<stream_parser> parser_;
+  line_feed                      feed_;
+
+  state(std::string vendor, std::unique_ptr<stream_parser> parser)
+      : vendor_(std::move(vendor)), parser_(std::move(parser)), feed_(*parser_) {
   }
+};
 
-  auto      parser = parser_for(settings.vendor_);
-  line_feed feed(*parser);
+prepared_launch::prepared_launch(std::string vendor, std::unique_ptr<stream_parser> parser)
+    : _state(std::make_unique<state>(std::move(vendor), std::move(parser))) {
+}
 
-  exec::launch_observer observer;
-  observer.stop      = launch.stop_;
-  observer.on_output = [&feed, &parser](std::string_view chunk) {
-    feed.feed(chunk);
-    // The first refusal ends the run: the verdict cannot change, and the
-    // vendor would otherwise retry for minutes.
-    return !parser->verdict().blocked_.has_value();
-  };
+prepared_launch::~prepared_launch() = default;
 
-  auto process = exec::run(exec::command_request{.executable_        = settings.command_,
-                                                 .arguments_         = argv_for(settings, request),
-                                                 .working_directory_ = launch.workspace_root_,
-                                                 .environment_       = provider_environment(settings, *credential),
-                                                 .deadline_          = request.deadline_.value_or(
-                                                     settings.default_deadline_.value_or(launch.default_deadline_)),
-                                                 .termination_grace_ = launch.termination_grace_,
-                                                 .output_limit_      = launch.output_limit_,
-                                                 .limits_            = exec::default_limits(exec::workload_kind::provider_agent),
-                                                 .transcript_        = launch.transcript_,
-                                                 .scratch_           = attempt_scratch_for(launch.attempt_root_)},
-                           observer);
-  feed.finish();
+auto prepared_launch::verdict() const -> const stream_verdict& {
+  return _state->parser_->verdict();
+}
 
+auto prepared_launch::offer(std::string_view chunk) -> bool {
+  _state->feed_.feed(chunk);
+  // The first refusal ends the run: the verdict cannot change, and the
+  // vendor would otherwise retry for minutes.
+  return !_state->parser_->verdict().blocked_.has_value();
+}
+
+auto prepared_launch::finish(std::expected<exec::command_outcome, exec::error> process) -> provider_outcome {
+  _state->feed_.finish();
   provider_outcome outcome;
-  outcome.stream_ = parser->verdict();
+  outcome.stream_ = _state->parser_->verdict();
   if (!process) {
     outcome.class_      = provider_class::spawn_failed;
     outcome.diagnostic_ = exec::redacted_message(process.error());
@@ -182,7 +172,7 @@ auto run_provider(const config::provider_settings& settings, const request& requ
   // live answer: stopping early was right whatever the ceiling later cut.
   if (process->output_truncated_) {
     const auto live = outcome.stream_;
-    auto       kept = parser_for(settings.vendor_);
+    auto       kept = parser_for(_state->vendor_);
     consume_transcript(*kept, process->standard_output_);
     outcome.stream_               = kept->verdict();
     outcome.stream_.blocked_      = live.blocked_;
@@ -192,6 +182,46 @@ auto run_provider(const config::provider_settings& settings, const request& requ
   outcome.diagnostic_ = diagnostic_for(outcome.class_, outcome.stream_, *process);
   outcome.process_    = std::move(*process);
   return outcome;
+}
+
+auto prepare_provider(const config::provider_settings& settings, const request& request, const launch_setting& launch)
+    -> std::expected<std::unique_ptr<prepared_launch>, provider_outcome> {
+  auto credential = read_credential(settings.credential_);
+  if (!credential) {
+    // Credentials missing is a refusal like any other (tech spec D8), and
+    // nothing is started without them.
+    provider_outcome refused;
+    refused.class_           = provider_class::blocked;
+    refused.stream_.blocked_ = blocked_reason::authentication;
+    refused.diagnostic_      = credential.error();
+    return std::unexpected(std::move(refused));
+  }
+
+  auto prepared      = std::make_unique<prepared_launch>(settings.vendor_, parser_for(settings.vendor_));
+  prepared->request_ = exec::command_request{
+      .executable_        = settings.command_,
+      .arguments_         = argv_for(settings, request),
+      .working_directory_ = launch.workspace_root_,
+      .environment_       = provider_environment(settings, *credential),
+      .deadline_          = request.deadline_.value_or(settings.default_deadline_.value_or(launch.default_deadline_)),
+      .termination_grace_ = launch.termination_grace_,
+      .output_limit_      = launch.output_limit_,
+      .limits_            = exec::default_limits(exec::workload_kind::provider_agent),
+      .transcript_        = launch.transcript_,
+      .scratch_           = attempt_scratch_for(launch.attempt_root_)};
+  prepared->observer_.stop = launch.stop_;
+  // The observer refers into the prepared launch, which is never moved.
+  prepared->observer_.on_output = [raw = prepared.get()](std::string_view chunk) { return raw->offer(chunk); };
+  return prepared;
+}
+
+auto run_provider(const config::provider_settings& settings, const request& request, const launch_setting& launch)
+    -> provider_outcome {
+  auto prepared = prepare_provider(settings, request, launch);
+  if (!prepared) {
+    return std::move(prepared.error());
+  }
+  return (*prepared)->finish(exec::run((*prepared)->request_, (*prepared)->observer_));
 }
 
 } // namespace centurion::provider

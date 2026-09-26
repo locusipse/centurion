@@ -275,6 +275,56 @@ struct launch_setting {
 };
 
 /**
+ * @brief One attempt, prepared but not yet run.
+ *
+ * Holds the supervised request and the observer that feeds the vendor's
+ * stream to its parser and stops the run on the first refusal. The observer
+ * refers into this object, so it is handed out by `unique_ptr` and never
+ * moved. Run `request_` under `observer_` by whatever means the caller needs
+ * (directly, or through the recorded launch), then pass the result to
+ * `finish` for the classified outcome.
+ */
+class prepared_launch {
+  struct state;
+  std::unique_ptr<state> _state;
+
+public:
+  exec::command_request request_;  /**< What to supervise. */
+  exec::launch_observer observer_; /**< Stream parsing, early stop, and the caller's cancellation. */
+
+  /** @brief Build around one vendor's parser; use `prepare_provider`. */
+  prepared_launch(std::string vendor, std::unique_ptr<stream_parser> parser);
+  ~prepared_launch();
+  prepared_launch(const prepared_launch&)                    = delete;
+  auto operator=(const prepared_launch&) -> prepared_launch& = delete;
+
+  /** @brief What the stream has established so far. */
+  [[nodiscard]] auto verdict() const -> const stream_verdict&;
+
+  /**
+   * @brief Feed one chunk of stdout to the parser: the body of `observer_.on_output`.
+   * @return Whether the run should continue: false once the stream shows a refusal.
+   */
+  auto offer(std::string_view chunk) -> bool;
+
+  /**
+   * @brief Classify the finished run.
+   * @param process What the supervisor returned, or why it could not start.
+   * @return The attempt's outcome; `process` is moved into it.
+   */
+  [[nodiscard]] auto finish(std::expected<exec::command_outcome, exec::error> process) -> provider_outcome;
+};
+
+/**
+ * @brief Prepare one attempt: read the credential, build argv, environment and parser.
+ * @return The prepared launch, or the outcome when nothing may start (a missing
+ *   credential is `blocked`, tech spec D8).
+ */
+[[nodiscard]] auto prepare_provider(const config::provider_settings& settings, const request& request,
+                                    const launch_setting& launch)
+    -> std::expected<std::unique_ptr<prepared_launch>, provider_outcome>;
+
+/**
  * @brief Run one provider attempt end to end and classify it.
  * @param settings The vendor's configuration.
  * @param request The validated request.
