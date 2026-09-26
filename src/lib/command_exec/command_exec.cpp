@@ -5,6 +5,7 @@
 module centurion.command_exec;
 
 import centurion.crypto;
+import centurion.recorded_launch;
 import etc.json;
 import std;
 
@@ -324,10 +325,49 @@ auto registration(descriptor_kind kind, handler_settings settings) -> activity::
           co_return refusal("command_exec.not_permitted", built.error());
         }
 
-        // Off the executor's thread: the runtime's thread_executor has one
-        // thread shared with workflow evaluation and every other activity,
-        // and a command may run for its whole deadline.
-        auto outcome = co_await async::offload([&built] { return exec::run(*built); });
+        // The activity's cancellation reaches the child: a cancelled run ends
+        // the command's group rather than waiting out its deadline.
+        exec::launch_observer observer;
+        observer.stop = context.cancellation_;
+
+        std::expected<exec::command_outcome, exec::error> outcome = std::unexpected(exec::error{});
+        if (shared->ledger_) {
+          // Recorded: the ledger row exists before the child does, and the
+          // outcome is written on every terminal path (ADR-0059).
+          auto recorded = co_await recorded_launch::launch(
+              recorded_launch::launch_record{.database_          = *shared->ledger_,
+                                             .activity_id_       = context.claim_.activity_.id_,
+                                             .attempt_id_        = context.claim_.attempt_.id_,
+                                             .workspace_id_      = std::nullopt,
+                                             .kind_              = store::command_kind::command,
+                                             .policy_entry_name_ = "command.exec",
+                                             .policy_digest_     = shared->policy_digest_,
+                                             .network_access_    = store::default_network_access(store::command_kind::command)},
+              *built, observer, [](const exec::command_outcome& ran) {
+                if (ran.disposition_ == exec::disposition::timed_out) {
+                  return store::command_terminal_class::timed_out;
+                }
+                if (ran.disposition_ == exec::disposition::cancelled) {
+                  return store::command_terminal_class::cancelled;
+                }
+                return ran.disposition_ == exec::disposition::exited && ran.exit_status_ == 0
+                           ? store::command_terminal_class::completed
+                           : store::command_terminal_class::failed;
+              });
+          if (!recorded) {
+            co_return refusal("command_exec.ledger_unavailable", recorded.error());
+          }
+          if (recorded->spawn_error_) {
+            outcome = std::unexpected(*recorded->spawn_error_);
+          } else {
+            outcome = std::move(*recorded->process_);
+          }
+        } else {
+          // Off the executor's thread: the runtime's thread_executor has one
+          // thread shared with workflow evaluation and every other activity,
+          // and a command may run for its whole deadline.
+          outcome = co_await async::offload([&built, &observer] { return exec::run(*built, observer); });
+        }
         if (!outcome) {
           // The command could not be RUN, which is not the same as the command
           // failing — ADR-0058 keeps those apart, and so does this: the

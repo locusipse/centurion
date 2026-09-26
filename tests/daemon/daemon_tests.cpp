@@ -1004,6 +1004,151 @@ TEST_CASE("a workflow can resolve command.exec with the effect its descriptor pr
   CHECK(registry->is_authorized("command.exec.write@1"));
 }
 
+TEST_CASE("a workflow's command.exec launch leaves a ledger row naming its policy revision",
+          "[daemon][command_exec][ledger][6937]") {
+  // The wiring end to end: the engine hands command.exec the daemon's own
+  // database, so a launch a workflow really makes is recorded against the
+  // revision projected at startup. A handler composed without the ledger
+  // would run the command and leave no evidence at all.
+  daemon_workspace workspace;
+  const auto       policy_path = workspace.path() / "ledger-policy.json";
+  {
+    std::ofstream document(policy_path);
+    document << R"json({
+      "entries": [
+        {"name": "planar.cli.read", "binary": "/bin/echo", "verb": ["task", "show"],
+         "effect": "idempotent", "workspace_cwd": false}
+      ]
+    })json";
+  }
+  REQUIRE(run_daemon(centurion::daemon::runtime_configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
+              .has_value());
+  std::mutex                                      outcome_mutex;
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    auto             result = run_daemon(centurion::daemon::runtime_configuration{
+        .database_path_            = workspace.database_path(),
+        .command_policy_path_      = policy_path,
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .max_workflow_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+    });
+    std::scoped_lock lock(outcome_mutex);
+    outcome = std::move(result);
+  });
+
+  // Seeded after startup, as the continuous-admission test does, so the
+  // supervisor's own admission path admits it.
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  // Seeded at the CURRENT time: the run's budget deadline is 30 minutes from
+  // its creation, and seed_pending_fake_run's fixed timestamp is years past,
+  // so no activity of that run could reserve anything.
+  const auto  now_ms = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
+  std::string run_id;
+  {
+    auto                                  database = open_database(workspace.database_path());
+    centurion::store::workflow_repository workflows(database);
+    REQUIRE(workflows
+                .insert_definition(centurion::store::workflow_definition{
+                    .id_                    = "019c0000-0000-7000-8000-000000000601",
+                    .name_                  = "command-exec-ledger",
+                    .version_               = 1,
+                    .source_                = "local result = workflow.activity(\"run\", \"command.exec.read@1\", "
+                                              "'{\"entry\":\"planar.cli.read\"}')\nreturn workflow.complete(result)\n",
+                    .source_sha256_         = std::string(64, 'c'),
+                    .lua_version_           = "5.5",
+                    .engine_version_        = "lua-5.5-v3",
+                    .capabilities_json_     = "{}",
+                    .default_policy_json_   = "{}",
+                    .origin_                = centurion::store::workflow_origin::builtin,
+                    .created_by_session_id_ = std::nullopt,
+                    .created_at_            = now_ms,
+                })
+                .has_value());
+    auto run = workflows.create_run(centurion::store::new_workflow_run{
+        .id_                    = "019c0000-0000-7000-8000-000000000610",
+        .definition_id_         = "019c0000-0000-7000-8000-000000000601",
+        .parent_run_id_         = std::nullopt,
+        .root_run_id_           = std::nullopt,
+        .continued_from_run_id_ = std::nullopt,
+        .history_generation_    = 0,
+        .parent_command_key_    = std::nullopt,
+        .input_json_            = "{}",
+        .policy_snapshot_json_  = default_admission_snapshots().first,
+        .budget_snapshot_json_  = default_admission_snapshots().second,
+        .auto_resume_           = true,
+        .event_id_              = "019c0000-0000-7000-8000-000000000611",
+        .correlation_id_        = "019c0000-0000-7000-8000-000000000610",
+        .started_payload_json_  = "{}",
+        .created_at_            = now_ms,
+    });
+    REQUIRE(run.has_value());
+    run_id = run->id_;
+  }
+
+  std::optional<centurion::store::run_status> final_status;
+  const auto                                  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (std::chrono::steady_clock::now() < deadline) {
+    auto                                  database = open_database(workspace.database_path());
+    centurion::store::workflow_repository workflows(database);
+    auto                                  run = workflows.run(run_id);
+    if (run.has_value() && run->has_value() &&
+        ((**run).status_ == centurion::store::run_status::completed || (**run).status_ == centurion::store::run_status::failed)) {
+      final_status = (**run).status_;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  daemon.request_stop();
+  daemon.join();
+  {
+    std::scoped_lock lock(outcome_mutex);
+    REQUIRE(outcome.has_value());
+    INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
+    CHECK(outcome->has_value());
+  }
+  REQUIRE(final_status == std::optional{centurion::store::run_status::completed});
+
+  auto                                        database = open_database(workspace.database_path());
+  centurion::store::command_policy_repository policies(database);
+  auto                                        current = policies.current("command.exec");
+  REQUIRE(current.has_value());
+  REQUIRE(current->has_value());
+
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(workspace.database_path().c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* rows{};
+  REQUIRE(sqlite3_prepare_v2(connection,
+                             "select kind, policy_entry_name, policy_digest, terminal_class, exit_status, "
+                             "standard_output_bytes, executable_path from command_executions",
+                             -1, &rows, nullptr) == SQLITE_OK);
+  std::vector<std::array<std::string, 7>> recorded;
+  while (sqlite3_step(rows) == SQLITE_ROW) {
+    std::array<std::string, 7> row;
+    for (int column = 0; column < 7; ++column) {
+      const auto* text                      = sqlite3_column_text(rows, column);
+      row[static_cast<std::size_t>(column)] = text == nullptr ? "<null>" : reinterpret_cast<const char*>(text);
+    }
+    recorded.push_back(row);
+  }
+  sqlite3_finalize(rows);
+  sqlite3_close(connection);
+
+  REQUIRE(recorded.size() == 1U);
+  CHECK(recorded[0][0] == "command");
+  CHECK(recorded[0][1] == "command.exec");
+  CHECK(recorded[0][2] == (*current)->digest_);
+  CHECK(recorded[0][3] == "completed");
+  CHECK(recorded[0][4] == "0");
+  CHECK(recorded[0][5] == "9"); // "task show\n"
+  CHECK(recorded[0][6] == "/bin/echo");
+}
+
 TEST_CASE("a malformed command policy fails startup by name", "[daemon][command_exec][6931]") {
   // ADR-0055's posture for a malformed bundle, for the same reason: a silently
   // smaller allowlist looks like a permission puzzle at the call site, hours

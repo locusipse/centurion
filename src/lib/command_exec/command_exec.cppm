@@ -85,6 +85,16 @@ struct handler_settings {
   std::chrono::milliseconds deadline_{std::chrono::seconds{120}};
   /** @brief Bytes retained per stream. */
   std::size_t output_limit_{1U << 20U};
+  /**
+   * @brief Where to record each launch in the execution ledger (task 6937).
+   *
+   * When set, every launch leaves a `command_executions` row: policy lineage,
+   * argument digest, exit status, byte counts. Absent, launches run
+   * unrecorded, as a handler composed without a database must.
+   */
+  std::optional<store::options> ledger_{};
+  /** @brief Digest of the projected `command.exec` policy revision the ledger rows name. */
+  std::string policy_digest_{};
 };
 
 /**

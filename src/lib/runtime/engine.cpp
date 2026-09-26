@@ -2594,10 +2594,15 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       // evaluator registration already holds in this function.
       auto stock_registered = runtime._configuration.extensions_->register_extension(
           stock_descriptor,
-          command_exec::extension_factory(kind, command_exec::handler_settings{.policy_           = *policy,
-                                                                               .daemon_directory_ = daemon_directory,
-                                                                               .deadline_         = std::chrono::seconds{120},
-                                                                               .output_limit_     = 1U << 20U}),
+          command_exec::extension_factory(
+              kind, command_exec::handler_settings{.policy_           = *policy,
+                                                   .daemon_directory_ = daemon_directory,
+                                                   .deadline_         = std::chrono::seconds{120},
+                                                   .output_limit_     = 1U << 20U,
+                                                   // Every launch leaves a ledger row naming the
+                                                   // revision projected just above (task 6937).
+                                                   .ledger_        = store::options{.path_ = runtime._database->path()},
+                                                   .policy_digest_ = policy->digest_}),
           *runtime._executor);
       if (!stock_registered) {
         return std::unexpected(

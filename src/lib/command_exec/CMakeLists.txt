@@ -15,4 +15,5 @@ set_target_properties(centurion_command_exec PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_command_exec
   PUBLIC centurion::activity centurion::async centurion::exec centurion::extension centurion::store
+         centurion::recorded_launch
   PRIVATE centurion::options centurion::warnings etc::json)
