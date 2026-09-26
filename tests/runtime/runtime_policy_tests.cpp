@@ -58,7 +58,7 @@ TEST_CASE("omitted settings retain documented defaults and no-work consumes no b
   CHECK(snapshot.pending_reservations_ == 0U);
 }
 
-TEST_CASE("invalid configuration and unaccountable token limits refuse admission", "[runtime][configuration][error]") {
+TEST_CASE("invalid configuration and token requests without a ceiling refuse admission", "[runtime][configuration][error]") {
   const std::array unknown{configuration_entry{"surprise", "1"}};
   CHECK_FALSE(centurion::runtime_policy::resolve_configuration(unknown, {}).has_value());
   const std::array invalid_duration{configuration_entry{"startup_timeout", "-1s"}};
@@ -70,6 +70,36 @@ TEST_CASE("invalid configuration and unaccountable token limits refuse admission
   centurion::runtime_policy::shared_budget    budget(ceiling);
   CHECK_FALSE(budget.reserve("attempt-a", resource_request{.tokens_ = 1U}).has_value());
   CHECK_FALSE(budget.reserve("attempt-wide", resource_request{.input_bytes_ = ceiling.input_bytes_ + 1U}).has_value());
+}
+
+TEST_CASE("a token_limit is admitted as the run's token ceiling, and frozen into the budget snapshot",
+          "[runtime][configuration][tokens][6601]") {
+  // ADR-0070: trust is checked per attempt, where the vendor is known, so the
+  // policy no longer refuses a ceiling for want of a host-wide adapter.
+  const std::array limited{configuration_entry{"token_limit", "50000"}};
+  const auto       resolved = centurion::runtime_policy::resolve_configuration(limited, {});
+  INFO((resolved.has_value() ? std::string{} : resolved.error()));
+  REQUIRE(resolved.has_value());
+  CHECK(resolved->ceiling_.token_limit_ == std::optional<std::uint64_t>{50000U});
+  CHECK(centurion::runtime_policy::budget_snapshot_json(*resolved).ends_with(
+      R"json(,"run_deadline_ms":1800000,"tokens":50000})json"));
+
+  // No limit: exactly the six keys every existing run was admitted with, and
+  // the fingerprint it always had.
+  const auto unlimited = centurion::runtime_policy::resolve_configuration({}, {});
+  REQUIRE(unlimited.has_value());
+  CHECK(
+      centurion::runtime_policy::budget_snapshot_json(*unlimited) ==
+      R"json({"activity_concurrency":4,"attempt_ceiling":16,"evidence_bytes":1048576,"input_bytes":1048576,"result_bytes":1048576,"run_deadline_ms":1800000})json");
+  CHECK(resolved->fingerprint_ != unlimited->fingerprint_);
+
+  // Zero, and anything a SQLite integer cannot hold, are refused.
+  const std::array zero{configuration_entry{"token_limit", "0"}};
+  const std::array too_large{configuration_entry{"token_limit", "9223372036854775808"}};
+  const std::array largest{configuration_entry{"token_limit", "9223372036854775807"}};
+  CHECK_FALSE(centurion::runtime_policy::resolve_configuration(zero, {}).has_value());
+  CHECK_FALSE(centurion::runtime_policy::resolve_configuration(too_large, {}).has_value());
+  CHECK(centurion::runtime_policy::resolve_configuration(largest, {}).has_value());
 }
 
 TEST_CASE("duration configuration accepts equivalent units and rejects invalid boundaries",

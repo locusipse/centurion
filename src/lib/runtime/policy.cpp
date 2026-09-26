@@ -157,12 +157,12 @@ auto resolve_configuration(std::span<const configuration_entry> profile, std::sp
   if (const auto parsed = duration("run_deadline", result.ceiling_.run_deadline_); !parsed)
     return std::unexpected(parsed.error());
   if (const auto value = value_for("token_limit")) {
-    const auto parsed = parse_unsigned(*value, std::numeric_limits<std::uint64_t>::max(), "token_limit");
+    // Bounded by what the budget table's SQLite integer column can hold.
+    const auto parsed =
+        parse_unsigned(*value, static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()), "token_limit");
     if (!parsed)
       return std::unexpected(parsed.error());
     result.ceiling_.token_limit_ = *parsed;
-    if (result.ceiling_.token_accounting_ != token_accounting::trustworthy)
-      return std::unexpected("token_limit requires trustworthy adapter accounting");
   }
 
   constexpr std::array<std::string_view, 11U> keys{"startup_timeout", "idle_grace",   "graceful_shutdown", "force_stop_grace",
@@ -233,11 +233,16 @@ auto policy_snapshot_json(const effective_configuration& configuration) -> std::
 }
 
 auto budget_snapshot_json(const effective_configuration& configuration) -> std::string {
+  // `tokens` only when a ceiling is set (ADR-0070), so a run without one is
+  // frozen with exactly the six keys every earlier run was.
+  const auto tokens = configuration.ceiling_.token_limit_
+                          ? std::format(R"json(,"tokens":{})json", *configuration.ceiling_.token_limit_)
+                          : std::string{};
   return std::format(
-      R"json({{"activity_concurrency":{},"attempt_ceiling":{},"evidence_bytes":{},"input_bytes":{},"result_bytes":{},"run_deadline_ms":{}}})json",
+      R"json({{"activity_concurrency":{},"attempt_ceiling":{},"evidence_bytes":{},"input_bytes":{},"result_bytes":{},"run_deadline_ms":{}{}}})json",
       configuration.ceiling_.activity_concurrency_, configuration.ceiling_.attempt_ceiling_,
       configuration.ceiling_.evidence_bytes_, configuration.ceiling_.input_bytes_, configuration.ceiling_.result_bytes_,
-      configuration.ceiling_.run_deadline_.count());
+      configuration.ceiling_.run_deadline_.count(), tokens);
 }
 
 shared_budget::shared_budget(resource_ceiling ceiling) : _ceiling(std::move(ceiling)), _state(std::make_unique<state>()) {
@@ -251,8 +256,8 @@ auto shared_budget::reserve(std::string attempt_id, resource_request request) ->
   if (request.input_bytes_ > _ceiling.input_bytes_ || request.result_bytes_ > _ceiling.result_bytes_ ||
       request.evidence_bytes_ > _ceiling.evidence_bytes_)
     return std::unexpected("requested resource exceeds the frozen ceiling");
-  if (request.tokens_ && (!_ceiling.token_limit_ || _ceiling.token_accounting_ != token_accounting::trustworthy))
-    return std::unexpected("requested token limit has no trustworthy adapter accounting");
+  if (request.tokens_ && !_ceiling.token_limit_)
+    return std::unexpected("requested tokens have no frozen token ceiling");
   if (request.tokens_ && *request.tokens_ > *_ceiling.token_limit_)
     return std::unexpected("requested tokens exceed the frozen ceiling");
 

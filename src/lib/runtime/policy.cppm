@@ -30,19 +30,22 @@ export struct configuration_provenance {
   configuration_source source_; /**< Tier that supplied the effective value. */
 };
 
-/** @brief Token-accounting capability supplied by the selected extension adapter. */
-export enum class token_accounting { unavailable, trustworthy };
-
 /** @brief Immutable resource ceilings frozen when a run is admitted. */
 export struct resource_ceiling {
-  std::size_t                  input_bytes_{1U * 1024U * 1024U};                 /**< Maximum admitted input bytes. */
-  std::size_t                  result_bytes_{1U * 1024U * 1024U};                /**< Maximum admitted result bytes. */
-  std::size_t                  evidence_bytes_{1U * 1024U * 1024U};              /**< Maximum admitted evidence bytes. */
-  std::size_t                  activity_concurrency_{4U};                        /**< Maximum concurrently reserved activities. */
-  std::size_t                  attempt_ceiling_{16U};                            /**< Maximum attempts admitted for the run. */
-  std::chrono::milliseconds    run_deadline_{1'800'000};                         /**< Absolute run deadline. */
-  std::optional<std::uint64_t> token_limit_{};                                   /**< Optional trustworthy total token ceiling. */
-  token_accounting             token_accounting_{token_accounting::unavailable}; /**< Adapter accounting capability. */
+  std::size_t               input_bytes_{1U * 1024U * 1024U};    /**< Maximum admitted input bytes. */
+  std::size_t               result_bytes_{1U * 1024U * 1024U};   /**< Maximum admitted result bytes. */
+  std::size_t               evidence_bytes_{1U * 1024U * 1024U}; /**< Maximum admitted evidence bytes. */
+  std::size_t               activity_concurrency_{4U};           /**< Maximum concurrently reserved activities. */
+  std::size_t               attempt_ceiling_{16U};               /**< Maximum attempts admitted for the run. */
+  std::chrono::milliseconds run_deadline_{1'800'000};            /**< Absolute run deadline. */
+  /**
+   * @brief Optional total token ceiling for the root run (ADR-0070).
+   *
+   * Admitted without a host-wide accounting check: trust is a property of one
+   * vendor, known only when an attempt selects it, and the provider handler
+   * refuses an untrusted vendor under a ceiling there.
+   */
+  std::optional<std::uint64_t> token_limit_{};
 };
 
 /** @brief Effective lifecycle and resource configuration safe to inspect. */

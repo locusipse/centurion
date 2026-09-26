@@ -408,13 +408,14 @@ auto insert_run_resource_budget(sqlite3* connection, std::string_view root_run_i
 INSERT INTO run_resource_budgets (
     run_id, policy_fingerprint, legacy_unbounded, input_bytes_ceiling,
     result_bytes_ceiling, evidence_bytes_ceiling, activity_concurrency_ceiling,
-    attempt_ceiling, run_deadline_at
+    attempt_ceiling, run_deadline_at, token_ceiling
 )
 SELECT ?1, json_extract(?2, '$.fingerprint'), 0,
        json_extract(?3, '$.input_bytes'), json_extract(?3, '$.result_bytes'),
        json_extract(?3, '$.evidence_bytes'), json_extract(?3, '$.activity_concurrency'),
        json_extract(?3, '$.attempt_ceiling'),
-       (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms')
+       (SELECT created_at FROM workflow_runs WHERE id = ?1) + json_extract(?3, '$.run_deadline_ms'),
+       json_extract(?3, '$.tokens')
 )sql");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
@@ -6226,7 +6227,7 @@ auto activity_repository::resource_budget(std::string_view root_run_id) const
 SELECT run_id, policy_fingerprint, legacy_unbounded, input_bytes_ceiling,
        result_bytes_ceiling, evidence_bytes_ceiling, activity_concurrency_ceiling,
        attempt_ceiling, run_deadline_at, input_bytes_used, result_bytes_used, evidence_bytes_used,
-       settled_attempts
+       settled_attempts, token_ceiling, tokens_used
 FROM run_resource_budgets WHERE run_id = ?1
 )sql");
       !prepared)
@@ -6263,6 +6264,10 @@ FROM run_resource_budgets WHERE run_id = ?1
       .result_bytes_used_            = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 10)),
       .evidence_bytes_used_          = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 11)),
       .settled_attempts_             = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 12)),
+      .token_ceiling_                = sqlite3_column_type(query.get(), 13) == SQLITE_NULL
+                                           ? std::nullopt
+                                           : std::optional(static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 13))),
+      .tokens_used_                  = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 14)),
   }};
 }
 
@@ -6403,6 +6408,238 @@ FROM activity_attempt_resource_reservations WHERE attempt_id = ?1
       .result_bytes_reserved_   = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 3)),
       .evidence_bytes_reserved_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 4)),
       .status_                  = std::move(*status),
+  }};
+}
+
+namespace {
+
+auto token_basis_name(token_settlement_basis basis) noexcept -> std::string_view {
+  return basis == token_settlement_basis::reported ? "reported" : "reserved_maximum";
+}
+
+auto bind_tokens(sqlite3* connection, sqlite3_stmt* target, int index, std::uint64_t value) -> std::expected<void, error> {
+  if (value > static_cast<std::uint64_t>(std::numeric_limits<sqlite3_int64>::max()))
+    return std::unexpected(error(error_code::invalid_data, "token count exceeds what the budget can record"));
+  if (sqlite3_bind_int64(target, index, static_cast<sqlite3_int64>(value)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind token count"));
+  return {};
+}
+
+} // namespace
+
+auto activity_repository::reserve_tokens(const token_reservation_request& request)
+    -> std::expected<token_reservation_result, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot reserve tokens in a closed database"));
+  if (request.requested_ && *request.requested_ == 0U)
+    return std::unexpected(error(error_code::invalid_data, "a token reservation must request at least one token"));
+  auto* connection = _database->_impl->connection;
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin token reservation"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  const auto fail = [connection](error failure) -> std::expected<token_reservation_result, error> {
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  };
+  const auto commit = [connection](token_reservation_result result) -> std::expected<token_reservation_result, error> {
+    if (auto committed = execute_sql(connection, "COMMIT", "commit token reservation"); !committed) {
+      rollback(connection);
+      return std::unexpected(std::move(committed.error()));
+    }
+    return result;
+  };
+
+  // A repeat for the same attempt observes what it already holds.
+  statement held;
+  if (auto prepared =
+          held.prepare(connection, "SELECT tokens_reserved FROM activity_attempt_token_reservations WHERE attempt_id = ?1");
+      !prepared)
+    return fail(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, held.get(), 1, request.attempt_id_, "bind token reservation attempt"); !bound)
+    return fail(std::move(bound.error()));
+  if (sqlite3_step(held.get()) == SQLITE_ROW)
+    return commit({.admission_       = token_admission::reserved,
+                   .tokens_reserved_ = static_cast<std::uint64_t>(sqlite3_column_int64(held.get(), 0))});
+
+  statement budget;
+  if (auto prepared = budget.prepare(connection, R"sql(
+SELECT run.root_run_id, budget.token_ceiling, budget.activity_concurrency_ceiling
+FROM activity_attempts attempt
+JOIN activities activity ON activity.id = attempt.activity_id
+JOIN workflow_runs run ON run.id = activity.run_id
+LEFT JOIN run_resource_budgets budget ON budget.run_id = run.root_run_id
+WHERE attempt.id = ?1
+)sql");
+      !prepared)
+    return fail(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, budget.get(), 1, request.attempt_id_, "bind token budget attempt"); !bound)
+    return fail(std::move(bound.error()));
+  if (sqlite3_step(budget.get()) != SQLITE_ROW)
+    return fail(error(error_code::not_found, "no attempt to reserve tokens for"));
+  if (sqlite3_column_type(budget.get(), 1) == SQLITE_NULL)
+    return commit({.admission_ = token_admission::unbounded, .tokens_reserved_ = 0U});
+  auto root = required_text(budget.get(), 0, "workflow_runs.root_run_id");
+  if (!root)
+    return fail(std::move(root.error()));
+  const auto ceiling     = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), 1));
+  const auto concurrency = sqlite3_column_type(budget.get(), 2) == SQLITE_NULL
+                               ? std::uint64_t{1}
+                               : static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), 2));
+  // No limit requested: the concurrency share, as ADR-0043 does for bytes.
+  const auto amount = request.requested_.value_or(ceiling / std::max<std::uint64_t>(concurrency, 1U));
+  if (amount == 0U)
+    return commit({.admission_ = token_admission::exhausted, .tokens_reserved_ = 0U});
+
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO activity_attempt_token_reservations (attempt_id, run_id, tokens_reserved, status, reserved_at)
+SELECT ?1, ?2, ?3, 'reserved', ?4
+FROM run_resource_budgets budget
+WHERE budget.run_id = ?2 AND budget.token_ceiling IS NOT NULL
+  AND budget.tokens_used
+      + coalesce((SELECT sum(tokens_reserved) FROM activity_attempt_token_reservations
+                  WHERE run_id = ?2 AND status <> 'settled'), 0)
+      + ?3 <= budget.token_ceiling
+)sql");
+      !prepared)
+    return fail(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, insert.get(), 1, request.attempt_id_, "bind reserved token attempt"); !bound)
+    return fail(std::move(bound.error()));
+  if (auto bound = bind_text(connection, insert.get(), 2, *root, "bind reserved token run"); !bound)
+    return fail(std::move(bound.error()));
+  if (auto bound = bind_tokens(connection, insert.get(), 3, amount); !bound)
+    return fail(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert.get(), 4, to_milliseconds(request.at_)) != SQLITE_OK)
+    return fail(sqlite_error(connection, "bind token reservation time"));
+  if (sqlite3_step(insert.get()) != SQLITE_DONE)
+    return fail(sqlite_error(connection, "insert token reservation"));
+  if (sqlite3_changes(connection) != 1)
+    return commit({.admission_ = token_admission::exhausted, .tokens_reserved_ = 0U});
+  return commit({.admission_ = token_admission::reserved, .tokens_reserved_ = amount});
+}
+
+auto activity_repository::settle_tokens(const token_settlement_request& request) -> std::expected<void, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot settle tokens in a closed database"));
+  auto* connection = _database->_impl->connection;
+  if (auto valid = validate_canonical_json_value(connection, request.evidence_json_, 16U * 1024U, "token settlement evidence");
+      !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin token settlement"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  const auto fail = [connection](error failure) -> std::expected<void, error> {
+    rollback(connection);
+    return std::unexpected(std::move(failure));
+  };
+  const auto commit = [connection]() -> std::expected<void, error> {
+    if (auto committed = execute_sql(connection, "COMMIT", "commit token settlement"); !committed) {
+      rollback(connection);
+      return std::unexpected(std::move(committed.error()));
+    }
+    return {};
+  };
+
+  statement current;
+  if (auto prepared = current.prepare(connection, R"sql(
+SELECT tokens_reserved, status, tokens_used, basis, settlement_evidence_json
+FROM activity_attempt_token_reservations WHERE attempt_id = ?1
+)sql");
+      !prepared)
+    return fail(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, current.get(), 1, request.attempt_id_, "bind token settlement attempt"); !bound)
+    return fail(std::move(bound.error()));
+  if (sqlite3_step(current.get()) != SQLITE_ROW)
+    return fail(error(error_code::conflict, "the attempt holds no token reservation to settle"));
+  const auto reserved = static_cast<std::uint64_t>(sqlite3_column_int64(current.get(), 0));
+  const auto status   = std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(current.get(), 1)));
+  if (status == "settled") {
+    // Settled once: an identical repeat observes it, anything else conflicts.
+    const auto* basis    = reinterpret_cast<const char*>(sqlite3_column_text(current.get(), 3));
+    const auto* evidence = reinterpret_cast<const char*>(sqlite3_column_text(current.get(), 4));
+    if (static_cast<std::uint64_t>(sqlite3_column_int64(current.get(), 2)) == request.tokens_used_ &&
+        basis == token_basis_name(request.basis_) && evidence == request.evidence_json_)
+      return commit();
+    return fail(error(error_code::conflict, "token settlement is stale or conflicts with the one recorded"));
+  }
+  if (request.basis_ == token_settlement_basis::reserved_maximum && request.tokens_used_ != reserved)
+    return fail(error(error_code::invalid_data, "a reserved-maximum settlement must charge exactly the reservation"));
+
+  statement settle;
+  if (auto prepared = settle.prepare(connection, R"sql(
+UPDATE activity_attempt_token_reservations
+SET status = 'settled', tokens_used = ?1, basis = ?2, overran = (?1 > tokens_reserved),
+    settlement_evidence_json = ?3, settled_at = ?4
+WHERE attempt_id = ?5 AND status IN ('reserved', 'uncertain')
+)sql");
+      !prepared)
+    return fail(std::move(prepared.error()));
+  if (auto bound = bind_tokens(connection, settle.get(), 1, request.tokens_used_); !bound)
+    return fail(std::move(bound.error()));
+  if (auto bound = bind_text(connection, settle.get(), 2, token_basis_name(request.basis_), "bind token settlement basis");
+      !bound)
+    return fail(std::move(bound.error()));
+  if (auto bound = bind_text(connection, settle.get(), 3, request.evidence_json_, "bind token settlement evidence"); !bound)
+    return fail(std::move(bound.error()));
+  if (sqlite3_bind_int64(settle.get(), 4, to_milliseconds(request.settled_at_)) != SQLITE_OK)
+    return fail(sqlite_error(connection, "bind token settlement time"));
+  if (auto bound = bind_text(connection, settle.get(), 5, request.attempt_id_, "bind settled token attempt"); !bound)
+    return fail(std::move(bound.error()));
+  if (sqlite3_step(settle.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+    return fail(sqlite_error(connection, "settle token reservation"));
+
+  statement charge;
+  if (auto prepared = charge.prepare(connection, R"sql(
+UPDATE run_resource_budgets SET tokens_used = tokens_used + ?1
+WHERE run_id = (SELECT run_id FROM activity_attempt_token_reservations WHERE attempt_id = ?2)
+)sql");
+      !prepared)
+    return fail(std::move(prepared.error()));
+  if (auto bound = bind_tokens(connection, charge.get(), 1, request.tokens_used_); !bound)
+    return fail(std::move(bound.error()));
+  if (auto bound = bind_text(connection, charge.get(), 2, request.attempt_id_, "bind charged token attempt"); !bound)
+    return fail(std::move(bound.error()));
+  if (sqlite3_step(charge.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+    return fail(error(error_code::sqlite, "settled token reservation has no root budget"));
+  return commit();
+}
+
+auto activity_repository::token_reservation(std::string_view attempt_id) const
+    -> std::expected<std::optional<activity_attempt_token_reservation>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read a token reservation from a closed database"));
+  statement query;
+  if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
+SELECT attempt_id, run_id, tokens_reserved, status, tokens_used, basis, overran
+FROM activity_attempt_token_reservations WHERE attempt_id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(_database->_impl->connection, query.get(), 1, attempt_id, "bind token reservation attempt"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto stepped = sqlite3_step(query.get());
+  if (stepped == SQLITE_DONE)
+    return std::optional<activity_attempt_token_reservation>{};
+  if (stepped != SQLITE_ROW)
+    return std::unexpected(sqlite_error(_database->_impl->connection, "read token reservation"));
+  auto id     = required_text(query.get(), 0, "activity_attempt_token_reservations.attempt_id");
+  auto run    = required_text(query.get(), 1, "activity_attempt_token_reservations.run_id");
+  auto status = required_text(query.get(), 3, "activity_attempt_token_reservations.status");
+  if (!id || !run || !status)
+    return std::unexpected(error(error_code::sqlite, "token reservation row is malformed"));
+  std::optional<token_settlement_basis> basis;
+  if (sqlite3_column_type(query.get(), 5) != SQLITE_NULL)
+    basis = std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query.get(), 5))) == "reported"
+                ? token_settlement_basis::reported
+                : token_settlement_basis::reserved_maximum;
+  return std::optional<activity_attempt_token_reservation>{activity_attempt_token_reservation{
+      .attempt_id_      = std::move(*id),
+      .run_id_          = std::move(*run),
+      .tokens_reserved_ = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 2)),
+      .status_          = std::move(*status),
+      .tokens_used_     = sqlite3_column_type(query.get(), 4) == SQLITE_NULL
+                              ? std::nullopt
+                              : std::optional(static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 4))),
+      .basis_           = basis,
+      .overran_         = sqlite3_column_int(query.get(), 6) != 0,
   }};
 }
 
@@ -17867,7 +18104,8 @@ SELECT json_extract(?1, '$.fingerprint'),
        json_extract(?1, '$.graceful_shutdown_ms'), json_extract(?1, '$.force_stop_grace_ms'),
        json_extract(?2, '$.input_bytes'), json_extract(?2, '$.result_bytes'),
        json_extract(?2, '$.evidence_bytes'), json_extract(?2, '$.activity_concurrency'),
-       json_extract(?2, '$.attempt_ceiling'), json_extract(?2, '$.run_deadline_ms')
+       json_extract(?2, '$.attempt_ceiling'), json_extract(?2, '$.run_deadline_ms'),
+       json_extract(?2, '$.tokens')
 WHERE json_extract(?1, '$.version') = 1
   AND (SELECT count(*) FROM json_each(?1)) = 7
   AND json_type(?1, '$.fingerprint') = 'text'
@@ -17884,7 +18122,9 @@ WHERE json_extract(?1, '$.version') = 1
                                     'input_bytes', 'result_bytes', 'evidence_bytes', 'activity_concurrency',
                                     'attempt_ceiling', 'run_deadline', 'token_limit')
                      OR type <> 'text' OR value NOT IN ('defaults', 'profile', 'invocation'))
-  AND (SELECT count(*) FROM json_each(?2)) = 6
+  AND (SELECT count(*) FROM json_each(?2)) = 6 + (json_type(?2, '$.tokens') IS NOT NULL)
+  AND (json_type(?2, '$.tokens') IS NULL
+       OR (json_type(?2, '$.tokens') = 'integer' AND json_extract(?2, '$.tokens') >= 1))
   AND json_type(?2, '$.input_bytes') = 'integer' AND json_extract(?2, '$.input_bytes') BETWEEN 1 AND 1073741824
   AND json_type(?2, '$.result_bytes') = 'integer' AND json_extract(?2, '$.result_bytes') BETWEEN 1 AND 1073741824
   AND json_type(?2, '$.evidence_bytes') = 'integer' AND json_extract(?2, '$.evidence_bytes') BETWEEN 1 AND 1073741824
@@ -17911,7 +18151,11 @@ WHERE json_extract(?1, '$.version') = 1
   for (int column = 1; column != 11; ++column)
     std::format_to(std::back_inserter(canonical), "{}={};", keys[static_cast<std::size_t>(column - 1)],
                    sqlite3_column_int64(query.get(), column));
-  std::format_to(std::back_inserter(canonical), "{}=none;", keys.back());
+  // The budget's `tokens` is the policy's `token_limit` (ADR-0070): absent
+  // renders `none`, exactly as every earlier run was fingerprinted.
+  canonical += sqlite3_column_type(query.get(), 11) == SQLITE_NULL
+                   ? std::format("{}=none;", keys.back())
+                   : std::format("{}={};", keys.back(), sqlite3_column_int64(query.get(), 11));
   if (*fingerprint != crypto::sha256_hex(canonical))
     return std::unexpected(error(error_code::invalid_data, "run admission fingerprint does not bind policy and budget"));
   return {};

@@ -3394,19 +3394,21 @@ export struct claim_activity_request {
 
 /** @brief Frozen or legacy-unbounded budget projection for one root workflow run. */
 export struct run_resource_budget {
-  std::string                run_id_;                       /**< Root run owning the shared capacity. */
-  std::string                policy_fingerprint_;           /**< Redacted frozen-policy fingerprint. */
-  bool                       legacy_unbounded_{};           /**< Whether this predates durable resource accounting. */
-  std::optional<std::size_t> input_bytes_ceiling_;          /**< Shared canonical input-byte ceiling. */
-  std::optional<std::size_t> result_bytes_ceiling_;         /**< Shared canonical result-byte ceiling. */
-  std::optional<std::size_t> evidence_bytes_ceiling_;       /**< Shared canonical evidence-byte ceiling. */
-  std::optional<std::size_t> activity_concurrency_ceiling_; /**< Shared live-reservation ceiling. */
-  std::optional<std::size_t> attempt_ceiling_;              /**< Shared admitted-attempt ceiling. */
-  std::optional<timestamp>   run_deadline_at_;              /**< Absolute root-run admission deadline. */
-  std::size_t                input_bytes_used_{};           /**< Settled input-byte usage. */
-  std::size_t                result_bytes_used_{};          /**< Settled result-byte usage. */
-  std::size_t                evidence_bytes_used_{};        /**< Settled evidence-byte usage. */
-  std::size_t                settled_attempts_{};           /**< Number of fenced settlements. */
+  std::string                  run_id_;                       /**< Root run owning the shared capacity. */
+  std::string                  policy_fingerprint_;           /**< Redacted frozen-policy fingerprint. */
+  bool                         legacy_unbounded_{};           /**< Whether this predates durable resource accounting. */
+  std::optional<std::size_t>   input_bytes_ceiling_;          /**< Shared canonical input-byte ceiling. */
+  std::optional<std::size_t>   result_bytes_ceiling_;         /**< Shared canonical result-byte ceiling. */
+  std::optional<std::size_t>   evidence_bytes_ceiling_;       /**< Shared canonical evidence-byte ceiling. */
+  std::optional<std::size_t>   activity_concurrency_ceiling_; /**< Shared live-reservation ceiling. */
+  std::optional<std::size_t>   attempt_ceiling_;              /**< Shared admitted-attempt ceiling. */
+  std::optional<timestamp>     run_deadline_at_;              /**< Absolute root-run admission deadline. */
+  std::size_t                  input_bytes_used_{};           /**< Settled input-byte usage. */
+  std::size_t                  result_bytes_used_{};          /**< Settled result-byte usage. */
+  std::size_t                  evidence_bytes_used_{};        /**< Settled evidence-byte usage. */
+  std::size_t                  settled_attempts_{};           /**< Number of fenced settlements. */
+  std::optional<std::uint64_t> token_ceiling_{};              /**< Shared token ceiling (ADR-0070); absent is unbounded. */
+  std::uint64_t                tokens_used_{};                /**< Settled token usage. */
 };
 
 /** @brief Durable per-attempt capacity retained through settlement or uncertainty. */
@@ -3417,6 +3419,52 @@ export struct activity_attempt_resource_reservation {
   std::size_t result_bytes_reserved_{};   /**< Canonical result bytes charged while pending. */
   std::size_t evidence_bytes_reserved_{}; /**< Canonical evidence bytes charged while pending. */
   std::string status_;                    /**< `reserved`, `settled`, or `uncertain`. */
+};
+
+/** @brief What a settled token reservation charged (ADR-0070). */
+export enum class token_settlement_basis {
+  reported,         /**< The vendor's own usage, from a trusted terminal object. */
+  reserved_maximum, /**< No usage, and the process group is known gone: the reservation in full. */
+};
+
+/** @brief Tokens one provider attempt holds against its root run's ceiling (ADR-0070). */
+export struct activity_attempt_token_reservation {
+  std::string                           attempt_id_;        /**< Concrete attempt identity. */
+  std::string                           run_id_;            /**< Root run whose ceiling it is charged against. */
+  std::uint64_t                         tokens_reserved_{}; /**< Tokens held while unsettled. */
+  std::string                           status_;            /**< `reserved`, `settled`, or `uncertain`. */
+  std::optional<std::uint64_t>          tokens_used_;       /**< Charged tokens, once settled. */
+  std::optional<token_settlement_basis> basis_;             /**< What the settlement charged, once settled. */
+  bool                                  overran_{};         /**< A reported total above the reservation, charged in full. */
+};
+
+/** @brief The answer to a token reservation request. */
+export enum class token_admission {
+  unbounded, /**< The root run has no token ceiling: nothing is reserved. */
+  reserved,  /**< The reservation fits and is held (or already was, for this attempt). */
+  exhausted, /**< The reservation does not fit what the ceiling has left. */
+};
+
+/** @brief Reserve tokens for one attempt against its root run's ceiling. */
+export struct token_reservation_request {
+  std::string                  attempt_id_; /**< The attempt about to launch. */
+  std::optional<std::uint64_t> requested_;  /**< `limits.token_limit`; absent reserves ceiling / activity concurrency. */
+  timestamp                    at_;         /**< Reservation time. */
+};
+
+/** @brief Reservation outcome, with the amount held when one is. */
+export struct token_reservation_result {
+  token_admission admission_{token_admission::unbounded}; /**< What happened. */
+  std::uint64_t   tokens_reserved_{};                     /**< The amount held, when reserved. */
+};
+
+/** @brief Settle one attempt's token reservation exactly once. */
+export struct token_settlement_request {
+  std::string            attempt_id_;    /**< Attempt whose reservation settles. */
+  std::uint64_t          tokens_used_{}; /**< Tokens charged: the reported total, or the reservation for `reserved_maximum`. */
+  token_settlement_basis basis_{};       /**< What is being charged. */
+  std::string            evidence_json_; /**< Canonical evidence for the charge. */
+  timestamp              settled_at_;    /**< Settlement time. */
 };
 
 /** @brief Activity and attempt atomically created by one successful claim. */
@@ -4105,6 +4153,31 @@ public:
   /** @brief Read one attempt's durable resource reservation. */
   [[nodiscard]] auto resource_reservation(std::string_view attempt_id) const
       -> std::expected<std::optional<activity_attempt_resource_reservation>, error>;
+
+  /**
+   * @brief Reserve tokens for a provider attempt against its root run's ceiling (ADR-0070).
+   *
+   * One transaction: a run with no ceiling reserves nothing (`unbounded`); a
+   * reservation is admitted only while settled usage, every unsettled
+   * reservation of the run, and this request fit the ceiling, else
+   * `exhausted` with nothing written. Idempotent per attempt: a repeat
+   * returns the reservation already held.
+   */
+  auto reserve_tokens(const token_reservation_request& request) -> std::expected<token_reservation_result, error>;
+
+  /**
+   * @brief Settle an attempt's token reservation exactly once, charging the root run.
+   *
+   * A `reported` total above the reservation is charged in full and marked
+   * `overran_`; a `reserved_maximum` settlement must charge exactly the
+   * reservation. An identical repeat commits as a no-op; any other second
+   * settlement is a conflict.
+   */
+  auto settle_tokens(const token_settlement_request& request) -> std::expected<void, error>;
+
+  /** @brief Read one attempt's token reservation, when it has one. */
+  [[nodiscard]] auto token_reservation(std::string_view attempt_id) const
+      -> std::expected<std::optional<activity_attempt_token_reservation>, error>;
 
   /**
    * @brief Look up one activity projection by identifier.

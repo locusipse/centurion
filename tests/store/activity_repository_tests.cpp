@@ -7,6 +7,7 @@
  */
 #include <catch2/catch_test_macros.hpp>
 
+import centurion.runtime.policy;
 import centurion.store;
 import std;
 
@@ -99,6 +100,7 @@ auto create_running_run(
       .started_payload_json_  = "{}",
       .created_at_            = activity_time(1),
   });
+  INFO((created.has_value() ? std::string_view{} : created.error().message()));
   REQUIRE(created.has_value());
   auto runnable = repository.transition_run(centurion::store::run_transition{
       .run_id_             = created->id_,
@@ -1040,4 +1042,217 @@ TEST_CASE("cancellation retires a pending durable retry timer", "[store][activit
   REQUIRE(timers->size() == 1U);
   CHECK(timers->front().status_ == centurion::store::timer_status::cancelled);
   CHECK(activities.fire_due_timers(activity_time(100)).value() == 0U);
+}
+
+namespace {
+
+/** @brief Admission snapshots exactly as runtime policy freezes them, for a token ceiling or none. */
+auto token_snapshots(std::optional<std::string> token_limit) -> std::pair<std::string, std::string> {
+  std::vector<centurion::runtime_policy::configuration_entry> entries;
+  if (token_limit)
+    entries.push_back(centurion::runtime_policy::configuration_entry{"token_limit", *token_limit});
+  const auto resolved = centurion::runtime_policy::resolve_configuration(entries, {});
+  REQUIRE(resolved.has_value());
+  return {centurion::runtime_policy::policy_snapshot_json(*resolved), centurion::runtime_policy::budget_snapshot_json(*resolved)};
+}
+
+/** @brief A root run whose policy froze `token_limit`, running, with one claimed attempt per id in `attempts`. */
+struct token_run {
+  centurion::store::workflow_run                run_;
+  std::vector<centurion::store::activity_claim> claims_;
+};
+
+auto token_run_with(centurion::store::workflow_repository& workflows, centurion::store::activity_repository& activities,
+                    std::optional<std::string> token_limit, std::string_view prefix, std::size_t attempts) -> token_run {
+  const auto [policy, budget] = token_snapshots(std::move(token_limit));
+  token_run result;
+  result.run_ = create_running_run(
+      workflows, std::format("{}-7000-8000-000000000001", prefix), std::format("{}-7000-8000-000000000002", prefix),
+      std::format("{}-7000-8000-000000000003", prefix), std::format("{}-7000-8000-000000000004", prefix),
+      std::format("{}-7000-8000-000000000005", prefix), budget, policy);
+  for (std::size_t index = 0; index < attempts; ++index) {
+    // One child per activity: a run parks once it schedules, and every
+    // descendant charges the root's budget.
+    const auto child = create_running_child_run(
+        workflows, result.run_, std::format("{}-7000-8000-0000000004{:02}", prefix, index), std::format("child-{}", index),
+        std::format("{}-7000-8000-0000000005{:02}", prefix, index), std::format("{}-7000-8000-0000000006{:02}", prefix, index),
+        std::format("{}-7000-8000-0000000007{:02}", prefix, index), std::format("{}-7000-8000-000000000005", prefix));
+    auto request   = schedule_request(child, std::format("{}-7000-8000-0000000001{:02}", prefix, index),
+                                      std::format("{}-7000-8000-0000000002{:02}", prefix, index), std::format("agent-{}", index),
+                                      centurion::store::activity_effect::idempotent, 'e', static_cast<std::int64_t>(10 + index));
+    auto scheduled = activities.schedule(request);
+    INFO((scheduled.has_value() ? std::string_view{} : scheduled.error().message()));
+    REQUIRE(scheduled.has_value());
+    auto claimed =
+        activities.claim_next(claim_request(std::format("{}-7000-8000-0000000003{:02}", prefix, index),
+                                            std::format("worker-{}", index), static_cast<std::int64_t>(20 + index), 600));
+    REQUIRE(claimed.has_value());
+    REQUIRE(claimed->has_value());
+    result.claims_.push_back(std::move(**claimed));
+  }
+  return result;
+}
+
+auto reserve(centurion::store::activity_repository& activities, const centurion::store::activity_claim& claim,
+             std::optional<std::uint64_t> requested) -> centurion::store::token_reservation_result {
+  auto reserved = activities.reserve_tokens(centurion::store::token_reservation_request{
+      .attempt_id_ = claim.attempt_.id_, .requested_ = requested, .at_ = activity_time(30)});
+  INFO((reserved.has_value() ? std::string_view{} : reserved.error().message()));
+  REQUIRE(reserved.has_value());
+  return *reserved;
+}
+
+auto settlement(const centurion::store::activity_claim& claim, std::uint64_t used, centurion::store::token_settlement_basis basis)
+    -> centurion::store::token_settlement_request {
+  return centurion::store::token_settlement_request{.attempt_id_    = claim.attempt_.id_,
+                                                    .tokens_used_   = used,
+                                                    .basis_         = basis,
+                                                    .evidence_json_ = std::format(R"json({{"tokens":{}}})json", used),
+                                                    .settled_at_    = activity_time(40)};
+}
+
+auto tokens_used(centurion::store::activity_repository& activities, const token_run& run) -> std::uint64_t {
+  auto budget = activities.resource_budget(run.run_.id_);
+  REQUIRE(budget.has_value());
+  REQUIRE(budget->has_value());
+  return (**budget).tokens_used_;
+}
+
+} // namespace
+
+TEST_CASE("a run's token_limit is frozen onto its root budget, and a run without one stays unbounded",
+          "[store][activity][budget][tokens][6601]") {
+  activity_workspace workspace("token-ceiling-frozen");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+
+  const auto bounded   = token_run_with(workflows, activities, "100", "019a7000-0001", 1);
+  const auto unbounded = token_run_with(workflows, activities, std::nullopt, "019a7000-0002", 1);
+  auto       ceiling   = activities.resource_budget(bounded.run_.id_);
+  REQUIRE(ceiling.has_value());
+  REQUIRE(ceiling->has_value());
+  CHECK((**ceiling).token_ceiling_ == std::optional<std::uint64_t>{100U});
+  CHECK((**ceiling).tokens_used_ == 0U);
+  auto none = activities.resource_budget(unbounded.run_.id_);
+  REQUIRE(none.has_value());
+  REQUIRE(none->has_value());
+  CHECK_FALSE((**none).token_ceiling_.has_value());
+
+  // Nothing is reserved against a run with no ceiling.
+  CHECK(reserve(activities, unbounded.claims_[0], 50U).admission_ == centurion::store::token_admission::unbounded);
+  auto held = activities.token_reservation(unbounded.claims_[0].attempt_.id_);
+  REQUIRE(held.has_value());
+  CHECK_FALSE(held->has_value());
+}
+
+TEST_CASE("a token ceiling the fingerprint does not bind is refused at admission", "[store][activity][budget][tokens][6601]") {
+  // The fingerprint is what a host is checked against; a budget that claims
+  // a ceiling its policy never resolved is a forged document.
+  activity_workspace workspace("token-ceiling-unbound");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  insert_activity_definition(workflows);
+  const auto [policy, _]  = token_snapshots(std::nullopt);
+  const auto [__, budget] = token_snapshots("100");
+  auto created            = workflows.create_run(centurion::store::new_workflow_run{
+      .id_                    = "019a7000-0003-7000-8000-000000000001",
+      .definition_id_         = "01990000-0000-7000-8000-000000000001",
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = policy,
+      .budget_snapshot_json_  = budget,
+      .auto_resume_           = true,
+      .event_id_              = "019a7000-0003-7000-8000-000000000002",
+      .correlation_id_        = "019a7000-0003-7000-8000-000000000003",
+      .started_payload_json_  = "{}",
+      .created_at_            = activity_time(1),
+  });
+  REQUIRE_FALSE(created.has_value());
+  CHECK(created.error().message().contains("fingerprint"));
+}
+
+TEST_CASE("token reservations share one ceiling, settle once, and charge overruns in full",
+          "[store][activity][budget][tokens][6601]") {
+  using centurion::store::token_admission;
+  using centurion::store::token_settlement_basis;
+  activity_workspace workspace("token-reservations");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  // Ceiling 100 with the default activity concurrency of 4: the fallback
+  // reservation for a request with no limit is 100 / 4 = 25.
+  const auto  run = token_run_with(workflows, activities, "100", "019a7000-0004", 4);
+  const auto& a   = run.claims_[0];
+  const auto& b   = run.claims_[1];
+  const auto& c   = run.claims_[2];
+  const auto& d   = run.claims_[3];
+
+  auto first = reserve(activities, a, 60U);
+  CHECK(first.admission_ == token_admission::reserved);
+  CHECK(first.tokens_reserved_ == 60U);
+  // 60 held + 50 > 100: refused, and nothing is written for it.
+  CHECK(reserve(activities, b, 50U).admission_ == token_admission::exhausted);
+  auto nothing = activities.token_reservation(b.attempt_.id_);
+  REQUIRE(nothing.has_value());
+  CHECK_FALSE(nothing->has_value());
+  // No limit: the concurrency share.
+  auto fallback = reserve(activities, b, std::nullopt);
+  CHECK(fallback.admission_ == token_admission::reserved);
+  CHECK(fallback.tokens_reserved_ == 25U);
+  // A repeat for the same attempt returns what it already holds.
+  auto repeat = reserve(activities, a, 60U);
+  CHECK(repeat.admission_ == token_admission::reserved);
+  CHECK(repeat.tokens_reserved_ == 60U);
+
+  // Reported usage below the reservation frees the rest.
+  REQUIRE(activities.settle_tokens(settlement(a, 30U, token_settlement_basis::reported)).has_value());
+  CHECK(tokens_used(activities, run) == 30U);
+  // An identical repeat is a no-op; a different one is a conflict.
+  REQUIRE(activities.settle_tokens(settlement(a, 30U, token_settlement_basis::reported)).has_value());
+  CHECK(tokens_used(activities, run) == 30U);
+  CHECK_FALSE(activities.settle_tokens(settlement(a, 31U, token_settlement_basis::reported)).has_value());
+  // ... including one that differs only in its basis, or only in its evidence.
+  CHECK_FALSE(activities.settle_tokens(settlement(a, 30U, token_settlement_basis::reserved_maximum)).has_value());
+  auto other_evidence           = settlement(a, 30U, token_settlement_basis::reported);
+  other_evidence.evidence_json_ = R"json({"tokens":30,"source":"another"})json";
+  CHECK_FALSE(activities.settle_tokens(other_evidence).has_value());
+  CHECK(tokens_used(activities, run) == 30U);
+
+  // 30 used + 25 held + 40 = 95: fits.
+  CHECK(reserve(activities, c, 40U).admission_ == token_admission::reserved);
+  // The reserved maximum must be exactly the reservation.
+  CHECK_FALSE(activities.settle_tokens(settlement(b, 20U, token_settlement_basis::reserved_maximum)).has_value());
+  REQUIRE(activities.settle_tokens(settlement(b, 25U, token_settlement_basis::reserved_maximum)).has_value());
+  CHECK(tokens_used(activities, run) == 55U);
+
+  // A vendor that spent more than it reserved is charged what it spent.
+  REQUIRE(activities.settle_tokens(settlement(c, 70U, token_settlement_basis::reported)).has_value());
+  CHECK(tokens_used(activities, run) == 125U);
+  auto overran = activities.token_reservation(c.attempt_.id_);
+  REQUIRE(overran.has_value());
+  REQUIRE(overran->has_value());
+  CHECK((**overran).status_ == "settled");
+  CHECK((**overran).overran_);
+  CHECK((**overran).basis_ == std::optional{token_settlement_basis::reported});
+  CHECK((**overran).tokens_used_ == std::optional<std::uint64_t>{70U});
+  auto within = activities.token_reservation(a.attempt_.id_);
+  REQUIRE(within.has_value());
+  REQUIRE(within->has_value());
+  CHECK_FALSE((**within).overran_);
+
+  // The ceiling is spent: even the smallest reservation is refused.
+  CHECK(reserve(activities, d, 1U).admission_ == token_admission::exhausted);
+  // Settling an attempt that reserved nothing is a conflict, not a charge.
+  CHECK_FALSE(activities.settle_tokens(settlement(d, 1U, token_settlement_basis::reported)).has_value());
+  CHECK(tokens_used(activities, run) == 125U);
 }

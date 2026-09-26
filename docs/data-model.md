@@ -854,6 +854,14 @@ Migration 0023 implements [ADR-0043](adr/0043-durable-run-resource-reservations.
 
 The activity repository owns atomic claim-plus-reservation, fenced completion, failure settlement, uncertainty retention, and reconciliation. Activity input, result, and completion evidence must each be exact SQLite `json(...)` minified JSON before their UTF-8 BLOB lengths are charged; alternate whitespace spellings are refused rather than creating a different durable byte charge or idempotency identity. SQLite's canonicalization contract preserves object member order and numeric spellings, so callers must supply those bytes consistently. It keeps `used + reserved + uncertain + request` within every frozen ceiling and rejects a claim whose explicit or fallback result/evidence reservation is zero, so no effect is dispatched with capacity that cannot represent canonical terminal evidence. It reconstructs the aggregate from durable rows after restart. Extensions receive only the resulting projection and cannot widen it.
 
+#### Token ceiling and `activity_attempt_token_reservations` (migration 0034)
+
+Migration 0034 implements [ADR-0070](adr/0070-run-token-budget.md). `run_resource_budgets` gains `token_ceiling` (the frozen budget snapshot's optional `tokens` key, which is runtime policy's `token_limit`; NULL is unbounded, as for every earlier run) and `tokens_used`. The snapshot carries `tokens` only when a ceiling is set, so a run without one is frozen with the same six keys and fingerprint as before; the store accepts six keys, or seven with `tokens`, and fingerprints the real `token_limit`.
+
+`activity_attempt_token_reservations` is keyed by `attempt_id` and records the root run, `tokens_reserved` (positive), `status` (`reserved`, `uncertain`, `settled`), and, once settled, `tokens_used`, `basis` (`reported`: the vendor's usage from a trusted terminal object; `reserved_maximum`: no usage and the process group known gone), `overran` (a reported total above the reservation, charged in full), canonical settlement evidence, and `settled_at`. It is separate from the byte reservations because tokens settle when the provider handler reads the terminal object and may stay uncertain after the byte row settles, which that table's fence forbids touching. The same-root and settlement-fence triggers mirror 0023's.
+
+The provider handler reserves `limits.token_limit`, or the ceiling divided by the activity-concurrency ceiling, only while `tokens_used` plus every unsettled reservation plus the request fits the ceiling; a refusal writes nothing. Settlement happens exactly once and adds `tokens_used` to the root budget; an identical repeat is a no-op.
+
 #### `activity_contracts` (migration 0024 schema)
 
 Migration 0024 implements [ADR-0044](adr/0044-persisted-activity-contract-references.md).
