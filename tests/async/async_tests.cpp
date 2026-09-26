@@ -412,3 +412,55 @@ TEST_CASE("libuv executor resumes and cancels timers through structured scopes",
     CHECK(executor.pending() == 0U);
   }
 }
+
+namespace {
+
+auto offload_value(std::optional<int>& result, std::thread::id& resumed_on, std::thread::id& worked_on)
+    -> centurion::async::task<void> {
+  result     = co_await centurion::async::offload([&worked_on] {
+    worked_on = std::this_thread::get_id();
+    return 42;
+  });
+  resumed_on = std::this_thread::get_id();
+}
+
+auto offload_failure(bool& caught) -> centurion::async::task<void> {
+  try {
+    static_cast<void>(co_await centurion::async::offload([]() -> int { throw std::runtime_error("work failed"); }));
+  } catch (const std::runtime_error&) {
+    caught = true;
+  }
+}
+
+} // namespace
+
+TEST_CASE("offloaded work runs on its own thread and resumes on the caller's executor", "[async][offload]") {
+  centurion::async::thread_executor executor;
+  std::thread::id                   executor_thread;
+  std::latch                        known(1);
+  executor.post([&] {
+    executor_thread = std::this_thread::get_id();
+    known.count_down();
+  });
+  known.wait();
+
+  centurion::async::task_scope scope(executor);
+  std::optional<int>           result;
+  std::thread::id              resumed_on;
+  std::thread::id              worked_on;
+  REQUIRE(scope.spawn(offload_value(result, resumed_on, worked_on)));
+  CHECK(scope.join().failures_.empty());
+  CHECK(result == std::optional{42});
+  // The work left the executor's single thread, and the continuation came back to it.
+  CHECK(worked_on != executor_thread);
+  CHECK(resumed_on == executor_thread);
+}
+
+TEST_CASE("an offloaded exception reaches the awaiting coroutine", "[async][offload]") {
+  centurion::async::thread_executor executor;
+  centurion::async::task_scope      scope(executor);
+  bool                              caught = false;
+  REQUIRE(scope.spawn(offload_failure(caught)));
+  CHECK(scope.join().failures_.empty());
+  CHECK(caught);
+}

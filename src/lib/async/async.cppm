@@ -425,6 +425,74 @@ export constexpr auto reschedule() noexcept -> reschedule_awaitable {
   return {};
 }
 
+/**
+ * @brief Awaiter that runs blocking work on its own thread and resumes on the caller's executor.
+ * @tparam T The work's result type.
+ *
+ * For work that blocks for a long time, such as supervising a child process
+ * for minutes. A `thread_executor` has one thread shared by every coroutine
+ * on it, and the bounded `blocking_executor` pool would be exhausted by a few
+ * long runs, so the work gets a thread of its own for exactly its duration.
+ * The continuation is posted back to the executor the coroutine was running
+ * on, so code after the `co_await` runs where the caller expects.
+ *
+ * The awaiter owns the thread and joins it on destruction; by then the work
+ * has finished and only the thread's exit remains. Cancellation is the work's
+ * own concern (pass it a stop token): nothing here interrupts it.
+ */
+export template <typename T>
+class offload_awaitable {
+  std::function<T()> _work;
+  std::optional<T>   _result;
+  std::exception_ptr _failure;
+  std::jthread       _thread;
+
+public:
+  /** @brief Hold the work until the awaiting coroutine suspends. */
+  explicit offload_awaitable(std::function<T()> work) : _work(std::move(work)) {
+  }
+
+  /** @brief Always suspends: the work never runs on the caller's thread. */
+  [[nodiscard]] constexpr auto await_ready() const noexcept -> bool {
+    return false;
+  }
+
+  /**
+   * @brief Start the work on its own thread; post the continuation back when it ends.
+   * @tparam Promise Coroutine promise exposing its executor.
+   */
+  template <typename Promise>
+  auto await_suspend(std::coroutine_handle<Promise> continuation) -> void {
+    executor& resume_on = continuation.promise().current_executor();
+    _thread             = std::jthread([this, continuation, &resume_on] {
+      try {
+        _result.emplace(_work());
+      } catch (...) {
+        _failure = std::current_exception();
+      }
+      resume_on.post([continuation] { continuation.resume(); });
+    });
+  }
+
+  /** @brief The work's result, or its exception rethrown. */
+  auto await_resume() -> T {
+    if (_failure) {
+      std::rethrow_exception(_failure);
+    }
+    return std::move(*_result);
+  }
+};
+
+/**
+ * @brief Run blocking `work` on its own thread without holding the caller's executor.
+ * @param work Callable returning the result.
+ * @return An awaiter producing that result on the caller's executor.
+ */
+export template <typename Work>
+auto offload(Work work) -> offload_awaitable<std::invoke_result_t<Work&>> {
+  return offload_awaitable<std::invoke_result_t<Work&>>(std::function<std::invoke_result_t<Work&>()>(std::move(work)));
+}
+
 /** @brief Awaiter that reads the structured cancellation token without suspending. */
 export class stop_token_awaitable {
   std::stop_token _token;

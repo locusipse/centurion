@@ -324,7 +324,10 @@ auto registration(descriptor_kind kind, handler_settings settings) -> activity::
           co_return refusal("command_exec.not_permitted", built.error());
         }
 
-        auto outcome = exec::run(*built);
+        // Off the executor's thread: the runtime's thread_executor has one
+        // thread shared with workflow evaluation and every other activity,
+        // and a command may run for its whole deadline.
+        auto outcome = co_await async::offload([&built] { return exec::run(*built); });
         if (!outcome) {
           // The command could not be RUN, which is not the same as the command
           // failing — ADR-0058 keeps those apart, and so does this: the
