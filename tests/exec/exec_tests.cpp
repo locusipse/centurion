@@ -269,6 +269,48 @@ TEST_CASE("a group member that ignores SIGTERM is killed even after the command 
   CHECK_FALSE(alive(helper));
 }
 
+TEST_CASE("a child starts with default signal dispositions and an empty mask", "[exec][supervisor][signals]") {
+  // An ignored disposition and a blocked mask both survive execve, so without
+  // a reset the child inherits whatever the supervising process chose for
+  // itself. The daemon ignores SIGPIPE (a closed client must not kill it), and
+  // a command inheriting that would get EPIPE where a pipeline expects to die;
+  // a blocked SIGTERM would make a deadline's SIGTERM a no-op. Each child
+  // below signals itself and must die of that signal.
+  const scratch_directory scratch("signals");
+
+  struct restore_sigpipe {
+    void (*previous_)(int) = ::signal(SIGPIPE, SIG_IGN);
+    ~restore_sigpipe() {
+      ::signal(SIGPIPE, previous_);
+    }
+  } ignored_here;
+  auto pipe_request = request_in(scratch, "/bin/sh", {"-c", "kill -PIPE $$; echo survived"});
+  auto piped        = run(pipe_request);
+  REQUIRE(piped.has_value());
+  INFO(piped->standard_output_);
+  CHECK(piped->disposition_ == disposition::signalled);
+  CHECK(piped->termination_signal_ == SIGPIPE);
+
+  struct restore_mask {
+    sigset_t previous_{};
+    restore_mask() {
+      sigset_t blocked;
+      sigemptyset(&blocked);
+      sigaddset(&blocked, SIGTERM);
+      ::pthread_sigmask(SIG_BLOCK, &blocked, &previous_);
+    }
+    ~restore_mask() {
+      ::pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
+    }
+  } blocked_here;
+  auto term_request = request_in(scratch, "/bin/sh", {"-c", "kill -TERM $$; echo survived"});
+  auto termed       = run(term_request);
+  REQUIRE(termed.has_value());
+  INFO(termed->standard_output_);
+  CHECK(termed->disposition_ == disposition::signalled);
+  CHECK(termed->termination_signal_ == SIGTERM);
+}
+
 TEST_CASE("output beyond the limit is dropped and marked truncated", "[exec][supervisor]") {
   const scratch_directory scratch("truncate");
   const auto              noisy = scratch.script("noisy.sh", "i=0\nwhile [ $i -lt 400 ]; do echo aaaaaaaaaaaaaaaaaaaa; "
