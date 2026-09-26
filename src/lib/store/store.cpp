@@ -5424,7 +5424,32 @@ WHERE attempt_id = ?5 AND status IN ('reserved', 'uncertain')
     rollback(connection);
     return std::unexpected(std::move(failure));
   }
-  if (sqlite3_changes(connection) == 1) {
+  const auto settled_rows = sqlite3_changes(connection);
+  if (settled_rows == 0) {
+    // No row settled. That is correct for a legacy-unbounded run, which holds
+    // no reservation. An UNSETTLED reservation that did not match is a result
+    // or evidence over its bound, which ADR-0043 does not admit: refused, so
+    // the completion never commits against a reservation left held forever.
+    statement unsettled;
+    if (auto prepared = unsettled.prepare(connection, R"sql(
+SELECT 1 FROM activity_attempt_resource_reservations WHERE attempt_id = ?1 AND status IN ('reserved', 'uncertain')
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, unsettled.get(), 1, request.attempt_id_, "bind oversized completion attempt");
+        !bound) {
+      rollback(connection);
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(unsettled.get()) == SQLITE_ROW) {
+      rollback(connection);
+      return std::unexpected(
+          error(error_code::invalid_data, "completion result or evidence exceeds the attempt's resource reservation"));
+    }
+  }
+  if (settled_rows == 1) {
     statement charge_budget;
     if (auto prepared = charge_budget.prepare(connection, R"sql(
 UPDATE run_resource_budgets
