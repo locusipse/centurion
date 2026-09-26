@@ -350,6 +350,25 @@ TEST_CASE("a stop request ends the whole group promptly", "[exec][supervisor][ca
   CHECK_FALSE(alive(helper));
 }
 
+TEST_CASE("a stop against a child that ignores SIGTERM ends at the grace period", "[exec][supervisor][cancel]") {
+  // The stop re-arms the grace timer from the moment of the request: SIGKILL
+  // follows `grace` later, not the original deadline plus grace.
+  const scratch_directory scratch("stop-stubborn");
+  const auto              stubborn = scratch.script("stubborn.sh", "trap '' TERM\necho started\nwhile : ; do sleep 1; done\n");
+  auto                    request  = request_in(scratch, stubborn, {});
+  request.deadline_                = std::chrono::seconds{60};
+  request.termination_grace_       = std::chrono::milliseconds{300};
+
+  centurion::exec::launch_observer observer;
+  observer.on_output = [](std::string_view chunk) { return !chunk.contains("started"); };
+  const auto started = std::chrono::steady_clock::now();
+  auto       outcome = centurion::exec::run(request, observer);
+  REQUIRE(outcome.has_value());
+  CHECK(outcome->disposition_ == disposition::cancelled);
+  CHECK(outcome->termination_ == centurion::exec::termination_confirmation::confirmed);
+  CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds{10});
+}
+
 TEST_CASE("an output observer can end a run on what it reads", "[exec][supervisor][cancel]") {
   // How a vendor refusal ends an attempt without waiting out the vendor's
   // retries: the caller recognises it in the stream and says stop.

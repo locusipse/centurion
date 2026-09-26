@@ -42,6 +42,14 @@ struct supervision {
   bool         killed_hard{};
   pid_t        child_pid{};
 
+  // Cancellation (launch_observer::on_output / stop). `timers_closed` guards a
+  // stop arriving after the reap already stood the timers down and closed
+  // them: the group is gone by then, and a closed handle must not be touched.
+  const launch_observer* observer{};
+  bool                   stop_requested{};
+  bool                   timers_closed{};
+  std::uint64_t          grace_ms{};
+
   std::vector<limit_outcome> limits;
 
   // Streamed transcript. Open for the whole run so a partial transcript exists
@@ -321,6 +329,33 @@ auto terminate_group(supervision& state, int signal_number) -> void {
   ::kill(static_cast<pid_t>(state.child_pid), signal_number);
 }
 
+/** @brief The grace period's end: SIGKILL whatever of the group is left. */
+auto on_grace(uv_timer_t* timer) -> void {
+  auto* self = static_cast<supervision*>(timer->loop->data);
+  if (!self->exited || group_survives(self->child_pid)) {
+    self->killed_hard = true;
+    terminate_group(*self, SIGKILL);
+  }
+}
+
+/**
+ * @brief End the group at the caller's request, exactly as a deadline would.
+ *
+ * The deadline stands down (this is not a timeout), the group gets SIGTERM,
+ * and the grace timer is re-armed from now so SIGKILL follows `grace` later.
+ * Idempotent, and a no-op once the deadline has already fired or the group is
+ * gone.
+ */
+auto request_stop(supervision& state) -> void {
+  if (state.stop_requested || state.deadline_expired || state.timers_closed) {
+    return;
+  }
+  state.stop_requested = true;
+  uv_timer_stop(&state.deadline_timer);
+  terminate_group(state, SIGTERM);
+  uv_timer_start(&state.grace_timer, on_grace, state.grace_ms, 0);
+}
+
 } // namespace
 
 auto create_attempt_scratch(const attempt_scratch& scratch) -> std::expected<void, error> {
@@ -486,6 +521,7 @@ auto run(const command_request& request, const launch_observer& observer) -> std
     return std::unexpected(error{.code_ = error_code::supervisor, .message_ = "cannot initialize the supervisor loop"});
   }
   state->loop.data = state.get();
+  state->observer  = &observer;
 
   uv_pipe_init(&state->loop, &state->out_pipe, 0);
   uv_pipe_init(&state->loop, &state->err_pipe, 0);
@@ -715,6 +751,11 @@ auto run(const command_request& request, const launch_observer& observer) -> std
     auto*      self   = static_cast<supervision*>(stream->loop->data);
     const bool is_out = stream == reinterpret_cast<uv_stream_t*>(&self->out_pipe);
     if (count > 0) {
+      // Offered BEFORE retention, so the observer sees bytes past the limit.
+      if (is_out && self->observer != nullptr && self->observer->on_output &&
+          !self->observer->on_output(std::string_view(buffer->base, static_cast<std::size_t>(count)))) {
+        request_stop(*self);
+      }
       auto&      sink   = is_out ? self->standard_output : self->standard_error;
       const auto before = sink.size();
       append_bounded(sink, is_out ? self->output_truncated : self->error_truncated, self->output_limit, buffer->base,
@@ -750,6 +791,9 @@ auto run(const command_request& request, const launch_observer& observer) -> std
       &state->reap_timer,
       [](uv_timer_t* timer) {
         auto* self = static_cast<supervision*>(timer->loop->data);
+        if (self->observer != nullptr && self->observer->stop.stop_requested()) {
+          request_stop(*self);
+        }
         if (!self->exited) {
           int        status = 0;
           const auto reaped = ::waitpid(self->child_pid, &status, WNOHANG);
@@ -770,6 +814,7 @@ auto run(const command_request& request, const launch_observer& observer) -> std
         if (group_survives(self->child_pid)) {
           return;
         }
+        self->timers_closed = true;
         uv_timer_stop(&self->deadline_timer);
         uv_timer_stop(&self->grace_timer);
         uv_timer_stop(timer);
@@ -796,16 +841,8 @@ auto run(const command_request& request, const launch_observer& observer) -> std
   // its callback: arming a timer from another timer's callback on the same
   // loop is legal but makes the ordering harder to reason about, and this
   // needs no dynamic decision — SIGKILL is due at deadline + grace.
-  uv_timer_start(
-      &state->grace_timer,
-      [](uv_timer_t* timer) {
-        auto* self = static_cast<supervision*>(timer->loop->data);
-        if (!self->exited || group_survives(self->child_pid)) {
-          self->killed_hard = true;
-          terminate_group(*self, SIGKILL);
-        }
-      },
-      static_cast<std::uint64_t>(request.deadline_.count()) + grace_ms, 0);
+  state->grace_ms = grace_ms;
+  uv_timer_start(&state->grace_timer, on_grace, static_cast<std::uint64_t>(request.deadline_.count()) + grace_ms, 0);
 
   uv_run(&state->loop, UV_RUN_DEFAULT);
 
@@ -855,7 +892,8 @@ auto run(const command_request& request, const launch_observer& observer) -> std
   // A child the supervisor ended on the deadline reports `timed_out` even
   // though it died of a signal: "we stopped it" and "it was killed by
   // something" are different facts, and a caller retries only the first.
-  outcome.disposition_ = state->deadline_expired          ? disposition::timed_out
+  outcome.disposition_ = state->stop_requested            ? disposition::cancelled
+                         : state->deadline_expired        ? disposition::timed_out
                          : state->termination_signal != 0 ? disposition::signalled
                                                           : disposition::exited;
   if (request.transcript_) {
