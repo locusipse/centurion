@@ -420,6 +420,31 @@ auto main(int argc, char** argv) -> int {
   if (behaviour == "blocked-rate") {
     return blocked(call, 429);
   }
+  if (behaviour == "vendor-error") {
+    // An error that is not a refusal: no HTTP status, no rate-limit wording.
+    start(call);
+    if (call.shape_ == shape::claude) {
+      emit(std::format(
+          R"({{"type":"result","subtype":"error_during_execution","is_error":true,"result":"tool crashed","session_id":{}}})",
+          json_string(session_id)));
+    } else {
+      codex_failed("tool crashed");
+    }
+    return 1;
+  }
+  if (behaviour == "blocked-auth-slow") {
+    // The real pacing: one retry announcement, then a long backoff (recorded
+    // Claude spends ~3 minutes before its terminal result). A caller that
+    // acts on the first announcement ends this in well under the sleep.
+    start(call);
+    if (call.shape_ == shape::claude) {
+      claude_retries(401, "authentication_failed");
+    } else {
+      codex_reconnects("unexpected status 401 Unauthorized: Incorrect API key provided");
+    }
+    ::sleep(60);
+    return blocked(call, 401);
+  }
   if (behaviour == "echo-env") {
     start(call);
     const auto environment = environment_json();

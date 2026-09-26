@@ -1,0 +1,182 @@
+/**
+ * @file
+ * @brief Implements one provider attempt: credential, launch, stream, classification.
+ * @see centurion.provider
+ */
+module centurion.provider;
+
+import centurion.config;
+import centurion.exec;
+import std;
+
+namespace centurion::provider {
+namespace {
+
+/// Splits the supervisor's chunks into whole lines for the parser. A vendor
+/// line can straddle two reads, and parsing half of one would misread it.
+class line_feed {
+  stream_parser& _parser;
+  std::string    _pending;
+
+public:
+  explicit line_feed(stream_parser& parser) : _parser(parser) {
+  }
+
+  auto feed(std::string_view chunk) -> void {
+    _pending.append(chunk);
+    std::size_t start = 0;
+    for (auto end = _pending.find('\n', start); end != std::string::npos; end = _pending.find('\n', start)) {
+      if (end > start) {
+        _parser.consume(std::string_view(_pending).substr(start, end - start));
+      }
+      start = end + 1;
+    }
+    _pending.erase(0, start);
+  }
+
+  /// A final line without a newline is still a line once the stream ends.
+  auto finish() -> void {
+    if (!_pending.empty()) {
+      _parser.consume(_pending);
+      _pending.clear();
+    }
+  }
+};
+
+auto parser_for(std::string_view vendor) -> std::unique_ptr<stream_parser> {
+  return vendor == "codex" ? codex_parser() : claude_parser();
+}
+
+auto argv_for(const config::provider_settings& settings, const request& request) -> std::vector<std::string> {
+  const auto model = request.model_ ? request.model_ : settings.default_model_;
+  // The fixture speaks either shape; given Claude's argv it infers Claude's.
+  return settings.vendor_ == "codex" ? codex_argv(request, model) : claude_argv(request, model);
+}
+
+auto classify(const stream_verdict& stream, const exec::command_outcome& process) -> provider_class {
+  if (stream.blocked_) {
+    return provider_class::blocked;
+  }
+  if (process.termination_ == exec::termination_confirmation::unconfirmed) {
+    return provider_class::termination_unconfirmed;
+  }
+  if (stream.terminal_) {
+    return stream.terminal_error_ ? provider_class::vendor_error : provider_class::succeeded;
+  }
+  if (process.output_truncated_) {
+    return provider_class::output_limit;
+  }
+  if (process.disposition_ == exec::disposition::timed_out) {
+    return provider_class::timeout;
+  }
+  if (process.disposition_ == exec::disposition::cancelled) {
+    return provider_class::cancelled;
+  }
+  return provider_class::unproven;
+}
+
+auto diagnostic_for(provider_class which, const stream_verdict& stream, const exec::command_outcome& process) -> std::string {
+  switch (which) {
+  case provider_class::succeeded:
+    return {};
+  case provider_class::blocked:
+    return std::format("vendor refused: {}{}", stream.blocked_ == blocked_reason::rate_limit ? "rate limit" : "authentication",
+                       stream.error_status_ ? std::format(" (HTTP {})", *stream.error_status_) : std::string{});
+  case provider_class::vendor_error:
+    return "vendor reported an error that is not a refusal";
+  case provider_class::output_limit:
+    return "transcript ceiling reached before a terminal object";
+  case provider_class::timeout:
+    return "deadline passed before a terminal object";
+  case provider_class::termination_unconfirmed:
+    return "force termination could not be confirmed; the survivor check decides";
+  case provider_class::cancelled:
+    return "stopped before a terminal object";
+  case provider_class::unproven:
+  case provider_class::spawn_failed:
+    break;
+  }
+  return process.disposition_ == exec::disposition::signalled
+             ? std::format("ended by signal {} without a terminal object", process.termination_signal_)
+             : std::format("exited with status {} without a terminal object", process.exit_status_);
+}
+
+} // namespace
+
+auto provider_class_name(provider_class which) noexcept -> std::string_view {
+  switch (which) {
+  case provider_class::succeeded:
+    return "succeeded";
+  case provider_class::blocked:
+    return "blocked";
+  case provider_class::unproven:
+    return "unproven";
+  case provider_class::vendor_error:
+    return "vendor_error";
+  case provider_class::timeout:
+    return "timeout";
+  case provider_class::output_limit:
+    return "output_limit";
+  case provider_class::termination_unconfirmed:
+    return "termination_unconfirmed";
+  case provider_class::spawn_failed:
+    return "spawn_failed";
+  case provider_class::cancelled:
+    return "cancelled";
+  }
+  return "unproven";
+}
+
+auto run_provider(const config::provider_settings& settings, const request& request, const launch_setting& launch)
+    -> provider_outcome {
+  auto credential = read_credential(settings.credential_);
+  if (!credential) {
+    // Credentials missing is a refusal like any other (tech spec D8), and
+    // nothing is started without them.
+    provider_outcome refused;
+    refused.class_           = provider_class::blocked;
+    refused.stream_.blocked_ = blocked_reason::authentication;
+    refused.diagnostic_      = credential.error();
+    return refused;
+  }
+
+  auto      parser = parser_for(settings.vendor_);
+  line_feed feed(*parser);
+
+  exec::launch_observer observer;
+  observer.stop      = launch.stop_;
+  observer.on_output = [&feed, &parser](std::string_view chunk) {
+    feed.feed(chunk);
+    // The first refusal ends the run: the verdict cannot change, and the
+    // vendor would otherwise retry for minutes.
+    return !parser->verdict().blocked_.has_value();
+  };
+
+  auto process = exec::run(exec::command_request{.executable_        = settings.command_,
+                                                 .arguments_         = argv_for(settings, request),
+                                                 .working_directory_ = launch.workspace_root_,
+                                                 .environment_       = provider_environment(settings, *credential),
+                                                 .deadline_          = request.deadline_.value_or(
+                                                     settings.default_deadline_.value_or(launch.default_deadline_)),
+                                                 .termination_grace_ = launch.termination_grace_,
+                                                 .output_limit_      = launch.output_limit_,
+                                                 .limits_            = exec::default_limits(exec::workload_kind::provider_agent),
+                                                 .transcript_        = launch.transcript_,
+                                                 .scratch_           = attempt_scratch_for(launch.attempt_root_)},
+                           observer);
+  feed.finish();
+
+  provider_outcome outcome;
+  outcome.stream_ = parser->verdict();
+  if (!process) {
+    outcome.class_      = provider_class::spawn_failed;
+    outcome.diagnostic_ = exec::redacted_message(process.error());
+    return outcome;
+  }
+  outcome.class_      = classify(outcome.stream_, *process);
+  outcome.diagnostic_ = diagnostic_for(outcome.class_, outcome.stream_, *process);
+  outcome.process_    = std::move(*process);
+  return outcome;
+}
+
+} // namespace centurion::provider

@@ -239,6 +239,60 @@ auto consume_transcript(stream_parser& parser, std::string_view transcript) -> v
 /** @brief A parser for Codex's `exec --json`, as recorded from codex-cli 0.157.0. */
 [[nodiscard]] auto codex_parser() -> std::unique_ptr<stream_parser>;
 
+/** @brief How one provider attempt ended (tech spec § Error classes). */
+enum class provider_class : std::uint8_t {
+  succeeded,               /**< A terminal object reporting success was parsed. */
+  blocked,                 /**< The vendor refused: credentials, authentication, or rate limit (D8). */
+  unproven,                /**< The process ended without a parsed terminal object (D9). */
+  vendor_error,            /**< The vendor's terminal object reported an error that is not a refusal. */
+  timeout,                 /**< The deadline passed before a terminal object was parsed. */
+  output_limit,            /**< The transcript ceiling was reached before a terminal object. */
+  termination_unconfirmed, /**< Force termination could not be confirmed; the survivor check decides. */
+  spawn_failed,            /**< The CLI could not be started. Safe to retry. */
+  cancelled,               /**< The caller stopped the attempt before a terminal object. */
+};
+
+/** @brief The stored spelling of a class, e.g. `"output_limit"`. */
+[[nodiscard]] auto provider_class_name(provider_class which) noexcept -> std::string_view;
+
+/** @brief What one provider attempt produced. */
+struct provider_outcome {
+  provider_class                       class_{provider_class::unproven}; /**< The verdict. */
+  stream_verdict                       stream_;                          /**< What the stream established. */
+  std::optional<exec::command_outcome> process_;                         /**< What the supervisor saw; absent when nothing ran. */
+  std::string                          diagnostic_; /**< Why, for a class other than succeeded. Never a secret. */
+};
+
+/** @brief Where and how one attempt runs. */
+struct launch_setting {
+  std::filesystem::path     workspace_root_; /**< The child's working directory: the workspace's frozen root. */
+  std::filesystem::path     attempt_root_;   /**< Holds the per-attempt HOME and TMPDIR; must not exist yet. */
+  std::chrono::milliseconds default_deadline_{std::chrono::minutes{30}}; /**< When neither request nor configuration sets one. */
+  std::chrono::milliseconds termination_grace_{std::chrono::seconds{5}}; /**< SIGTERM to SIGKILL. */
+  std::size_t               output_limit_{16U << 20U};                   /**< Transcript bytes retained. */
+  std::optional<exec::transcript_staging> transcript_;                   /**< Where to stream the transcript, if anywhere. */
+  std::stop_token                         stop_;                         /**< The caller's cancellation. */
+};
+
+/**
+ * @brief Run one provider attempt end to end and classify it.
+ * @param settings The vendor's configuration.
+ * @param request The validated request.
+ * @param launch Where and how it runs.
+ * @return The classified outcome. Never an exception, never an unclassified result.
+ *
+ * Reads the credential at launch (a missing one is `blocked`, and nothing is
+ * spawned), builds the vendor's argv, runs it under the supervisor with the
+ * closed environment and `provider_agent` ceilings, and parses the stream as
+ * it arrives. The first refusal the parser sees stops the run: vendors retry
+ * a bad credential for minutes, and the verdict does not change.
+ *
+ * A terminal object reporting success wins over whatever happened after it,
+ * so a vendor that answers and then hangs is `succeeded`, not `timeout`.
+ */
+[[nodiscard]] auto run_provider(const config::provider_settings& settings, const request& request, const launch_setting& launch)
+    -> provider_outcome;
+
 } // namespace centurion::provider
 
 namespace centurion::provider {
