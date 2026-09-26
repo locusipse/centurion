@@ -9,7 +9,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+import centurion.activity;
+import centurion.async;
 import centurion.command_exec;
+import centurion.extension;
 import centurion.exec;
 import centurion.store;
 import std;
@@ -294,4 +297,107 @@ TEST_CASE("an entry naming a binary that is gone is refused, not attempted", "[c
                                invocation{.entry_name_ = "missing", .arguments_ = {}, .workspace_root_ = std::nullopt});
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().contains("does not exist"));
+}
+
+namespace {
+
+/** @brief A claimed activity carrying `input_json`, enough to drive a handler directly. */
+auto offload_context(std::string input_json) -> centurion::activity::activity_context {
+  const auto at = centurion::store::timestamp(std::chrono::milliseconds(1'770'000'000'000));
+  return centurion::activity::activity_context{
+      .claim_        = centurion::store::activity_claim{.activity_ =
+                                                            centurion::store::activity{
+                                                                .id_              = "019b0000-0000-7000-8000-000000000001",
+                                                                .run_id_          = "019b0000-0000-7000-8000-000000000002",
+                                                                .command_key_     = "offload",
+                                                                .activity_type_   = "command.exec.write@1",
+                                                                .effect_          = centurion::store::activity_effect::reconcilable,
+                                                                .idempotency_key_ = std::nullopt,
+                                                                .reconciliation_policy_json_ = "{}",
+                                                                .late_result_policy_json_    = "{}",
+                                                                .status_                  = centurion::store::activity_status::running,
+                                                                .input_json_              = std::move(input_json),
+                                                                .input_sha256_            = "0",
+                                                                .result_json_             = std::nullopt,
+                                                                .error_json_              = std::nullopt,
+                                                                .retry_policy_json_       = "{}",
+                                                                .timeout_at_              = std::nullopt,
+                                                                .next_attempt_at_         = std::nullopt,
+                                                                .lease_owner_             = "worker-1",
+                                                                .lease_expires_at_        = at,
+                                                                .heartbeat_at_            = std::nullopt,
+                                                                .lease_generation_        = 1,
+                                                                .cancellation_generation_ = 1,
+                                                                .attempt_count_           = 1,
+                                                                .created_at_              = at,
+                                                                .started_at_              = at,
+                                                                .completed_at_            = std::nullopt,
+                                                                .contract_id_             = std::nullopt,
+                                                            },
+                                                        .attempt_ =
+                                                            centurion::store::activity_attempt{
+                                                                .id_               = "019b0000-0000-7000-8000-000000000003",
+                                                                .activity_id_      = "019b0000-0000-7000-8000-000000000001",
+                                                                .ordinal_          = 1,
+                                                                .worker_id_        = "worker-1",
+                                                                .lease_generation_ = 1,
+                                                                .dispatch_         = centurion::store::dispatch_state::dispatched,
+                                                                .status_           = centurion::store::attempt_status::running,
+                                                                .error_class_      = std::nullopt,
+                                                                .error_message_    = std::nullopt,
+                                                                .retry_after_at_   = std::nullopt,
+                                                                .started_at_       = at,
+                                                                .heartbeat_at_     = std::nullopt,
+                                                                .completed_at_     = std::nullopt,
+                                                            },
+                                                        .reservation_ = std::nullopt},
+      .cancellation_ = std::stop_token(),
+  };
+}
+
+auto run_to_completion(centurion::extension::activity_handler& handler, centurion::async::task_scope& owned,
+                       centurion::activity::activity_context context, std::shared_ptr<std::atomic_bool> done)
+    -> centurion::async::task<void> {
+  auto result = co_await handler.execute(owned, std::move(context));
+  static_cast<void>(result);
+  done->store(true, std::memory_order_release);
+}
+
+} // namespace
+
+TEST_CASE("a supervised command does not hold the executor's thread", "[command_exec][offload]") {
+  // The runtime binds extension handlers to a thread_executor: ONE thread that
+  // also evaluates workflows and dispatches every other activity. A handler
+  // that supervises its command inline freezes all of that for as long as the
+  // command runs. Work posted while a two-second command runs must not wait
+  // for it.
+  auto policy = centurion::exec::parse_command_policy(R"json({"entries": [
+      {"name": "sleep.two", "binary": "/bin/sleep", "verb": ["2"], "effect": "reconcilable", "workspace_cwd": false}]})json");
+  REQUIRE(policy.has_value());
+  auto handler = centurion::command_exec::extension_factory(
+      centurion::command_exec::descriptor_kind::write,
+      centurion::command_exec::handler_settings{.policy_           = std::move(*policy),
+                                                .daemon_directory_ = std::filesystem::temp_directory_path(),
+                                                .deadline_         = std::chrono::seconds{20},
+                                                .output_limit_     = 1U << 16U})();
+
+  centurion::async::thread_executor executor;
+  centurion::async::task_scope      scope(executor);
+  centurion::async::task_scope      owned(executor);
+  auto                              done = std::make_shared<std::atomic_bool>(false);
+  REQUIRE(scope.spawn(run_to_completion(*handler, owned, offload_context(R"json({"entry":"sleep.two"})json"), done)));
+
+  std::this_thread::sleep_for(std::chrono::milliseconds{300});
+  std::promise<std::chrono::steady_clock::time_point> ran;
+  const auto                                          posted_at = std::chrono::steady_clock::now();
+  executor.post([&ran] { ran.set_value(std::chrono::steady_clock::now()); });
+  auto served = ran.get_future();
+  REQUIRE(served.wait_for(std::chrono::seconds{10}) == std::future_status::ready);
+  const auto waited = served.get() - posted_at;
+  INFO(std::chrono::duration_cast<std::chrono::milliseconds>(waited).count() << "ms");
+  CHECK(waited < std::chrono::milliseconds{500});
+
+  CHECK(scope.join().failures_.empty());
+  CHECK(owned.join().failures_.empty());
+  CHECK(done->load(std::memory_order_acquire));
 }
