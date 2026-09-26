@@ -110,6 +110,25 @@ auto owner_of(store::database& database, std::string_view run_id) -> std::expect
   return *admission ? std::optional<std::string>{(*admission)->principal_} : std::optional<std::string>{};
 }
 
+/** @brief Whether the activity's root run froze a token ceiling (ADR-0070). */
+auto root_token_ceiling(store::database& database, std::string_view run_id) -> std::expected<bool, std::string> {
+  store::workflow_repository workflows(database);
+  auto                       run = workflows.run(run_id);
+  if (!run)
+    return std::unexpected(std::string(run.error().message()));
+  if (!*run)
+    return false;
+  store::activity_repository activities(database);
+  auto                       budget = activities.resource_budget((*run)->root_run_id_);
+  if (!budget)
+    return std::unexpected(std::string(budget.error().message()));
+  return *budget && (*budget)->token_ceiling_.has_value();
+}
+
+auto now() -> store::timestamp {
+  return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
+}
+
 class provider_handler final : public extension::activity_handler {
   std::shared_ptr<const host_settings> _host;
 
@@ -149,10 +168,65 @@ public:
                         "the workspace is not registered, active, and owned by this run's principal");
     }
 
+    // The token budget (ADR-0070), before anything can spawn. An untrusted
+    // vendor's usage cannot be settled, so it is refused wherever a ceiling
+    // or a limit is in play; a trusted one reserves against the ceiling.
+    store::activity_repository activities(*database);
+    const auto&                attempt_id = context.claim_.attempt_.id_;
+    auto                       bounded    = root_token_ceiling(*database, context.claim_.activity_.run_id_);
+    if (!bounded) {
+      co_return refusal("provider.ledger_unavailable", bounded.error());
+    }
+    std::optional<std::uint64_t> held;
+    if (*bounded || request->token_limit_) {
+      if (!host.usage_trusted_) {
+        co_return refusal("provider.usage_untrusted",
+                          "this vendor's usage is not trusted, so a token ceiling or limit cannot be enforced for it");
+      }
+      if (*bounded) {
+        auto reserved = activities.reserve_tokens(
+            store::token_reservation_request{.attempt_id_ = attempt_id, .requested_ = request->token_limit_, .at_ = now()});
+        if (!reserved) {
+          co_return refusal("provider.ledger_unavailable", std::string(reserved.error().message()));
+        }
+        if (reserved->admission_ == store::token_admission::exhausted) {
+          co_return refusal("provider.budget_exhausted", "the run's token ceiling has no room for this attempt");
+        }
+        if (reserved->admission_ == store::token_admission::reserved) {
+          held = reserved->tokens_reserved_;
+        }
+      }
+    }
+    // Settles what `held` reserved, once; a failure to record it fails the
+    // attempt rather than leaving the charge silently wrong.
+    const auto settle = [&](std::uint64_t used, store::token_settlement_basis basis,
+                            std::string evidence) -> std::optional<activity::execution_result> {
+      if (!held) {
+        return std::nullopt;
+      }
+      auto settled = activities.settle_tokens(store::token_settlement_request{.attempt_id_    = attempt_id,
+                                                                              .tokens_used_   = used,
+                                                                              .basis_         = basis,
+                                                                              .evidence_json_ = std::move(evidence),
+                                                                              .settled_at_    = now()});
+      if (!settled) {
+        return refusal("provider.ledger_unavailable", std::string(settled.error().message()));
+      }
+      return std::nullopt;
+    };
+    // Nothing spawned, so nothing was spent: the supervisor's own answer.
+    const auto not_spawned = [&](std::string_view stage) {
+      return settle(0U, store::token_settlement_basis::reported,
+                    std::format(R"json({{"spawned":false,"stage":"{}"}})json", stage));
+    };
+
     const auto      attempt_root = host.attempts_root_ / context.claim_.attempt_.id_;
     std::error_code created;
     std::filesystem::create_directories(attempt_root, created);
     if (created) {
+      if (auto failed = not_spawned("attempt_directory")) {
+        co_return std::move(*failed);
+      }
       co_return refusal("provider.spawn_failed", "cannot create the attempt directory");
     }
 
@@ -167,6 +241,9 @@ public:
     if (!prepared) {
       std::error_code ignored;
       std::filesystem::remove_all(attempt_root, ignored);
+      if (auto failed = not_spawned("prepare")) {
+        co_return std::move(*failed);
+      }
       co_return refusal(std::format("provider.{}", provider_class_name(prepared.error().class_)), prepared.error().diagnostic_);
     }
     auto& launch = **prepared;
@@ -198,10 +275,30 @@ public:
       co_return refusal("provider.ledger_unavailable", recorded.error());
     }
     if (recorded->workspace_busy_) {
+      if (auto failed = not_spawned("workspace_busy")) {
+        co_return std::move(*failed);
+      }
       co_return refusal("provider.workspace_busy", "another launch holds this workspace");
     }
     auto outcome = recorded->spawn_error_ ? launch.finish(std::unexpected(*recorded->spawn_error_))
                                           : launch.finish(std::move(*recorded->process_));
+
+    // D12: reported usage settles; no usage settles the reserved maximum once
+    // the group is known gone; an unconfirmed termination stays reserved for
+    // the survivor check (6589, 6940).
+    if (held) {
+      const auto evidence = std::format(R"json({{"class":"{}","execution_id":"{}"}})json", provider_class_name(outcome.class_),
+                                        recorded->execution_id_);
+      if (const auto charge = charge_for(outcome, *held)) {
+        if (auto failed = !outcome.process_ ? not_spawned("spawn")
+                                            : settle(charge->tokens_,
+                                                     charge->reported_ ? store::token_settlement_basis::reported
+                                                                       : store::token_settlement_basis::reserved_maximum,
+                                                     evidence)) {
+          co_return std::move(*failed);
+        }
+      }
+    }
     if (outcome.class_ != provider_class::succeeded) {
       co_return refusal(std::format("provider.{}", provider_class_name(outcome.class_)), outcome.diagnostic_);
     }

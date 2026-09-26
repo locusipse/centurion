@@ -116,6 +116,10 @@ usage is observed in the result and the ledger exactly as today.
   stays `reserved` or becomes `uncertain`, and is charged at the reserved
   amount. Recovery settles it at the reserved maximum after the survivor
   check (task 6589, alongside task 6940).
+- **Never spawned** (the workspace lease was held, the attempt could not be
+  prepared, or the CLI could not start): the row settles at 0 with basis
+  `reported`. The supervisor's own answer is that nothing ran, and holding the
+  reservation would only starve the run.
 - **Untrusted, no limit in play:** there is no row. Usage is observed only.
 
 **Trust is decided per vendor.** `providers.<vendor>.usage_trusted` sets it

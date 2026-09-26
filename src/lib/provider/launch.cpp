@@ -207,6 +207,28 @@ auto prepared_launch::finish(std::expected<exec::command_outcome, exec::error> p
   return outcome;
 }
 
+auto charge_for(const provider_outcome& outcome, std::uint64_t reserved) -> std::optional<token_charge> {
+  if (outcome.stream_.usage_) {
+    const auto&      usage = *outcome.stream_.usage_;
+    const std::array counts{usage.input_tokens_, usage.output_tokens_, usage.cache_read_tokens_, usage.cache_creation_tokens_};
+    if (std::ranges::any_of(counts, [](const auto& count) { return count.has_value(); })) {
+      std::uint64_t total{};
+      for (const auto& count : counts) {
+        total += count.value_or(0U);
+      }
+      return token_charge{.tokens_ = total, .reported_ = true};
+    }
+  }
+  if (!outcome.process_) {
+    // Nothing was spawned, so nothing was spent: the supervisor's own answer.
+    return token_charge{.tokens_ = 0U, .reported_ = true};
+  }
+  if (outcome.class_ == provider_class::termination_unconfirmed) {
+    return std::nullopt;
+  }
+  return token_charge{.tokens_ = reserved, .reported_ = false};
+}
+
 auto prepare_provider(const config::provider_settings& settings, const request& request, const launch_setting& launch)
     -> std::expected<std::unique_ptr<prepared_launch>, provider_outcome> {
   auto credential = read_credential(settings.credential_);

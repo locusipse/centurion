@@ -1244,6 +1244,19 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
     behaviour = "echo-env";
     scan      = true;
   }
+  // A run frozen with a token ceiling (ADR-0070): runtime policy resolves
+  // token_limit into the admission snapshots, the store projects the ceiling,
+  // and the daemon registered the fixture as trusted because its probe
+  // admitted it, so the attempt reserves and its reported usage settles.
+  std::string policy_snapshot;
+  std::string budget_snapshot;
+  SECTION("a run frozen with a token ceiling") {
+    const std::array limited{centurion::runtime_policy::configuration_entry{"token_limit", "1000"}};
+    const auto       resolved = centurion::runtime_policy::resolve_configuration(limited, {});
+    REQUIRE(resolved.has_value());
+    policy_snapshot = centurion::runtime_policy::policy_snapshot_json(*resolved);
+    budget_snapshot = centurion::runtime_policy::budget_snapshot_json(*resolved);
+  }
   const auto owner  = std::string("centurion:host:a");
   const auto agents = workspace.path() / "agent-workspace";
   std::filesystem::create_directories(agents);
@@ -1326,8 +1339,8 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
     INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
     REQUIRE(installed.has_value());
     centurion::service::run_service service(
-        workflows, [] { return live_admission_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {},
-        &bundles);
+        workflows, [] { return live_admission_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {},
+        policy_snapshot, budget_snapshot, &bundles);
     centurion::v1::StartBundleRunRequest start;
     start.set_request_id("019c0000-0000-7000-8000-000000000710");
     start.set_bundle_name("acme.agent");
@@ -1369,6 +1382,13 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
     return;
   }
   REQUIRE(final_status == std::optional{centurion::store::run_status::completed});
+  if (!budget_snapshot.empty()) {
+    CHECK(database_text(workspace.database_path(),
+                        "select tokens_reserved || '|' || status || '|' || tokens_used || '|' || basis "
+                        "from activity_attempt_token_reservations") == std::optional<std::string>{"250|settled|19|reported"});
+    CHECK(database_text(workspace.database_path(), std::format("select tokens_used from run_resource_budgets where run_id = '{}'",
+                                                               run_id)) == std::optional<std::string>{"19"});
+  }
   if (scan) {
     ::unsetenv("CENTURION_6599_DAEMON");
     // Not vacuous: the vendor did see the credential and echo it.

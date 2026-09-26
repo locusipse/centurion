@@ -306,6 +306,23 @@ once as `provider.workspace_busy` and is never queued. Each launch leaves a
 `provider_agent` row in the command execution ledger, naming the projected
 policy digest.
 
+A run's `token_limit` (runtime policy) is its token ceiling, and only a
+vendor whose usage is trusted may spend it. `usage_trusted` in the provider
+configuration sets trust, and it defaults to whether the version check
+admitted the vendor. Under a ceiling, or when a request sets
+`limits.token_limit`, an untrusted vendor is refused as
+`provider.usage_untrusted`. A trusted vendor reserves its limit, or the
+ceiling divided by the activity concurrency, before it starts, and is refused
+as `provider.budget_exhausted` when that doesn't fit.
+
+The reservation then settles in one of three ways:
+- **Usage reported:** the run is charged the vendor's own total. A total
+  above the reservation is charged in full and marked as an overrun.
+- **No usage, process gone:** the run is charged the full reservation.
+- **Never started:** the run is charged nothing.
+
+See ADR-0070.
+
 A vendor's credential reaches only its child, under the vendor's own
 variable. Vendor output is not trusted to keep it private: every string the
 vendor produces is scrubbed of the whole value before anything is returned or

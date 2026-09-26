@@ -302,3 +302,62 @@ TEST_CASE("an unconfirmed force termination is termination_unconfirmed, even aft
   CHECK(name_of(finished_with("claude-2.1.282-blocked-auth", centurion::exec::termination_confirmation::unconfirmed)) ==
         "blocked");
 }
+
+TEST_CASE("a trusted attempt is charged what it reported, else its reservation once its group is gone",
+          "[provider][launch][tokens][6601]") {
+  // ADR-0070 / tech spec D12, one rule per way an attempt can end.
+  using centurion::provider::charge_for;
+  const auto ended = [](centurion::provider::provider_class which, bool ran,
+                        std::optional<centurion::provider::stream_usage> usage) {
+    provider_outcome outcome;
+    outcome.class_         = which;
+    outcome.stream_.usage_ = std::move(usage);
+    if (ran) {
+      outcome.process_ = centurion::exec::command_outcome{};
+    }
+    return outcome;
+  };
+  using centurion::provider::provider_class;
+
+  // Reported: every count the vendor gave, cache included.
+  const auto reported = charge_for(ended(provider_class::succeeded, true,
+                                         centurion::provider::stream_usage{.input_tokens_          = 12U,
+                                                                           .output_tokens_         = 7U,
+                                                                           .cache_read_tokens_     = 100U,
+                                                                           .cache_creation_tokens_ = 5U,
+                                                                           .cost_usd_              = std::nullopt}),
+                                   50U);
+  REQUIRE(reported.has_value());
+  CHECK(reported->tokens_ == 124U);
+  CHECK(reported->reported_);
+  // Usage outranks the class: a vendor that answered then timed out still said what it spent.
+  const auto after_answer = charge_for(ended(provider_class::timeout, true,
+                                             centurion::provider::stream_usage{.input_tokens_          = std::nullopt,
+                                                                               .output_tokens_         = 3U,
+                                                                               .cache_read_tokens_     = std::nullopt,
+                                                                               .cache_creation_tokens_ = std::nullopt,
+                                                                               .cost_usd_              = std::nullopt}),
+                                       50U);
+  REQUIRE(after_answer.has_value());
+  CHECK(after_answer->tokens_ == 3U);
+  // A usage object with no counts is no usage.
+  const auto empty = charge_for(ended(provider_class::unproven, true, centurion::provider::stream_usage{}), 50U);
+  REQUIRE(empty.has_value());
+  CHECK(empty->tokens_ == 50U);
+  CHECK_FALSE(empty->reported_);
+  // No usage, group gone: the reserved maximum.
+  for (const auto which : {provider_class::unproven, provider_class::timeout, provider_class::cancelled, provider_class::blocked,
+                           provider_class::output_limit, provider_class::vendor_error}) {
+    const auto maximum = charge_for(ended(which, true, std::nullopt), 50U);
+    REQUIRE(maximum.has_value());
+    CHECK(maximum->tokens_ == 50U);
+    CHECK_FALSE(maximum->reported_);
+  }
+  // Never spawned: nothing spent.
+  const auto never = charge_for(ended(provider_class::spawn_failed, false, std::nullopt), 50U);
+  REQUIRE(never.has_value());
+  CHECK(never->tokens_ == 0U);
+  CHECK(never->reported_);
+  // Unconfirmed: held for the survivor check, not settled.
+  CHECK_FALSE(charge_for(ended(provider_class::termination_unconfirmed, true, std::nullopt), 50U).has_value());
+}

@@ -341,6 +341,21 @@ public:
   [[nodiscard]] auto finish(std::expected<exec::command_outcome, exec::error> process) -> provider_outcome;
 };
 
+/** @brief What a trusted attempt's token reservation is charged (ADR-0070, tech spec D12). */
+struct token_charge {
+  std::uint64_t tokens_{};   /**< Tokens charged. */
+  bool          reported_{}; /**< The vendor's own usage (or zero, nothing having run); else the reserved maximum. */
+};
+
+/**
+ * @brief Decide the charge for a reservation of `reserved` tokens, from how the attempt ended.
+ * @return The vendor's reported total when it reported usage; zero when nothing
+ *   was ever spawned; the reserved maximum when there is no usage and the
+ *   process group is known gone; nothing when termination is unconfirmed, so
+ *   the reservation stays held for the survivor check.
+ */
+[[nodiscard]] auto charge_for(const provider_outcome& outcome, std::uint64_t reserved) -> std::optional<token_charge>;
+
 /**
  * @brief Prepare one attempt: read the credential, build argv, environment and parser.
  * @return The prepared launch, or the outcome when nothing may start (a missing
@@ -426,6 +441,15 @@ struct host_settings {
    *   none. Either way nothing is launched and no ledger row is written.
    */
   vendor_readiness readiness_{.available_ = true, .version_ = std::nullopt, .diagnostic_ = {}};
+  /**
+   * @brief Whether this vendor's reported usage may settle a token budget (ADR-0070).
+   *
+   * `providers.<vendor>.usage_trusted` when configured, otherwise whether the
+   * version probe admitted the vendor. An untrusted vendor is refused
+   * (`provider.usage_untrusted`) under a run token ceiling or a
+   * `limits.token_limit` request, since nothing it reports could be settled.
+   */
+  bool usage_trusted_{false};
 };
 
 /**

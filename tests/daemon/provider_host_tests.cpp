@@ -253,9 +253,17 @@ values ('{3}', '{0}', 1, 'worker-1', 1, 'dispatched', 'running', 1),
     };
   }
 
-  [[nodiscard]] auto input(std::string_view behaviour, std::string_view workspace) const -> std::string {
-    return std::format(R"json({{"vendor":"fixture","brief":"fixture:{}","workspace":"{}","tool_access":"read-only"}})json",
-                       behaviour, workspace);
+  [[nodiscard]] auto input(std::string_view behaviour, std::string_view workspace,
+                           std::optional<std::uint64_t> token_limit = std::nullopt) const -> std::string {
+    const auto limits = token_limit ? std::format(R"json(,"limits":{{"token_limit":{}}})json", *token_limit) : std::string{};
+    return std::format(R"json({{"vendor":"fixture","brief":"fixture:{}","workspace":"{}","tool_access":"read-only"{}}})json",
+                       behaviour, workspace, limits);
+  }
+
+  /** @brief Freeze a token ceiling onto the run's root budget, as a `token_limit` policy would have. */
+  void token_ceiling(std::uint64_t ceiling) const {
+    seed(database_path(),
+         std::format("update run_resource_budgets set token_ceiling = {} where run_id = '{}'", ceiling, run_id_));
   }
 };
 
@@ -459,4 +467,115 @@ TEST_CASE("a vendor that echoes its credential leaves no trace of it on any pers
     CHECK_FALSE(surfaces.contains(base64_of(canary)));
   }
   ::unsetenv("CENTURION_6599_CANARY");
+}
+
+namespace {
+
+auto token_row(const fixture& test, std::string_view columns) -> std::string {
+  return sql_text(test.database_path(), std::format("select {} from activity_attempt_token_reservations", columns));
+}
+
+auto run_tokens_used(const fixture& test) -> std::string {
+  return sql_text(test.database_path(),
+                  std::format("select tokens_used from run_resource_budgets where run_id = '{}'", test.run_id_));
+}
+
+} // namespace
+
+TEST_CASE("a trusted vendor's reported usage settles the run's token budget", "[provider][host][tokens][6601]") {
+  // D12: the fixture reports 12 input and 7 output tokens on its terminal
+  // object; that total, not the reservation, is what the run is charged.
+  fixture test("tokens-reported");
+  test.host_.usage_trusted_ = true;
+  test.token_ceiling(100);
+  const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_, 50U)));
+  INFO(result.error_message_);
+  REQUIRE(result.status_ == centurion::activity::execution_status::succeeded);
+  CHECK(token_row(test, "tokens_reserved || '|' || status || '|' || tokens_used || '|' || basis || '|' || overran") ==
+        "50|settled|19|reported|0");
+  CHECK(token_row(test, "settlement_evidence_json").contains(R"("class":"succeeded")"));
+  CHECK(run_tokens_used(test) == "19");
+}
+
+TEST_CASE("a trusted vendor that reports no usage is charged its reservation once its group is gone",
+          "[provider][host][tokens][6601]") {
+  // No limit requested: the reservation is the ceiling's concurrency share,
+  // 100 / 4. exit-zero-no-result ends unproven with no usage, after the
+  // group was reaped, so nothing more can be spent: the reserved maximum.
+  fixture test("tokens-maximum");
+  test.host_.usage_trusted_ = true;
+  test.token_ceiling(100);
+  const auto result = execute(test, test.context(test.input("exit-zero-no-result", test.owner_workspace_)));
+  CHECK(result.error_class_ == "provider.unproven");
+  CHECK(token_row(test, "tokens_reserved || '|' || status || '|' || tokens_used || '|' || basis") ==
+        "25|settled|25|reserved_maximum");
+  CHECK(run_tokens_used(test) == "25");
+}
+
+TEST_CASE("an untrusted vendor is refused wherever a token ceiling or limit is in play", "[provider][host][tokens][6601]") {
+  // Nothing it reports could be settled, so letting it spend would make the
+  // ceiling unenforceable: refused before anything spawns or is recorded.
+  SECTION("under a run ceiling") {
+    fixture test("untrusted-ceiling");
+    test.token_ceiling(100);
+    const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_)));
+    CHECK(result.error_class_ == "provider.usage_untrusted");
+    CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+    CHECK(sql_text(test.database_path(), "select count(*) from activity_attempt_token_reservations") == "0");
+  }
+  SECTION("with a limit request and no ceiling") {
+    fixture    test("untrusted-limit");
+    const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_, 50U)));
+    CHECK(result.error_class_ == "provider.usage_untrusted");
+    CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+  }
+  SECTION("but runs, observed only, when neither is") {
+    fixture    test("untrusted-free");
+    const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_)));
+    REQUIRE(result.status_ == centurion::activity::execution_status::succeeded);
+    CHECK(result.result_json_.value_or("").contains(R"("output_tokens":7)"));
+    CHECK(sql_text(test.database_path(), "select count(*) from activity_attempt_token_reservations") == "0");
+  }
+}
+
+TEST_CASE("a reservation the ceiling cannot hold is refused before anything spawns", "[provider][host][tokens][6601]") {
+  fixture test("tokens-exhausted");
+  test.host_.usage_trusted_ = true;
+  test.token_ceiling(10);
+  const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_, 50U)));
+  CHECK(result.error_class_ == "provider.budget_exhausted");
+  CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+  CHECK(sql_text(test.database_path(), "select count(*) from activity_attempt_token_reservations") == "0");
+  CHECK(run_tokens_used(test) == "0");
+}
+
+TEST_CASE("a launch that never spawned settles its reservation at zero", "[provider][host][tokens][6601]") {
+  // The workspace is held, so nothing ran: the reservation is released by
+  // settling what was provably spent, rather than held forever.
+  fixture test("tokens-busy");
+  test.host_.usage_trusted_ = true;
+  test.token_ceiling(100);
+  auto database = centurion::store::database::open({.path_ = test.database_path()});
+  REQUIRE(database.has_value());
+  centurion::store::command_execution_repository ledger(*database);
+  REQUIRE(ledger
+              .begin(centurion::store::command_execution_request{.id_           = uuid(0x41),
+                                                                 .activity_id_  = uuid(0x20),
+                                                                 .attempt_id_   = uuid(0x22),
+                                                                 .workspace_id_ = test.owner_workspace_,
+                                                                 .kind_         = centurion::store::command_kind::provider_agent,
+                                                                 .policy_entry_name_    = "provider.agent.fixture",
+                                                                 .policy_digest_        = test.host_.policy_digest_,
+                                                                 .executable_path_      = CENTURION_FIXTURE_VENDOR,
+                                                                 .argument_digest_      = std::string(64, 'e'),
+                                                                 .intent_operation_key_ = "holder",
+                                                                 .network_access_ = centurion::store::network_access::outbound,
+                                                                 .started_at_     = fixed_time()},
+                     fixed_time() + std::chrono::hours{1})
+              ->admitted_);
+  const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_, 30U)));
+  CHECK(result.error_class_ == "provider.workspace_busy");
+  CHECK(token_row(test, "status || '|' || tokens_used || '|' || basis") == "settled|0|reported");
+  CHECK(token_row(test, "settlement_evidence_json").contains(R"("spawned":false)"));
+  CHECK(run_tokens_used(test) == "0");
 }

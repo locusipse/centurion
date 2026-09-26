@@ -2672,11 +2672,14 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       }
       auto vendor_registered = runtime._configuration.extensions_->register_extension(
           std::move(*vendor_descriptor),
-          provider::extension_factory(provider::host_settings{.settings_ = settings,
-                                                              .database_ = store::options{.path_ = runtime._database->path()},
-                                                              .attempts_root_ = attempts_root,
-                                                              .policy_digest_ = policy_digest,
-                                                              .readiness_     = readiness}),
+          provider::extension_factory(
+              provider::host_settings{.settings_      = settings,
+                                      .database_      = store::options{.path_ = runtime._database->path()},
+                                      .attempts_root_ = attempts_root,
+                                      .policy_digest_ = policy_digest,
+                                      .readiness_     = readiness,
+                                      // ADR-0070: configured, or what the probe admitted.
+                                      .usage_trusted_ = settings.usage_trusted_.value_or(readiness.available_)}),
           *runtime._executor);
       if (!vendor_registered) {
         return std::unexpected(
