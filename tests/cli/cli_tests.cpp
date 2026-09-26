@@ -143,6 +143,14 @@ public:
   }
 };
 
+/**
+ * @brief This binary hosts the TCP listener in-process, so it ignores SIGPIPE
+ * as centuriond does. Several cases close a connection before reading its
+ * response; on Linux the listener's write then raises SIGPIPE, which killed
+ * this whole binary. Set once, before any case runs.
+ */
+[[maybe_unused]] const bool sigpipe_ignored = (::signal(SIGPIPE, SIG_IGN), true);
+
 class client_grpc_fixture {
   reconnecting_run_service&       _runs;
   std::filesystem::path           _socket_directory;

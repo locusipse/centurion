@@ -578,6 +578,26 @@ auto run(const command_request& request, const launch_observer& observer) -> std
     // formatting, no locking. Everything this needs was built before the fork.
     ::setsid(); // Its own session and group, so a deadline can end the GROUP.
 
+    // Default dispositions and an empty mask, as posix_spawn's SETSIGDEF and
+    // SETSIGMASK would give. An ignored disposition and a blocked mask both
+    // survive execve: the daemon ignores SIGPIPE so a closed client cannot
+    // kill it, and a command inheriting that would get EPIPE where a pipeline
+    // expects to die; a blocked SIGTERM would make the deadline's SIGTERM a
+    // no-op. sigaction and sigprocmask are async-signal-safe.
+    {
+      struct sigaction default_action{};
+      default_action.sa_handler = SIG_DFL;
+      sigemptyset(&default_action.sa_mask);
+      for (int signal_number = 1; signal_number < NSIG; ++signal_number) {
+        if (signal_number != SIGKILL && signal_number != SIGSTOP) {
+          ::sigaction(signal_number, &default_action, nullptr);
+        }
+      }
+      sigset_t empty;
+      sigemptyset(&empty);
+      ::sigprocmask(SIG_SETMASK, &empty, nullptr);
+    }
+
     if (::dup2(out_fds[1], STDOUT_FILENO) < 0 || ::dup2(err_fds[1], STDERR_FILENO) < 0) {
       const int failure = errno;
       write_fully(status_fds[1], &failure, sizeof(failure));

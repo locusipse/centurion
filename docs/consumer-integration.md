@@ -296,7 +296,7 @@ normally sets:
 | `migrations_path_` | Empty selects the build-time `CENTURION_MIGRATIONS_PATH` default. |
 | `extensions_` | The host-owned `extension::registry`. |
 | `mode_`, `max_activity_concurrency_`, `*_poll_interval_` | Supervisor policy. |
-| `shutdown_token_` | The caller's cancellation token. This library installs **no** signal handler and owns **no** blocking loop; driving `running()` and deciding when to stop is the host's job. |
+| `shutdown_token_` | The caller's cancellation token. This library installs **no** signal handler and owns **no** blocking loop; driving `running()` and deciding when to stop is the host's job. That includes **ignoring `SIGPIPE`** before serving: libuv leaves it to the application outside Apple's `SO_NOSIGPIPE`, so on Linux a client that closes before reading its response would otherwise kill the host. `centuriond` does this in `main`; the supervisor restores the default disposition in every child it spawns. |
 | `transport_` | Loopback TCP policy: enable flag, port, bearer token. |
 | `service_plane_` | The owner-only Unix listener: enable flag, socket path, principal, scopes. |
 | `profile_configuration_`, `invocation_configuration_` | Closed profile settings and the explicit overrides that beat them; precedence and redacted provenance are resolved by `centurion::runtime_policy` (module `centurion.runtime.policy`). |

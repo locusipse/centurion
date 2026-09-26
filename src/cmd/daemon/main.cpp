@@ -216,6 +216,14 @@ auto run_healthcheck(const invocation_configuration& configuration) -> int {
 auto main(int argc, char** argv) -> int {
   using namespace centurion;
 
+  // libuv writes responses with write()/writev() and, outside Apple's
+  // SO_NOSIGPIPE, leaves SIGPIPE to the application. Without this, a client
+  // that closes its connection before reading a response kills the daemon on
+  // Linux. Ignoring it turns that into an EPIPE on one connection. Process
+  // signals belong to the executable, not to a library, so this lives here;
+  // the supervisor restores the default in every child it spawns.
+  ::signal(SIGPIPE, SIG_IGN);
+
   auto invocation = daemon::config_policy::load_invocation(argc, argv);
   if (!invocation) {
     if (invocation.error().help_) {

@@ -18,6 +18,7 @@
  * @see docs/adr/0052-host-composed-extension-runtime.md
  */
 #include <arpa/inet.h>
+#include <csignal>
 #include <netinet/in.h>
 #include <spawn.h>
 #include <sys/socket.h>
@@ -242,6 +243,10 @@ auto install_bundle(const std::filesystem::path& database_path) -> bool {
 } // namespace
 
 auto main(int argc, char** argv) -> int {
+  // An embedding host owns process signals, and must ignore SIGPIPE as
+  // centuriond does: libuv leaves it to the application outside Apple's
+  // SO_NOSIGPIPE, so a client closing early would otherwise kill this host.
+  ::signal(SIGPIPE, SIG_IGN);
   if (argc != 5) {
     std::println("usage: consumer-host <migrations> <database> <socket> <client-binary>");
     return static_cast<int>(exit_code::usage);

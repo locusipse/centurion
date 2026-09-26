@@ -20,6 +20,7 @@
  * The process never exits on its own. Its parent kills it, which is the whole point.
  * @see consumer_recovery_tests.cpp
  */
+#include <csignal>
 import centurion.activity;
 import centurion.async;
 import centurion.config;
@@ -106,6 +107,10 @@ public:
 } // namespace
 
 auto main(int argc, char** argv) -> int {
+  // An embedding host owns process signals, and must ignore SIGPIPE as
+  // centuriond does: libuv leaves it to the application outside Apple's
+  // SO_NOSIGPIPE, so a client closing early would otherwise kill this host.
+  ::signal(SIGPIPE, SIG_IGN);
   if (argc != 7) {
     std::println("usage: consumer-host <migrations> <database> <socket> <port> <park-on-first:0|1> <marker>");
     return static_cast<int>(exit_code::usage);
