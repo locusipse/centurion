@@ -8,7 +8,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_activity_tests
-  PRIVATE centurion::activity centurion::async centurion::store
+  PRIVATE centurion::activity centurion::async centurion::runtime_policy centurion::store
           centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)
 

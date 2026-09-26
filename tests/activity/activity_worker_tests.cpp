@@ -10,6 +10,7 @@
 
 import centurion.activity;
 import centurion.async;
+import centurion.runtime.policy;
 import centurion.store;
 import std;
 
@@ -314,6 +315,54 @@ TEST_CASE("a handler result larger than its reservation fails the activity inste
   REQUIRE(budget->has_value());
   CHECK((**budget).result_bytes_used_ == 0U);
   CHECK((**budget).settled_attempts_ == 1U);
+}
+
+TEST_CASE("a run past its budget leaves the worker with nothing to dispatch, not a fault", "[activity][worker][budget][6938]") {
+  // The only pending activity belongs to a run whose budget deadline has
+  // passed. That run's condition must not become the worker's error, which
+  // the supervisor treats as fatal (task 6938).
+  worker_workspace                      workspace;
+  auto                                  connection = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  // A 100ms run deadline, frozen through runtime policy so the fingerprint binds it.
+  const std::array short_deadline{centurion::runtime_policy::configuration_entry{"run_deadline", "100ms"}};
+  const auto       resolved = centurion::runtime_policy::resolve_configuration(short_deadline, {});
+  REQUIRE(resolved.has_value());
+  auto run = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-0000000000f0", 0xf1U, true,
+                                      centurion::runtime_policy::budget_snapshot_json(*resolved),
+                                      centurion::runtime_policy::policy_snapshot_json(*resolved));
+  schedule_activity(activities, run, "019b0000-0000-7000-8000-0000000000f1", "past-deadline",
+                    centurion::store::activity_effect::pure, "019b0000-0000-7000-8000-0000000000f6");
+  centurion::activity::activity_registry registry;
+  register_fake(registry, "past-deadline", centurion::store::activity_effect::pure, std::chrono::milliseconds(0),
+                centurion::activity::execution_result{
+                    .status_        = centurion::activity::execution_status::succeeded,
+                    .result_json_   = "0",
+                    .error_class_   = {},
+                    .error_message_ = {},
+                    .error_json_    = std::nullopt,
+                    .retry_after_   = std::nullopt,
+                });
+  centurion::async::manual_executor executor;
+  deterministic_ids                 ids(0xf7U);
+  // The worker claims at +500ms: past the run's deadline, inside the
+  // activity's own timeout, so only the budget stands in the way.
+  auto worker = centurion::activity::activity_worker::create(
+      activities, registry,
+      centurion::activity::worker_config{
+          .worker_id_          = "worker-past-deadline",
+          .lease_duration_     = std::chrono::milliseconds(50),
+          .heartbeat_interval_ = std::chrono::milliseconds(3),
+      },
+      [] { return worker_time(500); }, [&ids] { return ids(); });
+  REQUIRE(worker.has_value());
+  centurion::async::task_scope scope(executor);
+
+  auto dispatched = worker->dispatch_one(scope);
+  INFO((dispatched.has_value() ? std::string_view{} : dispatched.error().message()));
+  REQUIRE(dispatched.has_value());
+  CHECK_FALSE(*dispatched);
 }
 
 auto make_supervisor(centurion::store::activity_repository& activities, centurion::activity::activity_worker& worker,

@@ -37,6 +37,7 @@ export enum class error_code {
   conflict,              /**< Optimistic state or sequence expectations are stale. */
   invalid_state,         /**< A requested workflow state transition is illegal. */
   invalid_data,          /**< Durable input violates a schema invariant. */
+  exhausted,             /**< A frozen run budget cannot admit the request; the run's condition, not a store fault. */
 };
 
 /** @brief Classified error returned by the durable store API. */

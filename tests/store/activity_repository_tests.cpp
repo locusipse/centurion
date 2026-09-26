@@ -1299,3 +1299,51 @@ TEST_CASE("a completion larger than its reservation is refused, not silently lef
   REQUIRE(reservation->has_value());
   CHECK((**reservation).status_ == "reserved");
 }
+
+TEST_CASE("an exhausted run's activity is skipped, not a claim failure for every other run", "[store][activity][budget][6938]") {
+  // Task 6938: the oldest pending activity belonged to a run past its budget
+  // deadline, the claim failed outright, and the whole activity supervisor
+  // (and daemon) stopped. One run's exhausted budget is that run's condition.
+  activity_workspace workspace("exhausted-run-skipped");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+
+  const std::array expiring{centurion::runtime_policy::configuration_entry{"run_deadline", "5ms"}};
+  const auto       short_deadline = centurion::runtime_policy::resolve_configuration(expiring, {});
+  REQUIRE(short_deadline.has_value());
+  const auto expired =
+      create_running_run(workflows, "019a7200-0001-7000-8000-000000000001", "019a7200-0001-7000-8000-000000000002",
+                         "019a7200-0001-7000-8000-000000000003", "019a7200-0001-7000-8000-000000000004",
+                         "019a7200-0001-7000-8000-000000000005", centurion::runtime_policy::budget_snapshot_json(*short_deadline),
+                         centurion::runtime_policy::policy_snapshot_json(*short_deadline));
+  const auto healthy = token_run_with(workflows, activities, std::nullopt, "019a7200-0002", 0).run_;
+
+  // The expired run's activity is older, so it is selected first.
+  REQUIRE(activities
+              .schedule(schedule_request(expired, "019a7200-0001-7000-8000-000000000010", "019a7200-0001-7000-8000-000000000011",
+                                         "stale", centurion::store::activity_effect::idempotent, 'a', 10))
+              .has_value());
+  REQUIRE(activities
+              .schedule(schedule_request(healthy, "019a7200-0002-7000-8000-000000000010", "019a7200-0002-7000-8000-000000000011",
+                                         "fresh", centurion::store::activity_effect::idempotent, 'b', 11))
+              .has_value());
+
+  auto first = activities.claim_next(claim_request("019a7200-0003-7000-8000-000000000001", "worker-skip", 20, 600));
+  INFO((first.has_value() ? std::string_view{} : first.error().message()));
+  REQUIRE(first.has_value());
+  REQUIRE(first->has_value());
+  CHECK((**first).activity_.id_ == "019a7200-0002-7000-8000-000000000010");
+
+  // Only the exhausted one is left: that is reported as exhaustion, distinct
+  // from a stale-state conflict, and the activity stays pending.
+  auto second = activities.claim_next(claim_request("019a7200-0003-7000-8000-000000000002", "worker-skip", 21, 600));
+  REQUIRE_FALSE(second.has_value());
+  CHECK(second.error().code() == centurion::store::error_code::exhausted);
+  auto stale = activities.find("019a7200-0001-7000-8000-000000000010");
+  REQUIRE(stale.has_value());
+  REQUIRE(stale->has_value());
+  CHECK((**stale).status_ == centurion::store::activity_status::pending);
+}
