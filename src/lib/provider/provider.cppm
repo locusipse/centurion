@@ -223,4 +223,27 @@ auto consume_transcript(stream_parser& parser, std::string_view transcript) -> v
 /** @brief A parser for Claude's `stream-json`, as recorded from Claude Code 2.1.282. */
 [[nodiscard]] auto claude_parser() -> std::unique_ptr<stream_parser>;
 
+/**
+ * @brief The Codex CLI argv for one request, executable excluded.
+ * @param request The validated request.
+ * @param model The model to name: the request's, else the configured default.
+ * @return `exec [--model M] --json --sandbox <mode> -- <brief>`.
+ *
+ * The sandbox mode comes from the request's `tool_access` mapping, and the
+ * brief follows `--` (tech spec D10). `codex exec` reads a non-terminal
+ * stdin to EOF before starting, which the supervisor's `/dev/null` stdin
+ * satisfies, and refuses to run outside a git repository.
+ */
+[[nodiscard]] auto codex_argv(const request& request, const std::optional<std::string>& model) -> std::vector<std::string>;
+
+/** @brief A parser for Codex's `exec --json`, as recorded from codex-cli 0.157.0. */
+[[nodiscard]] auto codex_parser() -> std::unique_ptr<stream_parser>;
+
+} // namespace centurion::provider
+
+namespace centurion::provider {
+
+/// Not exported: the refusal an HTTP status states, shared by the adapters.
+auto blocked_by_status(std::int64_t status) -> std::optional<blocked_reason>;
+
 } // namespace centurion::provider

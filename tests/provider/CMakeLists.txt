@@ -1,4 +1,4 @@
-add_executable(centurion_provider_tests claude_tests.cpp environment_tests.cpp provider_tests.cpp)
+add_executable(centurion_provider_tests claude_tests.cpp codex_tests.cpp environment_tests.cpp provider_tests.cpp)
 
 add_dependencies(centurion_provider_tests centurion_fixture_vendor)
 

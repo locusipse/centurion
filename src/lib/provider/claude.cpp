@@ -8,117 +8,16 @@
  */
 module centurion.provider;
 
+import :stream;
 import etc.json;
 import std;
 
 namespace centurion::provider {
 namespace {
 
-/// One parsed JSON object, with typed lookups that treat a missing or
-/// wrongly typed field as absent: a stream is the vendor's, and a field it
-/// changes must degrade the verdict, not crash the parser.
-///
-/// `etc::json` objects and values are handles into their document's buffer,
-/// so the view shares ownership of that document; a child view shares the
-/// same one. Holding an object past its document is a use-after-free.
-class object_view {
-  std::shared_ptr<const etc::json::document> _document;
-  etc::json::object                          _object;
-
-public:
-  object_view(std::shared_ptr<const etc::json::document> document, etc::json::object object)
-      : _document(std::move(document)), _object(std::move(object)) {
-  }
-
-  [[nodiscard]] auto value(std::string_view key) const -> std::optional<etc::json::value> {
-    for (const auto& member : _object) {
-      if (member.key_ == key) {
-        return member.value_;
-      }
-    }
-    return std::nullopt;
-  }
-
-  [[nodiscard]] auto text(std::string_view key) const -> std::optional<std::string> {
-    const auto found = value(key);
-    if (!found) {
-      return std::nullopt;
-    }
-    auto text = found->get<std::string>();
-    return text ? std::optional{std::move(*text)} : std::nullopt;
-  }
-
-  [[nodiscard]] auto integer(std::string_view key) const -> std::optional<std::int64_t> {
-    const auto found = value(key);
-    if (!found) {
-      return std::nullopt;
-    }
-    auto number = found->get<std::int64_t>();
-    return number ? std::optional{*number} : std::nullopt;
-  }
-
-  [[nodiscard]] auto number(std::string_view key) const -> std::optional<double> {
-    const auto found = value(key);
-    if (!found) {
-      return std::nullopt;
-    }
-    if (auto real = found->get<double>()) {
-      return *real;
-    }
-    if (auto whole = found->get<std::int64_t>()) {
-      return static_cast<double>(*whole);
-    }
-    return std::nullopt;
-  }
-
-  [[nodiscard]] auto flag(std::string_view key) const -> std::optional<bool> {
-    const auto found = value(key);
-    if (!found) {
-      return std::nullopt;
-    }
-    auto flag = found->get<bool>();
-    return flag ? std::optional{*flag} : std::nullopt;
-  }
-
-  [[nodiscard]] auto child(std::string_view key) const -> std::optional<object_view> {
-    const auto found = value(key);
-    if (!found) {
-      return std::nullopt;
-    }
-    auto object = found->get_object();
-    return object ? std::optional{object_view(_document, std::move(*object))} : std::nullopt;
-  }
-};
-
-auto parse_object(std::string_view line) -> std::optional<object_view> {
-  auto parsed = etc::json::document::parse(line);
-  if (!parsed) {
-    return std::nullopt;
-  }
-  // Moved into shared ownership BEFORE any handle is taken from it.
-  auto document = std::make_shared<const etc::json::document>(std::move(*parsed));
-  auto object   = document->root().get_object();
-  if (!object) {
-    return std::nullopt;
-  }
-  return object_view(std::move(document), std::move(*object));
-}
-
-auto unsigned_of(const object_view& object, std::string_view key) -> std::optional<std::uint64_t> {
-  const auto value = object.integer(key);
-  return value && *value >= 0 ? std::optional{static_cast<std::uint64_t>(*value)} : std::nullopt;
-}
-
-/// The reason an HTTP status states, when it states one.
-auto blocked_by_status(std::int64_t status) -> std::optional<blocked_reason> {
-  if (status == 401 || status == 403) {
-    return blocked_reason::authentication;
-  }
-  if (status == 429) {
-    return blocked_reason::rate_limit;
-  }
-  return std::nullopt;
-}
+using detail::object_view;
+using detail::parse_object;
+using detail::unsigned_of;
 
 class claude_stream final : public stream_parser {
   stream_verdict _verdict;
@@ -218,6 +117,16 @@ public:
 };
 
 } // namespace
+
+auto blocked_by_status(std::int64_t status) -> std::optional<blocked_reason> {
+  if (status == 401 || status == 403) {
+    return blocked_reason::authentication;
+  }
+  if (status == 429) {
+    return blocked_reason::rate_limit;
+  }
+  return std::nullopt;
+}
 
 auto consume_transcript(stream_parser& parser, std::string_view transcript) -> void {
   for (const auto line : std::views::split(transcript, '\n')) {
