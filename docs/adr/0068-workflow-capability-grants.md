@@ -1,11 +1,12 @@
 # 0068 — A workflow may call a capability-gated contract only if its installed definition grants that capability
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-09-25
 - Author: Claude Code agent, Centurion task 6935 (plan 1045 M2)
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: Operator, Centurion task 6935
+- Accepted-on: 2026-09-26
+- Ratification: independent
+- Ratification-evidence: decision:1150
 
 ## Context
 
