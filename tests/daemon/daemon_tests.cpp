@@ -1231,6 +1231,19 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
     provider.version_range_ = {.at_least_ = "2.0.0", .below_ = "3.0.0"};
     in_range                = false;
   }
+  // A vendor that echoes its credential (task 6599): after the run, no file
+  // the daemon wrote — database, journal, attempt and state directories —
+  // may carry the value or the masked form a vendor echoes.
+  std::string                behaviour = "succeed";
+  constexpr std::string_view canary    = "cnry-daemon-6599-Hx4Pq7Wm";
+  bool                       scan      = false;
+  SECTION("a vendor that echoes its credential") {
+    REQUIRE(::setenv("CENTURION_6599_DAEMON", std::string(canary).c_str(), 1) == 0);
+    provider.credential_ = centurion::config::provider_credential{
+        .source_ = centurion::config::credential_source::environment, .variable_ = "CENTURION_6599_DAEMON", .file_ = {}};
+    behaviour = "echo-env";
+    scan      = true;
+  }
   const auto owner  = std::string("centurion:host:a");
   const auto agents = workspace.path() / "agent-workspace";
   std::filesystem::create_directories(agents);
@@ -1296,10 +1309,10 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
                                                   .version_ = 1,
                                                   .source_  = std::format(
                                                       "local result = workflow.activity(\"agent\", \"provider.agent.fixture@1\", "
-                                                      "'{{\"vendor\":\"fixture\",\"brief\":\"fixture:succeed\",\"workspace\":\"{}"
+                                                      "'{{\"vendor\":\"fixture\",\"brief\":\"fixture:{}\",\"workspace\":\"{}"
                                                       "\",\"tool_access\":\"read-only\"}}')\n"
                                                       "return workflow.complete(result)\n",
-                                                      workspace_id),
+                                                      behaviour, workspace_id),
                                                   .source_sha256_         = std::string(64, 'b'),
                                                   .lua_version_           = "5.5",
                                                   .engine_version_        = "lua-5.5-v3",
@@ -1356,6 +1369,21 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
     return;
   }
   REQUIRE(final_status == std::optional{centurion::store::run_status::completed});
+  if (scan) {
+    ::unsetenv("CENTURION_6599_DAEMON");
+    // Not vacuous: the vendor did see the credential and echo it.
+    CHECK(database_text(workspace.database_path(), "select result_json from activities").value_or("").contains("[redacted]"));
+    std::string persisted;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(workspace.path())) {
+      if (entry.is_regular_file()) {
+        std::ifstream input(entry.path(), std::ios::binary);
+        persisted.append(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+      }
+    }
+    CHECK_FALSE(persisted.contains(canary));
+    CHECK_FALSE(persisted.contains(canary.substr(0, 8)));
+    return;
+  }
   CHECK(database_text(workspace.database_path(), "select result_json from activities").value_or("").contains("fixture reply"));
 
   auto                                        database = open_database(workspace.database_path());
