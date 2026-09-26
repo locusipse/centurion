@@ -45,6 +45,7 @@ import centurion.lua;
 import centurion.model;
 import centurion.model.openai_chat;
 import centurion.notify;
+import centurion.provider;
 import centurion.store;
 import centurion.workflow;
 import std;
@@ -2623,6 +2624,77 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
     }
   }
 
+  // The provider family (plan 1045 M2), gated on configured providers for the
+  // same reason `command.exec` is gated on a policy: a daemon that names no
+  // vendor keeps exactly its previous composition.
+  //
+  // Per vendor, ORDER IS LOAD-BEARING, as above: probe, project, register.
+  // The probe runs once, here (tech spec D15). An unavailable vendor (missing
+  // CLI, version outside its range) is logged and still registered, carrying
+  // the verdict, so a workflow naming it gets a classified refusal
+  // (`version_unsupported` or `spawn_failed`) with no ledger row, rather than
+  // an unknown contract. Each vendor's secret-free configuration is projected
+  // as the policy its ledger rows name (ADR-0065) before anything can launch
+  // it.
+  if (configuration.providers_ && !configuration.providers_->providers_.empty()) {
+    if (!runtime._configuration.extensions_) {
+      runtime._configuration.extensions_ = std::make_shared<extension::registry>();
+    }
+    // Daemon-owned scratch, one directory per attempt. Emptied at startup: an
+    // attempt directory that outlived its daemon holds only a dead launch's
+    // HOME and temp files.
+    const auto      attempts_root = runtime._database->path().parent_path() / "provider-attempts";
+    std::error_code prepared;
+    std::filesystem::remove_all(attempts_root, prepared);
+    std::filesystem::create_directories(attempts_root, prepared);
+    if (prepared) {
+      return std::unexpected(error(error_code::registration, std::format("prepare provider attempt directory {}: {}",
+                                                                         attempts_root.string(), prepared.message())));
+    }
+    store::command_policy_repository policies(*runtime._database);
+    for (const auto& settings : configuration.providers_->providers_) {
+      auto vendor_descriptor = provider::descriptor(settings.vendor_);
+      if (!vendor_descriptor) {
+        return std::unexpected(error(error_code::registration, vendor_descriptor.error()));
+      }
+      const auto qualified = vendor_descriptor->qualified_name();
+      const auto readiness = provider::probe_vendor(settings);
+      if (!readiness.available_) {
+        etc::log::warn("Provider {} is unavailable; its activities will be refused: {}", qualified, readiness.diagnostic_);
+      }
+      const auto policy_json   = provider::provider_policy_json(settings);
+      const auto policy_digest = crypto::sha256_hex(policy_json);
+      auto projected = policies.project(runtime._identifiers(), provider::provider_policy_entry(settings.vendor_), policy_json,
+                                        policy_digest, utc_now());
+      if (!projected) {
+        return std::unexpected(
+            error(error_code::registration, std::format("project {} policy: {}", qualified, projected.error().message())));
+      }
+      auto vendor_registered = runtime._configuration.extensions_->register_extension(
+          std::move(*vendor_descriptor),
+          provider::extension_factory(provider::host_settings{.settings_ = settings,
+                                                              .database_ = store::options{.path_ = runtime._database->path()},
+                                                              .attempts_root_ = attempts_root,
+                                                              .policy_digest_ = policy_digest,
+                                                              .readiness_     = readiness}),
+          *runtime._executor);
+      if (!vendor_registered) {
+        return std::unexpected(
+            error(error_code::registration, std::format("register {}: {}", qualified, vendor_registered.error().message())));
+      }
+      // The capability a workflow must ALSO be granted (ADR-0068): the
+      // registry authorizes the host, the definition's grants authorize the
+      // workflow.
+      if (auto authorized = runtime._configuration.extensions_->authorize(qualified, {std::string(provider::capability)});
+          !authorized) {
+        return std::unexpected(
+            error(error_code::registration, std::format("authorize {}: {}", qualified, authorized.error().message())));
+      }
+      etc::log::info("Provider {} registered ({} {}, policy digest {})", qualified, settings.command_.string(),
+                     readiness.version_.value_or("?"), policy_digest);
+    }
+  }
+
   auto activity_registered = runtime._registry->register_activity(activity::activity_registration{
       .activity_type_ = "fake.echo",
       .effect_        = store::activity_effect::pure,
@@ -3452,6 +3524,7 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
                                       .agent_turn_clock_     = std::move(test_configuration.agent_turn_clock_),
                                       .on_phase_enter_       = std::move(test_configuration.on_phase_enter_)},
       .command_policy_path_        = std::move(configuration.command_policy_path_),
+      .providers_                  = std::move(configuration.providers_),
       .workspace_tools_enabled_    = configuration.workspace_tools_enabled_,
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
       .run_policy_snapshot_        = runtime_policy::policy_snapshot_json(policy),

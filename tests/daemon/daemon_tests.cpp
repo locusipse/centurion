@@ -1149,6 +1149,227 @@ TEST_CASE("a workflow's command.exec launch leaves a ledger row naming its polic
   CHECK(recorded[0][6] == "/bin/echo");
 }
 
+namespace {
+
+/** @brief The fixture vendor as a configured provider, the way the daemon edge loads one. */
+auto fixture_provider(const std::filesystem::path& state) -> centurion::config::provider_settings {
+  return centurion::config::provider_settings{.vendor_           = "fixture",
+                                              .command_          = CENTURION_FIXTURE_VENDOR,
+                                              .credential_       = {},
+                                              .state_dir_        = state,
+                                              .path_             = {"/usr/bin", "/bin"},
+                                              .version_range_    = {.at_least_ = "1.4.0", .below_ = "2.0.0"},
+                                              .default_model_    = std::nullopt,
+                                              .default_deadline_ = std::nullopt,
+                                              .usage_trusted_    = std::nullopt};
+}
+
+} // namespace
+
+TEST_CASE("configured providers are probed, projected and registered at startup", "[daemon][provider][6594]") {
+  // Every configured vendor is registered, authorized for exactly the
+  // provider capability, and has its policy projected before anything can
+  // launch it. An unavailable one (here: a CLI that is not installed) is
+  // registered too, carrying the verdict, so a workflow naming it gets a
+  // classified refusal rather than an unknown contract; the daemon still
+  // starts (tech spec D15).
+  daemon_workspace workspace;
+  // A dead daemon's attempt scratch, which startup must not inherit.
+  std::filesystem::create_directories(workspace.path() / "provider-attempts" / "stale-attempt");
+  auto missing           = fixture_provider(workspace.path() / "codex-state");
+  missing.vendor_        = "codex";
+  missing.command_       = workspace.path() / "no-such-codex";
+  missing.version_range_ = {.at_least_ = "0.1.0", .below_ = "1.0.0"};
+  auto registry          = std::make_shared<centurion::extension::registry>();
+  auto result            = run_daemon(centurion::daemon::runtime_configuration{
+      .database_path_ = workspace.database_path(),
+      .providers_ = centurion::config::provider_configuration{.providers_ = {fixture_provider(workspace.path() / "fixture-state"),
+                                                                             missing}},
+      .extensions_               = registry,
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((result.has_value() ? std::string_view{} : result.error()));
+  REQUIRE(result.has_value());
+
+  CHECK(registry->find_descriptor("provider.agent.fixture@1").has_value());
+  CHECK(registry->is_authorized("provider.agent.fixture@1"));
+  CHECK(registry->find_descriptor("provider.agent.codex@1").has_value());
+  CHECK(registry->is_authorized("provider.agent.codex@1"));
+
+  auto                                        database = open_database(workspace.database_path());
+  centurion::store::command_policy_repository policies(database);
+  auto                                        fixture = policies.current("provider.agent.fixture");
+  REQUIRE(fixture.has_value());
+  REQUIRE(fixture->has_value());
+  CHECK((*fixture)->content_json_.contains(R"("vendor":"fixture")"));
+  CHECK((*fixture)->digest_.size() == 64U);
+  auto codex = policies.current("provider.agent.codex");
+  REQUIRE(codex.has_value());
+  CHECK(codex->has_value());
+  CHECK(std::filesystem::is_directory(workspace.path() / "provider-attempts"));
+  CHECK_FALSE(std::filesystem::exists(workspace.path() / "provider-attempts" / "stale-attempt"));
+}
+
+TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's workspace", "[daemon][provider][6594][6600]") {
+  // The whole family end to end, through a real daemon: a bundle granted
+  // process.provider.agent (ADR-0068) is admitted by a principal, its Lua
+  // workflow resolves provider.agent.fixture@1, and the attempt runs the
+  // fixture vendor in that principal's workspace, under the lease, leaving a
+  // provider_agent ledger row naming the projected configuration.
+  //
+  // With the vendor's version outside its range the same run is admitted
+  // and its activity refused as version_unsupported before anything spawns:
+  // the startup probe's verdict reaches the handler (tech spec D15).
+  daemon_workspace workspace;
+  auto             provider = fixture_provider(workspace.path() / "state");
+  bool             in_range = true;
+  SECTION("version in range") {
+  }
+  SECTION("version outside the range") {
+    provider.version_range_ = {.at_least_ = "2.0.0", .below_ = "3.0.0"};
+    in_range                = false;
+  }
+  const auto owner  = std::string("centurion:host:a");
+  const auto agents = workspace.path() / "agent-workspace";
+  std::filesystem::create_directories(agents);
+  REQUIRE(run_daemon(centurion::daemon::runtime_configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
+              .has_value());
+  const auto workspace_id = std::string("019c0000-0000-7000-8000-000000000720");
+  {
+    auto                                   database = open_database(workspace.database_path());
+    centurion::store::workspace_repository workspaces(database);
+    REQUIRE(workspaces
+                .register_root(centurion::store::workspace_registration{
+                    .id_                    = workspace_id,
+                    .grant_id_              = "019c0000-0000-7000-8000-000000000721",
+                    .workspace_key_         = "registered:agents",
+                    .display_name_          = std::nullopt,
+                    .canonical_host_path_   = agents.string(),
+                    .canonical_daemon_path_ = agents.string(),
+                    .mount_mode_            = centurion::store::workspace_mount_mode::read_write,
+                    .registration_mode_     = centurion::store::workspace_registration_mode::host_native,
+                    .owner_principal_       = owner,
+                    .created_at_            = live_admission_time()})
+                .has_value());
+  }
+
+  std::mutex                                      outcome_mutex;
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    auto             result = run_daemon(centurion::daemon::runtime_configuration{
+        .database_path_            = workspace.database_path(),
+        .providers_                = centurion::config::provider_configuration{.providers_ = {provider}},
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .max_workflow_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+    });
+    std::scoped_lock lock(outcome_mutex);
+    outcome = std::move(result);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+  std::string run_id;
+  {
+    auto                                  database = open_database(workspace.database_path());
+    centurion::store::bundle_repository   bundles(database);
+    centurion::store::workflow_repository workflows(database);
+    const auto                            now_ms    = live_admission_time();
+    auto                                  installed = bundles.install(centurion::store::install_workflow_bundle_request{
+        .id_ = "019c0000-0000-7000-8000-000000000701",
+        .identity_ =
+            centurion::store::workflow_bundle_identity{
+                .name_                  = "acme.agent",
+                .version_               = 1,
+                .input_contract_json_   = R"json({"schema_version":1,"required":{},"additional_properties":true})json",
+                .input_contract_sha256_ = std::string(64, 'c'),
+                .authorized_principals_ = {owner}},
+        .definition_ =
+            centurion::store::workflow_definition{.id_      = "019c0000-0000-7000-8000-000000000702",
+                                                  .name_    = "acme.agent",
+                                                  .version_ = 1,
+                                                  .source_  = std::format(
+                                                      "local result = workflow.activity(\"agent\", \"provider.agent.fixture@1\", "
+                                                      "'{{\"vendor\":\"fixture\",\"brief\":\"fixture:succeed\",\"workspace\":\"{}"
+                                                      "\",\"tool_access\":\"read-only\"}}')\n"
+                                                      "return workflow.complete(result)\n",
+                                                      workspace_id),
+                                                  .source_sha256_         = std::string(64, 'b'),
+                                                  .lua_version_           = "5.5",
+                                                  .engine_version_        = "lua-5.5-v3",
+                                                  .capabilities_json_     = "{}",
+                                                  .default_policy_json_   = "{}",
+                                                  .origin_                = centurion::store::workflow_origin::file,
+                                                  .created_by_session_id_ = std::nullopt,
+                                                  .created_at_            = now_ms,
+                                                  .capability_grants_     = {"process.provider.agent"}},
+        .installed_at_ = now_ms});
+    INFO((installed.has_value() ? std::string_view{} : installed.error().message()));
+    REQUIRE(installed.has_value());
+    centurion::service::run_service service(
+        workflows, [] { return live_admission_time(); }, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {},
+        &bundles);
+    centurion::v1::StartBundleRunRequest start;
+    start.set_request_id("019c0000-0000-7000-8000-000000000710");
+    start.set_bundle_name("acme.agent");
+    start.set_bundle_version(1);
+    auto started = service.start_bundle_run(start, owner);
+    INFO((started.has_value() ? std::string_view{} : started.error().message()));
+    REQUIRE(started.has_value());
+    run_id = started->run().id();
+  }
+
+  std::optional<centurion::store::run_status> final_status;
+  const auto                                  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (std::chrono::steady_clock::now() < deadline) {
+    auto                                  database = open_database(workspace.database_path());
+    centurion::store::workflow_repository workflows(database);
+    auto                                  run = workflows.run(run_id);
+    if (run.has_value() && run->has_value() &&
+        ((**run).status_ == centurion::store::run_status::completed || (**run).status_ == centurion::store::run_status::failed)) {
+      final_status = (**run).status_;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  daemon.request_stop();
+  daemon.join();
+  {
+    std::scoped_lock lock(outcome_mutex);
+    REQUIRE(outcome.has_value());
+    INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
+    CHECK(outcome->has_value());
+  }
+  INFO(database_text(workspace.database_path(), "select coalesce(error_json, '') from activities").value_or("<none>"));
+  if (!in_range) {
+    REQUIRE(final_status == std::optional{centurion::store::run_status::failed});
+    CHECK(database_text(workspace.database_path(), "select error_json from activities")
+              .value_or("")
+              .contains("provider.version_unsupported"));
+    CHECK(table_row_count(workspace.database_path(), "command_executions") == 0);
+    return;
+  }
+  REQUIRE(final_status == std::optional{centurion::store::run_status::completed});
+  CHECK(database_text(workspace.database_path(), "select result_json from activities").value_or("").contains("fixture reply"));
+
+  auto                                        database = open_database(workspace.database_path());
+  centurion::store::command_policy_repository policies(database);
+  auto                                        current = policies.current("provider.agent.fixture");
+  REQUIRE(current.has_value());
+  REQUIRE(current->has_value());
+  CHECK(database_text(workspace.database_path(),
+                      "select kind || '|' || policy_entry_name || '|' || policy_digest || '|' || workspace_id || '|' || "
+                      "terminal_class from command_executions") ==
+        std::optional{std::format("provider_agent|provider.agent.fixture|{}|{}|completed", (*current)->digest_, workspace_id)});
+  CHECK(table_row_count(workspace.database_path(), "workspace_execution_leases") == 0);
+}
+
 TEST_CASE("a malformed command policy fails startup by name", "[daemon][command_exec][6931]") {
   // ADR-0055's posture for a malformed bundle, for the same reason: a silently
   // smaller allowlist looks like a permission puzzle at the call site, hours

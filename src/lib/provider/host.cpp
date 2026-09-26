@@ -124,6 +124,10 @@ public:
     if (!request) {
       co_return refusal("provider.invalid_input", request.error());
     }
+    if (!host.readiness_.available_) {
+      co_return refusal(host.readiness_.version_ ? "provider.version_unsupported" : "provider.spawn_failed",
+                        host.readiness_.diagnostic_);
+    }
 
     auto database = store::database::open(host.database_);
     if (!database) {

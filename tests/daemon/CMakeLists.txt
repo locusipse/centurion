@@ -8,7 +8,10 @@ target_compile_definitions(
           CENTURION_PYTHON_EXECUTABLE="${CENTURION_PYTHON_EXECUTABLE}"
           CENTURION_FAKE_CLIPROXYAPI="${PROJECT_SOURCE_DIR}/tests/fakes/cliproxyapi.py"
           CENTURION_DAEMON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
-          CENTURION_ENGINE_SOURCE="${PROJECT_SOURCE_DIR}/src/lib/runtime/engine.cpp")
+          CENTURION_ENGINE_SOURCE="${PROJECT_SOURCE_DIR}/src/lib/runtime/engine.cpp"
+          CENTURION_FIXTURE_VENDOR="$<TARGET_FILE:centurion_fixture_vendor>")
+
+add_dependencies(centurion_daemon_tests centurion_fixture_vendor)
 
 target_link_libraries(
   centurion_daemon_tests

@@ -99,6 +99,12 @@ export struct engine_configuration {
    * Forwarded verbatim from `runtime_configuration::command_policy_path_`.
    */
   std::filesystem::path command_policy_path_{};
+  /**
+   * @brief Vendor agent CLIs this host may launch; absent when none are configured.
+   *
+   * Forwarded verbatim from `runtime_configuration::providers_`.
+   */
+  std::optional<config::provider_configuration> providers_{};
   bool workspace_tools_enabled_{false}; /**< Startup-configured `workspace.tools.enabled`; advertisement opt-in only. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */
   std::string                       run_policy_snapshot_{}; /**< Validated canonical policy used for every newly admitted run. */

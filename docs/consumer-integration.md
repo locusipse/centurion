@@ -277,6 +277,35 @@ Each entry must be in the gap register's vocabulary (docs/gap-analysis.md,
 GAP-005), listed once. Changing a bundle's grants is a new bundle version,
 never an edit of an installed one.
 
+The stock daemon provides host authorization for vendor agents through
+its `providers` configuration key. At startup, for each configured vendor, the
+daemon runs its CLI's `--version` and compares the result with the
+configured `version_range`:
+
+- **Unavailable** (missing, unreadable, or out of range): the daemon logs a
+  warning and does not register the vendor. A workflow that names it is
+  refused as an unknown contract, and startup continues.
+- **Available**: the daemon projects the vendor's secret-free configuration
+  as the `provider.agent.<vendor>` policy. It then registers
+  `provider.agent.<vendor>@1` and authorizes it for `process.provider.agent`.
+
+A workflow calls it like any other contract:
+
+```lua
+local answer = workflow.activity("review", "provider.agent.claude@1",
+  '{"vendor":"claude","brief":"…","workspace":"<workspace id>","tool_access":"read-only"}')
+```
+
+The workspace is resolved as the principal that admitted the run, so a
+workflow reaches only its owner's registered, active workspaces. Another
+principal's workspace is refused as `provider.unknown_workspace`, the same
+answer as for an id that does not exist.
+
+Each launch holds the workspace's execution lease. A held lease fails at
+once as `provider.workspace_busy` and is never queued. Each launch leaves a
+`provider_agent` row in the command execution ledger, naming the projected
+policy digest.
+
 The daemon installs and publishes each bundle after it migrates and before it
 serves, so a caller that reaches a ready daemon reaches a populated catalog. The
 manifest is closed — an unknown key is refused — and both digests are computed

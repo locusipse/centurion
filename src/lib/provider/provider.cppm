@@ -394,6 +394,14 @@ struct host_settings {
   std::chrono::milliseconds default_deadline_{std::chrono::minutes{30}}; /**< When neither request nor configuration sets one. */
   std::chrono::milliseconds termination_grace_{std::chrono::seconds{5}}; /**< SIGTERM to SIGKILL. */
   std::size_t               output_limit_{16U << 20U};                   /**< Transcript bytes retained. */
+  /**
+   * @brief The startup probe's verdict (tech spec D15). An unavailable vendor
+   *   is still registered, so a workflow naming it gets a classified refusal
+   *   rather than an unknown contract: `version_unsupported` when the CLI
+   *   reported a version outside the range, `spawn_failed` when it reported
+   *   none. Either way nothing is launched and no ledger row is written.
+   */
+  vendor_readiness readiness_{.available_ = true, .version_ = std::nullopt, .diagnostic_ = {}};
 };
 
 /**

@@ -359,3 +359,27 @@ TEST_CASE("an owned workspace that is not active is refused", "[provider][host][
   CHECK(result.error_class_ == "provider.unknown_workspace");
   CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
 }
+
+TEST_CASE("a vendor whose version is outside its range is refused before launch", "[provider][host][6594][6600]") {
+  // Test spec: readiness lists the vendor unavailable and admission fails
+  // with version_unsupported and no ledger row.
+  fixture test("version");
+  test.host_.readiness_ = centurion::provider::vendor_readiness{
+      .available_ = false, .version_ = "9.0.0", .diagnostic_ = "fixture-vendor 9.0.0 is outside [1.4.0, 2.0.0)"};
+  const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_)));
+  CHECK(result.error_class_ == "provider.version_unsupported");
+  CHECK(result.error_message_.contains("9.0.0"));
+  CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+}
+
+TEST_CASE("a vendor whose CLI could not report a version is refused as spawn_failed", "[provider][host][6594][6600]") {
+  // Test spec: host-native with an absent command is unavailable, not a
+  // violation, and admission fails with spawn_failed.
+  fixture test("absent");
+  test.host_.readiness_ = centurion::provider::vendor_readiness{
+      .available_ = false, .version_ = std::nullopt, .diagnostic_ = "/opt/none/claude could not be started"};
+  const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_)));
+  CHECK(result.error_class_ == "provider.spawn_failed");
+  CHECK(result.error_message_.contains("/opt/none/claude"));
+  CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+}
