@@ -698,6 +698,39 @@ TEST_CASE("daemon resolves listener configuration and bearer token at the invoca
   }));
 }
 
+TEST_CASE("a serving daemon survives SIGPIPE", "[daemon][process][listener][sigpipe]") {
+  // libuv writes a response with write()/writev() and, outside Apple's
+  // SO_NOSIGPIPE, leaves SIGPIPE to the application. A client that closes its
+  // connection before reading the response therefore raises SIGPIPE in the
+  // daemon on Linux, and the default disposition kills it: one impatient
+  // client takes the host down. Found by the local Linux gate, where a
+  // console test that drops its connection died of SIGPIPE. The signal is
+  // sent directly so the case is deterministic on every platform, rather than
+  // depending on winning a socket race.
+  process_workspace workspace;
+  const auto        port = reserve_ephemeral_port();
+  {
+    std::ofstream config(workspace.config_directory() / "config", std::ios::binary | std::ios::trunc);
+    config << std::format(R"({{"port":{}}})", port);
+  }
+  auto daemon = spawn(CENTURION_DAEMON_BINARY,
+                      {"--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS, "--max-activities",
+                       "1", "--max-workflows", "1"},
+                      workspace.next_capture_path("daemon-stdout"), workspace.next_capture_path("daemon-stderr"),
+                      workspace.home_directory());
+  REQUIRE(wait_for_listener(port, std::chrono::seconds(15)));
+  REQUIRE(wait_for_unix_listener(workspace.config_directory() / "runtime" / "centuriond-v1.sock", std::chrono::seconds(15)));
+
+  REQUIRE(::kill(daemon.pid(), SIGPIPE) == 0);
+  const auto ended = daemon.wait(std::chrono::milliseconds(500));
+  INFO((ended ? std::format("daemon ended with status {}", *ended) : std::string{"daemon still running"}));
+  CHECK_FALSE(ended.has_value());
+
+  const auto healthcheck = run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck"});
+  INFO(healthcheck.err);
+  CHECK(exited_successfully(healthcheck.status));
+}
+
 TEST_CASE("non-transport daemon invocations leave the bearer token untouched", "[daemon][process][configuration][listener]") {
   const auto verify_no_token = [](std::initializer_list<std::string> arguments) {
     process_workspace workspace;
