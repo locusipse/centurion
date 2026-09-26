@@ -1,11 +1,12 @@
 # 0070 — A run's token ceiling is enforced per attempt, and only a trusted vendor can spend it
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-09-26
 - Author: Claude Code agent, Centurion task 6601 (plan 1045 M2)
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: Operator, Centurion task 6601
+- Accepted-on: 2026-09-26
+- Ratification: independent
+- Ratification-evidence: decision:1151
 
 ## Context
 
