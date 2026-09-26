@@ -181,6 +181,35 @@ TEST_CASE("the caller decides what a finished child means", "[recorded_launch][6
   CHECK(test.column(outcome->execution_id_, "exit_status") == "3");
 }
 
+TEST_CASE("a stopped child that exits on its own is recorded with its exit status", "[recorded_launch][6600]") {
+  // A stop request ends the group with SIGTERM; a child that traps it and
+  // exits reports a status, not a signal. The disposition says cancelled,
+  // but the ledger must record what wait() actually returned.
+  const fixture test("stopped");
+  auto          request = test.request("/bin/sh", {"-c", "trap 'exit 7' TERM; echo ready; while :; do sleep 0.05; done"});
+  std::optional<std::expected<recorded_outcome, std::string>> result;
+  const auto stopping = [&result, &request, &test]() -> centurion::async::task<void> {
+    centurion::exec::launch_observer observer;
+    observer.on_output = [](std::string_view) { return false; };
+    result = co_await launch(test.record(), std::move(request), observer,
+                             [](const centurion::exec::command_outcome&) { return command_terminal_class::cancelled; });
+  };
+  {
+    centurion::async::thread_executor executor;
+    centurion::async::task_scope      scope(executor);
+    REQUIRE(scope.spawn(stopping()));
+    CHECK(scope.join().failures_.empty());
+  }
+  REQUIRE(result.has_value());
+  INFO((result->has_value() ? std::string{} : result->error()));
+  REQUIRE(result->has_value());
+  REQUIRE((*result)->process_.has_value());
+  CHECK((*result)->process_->exit_status_ == 7);
+  CHECK(test.column((*result)->execution_id_, "terminal_class") == "cancelled");
+  CHECK(test.column((*result)->execution_id_, "exit_status") == "7");
+  CHECK(test.column((*result)->execution_id_, "termination_signal") == "<null>");
+}
+
 TEST_CASE("a held workspace records workspace_busy and spawns nothing", "[recorded_launch][6937]") {
   // Tech spec D13: contention fails without queueing, and a refused launch
   // must not have started anything.
