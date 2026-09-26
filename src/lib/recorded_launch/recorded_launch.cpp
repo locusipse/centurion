@@ -25,10 +25,12 @@ auto outcome_for(store::command_terminal_class terminal, const exec::command_out
   outcome.usage_json_     = std::move(usage);
   outcome.completed_at_   = now();
   if (process != nullptr) {
-    if (process->disposition_ == exec::disposition::exited) {
-      outcome.exit_status_ = process->exit_status_;
-    } else if (process->termination_signal_ != 0) {
+    // What wait() returned, not what the disposition implies: a child the
+    // supervisor stopped or timed out may still have exited with a status.
+    if (process->termination_signal_ != 0) {
       outcome.termination_signal_ = process->termination_signal_;
+    } else {
+      outcome.exit_status_ = process->exit_status_;
     }
     outcome.standard_output_bytes_ = process->standard_output_.size();
     outcome.standard_error_bytes_  = process->standard_error_.size();
