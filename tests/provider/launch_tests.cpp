@@ -4,6 +4,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <csignal>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 
 import centurion.config;
 import centurion.exec;
@@ -259,4 +261,44 @@ TEST_CASE("the outcome carries no credential the vendor echoed, in any field", "
     CHECK_FALSE(outcome.diagnostic_.contains(canary));
   }
   ::unsetenv("CENTURION_6599_LAUNCH");
+}
+
+namespace {
+
+/** @brief One recorded Claude stream, offered to a prepared launch that never ran. */
+auto finished_with(std::string_view capture, centurion::exec::termination_confirmation termination) -> provider_outcome {
+  const scratch_directory scratch("unconfirmed");
+  auto                    settings = fixture_settings("claude");
+  auto request = parse_request("claude", R"json({"vendor":"claude","brief":"b","workspace":"w","tool_access":"read-only"})json");
+  REQUIRE(request.has_value());
+  auto prepared = centurion::provider::prepare_provider(settings, *request, launch_in(scratch));
+  REQUIRE(prepared.has_value());
+  std::ifstream input(std::filesystem::path(CENTURION_PROVIDER_CAPTURES) / std::format("{}.jsonl", capture), std::ios::binary);
+  const std::string transcript((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  REQUIRE_FALSE(transcript.empty());
+  static_cast<void>((*prepared)->offer(transcript));
+  // What the supervisor returns when it force-terminated the group on the
+  // deadline and could not confirm the group gone: a descendant survived.
+  centurion::exec::command_outcome process;
+  process.disposition_        = centurion::exec::disposition::timed_out;
+  process.termination_signal_ = 9;
+  process.standard_output_    = transcript;
+  process.termination_        = termination;
+  return (*prepared)->finish(std::move(process));
+}
+
+} // namespace
+
+TEST_CASE("an unconfirmed force termination is termination_unconfirmed, even after an answer", "[provider][launch][6600]") {
+  // The survivor check decides (tech spec § Error classes): a group that may
+  // still be writing to the workspace outranks an answer already given, so
+  // recovery, not this attempt, finalises the class.
+  const auto unconfirmed = finished_with("claude-2.1.282-succeed", centurion::exec::termination_confirmation::unconfirmed);
+  CHECK(name_of(unconfirmed) == "termination_unconfirmed");
+  CHECK(unconfirmed.diagnostic_.contains("survivor check"));
+  // The same stream with the group confirmed gone is the answer it gave.
+  CHECK(name_of(finished_with("claude-2.1.282-succeed", centurion::exec::termination_confirmation::confirmed)) == "succeeded");
+  // A refusal is still a refusal: nothing was done that a survivor could continue.
+  CHECK(name_of(finished_with("claude-2.1.282-blocked-auth", centurion::exec::termination_confirmation::unconfirmed)) ==
+        "blocked");
 }
