@@ -3420,6 +3420,7 @@ export struct activity_attempt_resource_reservation {
   std::size_t result_bytes_reserved_{};   /**< Canonical result bytes charged while pending. */
   std::size_t evidence_bytes_reserved_{}; /**< Canonical evidence bytes charged while pending. */
   std::string status_;                    /**< `reserved`, `settled`, or `uncertain`. */
+  bool        overran_{};                 /**< Settled above its reservation: a proven outcome charged in full (decision 1154). */
 };
 
 /** @brief What a settled token reservation charged (ADR-0070). */

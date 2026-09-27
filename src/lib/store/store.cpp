@@ -6434,7 +6434,7 @@ auto activity_repository::resource_reservation(std::string_view attempt_id) cons
   statement query;
   if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
 SELECT attempt_id, run_id, input_bytes_reserved, result_bytes_reserved,
-       evidence_bytes_reserved, status
+       evidence_bytes_reserved, status, overran
 FROM activity_attempt_resource_reservations WHERE attempt_id = ?1
 )sql");
       !prepared)
@@ -6459,6 +6459,7 @@ FROM activity_attempt_resource_reservations WHERE attempt_id = ?1
       .result_bytes_reserved_   = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 3)),
       .evidence_bytes_reserved_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 4)),
       .status_                  = std::move(*status),
+      .overran_                 = sqlite3_column_int(query.get(), 6) != 0,
   }};
 }
 
@@ -7570,14 +7571,17 @@ WHERE id = ?3 AND status = 'reconciliation_required'
 
   // The reservation recovery retained as `uncertain` is now resolved by evidence. Settling it here,
   // in the same transaction as the acceptance, is what makes proven capacity charged exactly once.
+  // Unlike a worker completion, a proven outcome is NOT bounded by its reservation: the effect
+  // already happened, so what it produced is charged in full and marked `overran` rather than
+  // refused or left unsettled (decision 1154).
   statement settle_reservation;
   if (auto prepared = settle_reservation.prepare(connection, R"sql(
 UPDATE activity_attempt_resource_reservations
 SET status = 'settled', input_bytes_used = input_bytes_reserved,
     result_bytes_used = ?1, evidence_bytes_used = ?2,
-    completion_evidence_json = ?3, settled_at = ?4
+    completion_evidence_json = ?3, settled_at = ?4,
+    overran = (?1 > result_bytes_reserved OR ?2 > evidence_bytes_reserved)
 WHERE attempt_id = ?5 AND status IN ('reserved', 'uncertain')
-  AND ?1 <= result_bytes_reserved AND ?2 <= evidence_bytes_reserved
 )sql");
       !prepared) {
     rollback(connection);

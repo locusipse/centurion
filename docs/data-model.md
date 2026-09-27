@@ -856,6 +856,10 @@ The activity repository owns atomic claim-plus-reservation, fenced completion, f
 
 A root run that cannot reserve (its deadline passed, its attempt ceiling is spent, or its capacity is held) is that run's condition, not the host's. The claim excludes that root and moves on to the next eligible activity, and the refused activity stays `pending`. Only when every pending activity belongs to a run out of budget does the claim report `error_code::exhausted`. The activity worker reads that as nothing to dispatch rather than a fault, so one run's budget can never stop the supervisor (task 6938). A completion whose result or evidence exceeds its unsettled reservation is refused, and the worker records it as the activity's `result_exceeds_reservation` failure (task 6941).
 
+#### `activity_attempt_resource_reservations.overran` (migration 0036)
+
+Migration 0036 (decision 1154, task 6942) marks a byte reservation settled above what it reserved. A worker completion must still fit its reservation (task 6941 refuses one that does not). A proven outcome accepted by recovery describes an effect that already happened, so `accept_reconciled_outcome` settles its actual result and evidence size, charges the run budget in full, and sets `overran`, rather than refusing it or leaving the reservation `uncertain`. The default 0 describes every earlier settlement.
+
 #### `command_executions.termination_unconfirmed` (migration 0035)
 
 Migration 0035 implements [ADR-0072](adr/0072-unconfirmed-termination-keeps-lease.md). The flag (default 0) marks an ending whose force termination could not confirm the process group gone. The row keeps its real `terminal_class`, and `finish` records it without deleting the workspace lease; only `release_unconfirmed`, called by the survivor check, gives the lease back. A command that never started cannot carry it.
