@@ -2670,7 +2670,8 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       return std::unexpected(error(error_code::registration, std::format("prepare provider attempt directory {}: {}",
                                                                          attempts_root.string(), prepared.message())));
     }
-    store::command_policy_repository policies(*runtime._database);
+    store::command_policy_repository              policies(*runtime._database);
+    std::vector<service::provider_readiness_view> readiness_views;
     for (const auto& settings : configuration.providers_->providers_) {
       auto vendor_descriptor = provider::descriptor(settings.vendor_);
       if (!vendor_descriptor) {
@@ -2706,6 +2707,13 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       if (!readiness.available_) {
         etc::log::warn("Provider {} is unavailable; its activities will be refused: {}", qualified, readiness.diagnostic_);
       }
+      // Published for Health once the loop ends (decision 1158).
+      readiness_views.push_back(service::provider_readiness_view{
+          .vendor_        = settings.vendor_,
+          .available_     = readiness.available_,
+          .version_       = readiness.version_,
+          .version_range_ = std::format("[{}, {})", settings.version_range_.at_least_, settings.version_range_.below_),
+          .diagnostic_    = readiness.available_ ? std::string{} : readiness.diagnostic_});
       const auto policy_json   = provider::provider_policy_json(settings);
       const auto policy_digest = crypto::sha256_hex(policy_json);
       auto projected = policies.project(runtime._identifiers(), provider::provider_policy_entry(settings.vendor_), policy_json,
@@ -2740,6 +2748,9 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       }
       etc::log::info("Provider {} registered ({} {}, policy digest {})", qualified, settings.command_.string(),
                      readiness.version_.value_or("?"), policy_digest);
+    }
+    if (runtime._consoles) {
+      runtime._consoles->publish_provider_readiness(std::move(readiness_views));
     }
   }
 

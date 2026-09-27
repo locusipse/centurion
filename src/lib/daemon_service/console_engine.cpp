@@ -2803,6 +2803,16 @@ auto console_engine::submit(const console_principal& principal, const submit_con
   return result;
 }
 
+auto console_engine::publish_provider_readiness(std::vector<provider_readiness_view> providers) -> void {
+  const std::scoped_lock lock(_provider_readiness->mutex_);
+  _provider_readiness->providers_ = std::move(providers);
+}
+
+auto console_engine::provider_readiness() const -> std::vector<provider_readiness_view> {
+  const std::scoped_lock lock(_provider_readiness->mutex_);
+  return _provider_readiness->providers_;
+}
+
 auto console_engine::chat_readiness() const -> chat_readiness_report {
   return _chat_gate->inspect();
 }

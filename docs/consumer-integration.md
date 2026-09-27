@@ -371,6 +371,16 @@ are known but never authorized (tech spec D3):
 - a workflow requesting one fails as an authority violation
   (`unauthorized_contract`), never as a missing executable.
 
+Health's `Check` response lists each configured vendor's check
+(decision 1158) in `providers`:
+- `available`;
+- the version it reported;
+- the accepted range;
+- for an unavailable vendor, a diagnostic naming the executable.
+
+It never includes a credential. In the containerised topology no vendor is
+listed.
+
 A workflow calls it like any other contract:
 
 ```lua

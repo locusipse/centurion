@@ -689,6 +689,17 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
               interaction_answer != catalog.commands_.end() && interaction_answer->available_
           ? 1U
           : 0U;
+  // Each configured vendor's startup version check (decision 1158): never a
+  // credential, only what `--version` said and why a vendor is unavailable.
+  for (const auto& provider : _engine->provider_readiness()) {
+    auto* entry = response.add_providers();
+    entry->set_vendor(provider.vendor_);
+    entry->set_available(provider.available_);
+    if (provider.version_)
+      entry->set_version(*provider.version_);
+    entry->set_version_range(provider.version_range_);
+    entry->set_diagnostic(provider.diagnostic_);
+  }
   (*response.mutable_capabilities())["centurion.console.chat"]            = readiness.ready() ? 1U : 0U;
   (*response.mutable_capabilities())["centurion.agent.generalized_turns"] = readiness.ready() ? 1U : 0U;
   for (const auto& capability : readiness.capabilities_) {

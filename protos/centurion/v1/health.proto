@@ -17,12 +17,27 @@ message CheckRequest {
   string service = 1;
 }
 
+// ProviderReadiness is one configured vendor agent CLI's startup version check
+// (decision 1158). It never carries a credential or credential file content.
+message ProviderReadiness {
+  string vendor = 1;
+  bool available = 2;
+  // What `--version` reported, when it reported one.
+  optional string version = 3;
+  // The accepted range, as `[at_least, below)`.
+  string version_range = 4;
+  // Why it is unavailable, naming the executable; empty when available.
+  string diagnostic = 5;
+}
+
 // CheckResponse reports daemon or service readiness.
 message CheckResponse {
   HealthStatus status = 1;
   string version = 2;
   string message = 3;
   map<string, uint32> capabilities = 4;
+  // One entry per configured vendor, host-native topology only.
+  repeated ProviderReadiness providers = 5;
 }
 
 // HealthService reports daemon and subsystem readiness.

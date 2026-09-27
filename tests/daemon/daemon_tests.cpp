@@ -7019,3 +7019,72 @@ TEST_CASE("a half-wired host lifecycle probe pair fails daemon startup even with
     CHECK(neither.shutdown().has_value());
   }
 }
+
+TEST_CASE("Health lists each configured vendor's version check, and never a credential", "[daemon][provider][health][6943]") {
+  // Decision 1158: an operator learns from Health which vendors can run and
+  // why the others cannot. The missing CLI is named by path; the credential
+  // variable's VALUE appears nowhere.
+  daemon_workspace workspace;
+  REQUIRE(::setenv("CENTURION_6943_CANARY", "cnry-health-6943-Zq8Lm2Vx", 1) == 0);
+  auto available        = fixture_provider(workspace.path() / "fixture-state");
+  available.credential_ = centurion::config::provider_credential{
+      .source_ = centurion::config::credential_source::environment, .variable_ = "CENTURION_6943_CANARY", .file_ = {}};
+  auto missing           = fixture_provider(workspace.path() / "codex-state");
+  missing.vendor_        = "codex";
+  missing.command_       = workspace.path() / "no-such-codex";
+  missing.version_range_ = {.at_least_ = "0.1.0", .below_ = "1.0.0"};
+  const auto port        = reserve_ephemeral_port();
+
+  std::mutex                                      outcome_mutex;
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    auto             result = run_daemon(centurion::daemon::runtime_configuration{
+        .database_path_            = workspace.database_path(),
+        .providers_                = centurion::config::provider_configuration{.providers_ = {available, missing}},
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
+    });
+    std::scoped_lock lock(outcome_mutex);
+    outcome = std::move(result);
+  });
+
+  ::centurion::v1::CheckResponse health;
+  const auto                     deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (std::chrono::steady_clock::now() < deadline) {
+    const int fd = tcp_connect(port);
+    if (fd >= 0) {
+      ::centurion::v1::CheckRequest request;
+      std::string                   encoded;
+      REQUIRE(request.SerializeToString(&encoded));
+      REQUIRE(tcp_send(fd, tcp_method_health, encoded));
+      auto frame = tcp_read(fd);
+      ::close(fd);
+      if (frame && frame->kind_ == tcp_frame_message && health.ParseFromString(frame->payload_) && health.providers_size() > 0) {
+        break;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  daemon.request_stop();
+  daemon.join();
+  ::unsetenv("CENTURION_6943_CANARY");
+
+  REQUIRE(health.providers_size() == 2);
+  const auto& fixture = health.providers(0);
+  CHECK(fixture.vendor() == "fixture");
+  CHECK(fixture.available());
+  CHECK(fixture.version() == "1.4.2");
+  CHECK(fixture.version_range() == "[1.4.0, 2.0.0)");
+  CHECK(fixture.diagnostic().empty());
+  const auto& codex = health.providers(1);
+  CHECK(codex.vendor() == "codex");
+  CHECK_FALSE(codex.available());
+  CHECK_FALSE(codex.has_version());
+  CHECK(codex.diagnostic().contains("no-such-codex"));
+  std::string serialized;
+  REQUIRE(health.SerializeToString(&serialized));
+  CHECK_FALSE(serialized.contains("cnry-health-6943"));
+}

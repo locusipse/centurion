@@ -491,6 +491,21 @@ struct committed_console_response_activity {
 /** @brief Non-blocking consumer for one committed console entry. */
 using console_entry_sink = std::function<bool(const console_entry_value&)>;
 
+/** @brief One configured vendor's startup version check, as Health reports it (decision 1158). */
+struct provider_readiness_view {
+  std::string                vendor_;        /**< Vendor name, e.g. `claude`. */
+  bool                       available_{};   /**< Whether its CLI ran and reported an in-range version. */
+  std::optional<std::string> version_;       /**< What `--version` reported, when it reported one. */
+  std::string                version_range_; /**< The accepted range, as `[at_least, below)`. */
+  std::string                diagnostic_;    /**< Why it is unavailable, naming the executable. */
+};
+
+/** @brief Shared, thread-safe holder for published provider verdicts, keeping the engine movable. */
+struct provider_readiness_board {
+  mutable std::mutex                   mutex_;     /**< Guards `providers_`. */
+  std::vector<provider_readiness_view> providers_; /**< Last published verdicts. */
+};
+
 /**
  * @brief Daemon-private, Protobuf-free console lifecycle and query operations.
  *
@@ -514,6 +529,17 @@ public:
   static constexpr std::size_t   maximum_entry_bytes = 128U * 1024U;
 
   explicit console_engine(std::filesystem::path database_path, clock_source clock = {});
+
+  /**
+   * @brief Publish each configured vendor's startup version check for Health (decision 1158).
+   *
+   * Called once by the runtime after it registers provider activities. Safe to
+   * call from any thread; `provider_readiness` returns what was last published.
+   */
+  auto publish_provider_readiness(std::vector<provider_readiness_view> providers) -> void;
+
+  /** @brief The last published provider verdicts; empty when no vendor is configured or advertised. */
+  [[nodiscard]] auto provider_readiness() const -> std::vector<provider_readiness_view>;
   /**
    * @brief Construct console operations with an executable conversational prerequisite gate.
    * @param database_path Migrated SQLite database path opened per operation.
@@ -659,18 +685,19 @@ public:
                            const stream_keepalive_sink& keepalive = {}) const -> std::expected<void, console_error>;
 
 private:
-  database_factory_handle                 _database_factory;
-  std::string                             _policy_snapshot;
-  std::string                             _budget_snapshot;
-  clock_source                            _clock;
-  std::shared_ptr<chat_prerequisite_gate> _chat_gate;
-  model_refresh_operation                 _refresh_models;
-  model_refresh_authorizer                _authorize_model_admin;
-  console_run_control_operation           _control_run;
-  console_interaction_list_operation      _list_interactions;
-  console_interaction_answer_operation    _answer_interaction;
-  std::unique_ptr<notification_state>     _notifications;
-  mutable std::atomic_size_t              _active_watchers{};
+  database_factory_handle                   _database_factory;
+  std::string                               _policy_snapshot;
+  std::string                               _budget_snapshot;
+  clock_source                              _clock;
+  std::shared_ptr<chat_prerequisite_gate>   _chat_gate;
+  std::shared_ptr<provider_readiness_board> _provider_readiness = std::make_shared<provider_readiness_board>();
+  model_refresh_operation                   _refresh_models;
+  model_refresh_authorizer                  _authorize_model_admin;
+  console_run_control_operation             _control_run;
+  console_interaction_list_operation        _list_interactions;
+  console_interaction_answer_operation      _answer_interaction;
+  std::unique_ptr<notification_state>       _notifications;
+  mutable std::atomic_size_t                _active_watchers{};
   // Short-TTL memoization of the capability-gate readiness projection. The gate
   // runs on both the serialized writer executor and the concurrent blocking
   // executor, so the cache is guarded by its own mutex and the recompute is done
