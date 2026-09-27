@@ -54,6 +54,6 @@ target_link_libraries(
   centurion_runtime
   PUBLIC centurion::activity centurion::async centurion::config centurion::daemon_model centurion::extension
          centurion::protocol centurion::store centurion::workflow centurion::lua
-  PRIVATE centurion::command_exec centurion::provider centurion::daemon_service centurion::daemon_grpc_inprocess centurion::daemon_grpc_unix
+  PRIVATE centurion::command_exec centurion::provider centurion::workspace_activity centurion::daemon_service centurion::daemon_grpc_inprocess centurion::daemon_grpc_unix
           centurion::daemon_grpc_tls centurion::crypto etc::error centurion::identity
           etc::json etc::log centurion::options centurion::http centurion::model centurion::warnings)

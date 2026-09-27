@@ -1204,6 +1204,13 @@ TEST_CASE("configured providers are probed, projected and registered at startup"
 
   CHECK(registry->find_descriptor("provider.agent.fixture@1").has_value());
   CHECK(registry->is_authorized("provider.agent.fixture@1"));
+  // A composed registry also carries the stock read-files activity (D11),
+  // authorized for its capability; a bundle must still be granted it.
+  const auto read = registry->find_descriptor("filesystem.workspace.read@1");
+  REQUIRE(read.has_value());
+  CHECK(read->effect_ == centurion::store::activity_effect::idempotent);
+  CHECK(read->required_capabilities_ == std::vector<std::string>{"filesystem.workspace.read"});
+  CHECK(registry->is_authorized("filesystem.workspace.read@1"));
   CHECK(registry->find_descriptor("provider.agent.codex@1").has_value());
   CHECK(registry->is_authorized("provider.agent.codex@1"));
 

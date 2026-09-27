@@ -31,6 +31,7 @@ import centurion.extension;
 import centurion.notify;
 import centurion.provider;
 import centurion.store;
+import centurion.workspace_activity;
 
 namespace {
 
@@ -737,5 +738,85 @@ TEST_CASE("command.exec@2 refuses another principal's workspace, an unowned run,
                 ->admitted_);
     const auto result = command_v2(test, where_input(test.owner_workspace_));
     CHECK(result.error_class_ == "command_exec.workspace_busy");
+  }
+}
+
+namespace {
+
+/** @brief filesystem.workspace.read over the fixture's run, with a small ceiling to reach. */
+auto read_file(const fixture& test, std::string_view input, std::string run_id = {}) -> centurion::activity::execution_result {
+  centurion::store::workspace_read_tool_limits limits;
+  limits.maximum_read_bytes_ = 16;
+  auto handler               = centurion::workspace_activity::extension_factory(centurion::workspace_activity::handler_settings{
+      .database_ = centurion::store::options{.path_ = test.database_path()}, .limits_ = limits})();
+  auto context               = test.context(std::string(input), std::move(run_id));
+  centurion::async::thread_executor                    executor;
+  centurion::async::task_scope                         scope(executor);
+  centurion::async::task_scope                         owned(executor);
+  std::optional<centurion::activity::execution_result> result;
+  REQUIRE(scope.spawn(run_attempt(*handler, owned, std::move(context), result)));
+  CHECK(scope.join().failures_.empty());
+  CHECK(owned.join().failures_.empty());
+  REQUIRE(result.has_value());
+  return std::move(*result);
+}
+
+auto read_input(std::string_view workspace, std::string_view path) -> std::string {
+  return std::format(R"json({{"workspace":"{}","path":"{}"}})json", workspace, path);
+}
+
+} // namespace
+
+TEST_CASE("filesystem.workspace.read reads a file of its owner's workspace, by identity", "[workspace_read][host][6602]") {
+  fixture test("read-owned");
+  std::ofstream(test.root() / "owner-workspace" / "notes.txt") << "hello workspace";
+  const auto result = read_file(test, read_input(test.owner_workspace_, "notes.txt"));
+  INFO(result.error_message_);
+  REQUIRE(result.status_ == centurion::activity::execution_status::succeeded);
+  const auto json = result.result_json_.value_or("");
+  CHECK(json.contains(R"("content":"hello workspace")"));
+  CHECK(json.contains(R"("content_encoding":"utf8")"));
+  CHECK(json.contains(std::format(R"("sha256":"{}")", centurion::crypto::sha256_hex("hello workspace"))));
+  CHECK(json.contains(R"("truncated":false)"));
+
+  // The byte ceiling: 16 bytes are returned and the read says it stopped.
+  std::ofstream(test.root() / "owner-workspace" / "long.txt") << std::string(40, 'x');
+  const auto capped = read_file(test, read_input(test.owner_workspace_, "long.txt"));
+  REQUIRE(capped.status_ == centurion::activity::execution_status::succeeded);
+  CHECK(capped.result_json_.value_or("").contains(R"("actual_length":16)"));
+  CHECK(capped.result_json_.value_or("").contains(R"("truncated":true)"));
+
+  // Not UTF-8: returned losslessly as base64, and marked so.
+  std::ofstream(test.root() / "owner-workspace" / "blob.bin", std::ios::binary) << std::string("\xff\xfe\x00\x01", 4);
+  const auto binary = read_file(test, read_input(test.owner_workspace_, "blob.bin"));
+  REQUIRE(binary.status_ == centurion::activity::execution_status::succeeded);
+  CHECK(binary.result_json_.value_or("").contains(R"("content_encoding":"base64")"));
+}
+
+TEST_CASE("filesystem.workspace.read refuses escapes, strangers and unowned runs", "[workspace_read][host][6602]") {
+  fixture test("read-refusals");
+  std::ofstream(test.root() / "stranger-workspace" / "secret.txt") << "theirs";
+  std::ofstream(test.root() / "outside.txt") << "outside";
+  std::filesystem::create_symlink(test.root() / "outside.txt", test.root() / "owner-workspace" / "escape.txt");
+
+  SECTION("another principal's workspace reads as missing") {
+    const auto theirs  = read_file(test, read_input(test.stranger_workspace_, "secret.txt"));
+    const auto missing = read_file(test, read_input(uuid(0x7f), "secret.txt"));
+    CHECK(theirs.error_class_ == "workspace_read.unknown_workspace");
+    CHECK(theirs.error_message_ == missing.error_message_);
+  }
+  SECTION("a run no principal admitted") {
+    CHECK(read_file(test, read_input(test.owner_workspace_, "escape.txt"), uuid(0x99)).error_class_ ==
+          "workspace_read.unowned_run");
+  }
+  SECTION("paths that leave the workspace") {
+    CHECK(read_file(test, read_input(test.owner_workspace_, (test.root() / "outside.txt").string())).error_class_ ==
+          "workspace_read.invalid_path");
+    CHECK(read_file(test, read_input(test.owner_workspace_, "../outside.txt")).error_class_ == "workspace_read.invalid_path");
+    CHECK(read_file(test, read_input(test.owner_workspace_, "escape.txt")).error_class_ == "workspace_read.symlink_rejected");
+  }
+  SECTION("a closed input") {
+    CHECK(read_file(test, R"json({"workspace":"x","path":"a","follow":true})json").error_class_ ==
+          "workspace_read.invalid_input");
   }
 }

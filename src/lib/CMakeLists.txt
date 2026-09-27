@@ -29,5 +29,6 @@ add_subdirectory(host)
 # hosts. These targets must remain library-owned so the runtime never depends
 # on command application targets.
 add_subdirectory(daemon_service)
+add_subdirectory(workspace_activity)
 add_subdirectory(daemon_model)
 add_subdirectory(runtime)

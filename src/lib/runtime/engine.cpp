@@ -48,6 +48,7 @@ import centurion.notify;
 import centurion.provider;
 import centurion.store;
 import centurion.workflow;
+import centurion.workspace_activity;
 import std;
 
 namespace centurion::daemon {
@@ -2714,6 +2715,30 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       }
       etc::log::info("Provider {} registered ({} {}, policy digest {})", qualified, settings.command_.string(),
                      readiness.version_.value_or("?"), policy_digest);
+    }
+  }
+
+  // `filesystem.workspace.read` (tech spec D11), wherever an extension
+  // registry is composed. Only a bundle can be GRANTED its capability
+  // (ADR-0068), and bundles are what compose a registry, so a daemon without
+  // one could never let a workflow call it and keeps its composition as is.
+  if (runtime._configuration.extensions_) {
+    auto       read_descriptor = workspace_activity::descriptor();
+    const auto qualified       = read_descriptor.qualified_name();
+    auto       read_registered = runtime._configuration.extensions_->register_extension(
+        std::move(read_descriptor),
+        workspace_activity::extension_factory(
+            workspace_activity::handler_settings{.database_ = store::options{.path_ = runtime._database->path()},
+                                                 .limits_   = configuration.workspace_read_tool_limits_}),
+        *runtime._executor);
+    if (!read_registered) {
+      return std::unexpected(
+          error(error_code::registration, std::format("register {}: {}", qualified, read_registered.error().message())));
+    }
+    if (auto authorized = runtime._configuration.extensions_->authorize(qualified, {std::string(workspace_activity::capability)});
+        !authorized) {
+      return std::unexpected(
+          error(error_code::registration, std::format("authorize {}: {}", qualified, authorized.error().message())));
     }
   }
 

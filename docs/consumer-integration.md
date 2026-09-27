@@ -277,6 +277,25 @@ Each entry must be in the gap register's vocabulary (docs/gap-analysis.md,
 GAP-005), listed once. Changing a bundle's grants is a new bundle version,
 never an edit of an installed one.
 
+A daemon that composes an extension registry also registers
+`filesystem.workspace.read@1` (tech spec D11), which reads one file of a
+registered workspace:
+
+- **Input:** `{"workspace", "path", "offset"?, "length"?}`. The workspace is
+  a registered id, resolved as the run's admitting principal, never a path.
+- **How it reads:** beneath a retained descriptor on the workspace root,
+  with the daemon's no-follow, handle-relative reader.
+- **Refused:** absolute paths, `..`, and symlinks (`workspace_read.invalid_path`,
+  `workspace_read.symlink_rejected`). Another principal's workspace reads as
+  missing (`workspace_read.unknown_workspace`).
+- **Ceiling:** the configured `workspace.tools` read ceiling applies, and a
+  capped read says `truncated`.
+- **Content:** returned as UTF-8, or losslessly as base64 when it isn't valid
+  UTF-8, with `content_encoding` saying which, plus its SHA-256.
+
+It is `idempotent` and requires `filesystem.workspace.read`, so a bundle
+must list that capability to call it.
+
 The stock daemon also runs allowlisted commands. When its `command_policy`
 configuration names a policy document (ADR-0065), it registers
 `command.exec.read` and `command.exec.write` at two contract versions:
