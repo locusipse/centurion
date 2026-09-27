@@ -9,6 +9,8 @@
  */
 #include "tcp_ingress.hpp"
 
+#include "grpc_ingress.hpp"
+
 #include <arpa/inet.h>
 #include <array>
 #include <centurion/v1/common.pb.h>
@@ -42,14 +44,15 @@ import centurion.identity;
 namespace centurion::cli {
 namespace {
 
-constexpr std::size_t  frame_header_size         = 5;
-constexpr std::uint8_t method_start_run          = 1;
-constexpr std::uint8_t method_get_run            = 2;
-constexpr std::uint8_t method_watch_run          = 3;
-constexpr std::uint8_t method_prepare_run_follow = 13;
-constexpr std::uint8_t frame_message             = 1;
-constexpr std::uint8_t frame_end                 = 2;
-constexpr std::uint8_t frame_error               = 3;
+constexpr std::size_t  frame_header_size          = 5;
+constexpr std::uint8_t method_start_run           = 1;
+constexpr std::uint8_t method_get_run             = 2;
+constexpr std::uint8_t method_watch_run           = 3;
+constexpr std::uint8_t method_prepare_run_follow  = 13;
+constexpr std::uint8_t method_list_run_executions = 38;
+constexpr std::uint8_t frame_message              = 1;
+constexpr std::uint8_t frame_end                  = 2;
+constexpr std::uint8_t frame_error                = 3;
 
 // Unary calls get a generous fixed timeout; live `WatchRun` calls use a short
 // timeout so the receive loop can observe the caller's stop token promptly
@@ -422,6 +425,50 @@ auto start_run_over_tcp(const tcp_endpoint& endpoint, const start_run_input& inp
       .status_              = ::centurion::v1::RunStatus_Name(response.run().status()),
       .last_event_sequence_ = response.run().last_event_sequence(),
   };
+}
+
+auto list_executions_over_tcp(const tcp_endpoint& endpoint, const show_run_input& input)
+    -> std::expected<list_executions_outcome, ingress_error> {
+  list_executions_outcome outcome;
+  std::string             token;
+  for (auto page = 0; page < 100; ++page) {
+    ::centurion::v1::ListRunExecutionsRequest request;
+    request.set_run_id(input.run_id_);
+    request.mutable_page()->set_page_size(100);
+    request.mutable_page()->set_page_token(token);
+    std::string encoded;
+    if (!request.SerializeToString(&encoded)) {
+      return std::unexpected(internal_error("serialize ListRunExecutions request failed"));
+    }
+    auto fd = connect_endpoint(endpoint, unary_timeout);
+    if (!fd) {
+      return std::unexpected(std::move(fd.error()));
+    }
+    if (!send_request(*fd, method_list_run_executions, endpoint, encoded)) {
+      ::close(*fd);
+      return std::unexpected(internal_error("send ListRunExecutions request failed"));
+    }
+    auto frame = read_frame(*fd, nullptr);
+    ::close(*fd);
+    if (!frame) {
+      return std::unexpected(std::move(frame.error()));
+    }
+    if (!frame->has_value() || (*frame)->kind_ == frame_error) {
+      return std::unexpected(frame->has_value() ? wire_error((*frame)->payload_) : internal_error("no response from daemon"));
+    }
+    ::centurion::v1::ListRunExecutionsResponse response;
+    if ((*frame)->kind_ != frame_message || !response.ParseFromString((*frame)->payload_)) {
+      return std::unexpected(internal_error("daemon returned an unparsable ListRunExecutions response"));
+    }
+    for (const auto& row : response.executions()) {
+      outcome.executions_.push_back(execution_summary_of(row));
+    }
+    token = response.page().next_page_token();
+    if (token.empty()) {
+      break;
+    }
+  }
+  return outcome;
 }
 
 auto show_run_over_tcp(const tcp_endpoint& endpoint, const show_run_input& input)

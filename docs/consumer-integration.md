@@ -296,6 +296,22 @@ registered workspace:
 It is `idempotent` and requires `filesystem.workspace.read`, so a bundle
 must list that capability to call it.
 
+A client inspects what a run launched with
+`RunService.ListRunExecutions` (decision 1157), from the public client
+(`client::list_run_executions`) or from `centurion run executions <run-id>`.
+It returns the run's supervised launches from the command-execution ledger,
+oldest first, in pages. Each launch reports:
+- kind and policy entry;
+- vendor and model, for a provider;
+- workspace, and process group from the identity checkpoint;
+- start and end, and how it ended: class, exit status or signal, and whether
+  termination was unconfirmed;
+- byte counts, reported usage, and the transcript reference.
+
+It is authorized exactly like `GetRun`: a run the caller may not observe
+returns the same not-found as one that does not exist. No argv or executable
+path is returned; the ledger holds only their digest.
+
 A workflow can also register workspaces for its run's owner, with
 `workspace.register@1` and `workspace.unregister@1` (task 6704). Both require
 `filesystem.workspace.register` (decision 1156). That is a separate grant

@@ -1677,6 +1677,82 @@ auto run_service::list_bundles(const list_workflow_bundles_request& request, std
   return response;
 }
 
+auto run_service::list_executions(const list_run_executions_request& request, std::string_view principal) const
+    -> std::expected<list_run_executions_response, error> {
+  if (request.run_id().empty()) {
+    return std::unexpected(error(error_code::invalid_argument, "run_id is required"));
+  }
+  // The same gate and the same not-found as GetRun, before any read, so
+  // inspection cannot become an existence oracle either.
+  if (auto authorized = authorize_run_lineage(request.run_id(), principal); !authorized)
+    return std::unexpected(std::move(authorized.error()));
+  auto stored = _repository->run(request.run_id());
+  if (!stored) {
+    return std::unexpected(service_error(std::move(stored.error())));
+  }
+  if (!*stored) {
+    return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+  }
+  constexpr std::uint32_t default_page_size = 50U;
+  constexpr std::uint32_t maximum_page_size = 100U;
+  auto page_size = request.has_page() && request.page().page_size() != 0U ? request.page().page_size() : default_page_size;
+  if (page_size > maximum_page_size)
+    page_size = maximum_page_size;
+  const auto cursor = request.has_page() && !request.page().page_token().empty()
+                          ? std::optional<std::string_view>{request.page().page_token()}
+                          : std::nullopt;
+  // One row beyond the page proves whether a continuation exists.
+  auto rows = _repository->executions(request.run_id(), cursor, page_size + 1U);
+  if (!rows)
+    return std::unexpected(service_error(std::move(rows.error())));
+  list_run_executions_response response;
+  const auto                   has_more = rows->size() > page_size;
+  if (has_more)
+    rows->resize(page_size);
+  constexpr std::string_view provider_prefix = "provider.agent.";
+  for (const auto& row : *rows) {
+    auto* out = response.add_executions();
+    out->set_execution_id(row.id_);
+    out->set_activity_id(row.activity_id_);
+    out->set_attempt_id(row.attempt_id_);
+    if (row.workspace_id_)
+      out->set_workspace_id(*row.workspace_id_);
+    out->set_kind(row.kind_);
+    out->set_policy_entry(row.policy_entry_name_);
+    out->set_policy_digest(row.policy_digest_);
+    if (row.kind_ == "provider_agent" && row.policy_entry_name_.starts_with(provider_prefix))
+      out->set_vendor(row.policy_entry_name_.substr(provider_prefix.size()));
+    if (row.model_)
+      out->set_model(*row.model_);
+    if (row.process_group_)
+      out->set_process_group(*row.process_group_);
+    *out->mutable_started_at() = protobuf_timestamp(row.started_at_);
+    if (row.completed_at_)
+      *out->mutable_completed_at() = protobuf_timestamp(*row.completed_at_);
+    if (row.terminal_class_)
+      out->set_terminal_class(*row.terminal_class_);
+    if (row.exit_status_)
+      out->set_exit_status(*row.exit_status_);
+    if (row.termination_signal_)
+      out->set_termination_signal(*row.termination_signal_);
+    out->set_standard_output_bytes(row.standard_output_bytes_);
+    out->set_standard_error_bytes(row.standard_error_bytes_);
+    out->set_output_truncated(row.output_truncated_);
+    out->set_error_truncated(row.error_truncated_);
+    out->set_termination_unconfirmed(row.termination_unconfirmed_);
+    if (row.usage_json_)
+      out->set_usage_json(*row.usage_json_);
+    if (row.transcript_artifact_id_)
+      out->set_transcript_artifact_id(*row.transcript_artifact_id_);
+    if (row.transcript_staged_key_)
+      out->set_transcript_staged_key(*row.transcript_staged_key_);
+    out->set_network_access(row.network_access_);
+  }
+  if (has_more && !rows->empty())
+    response.mutable_page()->set_next_page_token(rows->back().id_);
+  return response;
+}
+
 auto run_service::get_run(const get_run_request& request, std::string_view principal) const
     -> std::expected<get_run_response, error> {
   if (request.run_id().empty()) {

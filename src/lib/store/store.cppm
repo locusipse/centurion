@@ -67,6 +67,7 @@ export class rpc_audit_repository;
 export class artifact_repository;
 export class bundle_repository;
 export class command_execution_repository;
+export struct command_execution_record;
 export class command_policy_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
@@ -923,6 +924,16 @@ public:
    * @param definition_hook Optional observation callback invoked for each definition lookup.
    */
   explicit workflow_repository(database& target, event_hook hook = {}, definition_lookup_hook definition_hook = {}) noexcept;
+
+  /**
+   * @brief One page of a run's supervised launches, oldest first (decision 1157).
+   *
+   * Delegates to `command_execution_repository::list_for_run` on this
+   * repository's connection, so a service holding a workflow repository can
+   * inspect a run without a second handle.
+   */
+  [[nodiscard]] auto executions(std::string_view run_id, std::optional<std::string_view> after_id, std::size_t limit) const
+      -> std::expected<std::vector<command_execution_record>, error>;
 
   /**
    * @brief Persist one immutable workflow definition.

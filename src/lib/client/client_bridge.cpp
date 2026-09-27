@@ -422,6 +422,59 @@ auto probe_bundle_capability(const endpoint& target) -> std::expected<capability
   return std::unexpected(failure);
 }
 
+auto list_run_executions(const endpoint& target, const list_run_executions_input& input)
+    -> std::expected<list_run_executions_outcome, error> {
+  auto channel = channel_for(target);
+  if (!channel)
+    return std::unexpected(channel.error());
+  auto                                      stub = ::centurion::v1::RunService::NewStub(*channel);
+  ::centurion::v1::ListRunExecutionsRequest request;
+  request.set_run_id(input.run_id_);
+  request.mutable_page()->set_page_size(input.page_size_);
+  request.mutable_page()->set_page_token(input.page_token_);
+  ::grpc::ClientContext context;
+  set_deadline(context, target.deadline_);
+  ::centurion::v1::ListRunExecutionsResponse response;
+  const auto                                 status = stub->ListRunExecutions(&context, request, &response);
+  if (!status.ok())
+    return std::unexpected(classify(status));
+  const auto milliseconds = [](const ::google::protobuf::Timestamp& at) { return at.seconds() * 1000 + at.nanos() / 1'000'000; };
+  const auto optional     = [](bool present, const std::string& value) {
+    return present ? std::optional<std::string>{value} : std::nullopt;
+  };
+  list_run_executions_outcome outcome{.executions_ = {}, .next_page_token_ = response.page().next_page_token()};
+  outcome.executions_.reserve(static_cast<std::size_t>(response.executions_size()));
+  for (const auto& row : response.executions()) {
+    outcome.executions_.push_back(run_execution{
+        .execution_id_            = row.execution_id(),
+        .activity_id_             = row.activity_id(),
+        .attempt_id_              = row.attempt_id(),
+        .workspace_id_            = optional(row.has_workspace_id(), row.workspace_id()),
+        .kind_                    = row.kind(),
+        .policy_entry_            = row.policy_entry(),
+        .policy_digest_           = row.policy_digest(),
+        .vendor_                  = optional(row.has_vendor(), row.vendor()),
+        .model_                   = optional(row.has_model(), row.model()),
+        .process_group_           = optional(row.has_process_group(), row.process_group()),
+        .started_at_ms_           = milliseconds(row.started_at()),
+        .completed_at_ms_         = row.has_completed_at() ? std::optional{milliseconds(row.completed_at())} : std::nullopt,
+        .terminal_class_          = optional(row.has_terminal_class(), row.terminal_class()),
+        .exit_status_             = row.has_exit_status() ? std::optional{row.exit_status()} : std::nullopt,
+        .termination_signal_      = row.has_termination_signal() ? std::optional{row.termination_signal()} : std::nullopt,
+        .standard_output_bytes_   = row.standard_output_bytes(),
+        .standard_error_bytes_    = row.standard_error_bytes(),
+        .output_truncated_        = row.output_truncated(),
+        .error_truncated_         = row.error_truncated(),
+        .termination_unconfirmed_ = row.termination_unconfirmed(),
+        .usage_json_              = optional(row.has_usage_json(), row.usage_json()),
+        .transcript_artifact_id_  = optional(row.has_transcript_artifact_id(), row.transcript_artifact_id()),
+        .transcript_staged_key_   = optional(row.has_transcript_staged_key(), row.transcript_staged_key()),
+        .network_access_          = row.network_access(),
+    });
+  }
+  return outcome;
+}
+
 auto get_run(const endpoint& target, std::string_view run_id) -> std::expected<run_snapshot, error> {
   auto channel = channel_for(target);
   if (!channel)

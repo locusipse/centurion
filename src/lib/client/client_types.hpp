@@ -135,6 +135,47 @@ struct list_workflow_bundles_outcome {
   std::string                  next_page_token_; /**< Empty when this is the last page. */
 };
 
+/** @brief Page selection for `ListRunExecutions` (decision 1157). */
+struct list_run_executions_input {
+  std::string   run_id_;       /**< Run whose launches to list. */
+  std::uint32_t page_size_{};  /**< Zero selects the service default. */
+  std::string   page_token_{}; /**< Opaque continuation token from a prior page. */
+};
+
+/** @brief One supervised launch as the daemon's command-execution ledger records it. */
+struct run_execution {
+  std::string                 execution_id_;              /**< Execution identity. */
+  std::string                 activity_id_;               /**< Owning activity. */
+  std::string                 attempt_id_;                /**< Attempt that launched it. */
+  std::optional<std::string>  workspace_id_;              /**< Workspace it ran in, when it ran in one. */
+  std::string                 kind_;                      /**< `command` or `provider_agent`. */
+  std::string                 policy_entry_;              /**< Policy entry it was admitted under. */
+  std::string                 policy_digest_;             /**< That revision's digest. */
+  std::optional<std::string>  vendor_;                    /**< Provider vendor, for a provider launch. */
+  std::optional<std::string>  model_;                     /**< Provider model, when named. */
+  std::optional<std::string>  process_group_;             /**< From the identity checkpoint, when published. */
+  std::int64_t                started_at_ms_{};           /**< Start, epoch milliseconds. */
+  std::optional<std::int64_t> completed_at_ms_;           /**< End, epoch milliseconds; absent while running. */
+  std::optional<std::string>  terminal_class_;            /**< How it ended; absent while running. */
+  std::optional<std::int64_t> exit_status_;               /**< Exit status, when it exited. */
+  std::optional<std::int64_t> termination_signal_;        /**< Signal, when one ended it. */
+  std::uint64_t               standard_output_bytes_{};   /**< Stdout bytes kept. */
+  std::uint64_t               standard_error_bytes_{};    /**< Stderr bytes kept. */
+  bool                        output_truncated_{};        /**< Stdout hit its ceiling. */
+  bool                        error_truncated_{};         /**< Stderr hit its ceiling. */
+  bool                        termination_unconfirmed_{}; /**< Group not confirmed gone. */
+  std::optional<std::string>  usage_json_;                /**< Provider-reported usage, when any. */
+  std::optional<std::string>  transcript_artifact_id_;    /**< Published transcript, when published. */
+  std::optional<std::string>  transcript_staged_key_;     /**< Staged transcript key, when staged. */
+  std::string                 network_access_;            /**< Admitted network posture. */
+};
+
+/** @brief One oldest-first page of a run's launches. */
+struct list_run_executions_outcome {
+  std::vector<run_execution> executions_;      /**< This page. */
+  std::string                next_page_token_; /**< Empty when this is the last page. */
+};
+
 /** @brief Whether the non-console bundle surface is armed on the resolved transport. */
 enum class capability_readiness { ready, unsupported };
 

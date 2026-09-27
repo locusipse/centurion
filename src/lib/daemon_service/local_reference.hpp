@@ -77,6 +77,20 @@ namespace centurion::daemon {
     -> std::expected<service::get_run_response, service::error>;
 
 /**
+ * @brief Run a ListRunExecutions through the local adapter over the one application authority.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical ListRunExecutions request.
+ * @param principal Explicit authenticated principal mapped from the local listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @return The validated page, or the first canonical gate/service failure.
+ */
+[[nodiscard]] auto local_list_run_executions(const std::filesystem::path&                database_path,
+                                             const service::list_run_executions_request& request, std::string_view principal,
+                                             std::span<const std::string> authorization_scopes,
+                                             service::audit_transport     transport = service::audit_transport::unix)
+    -> std::expected<service::list_run_executions_response, service::error>;
+
+/**
  * @brief Run a replay WatchRun through the local adapter over the one application authority.
  * @param database_path Migrated SQLite database opened for this call.
  * @param request Canonical WatchRun request (replay_only honored by the service).

@@ -35,6 +35,7 @@ export struct watch_run_flags {
 export enum class subcommand {
   run_start,            /**< `centurion run start`. */
   run_show,             /**< `centurion run show`. */
+  run_executions,       /**< `centurion run executions`: the run's supervised launches (decision 1157). */
   run_watch,            /**< `centurion run watch`. */
   repl,                 /**< `centurion repl`. */
   tui,                  /**< `centurion tui`. */
@@ -50,7 +51,7 @@ export struct parsed_command {
   std::optional<std::filesystem::path> config_directory_override_{};    /**< `--config-dir <path>`; overrides `~/.centurion`
                                                                            for TCP endpoint/token discovery. Primarily tests. */
   start_run_flags            start_{};                                  /**< Populated when `command_ == run_start`. */
-  show_run_flags             show_{};                                   /**< Populated when `command_ == run_show`. */
+  show_run_flags             show_{};                                   /**< Populated for `run_show` and `run_executions`. */
   watch_run_flags            watch_{};                                  /**< Populated when `command_ == run_watch`. */
   std::optional<std::string> repl_session_id_{};                        /**< `--session <id>` for explicit REPL resume. */
   std::optional<std::string> tui_session_id_{};                         /**< `--session <id>` for explicit TUI resume. */

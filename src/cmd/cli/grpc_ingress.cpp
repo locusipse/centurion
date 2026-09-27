@@ -306,6 +306,57 @@ auto show_run_over_grpc(const grpc_endpoint& endpoint, const show_run_input& inp
   return show_outcome(response.run());
 }
 
+auto execution_summary_of(const ::centurion::v1::RunExecution& row) -> execution_summary {
+  const auto milliseconds = [](const ::google::protobuf::Timestamp& at) { return at.seconds() * 1000 + at.nanos() / 1'000'000; };
+  const auto optional     = [](bool present, const std::string& value) {
+    return present ? std::optional<std::string>{value} : std::nullopt;
+  };
+  return execution_summary{
+      .execution_id_   = row.execution_id(),
+      .kind_           = row.kind(),
+      .policy_entry_   = row.policy_entry(),
+      .vendor_         = optional(row.has_vendor(), row.vendor()),
+      .model_          = optional(row.has_model(), row.model()),
+      .workspace_id_   = optional(row.has_workspace_id(), row.workspace_id()),
+      .terminal_class_ = optional(row.has_terminal_class(), row.terminal_class()),
+      .process_group_  = optional(row.has_process_group(), row.process_group()),
+      .usage_json_     = optional(row.has_usage_json(), row.usage_json()),
+      .transcript_  = row.has_transcript_artifact_id() ? std::optional<std::string>{row.transcript_artifact_id()}
+                                                       : optional(row.has_transcript_staged_key(), row.transcript_staged_key()),
+      .duration_ms_ = row.has_completed_at() ? milliseconds(row.completed_at()) - milliseconds(row.started_at()) : 0,
+      .termination_unconfirmed_ = row.termination_unconfirmed(),
+  };
+}
+
+auto list_executions_over_grpc(const grpc_endpoint& endpoint, const show_run_input& input)
+    -> std::expected<list_executions_outcome, ingress_error> {
+  auto channel = channel_for(endpoint);
+  if (!channel)
+    return std::unexpected(channel.error());
+  auto                    stub = ::centurion::v1::RunService::NewStub(*channel);
+  list_executions_outcome outcome;
+  std::string             token;
+  // Bounded: a run with more launches than this is paged by a client, not a CLI line dump.
+  for (auto page = 0; page < 100; ++page) {
+    ::centurion::v1::ListRunExecutionsRequest request;
+    request.set_run_id(input.run_id_);
+    request.mutable_page()->set_page_size(100);
+    request.mutable_page()->set_page_token(token);
+    ::grpc::ClientContext context;
+    set_deadline(context, endpoint.deadline_);
+    ::centurion::v1::ListRunExecutionsResponse response;
+    const auto                                 status = stub->ListRunExecutions(&context, request, &response);
+    if (!status.ok())
+      return std::unexpected(classify(status));
+    for (const auto& row : response.executions())
+      outcome.executions_.push_back(execution_summary_of(row));
+    token = response.page().next_page_token();
+    if (token.empty())
+      break;
+  }
+  return outcome;
+}
+
 auto watch_run_over_grpc(const grpc_endpoint& endpoint, const watch_run_input& input, const watch_run_line_sink& sink,
                          std::stop_token stop) -> std::expected<void, ingress_error> {
   std::uint64_t cursor                    = input.after_sequence_;

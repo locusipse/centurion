@@ -70,6 +70,9 @@ auto start_run_over_tcp(const tcp_endpoint& endpoint, const start_run_input& inp
  * @param input    Run id.
  * @return Durable snapshot, or a classified `ingress_error`.
  */
+auto list_executions_over_tcp(const tcp_endpoint& endpoint, const show_run_input& input)
+    -> std::expected<list_executions_outcome, ingress_error>;
+
 auto show_run_over_tcp(const tcp_endpoint& endpoint, const show_run_input& input)
     -> std::expected<show_run_outcome, ingress_error>;
 

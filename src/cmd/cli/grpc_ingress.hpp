@@ -21,6 +21,10 @@
 #include <string>
 #include <vector>
 
+namespace centurion::v1 {
+class RunExecution;
+} // namespace centurion::v1
+
 namespace centurion::cli {
 
 /** @brief Protocol-only gRPC endpoint selected from the CLI/TUI client profile. */
@@ -44,6 +48,13 @@ auto start_run_over_grpc(const grpc_endpoint& endpoint, const start_run_input& i
 /** @brief Retrieve a run through the selected authenticated gRPC endpoint. */
 auto show_run_over_grpc(const grpc_endpoint& endpoint, const show_run_input& input)
     -> std::expected<show_run_outcome, ingress_error>;
+
+/** @brief One `RunExecution` as `run executions` prints it; shared by the gRPC and TCP paths. */
+auto execution_summary_of(const ::centurion::v1::RunExecution& row) -> execution_summary;
+
+/** @brief List every supervised launch of one run through `ListRunExecutions`, all pages. */
+auto list_executions_over_grpc(const grpc_endpoint& endpoint, const show_run_input& input)
+    -> std::expected<list_executions_outcome, ingress_error>;
 
 /**
  * @brief Follow a run with cooperative cancellation and cursor-based reconnect.

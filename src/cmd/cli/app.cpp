@@ -128,118 +128,120 @@ constexpr auto cli_tree = ccli::cmd({
         ccli::cmd({.name_    = "repl",
                    .summary_ = "interactive line-oriented console",
                    .options_ = ccli::options(ccli::opt({.long_name_   = "--session",
-                                                       .description_ = "resume an explicit console session",
-                                                       .value_       = acli::value_kind::text}))}),
+                                                        .description_ = "resume an explicit console session",
+                                                        .value_       = acli::value_kind::text}))}),
         ccli::cmd({.name_    = "tui",
                    .summary_ = "interactive terminal UI",
                    .options_ = ccli::options(ccli::opt({.long_name_   = "--session",
-                                                       .description_ = "resume an explicit console session",
-                                                       .value_       = acli::value_kind::text}))}),
-        ccli::cmd(
-            {.name_    = "workspace",
-             .summary_ = "manage registered workspaces",
-             .cmds_    = ccli::cmds(
-                 ccli::cmd({.name_ = "list", .summary_ = "list registered workspaces"}),
-                 ccli::cmd({.name_    = "select",
-                            .summary_ = "bind a console session to a workspace revision",
-                            .options_ = ccli::options(ccli::opt({.long_name_   = "--session",
-                                                                .description_ = "console session identity",
-                                                                .value_       = acli::value_kind::text,
-                                                                .required_    = true}),
-                                                      ccli::opt({.long_name_   = "--id",
-                                                                .description_ = "workspace identity",
-                                                                .value_       = acli::value_kind::text,
-                                                                .required_    = true}),
-                                                      ccli::opt({.long_name_   = "--revision",
-                                                                .description_ = "expected workspace revision",
-                                                                .value_       = acli::value_kind::unsigned_integer,
-                                                                .required_    = true,
-                                                                .minimum_     = 1}))}),
-                 ccli::cmd({.name_    = "register",
-                            .summary_ = "register a workspace root",
-                            .options_ = ccli::options(
-                                ccli::opt({.long_name_   = "--mode",
-                                           .description_ = "registration authority mode (host-native|installed-stack)",
-                                           .value_       = acli::value_kind::text,
-                                           .required_    = true}),
-                                ccli::opt({.long_name_   = "--path",
-                                           .description_ = "host-native workspace root",
-                                           .value_       = acli::value_kind::text,
-                                           .required_    = true}),
-                                ccli::opt({.long_name_   = "--name",
-                                           .description_ = "optional safe display name",
-                                           .value_       = acli::value_kind::text}),
-                                ccli::opt({.long_name_   = "--daemon-path",
-                                           .description_ = "stack-authority daemon mount target",
-                                           .value_       = acli::value_kind::text}),
-                                ccli::opt({.long_name_   = "--id",
-                                           .description_ = "stack-authority workspace identity",
-                                           .value_       = acli::value_kind::text}),
-                                ccli::opt({.long_name_   = "--request-id",
-                                           .description_ = "durable request identity",
-                                           .value_       = acli::value_kind::text}))}),
-                 ccli::cmd({.name_    = "unregister",
-                            .summary_ = "unregister a workspace",
-                            .options_ = ccli::options(
-                                ccli::opt({.long_name_   = "--mode",
-                                           .description_ = "registration authority mode (host-native|installed-stack)",
-                                           .value_       = acli::value_kind::text,
-                                           .required_    = true}),
-                                ccli::opt({.long_name_   = "--id",
-                                           .description_ = "workspace identity",
-                                           .value_       = acli::value_kind::text,
-                                           .required_    = true}),
-                                ccli::opt({.long_name_   = "--revision",
-                                           .description_ = "expected workspace revision",
-                                           .value_       = acli::value_kind::unsigned_integer,
-                                           .required_    = true,
-                                           .minimum_     = 1}),
-                                ccli::opt({.long_name_   = "--request-id",
-                                           .description_ = "durable request identity",
-                                           .value_       = acli::value_kind::text}))}))}),
+                                                        .description_ = "resume an explicit console session",
+                                                        .value_       = acli::value_kind::text}))}),
+        ccli::cmd({.name_    = "workspace",
+                   .summary_ = "manage registered workspaces",
+                   .cmds_    = ccli::cmds(
+                       ccli::cmd({.name_ = "list", .summary_ = "list registered workspaces"}),
+                       ccli::cmd({.name_    = "select",
+                                  .summary_ = "bind a console session to a workspace revision",
+                                  .options_ = ccli::options(ccli::opt({.long_name_   = "--session",
+                                                                       .description_ = "console session identity",
+                                                                       .value_       = acli::value_kind::text,
+                                                                       .required_    = true}),
+                                                            ccli::opt({.long_name_   = "--id",
+                                                                       .description_ = "workspace identity",
+                                                                       .value_       = acli::value_kind::text,
+                                                                       .required_    = true}),
+                                                            ccli::opt({.long_name_   = "--revision",
+                                                                       .description_ = "expected workspace revision",
+                                                                       .value_       = acli::value_kind::unsigned_integer,
+                                                                       .required_    = true,
+                                                                       .minimum_     = 1}))}),
+                       ccli::cmd({.name_    = "register",
+                                  .summary_ = "register a workspace root",
+                                  .options_ = ccli::options(
+                                      ccli::opt({.long_name_   = "--mode",
+                                                 .description_ = "registration authority mode (host-native|installed-stack)",
+                                                 .value_       = acli::value_kind::text,
+                                                 .required_    = true}),
+                                      ccli::opt({.long_name_   = "--path",
+                                                 .description_ = "host-native workspace root",
+                                                 .value_       = acli::value_kind::text,
+                                                 .required_    = true}),
+                                      ccli::opt({.long_name_   = "--name",
+                                                 .description_ = "optional safe display name",
+                                                 .value_       = acli::value_kind::text}),
+                                      ccli::opt({.long_name_   = "--daemon-path",
+                                                 .description_ = "stack-authority daemon mount target",
+                                                 .value_       = acli::value_kind::text}),
+                                      ccli::opt({.long_name_   = "--id",
+                                                 .description_ = "stack-authority workspace identity",
+                                                 .value_       = acli::value_kind::text}),
+                                      ccli::opt({.long_name_   = "--request-id",
+                                                 .description_ = "durable request identity",
+                                                 .value_       = acli::value_kind::text}))}),
+                       ccli::cmd({.name_    = "unregister",
+                                  .summary_ = "unregister a workspace",
+                                  .options_ = ccli::options(
+                                      ccli::opt({.long_name_   = "--mode",
+                                                 .description_ = "registration authority mode (host-native|installed-stack)",
+                                                 .value_       = acli::value_kind::text,
+                                                 .required_    = true}),
+                                      ccli::opt({.long_name_   = "--id",
+                                                 .description_ = "workspace identity",
+                                                 .value_       = acli::value_kind::text,
+                                                 .required_    = true}),
+                                      ccli::opt({.long_name_   = "--revision",
+                                                 .description_ = "expected workspace revision",
+                                                 .value_       = acli::value_kind::unsigned_integer,
+                                                 .required_    = true,
+                                                 .minimum_     = 1}),
+                                      ccli::opt({.long_name_   = "--request-id",
+                                                 .description_ = "durable request identity",
+                                                 .value_       = acli::value_kind::text}))}))}),
         ccli::cmd(
             {.name_    = "run",
              .summary_ = "start and observe workflow runs",
              .cmds_    = ccli::cmds(
                  ccli::cmd({.name_    = "start",
                             .summary_ = "start a workflow run",
-                            .options_ = ccli::options(
-                                ccli::opt({.long_name_   = "--definition",
-                                           .description_ = "workflow definition id (empty selects the builtin)",
-                                           .value_       = acli::value_kind::text}),
-                                ccli::opt({.long_name_   = "--input",
-                                           .description_ = "canonical JSON object input",
-                                           .value_       = acli::value_kind::text}),
-                                ccli::opt({.long_name_   = "--request-id",
-                                           .description_ = "UUIDv7 idempotency key",
-                                           .value_       = acli::value_kind::text}))}),
+                            .options_ =
+                                ccli::options(ccli::opt({.long_name_   = "--definition",
+                                                         .description_ = "workflow definition id (empty selects the builtin)",
+                                                         .value_       = acli::value_kind::text}),
+                                              ccli::opt({.long_name_   = "--input",
+                                                         .description_ = "canonical JSON object input",
+                                                         .value_       = acli::value_kind::text}),
+                                              ccli::opt({.long_name_   = "--request-id",
+                                                         .description_ = "UUIDv7 idempotency key",
+                                                         .value_       = acli::value_kind::text}))}),
                  ccli::cmd({.name_        = "show",
                             .summary_     = "show one run",
-                            .positionals_ = ccli::positionals(ccli::pos({.name_        = "run-id",
-                                                                        .description_ = "run to inspect",
-                                                                        .value_       = acli::value_kind::text}))}),
-                 ccli::cmd({.name_    = "watch",
-                            .summary_ = "follow one run's events",
-                            .options_ = ccli::options(ccli::opt({.long_name_   = "--after",
-                                                                .description_ = "exclusive replay cursor sequence",
-                                                                .value_       = acli::value_kind::unsigned_integer})),
-                            .positionals_ = ccli::positionals(ccli::pos({.name_        = "run-id",
-                                                                        .description_ = "run to follow",
-                                                                        .value_       = acli::value_kind::text}))}))})),
+                            .positionals_ = ccli::positionals(ccli::pos(
+                                {.name_ = "run-id", .description_ = "run to inspect", .value_ = acli::value_kind::text}))}),
+                 ccli::cmd({.name_        = "executions",
+                            .summary_     = "list one run's supervised launches",
+                            .positionals_ = ccli::positionals(ccli::pos(
+                                {.name_ = "run-id", .description_ = "run to inspect", .value_ = acli::value_kind::text}))}),
+                 ccli::cmd({.name_        = "watch",
+                            .summary_     = "follow one run's events",
+                            .options_     = ccli::options(ccli::opt({.long_name_   = "--after",
+                                                                     .description_ = "exclusive replay cursor sequence",
+                                                                     .value_       = acli::value_kind::unsigned_integer})),
+                            .positionals_ = ccli::positionals(ccli::pos(
+                                {.name_ = "run-id", .description_ = "run to follow", .value_ = acli::value_kind::text}))}))})),
 });
 static_assert(!acli::overflowed(cli_tree));
 
-constexpr auto repl_index          = acli::find_command<cli_tree>("repl");
-constexpr auto tui_index           = acli::find_command<cli_tree>("tui");
-constexpr auto workspace_index     = acli::find_command<cli_tree>("workspace");
-constexpr auto ws_list_index       = acli::find_command<cli_tree>("workspace", "list");
-constexpr auto ws_select_index     = acli::find_command<cli_tree>("workspace", "select");
-constexpr auto ws_register_index   = acli::find_command<cli_tree>("workspace", "register");
-constexpr auto ws_unregister_index = acli::find_command<cli_tree>("workspace", "unregister");
-constexpr auto run_index           = acli::find_command<cli_tree>("run");
-constexpr auto run_start_index     = acli::find_command<cli_tree>("run", "start");
-constexpr auto run_show_index      = acli::find_command<cli_tree>("run", "show");
-constexpr auto run_watch_index     = acli::find_command<cli_tree>("run", "watch");
+constexpr auto repl_index           = acli::find_command<cli_tree>("repl");
+constexpr auto tui_index            = acli::find_command<cli_tree>("tui");
+constexpr auto workspace_index      = acli::find_command<cli_tree>("workspace");
+constexpr auto ws_list_index        = acli::find_command<cli_tree>("workspace", "list");
+constexpr auto ws_select_index      = acli::find_command<cli_tree>("workspace", "select");
+constexpr auto ws_register_index    = acli::find_command<cli_tree>("workspace", "register");
+constexpr auto ws_unregister_index  = acli::find_command<cli_tree>("workspace", "unregister");
+constexpr auto run_index            = acli::find_command<cli_tree>("run");
+constexpr auto run_start_index      = acli::find_command<cli_tree>("run", "start");
+constexpr auto run_show_index       = acli::find_command<cli_tree>("run", "show");
+constexpr auto run_executions_index = acli::find_command<cli_tree>("run", "executions");
+constexpr auto run_watch_index      = acli::find_command<cli_tree>("run", "watch");
 
 // Whether the tokens select a verb rather than the bare root.
 //
@@ -317,7 +319,7 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
   // conversion failure. Text values borrow the caller's argument storage and
   // are copied into `result`'s owned fields below.
   std::optional<std::string> action_failure;
-  const auto staged = [&occurrences, &action_failure]<std::size_t Command, std::size_t Option>() {
+  const auto                 staged = [&occurrences, &action_failure]<std::size_t Command, std::size_t Option>() {
     auto applied = acli::apply_option_action<cli_tree, Command, Option>(occurrences);
     if (!applied && !action_failure) {
       action_failure = acli::describe<cli_tree>(applied.error());
@@ -413,7 +415,12 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
     break;
   }
   case run_show_index: {
-    result.command_       = subcommand::run_show;
+    result.command_      = subcommand::run_show;
+    result.show_.run_id_ = std::string(state.positional_value(0));
+    break;
+  }
+  case run_executions_index: {
+    result.command_      = subcommand::run_executions;
     result.show_.run_id_ = std::string(state.positional_value(0));
     break;
   }
@@ -624,6 +631,51 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     out << "last_event_sequence: " << outcome->last_event_sequence_ << '\n';
     return 0;
   }
+  case subcommand::run_executions: {
+    const show_run_input input{.run_id_ = command.show_.run_id_};
+    auto                 selected = use_grpc(command.config_directory_override_);
+    if (!selected) {
+      err << selected.error().message_ << '\n';
+      return exit_code_for(selected.error().code_);
+    }
+    std::expected<list_executions_outcome, ingress_error> outcome;
+    if (*selected) {
+      auto endpoint = resolve_grpc_endpoint(command.config_directory_override_);
+      outcome       = endpoint ? list_executions_over_grpc(*endpoint, input)
+                               : std::expected<list_executions_outcome, ingress_error>{std::unexpected(endpoint.error())};
+    } else {
+      auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
+      outcome       = endpoint ? list_executions_over_tcp(*endpoint, input)
+                               : std::expected<list_executions_outcome, ingress_error>{std::unexpected(endpoint.error())};
+    }
+    if (!outcome) {
+      err << outcome.error().message_ << '\n';
+      return exit_code_for(outcome.error().code_);
+    }
+    // One line per launch, oldest first: identity, kind, entry, how it ended,
+    // then only the facts that exist.
+    for (const auto& row : outcome->executions_) {
+      out << row.execution_id_ << ' ' << row.kind_ << ' ' << row.policy_entry_ << ' ' << row.terminal_class_.value_or("running");
+      if (row.terminal_class_)
+        out << " duration_ms=" << row.duration_ms_;
+      if (row.vendor_)
+        out << " vendor=" << *row.vendor_;
+      if (row.model_)
+        out << " model=" << *row.model_;
+      if (row.workspace_id_)
+        out << " workspace=" << *row.workspace_id_;
+      if (row.process_group_)
+        out << " process_group=" << *row.process_group_;
+      if (row.transcript_)
+        out << " transcript=" << *row.transcript_;
+      if (row.termination_unconfirmed_)
+        out << " termination_unconfirmed";
+      if (row.usage_json_)
+        out << " usage=" << *row.usage_json_;
+      out << '\n';
+    }
+    return 0;
+  }
   case subcommand::run_watch: {
     // Reset the signal-safe flag before this invocation starts following, so
     // a prior request_watch_stop() call (real SIGINT or a test simulating
@@ -647,7 +699,7 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
       }
     });
-    const auto       previous_handler = std::signal(SIGINT, handle_watch_interrupt);
+    const auto                      previous_handler = std::signal(SIGINT, handle_watch_interrupt);
 
     const auto sink = [&out](const watch_run_line& line) {
       out << line.sequence_ << ' ' << line.event_type_ << ' ' << line.payload_json_ << '\n';

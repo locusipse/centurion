@@ -216,6 +216,52 @@ message GetRunResponse {
   Run run = 1;
 }
 
+// ListRunExecutionsRequest selects one page of a run's supervised launches.
+message ListRunExecutionsRequest {
+  string run_id = 1;
+  PageRequest page = 2;
+}
+
+// RunExecution is one supervised launch as the command-execution ledger records it.
+// It carries no argv and no executable path: the ledger stores only their digest.
+message RunExecution {
+  string execution_id = 1;
+  string activity_id = 2;
+  string attempt_id = 3;
+  optional string workspace_id = 4;
+  // `command` or `provider_agent`.
+  string kind = 5;
+  string policy_entry = 6;
+  string policy_digest = 7;
+  // The vendor of a `provider_agent` launch, from its `provider.agent.<vendor>` entry.
+  optional string vendor = 8;
+  optional string model = 9;
+  // From the attempt's process-identity checkpoint, when one was published.
+  optional string process_group = 10;
+  google.protobuf.Timestamp started_at = 11;
+  optional google.protobuf.Timestamp completed_at = 12;
+  // Absent while the launch is running.
+  optional string terminal_class = 13;
+  optional int64 exit_status = 14;
+  optional int64 termination_signal = 15;
+  uint64 standard_output_bytes = 16;
+  uint64 standard_error_bytes = 17;
+  bool output_truncated = 18;
+  bool error_truncated = 19;
+  // The force termination could not confirm the process group gone.
+  bool termination_unconfirmed = 20;
+  optional string usage_json = 21;
+  optional string transcript_artifact_id = 22;
+  optional string transcript_staged_key = 23;
+  string network_access = 24;
+}
+
+// ListRunExecutionsResponse contains one oldest-first page of a run's launches.
+message ListRunExecutionsResponse {
+  repeated RunExecution executions = 1;
+  PageInfo page = 2;
+}
+
 // ListRunsRequest selects an ordered, filtered page of workflow runs.
 message ListRunsRequest {
   PageRequest page = 1;
@@ -329,4 +375,6 @@ service RunService {
   // Appended, never reordered: the non-console host-installed bundle surface.
   rpc StartBundleRun(StartBundleRunRequest) returns (StartBundleRunResponse);
   rpc ListWorkflowBundles(ListWorkflowBundlesRequest) returns (ListWorkflowBundlesResponse);
+  // Appended, never reordered: run inspection over the command-execution ledger.
+  rpc ListRunExecutions(ListRunExecutionsRequest) returns (ListRunExecutionsResponse);
 }

@@ -163,6 +163,17 @@ using rpc_operation_invocation = std::function<std::expected<void, error>()>;
     -> std::expected<get_run_response, error>;
 
 /**
+ * @brief Route a ListRunExecutions call through the canonical gate sequence and the one application authority.
+ * @param service Owning run service.
+ * @param request Parsed ListRunExecutions request.
+ * @param gate Normalized call context, principal, and capability probe.
+ * @return The validated page, or the first canonical failure the gate sequence produced.
+ */
+[[nodiscard]] auto dispatch_list_run_executions(run_service& service, const list_run_executions_request& request,
+                                                const rpc_gate_context& gate)
+    -> std::expected<list_run_executions_response, error>;
+
+/**
  * @brief Route a replay WatchRun call through the canonical gate sequence and the one application authority.
  *
  * The request's `replay_only` flag is honored by `run_service::watch_run`; the

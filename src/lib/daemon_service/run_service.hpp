@@ -85,6 +85,12 @@ using list_workflow_bundles_request = ::centurion::v1::ListWorkflowBundlesReques
 /** @brief Protobuf response containing one authorized bundle page. */
 using list_workflow_bundles_response = ::centurion::v1::ListWorkflowBundlesResponse;
 
+/** @brief Protobuf request selecting one page of a run's supervised launches (decision 1157). */
+using list_run_executions_request = ::centurion::v1::ListRunExecutionsRequest;
+
+/** @brief Protobuf response containing one oldest-first page of a run's launches. */
+using list_run_executions_response = ::centurion::v1::ListRunExecutionsResponse;
+
 /** @brief Durable control action supplied to the non-blocking runtime hint. */
 enum class run_control_action { pause, resume, cancel };
 
@@ -423,6 +429,17 @@ public:
    */
   [[nodiscard]] auto get_run(const get_run_request& request, std::string_view principal = embedded_principal) const
       -> std::expected<get_run_response, error>;
+
+  /**
+   * @brief List one page of a run's supervised launches from the command-execution ledger (decision 1157).
+   * @param request Run identity and page.
+   * @param principal Authenticated caller, authorized by run lineage exactly as `get_run` is.
+   * @return The page, oldest first, or a classified service failure; a run the
+   *   caller may not observe is the same `not_found` an absent run gives.
+   */
+  [[nodiscard]] auto list_executions(const list_run_executions_request& request,
+                                     std::string_view                   principal = embedded_principal) const
+      -> std::expected<list_run_executions_response, error>;
 
   /**
    * @brief Replay committed events after a cursor, or follow until terminal.

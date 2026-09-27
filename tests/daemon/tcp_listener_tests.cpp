@@ -673,6 +673,8 @@ auto loopback_method_for(centurion::service::rpc_operation operation) -> std::op
     return 36;
   case rpc_operation::abort_artifact_upload:
     return 37;
+  case rpc_operation::list_run_executions:
+    return 38;
   case rpc_operation::start_bundle_run:
   case rpc_operation::list_workflow_bundles:
     return std::nullopt;

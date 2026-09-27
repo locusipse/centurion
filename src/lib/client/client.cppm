@@ -42,10 +42,13 @@ using centurion::client::control_outcome;
 using centurion::client::endpoint;
 using centurion::client::error;
 using centurion::client::error_code;
+using centurion::client::list_run_executions_input;
+using centurion::client::list_run_executions_outcome;
 using centurion::client::list_workflow_bundles_input;
 using centurion::client::list_workflow_bundles_outcome;
 using centurion::client::run_event;
 using centurion::client::run_event_sink;
+using centurion::client::run_execution;
 using centurion::client::run_snapshot;
 using centurion::client::start_bundle_run_input;
 using centurion::client::start_bundle_run_outcome;
@@ -133,6 +136,16 @@ auto probe_bundle_capability(const endpoint& target) -> std::expected<capability
  * @return The current durable run snapshot, or a classified failure.
  */
 auto get_run(const endpoint& target, std::string_view run_id) -> std::expected<run_snapshot, error>;
+
+/**
+ * @brief List one oldest-first page of a run's supervised launches through `ListRunExecutions` (decision 1157).
+ * @param target Resolved daemon endpoint.
+ * @param input Run and page selection.
+ * @return The page, or a classified failure; a run the caller may not observe
+ *   is the same not-found an absent run gives.
+ */
+auto list_run_executions(const endpoint& target, const list_run_executions_input& input)
+    -> std::expected<list_run_executions_outcome, error>;
 
 /**
  * @brief Follow a run's committed events with cursor-based reconnect.

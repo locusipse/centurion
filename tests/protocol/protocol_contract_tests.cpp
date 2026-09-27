@@ -359,7 +359,7 @@ TEST_CASE("console mutation, cursor, and lineage fields keep their golden number
 TEST_CASE("RunService preserves its original methods and adds operational control", "[protocol][run][compatibility]") {
   const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.RunService");
   REQUIRE(service != nullptr);
-  REQUIRE(service->method_count() == 10);
+  REQUIRE(service->method_count() == 11);
   CHECK(service->method(0)->name() == "StartRun");
   CHECK(service->method(1)->name() == "GetRun");
   CHECK(service->method(2)->name() == "ListRuns");
@@ -372,6 +372,9 @@ TEST_CASE("RunService preserves its original methods and adds operational contro
   // the position a client already froze.
   CHECK(service->method(8)->name() == "StartBundleRun");
   CHECK(service->method(9)->name() == "ListWorkflowBundles");
+  // Run inspection (decision 1157), appended in turn.
+  CHECK(service->method(10)->name() == "ListRunExecutions");
+  CHECK_FALSE(service->method(10)->server_streaming());
   CHECK_FALSE(service->method(0)->server_streaming());
   CHECK(service->method(3)->server_streaming());
   CHECK_FALSE(service->method(8)->server_streaming());

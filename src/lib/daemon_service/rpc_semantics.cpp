@@ -116,6 +116,10 @@ constexpr std::array policies{
                             120s, rpc_idempotency::request_ledger, true, false},
     rpc_operation_semantics{"centurion.v1.RunService.ListWorkflowBundles", "centurion.workflow.bundles", 4 * kib, 256 * kib, 10s,
                             60s, rpc_idempotency::read_only, false, false},
+    // Run inspection (decision 1157): the baseline run surface, authorized by
+    // run lineage exactly like GetRun, so it declares no capability key.
+    rpc_operation_semantics{"centurion.v1.RunService.ListRunExecutions", "", 4 * kib, 1024 * kib, 10s, 60s,
+                            rpc_idempotency::read_only, false, false},
 };
 
 static_assert(policies.size() == rpc_operation_count, "every rpc_operation enumerator must have a canonical semantics row");
@@ -155,7 +159,7 @@ static_assert(policies.size() == rpc_operation_count, "every rpc_operation enume
 // per-transport wiring property this file cannot observe.
 consteval auto only_the_declared_rows_omit_a_capability() -> bool {
   constexpr rpc_operation ungated[]{rpc_operation::start_run, rpc_operation::get_run, rpc_operation::watch_run,
-                                    rpc_operation::check_health};
+                                    rpc_operation::check_health, rpc_operation::list_run_executions};
   // Bounded by the table, not by the last enumerator that existed when this was
   // written: a hard-coded final enumerator silently stops proving anything about
   // every operation appended after it, while still compiling and still passing.
@@ -368,6 +372,7 @@ auto rpc_authorization_scope(rpc_operation operation) noexcept -> std::string_vi
     return "run.observe";
   case rpc_operation::get_run:
   case rpc_operation::watch_run:
+  case rpc_operation::list_run_executions:
     return "run.observe";
   case rpc_operation::watch_console:
     return "transcript.read";

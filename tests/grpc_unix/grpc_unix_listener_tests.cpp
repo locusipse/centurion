@@ -593,6 +593,19 @@ TEST_CASE("unix listener serves canonical operations under the explicit mapped p
   REQUIRE(get_status.ok());
   CHECK(got.run().id() == run_id);
 
+  // ListRunExecutions is armed on this socket (decision 1157): an unarmed
+  // registered method would hang the call until its deadline instead.
+  ::centurion::v1::ListRunExecutionsRequest executions;
+  executions.set_run_id(run_id);
+  grpc::ClientContext executions_context;
+  executions_context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
+  ::centurion::v1::ListRunExecutionsResponse listed;
+  const auto executions_status = harness.stub->ListRunExecutions(&executions_context, executions, &listed);
+  INFO(executions_status.error_message());
+  REQUIRE(executions_status.ok());
+  CHECK(listed.executions_size() == 0);
+  CHECK(listed.page().next_page_token().empty());
+
   SECTION("the socket authenticated the configured principal, not filesystem access") {
     // The request-ledger is scoped by principal: replaying the identical request
     // id under the SAME mapped principal returns the SAME durable run...

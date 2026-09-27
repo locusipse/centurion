@@ -103,18 +103,20 @@ constexpr std::uint8_t method_get_agent_turn              = 29;
 // method constants cover only the run/follow surface it drives — so this daemon
 // enum is the sole authority for the loopback bytes. UploadArtifact is a unary
 // per-chunk frame (see the routing note in `dispatch`), not a client stream.
-constexpr std::uint8_t     method_get_artifact           = 30;
-constexpr std::uint8_t     method_list_artifacts         = 31;
-constexpr std::uint8_t     method_download_artifact      = 32;
-constexpr std::uint8_t     method_begin_artifact_upload  = 33;
-constexpr std::uint8_t     method_upload_artifact        = 34;
-constexpr std::uint8_t     method_get_artifact_upload    = 35;
-constexpr std::uint8_t     method_commit_artifact_upload = 36;
-constexpr std::uint8_t     method_abort_artifact_upload  = 37;
-constexpr std::uint8_t     frame_message                 = 1;
-constexpr std::uint8_t     frame_end                     = 2;
-constexpr std::uint8_t     frame_error                   = 3;
-thread_local rpc_operation active_operation              = rpc_operation::check_health;
+constexpr std::uint8_t method_get_artifact           = 30;
+constexpr std::uint8_t method_list_artifacts         = 31;
+constexpr std::uint8_t method_download_artifact      = 32;
+constexpr std::uint8_t method_begin_artifact_upload  = 33;
+constexpr std::uint8_t method_upload_artifact        = 34;
+constexpr std::uint8_t method_get_artifact_upload    = 35;
+constexpr std::uint8_t method_commit_artifact_upload = 36;
+constexpr std::uint8_t method_abort_artifact_upload  = 37;
+// Run inspection (decision 1157), appended after the artifact block.
+constexpr std::uint8_t     method_list_run_executions = 38;
+constexpr std::uint8_t     frame_message              = 1;
+constexpr std::uint8_t     frame_end                  = 2;
+constexpr std::uint8_t     frame_error                = 3;
+thread_local rpc_operation active_operation           = rpc_operation::check_health;
 
 constexpr auto operation_for_method(std::uint8_t method) -> std::optional<rpc_operation> {
   switch (method) {
@@ -192,6 +194,8 @@ constexpr auto operation_for_method(std::uint8_t method) -> std::optional<rpc_op
     return rpc_operation::commit_artifact_upload;
   case method_abort_artifact_upload:
     return rpc_operation::abort_artifact_upload;
+  case method_list_run_executions:
+    return rpc_operation::list_run_executions;
   default:
     return std::nullopt;
   }
@@ -703,7 +707,8 @@ struct tcp_listener::impl {
     const rpc_call_context call_context{.started_at_         = admitted_at,
                                         .requested_deadline_ = rpc_transport_deadline(active_operation),
                                         .stop_               = entry.stop_.get_token()};
-    const bool shared_run_dispatch = method == method_start_run || method == method_get_run || method == method_watch_run;
+    const bool shared_run_dispatch = method == method_start_run || method == method_get_run || method == method_watch_run ||
+                                     method == method_list_run_executions;
     if (auto valid = validate_rpc_call(active_operation, call_context); !valid && !shared_run_dispatch) {
       output.push_back(encode_error(valid.error()));
       close_after = true;
@@ -852,6 +857,16 @@ struct tcp_listener::impl {
         if (auto parsed = parse_request(request, request_bytes, call_context, false); !parsed) {
           output.push_back(encode_error(parsed.error()));
         } else if (auto result = dispatch_get_run(service, request, gate); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_list_run_executions) {
+        list_run_executions_request request;
+        if (auto parsed = parse_request(request, request_bytes, call_context, false); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = dispatch_list_run_executions(service, request, gate); !result) {
           output.push_back(encode_error(result.error()));
         } else {
           output.push_back(encode_message(*result));

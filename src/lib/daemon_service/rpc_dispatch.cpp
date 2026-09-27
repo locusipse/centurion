@@ -165,6 +165,24 @@ auto dispatch_list_workflow_bundles(run_service& service, const list_workflow_bu
   return record_outcome(operation, gate, std::move(response));
 }
 
+auto dispatch_list_run_executions(run_service& service, const list_run_executions_request& request, const rpc_gate_context& gate)
+    -> std::expected<list_run_executions_response, error> {
+  constexpr auto operation = rpc_operation::list_run_executions;
+  using result             = std::expected<list_run_executions_response, error>;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return record_outcome(operation, gate, result(std::unexpected(gated.error())),
+                          gated.error().code() == error_code::permission_denied);
+  }
+  auto response = service.list_executions(request, gate.principal_);
+  if (!response) {
+    return record_outcome(operation, gate, result(std::unexpected(response.error())));
+  }
+  if (auto valid = validate_rpc_response(operation, *response); !valid) {
+    return record_outcome(operation, gate, result(std::unexpected(valid.error())));
+  }
+  return record_outcome(operation, gate, std::move(response));
+}
+
 auto dispatch_get_run(run_service& service, const get_run_request& request, const rpc_gate_context& gate)
     -> std::expected<get_run_response, error> {
   constexpr auto operation = rpc_operation::get_run;

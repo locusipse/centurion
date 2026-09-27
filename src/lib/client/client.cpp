@@ -55,6 +55,11 @@ auto get_run(const endpoint& target, std::string_view run_id) -> std::expected<r
   return bridge::get_run(target, run_id);
 }
 
+auto list_run_executions(const endpoint& target, const list_run_executions_input& input)
+    -> std::expected<list_run_executions_outcome, error> {
+  return bridge::list_run_executions(target, input);
+}
+
 namespace {
 
 /** @brief Holds one live `std::stop_callback`; destroying it disarms, exactly as a scoped callback would. */

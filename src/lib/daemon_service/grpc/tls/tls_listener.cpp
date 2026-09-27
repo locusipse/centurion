@@ -812,6 +812,46 @@ struct tls_listener::impl {
     co_await finish->wait(std::stop_token{});
   }
 
+  // Run inspection (decision 1157): the same shape as GetRun.
+  auto serve_list_run_executions() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                               context;
+    cs::list_run_executions_request                                     request;
+    ::grpc::ServerAsyncResponseWriter<cs::list_run_executions_response> responder(&context);
+    service_->RequestListRunExecutions(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_list_run_executions());
+
+    cs::list_run_executions_response response;
+    gate_outcome                     outcome;
+    const auto*                      principal = authenticate(context);
+    if (principal == nullptr) {
+      outcome = unauthenticated_outcome();
+    } else {
+      const std::string mapped = principal->principal_;
+      const auto        scopes = principal->scopes_;
+      outcome                  = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, mapped, scopes] {
+        auto result = local_list_run_executions(cfg_.database_path_, request, mapped, scopes, cs::audit_transport::tls);
+        if (!result) {
+          return failure_outcome(result.error());
+        }
+        response = std::move(*result);
+        return success_outcome();
+      });
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
   /** @brief Accept one WatchRun call, re-arm, authenticate, then replay in order or reject. */
   auto serve_watch_run() -> casync::task<void> {
     auto accept = adapter_->begin_operation();
@@ -1652,6 +1692,7 @@ auto tls_listener::create(config configuration) -> std::expected<std::unique_ptr
   // Arm every shipped TLS service operation on the I/O executor.
   raw->adapter_->spawn_rpc(raw->serve_start_run());
   raw->adapter_->spawn_rpc(raw->serve_get_run());
+  raw->adapter_->spawn_rpc(raw->serve_list_run_executions());
   raw->adapter_->spawn_rpc(raw->serve_watch_run());
   raw->adapter_->spawn_rpc(raw->serve_get_artifact());
   raw->adapter_->spawn_rpc(raw->serve_list_artifacts());

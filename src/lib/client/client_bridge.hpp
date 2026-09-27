@@ -39,6 +39,9 @@ auto probe_bundle_capability(const endpoint& target) -> std::expected<capability
 
 auto get_run(const endpoint& target, std::string_view run_id) -> std::expected<run_snapshot, error>;
 
+auto list_run_executions(const endpoint& target, const list_run_executions_input& input)
+    -> std::expected<list_run_executions_outcome, error>;
+
 auto watch_run(const endpoint& target, std::string_view run_id, std::uint64_t after_sequence, const run_event_sink& sink,
                const cancellation_source& stop) -> std::expected<void, error>;
 

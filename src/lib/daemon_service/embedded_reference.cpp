@@ -113,6 +113,21 @@ auto embedded_get_run(const std::filesystem::path& database_path, const cs::get_
   return cs::dispatch_get_run(service, request, embedded_gate<cs::rpc_operation::get_run>(audit, transport));
 }
 
+auto embedded_list_run_executions(const std::filesystem::path& database_path, const cs::list_run_executions_request& request,
+                                  cs::audit_transport transport) -> std::expected<cs::list_run_executions_response, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository  repository(*database);
+  store::bundle_repository    bundles(*database);
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::run_service service(repository, {}, nullptr, std::chrono::milliseconds{250}, nullptr, nullptr, {}, {}, {}, &bundles);
+  return cs::dispatch_list_run_executions(service, request,
+                                          embedded_gate<cs::rpc_operation::list_run_executions>(audit, transport));
+}
+
 auto embedded_watch_run(const std::filesystem::path& database_path, const cs::watch_run_request& request,
                         cs::audit_transport transport, cs::watch_run_terminal_observer observer)
     -> std::expected<std::vector<cs::watch_run_response>, cs::error> {

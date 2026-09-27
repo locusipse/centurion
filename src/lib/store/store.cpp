@@ -22219,6 +22219,11 @@ UPDATE command_executions
   return {};
 }
 
+auto workflow_repository::executions(std::string_view run_id, std::optional<std::string_view> after_id, std::size_t limit) const
+    -> std::expected<std::vector<command_execution_record>, error> {
+  return command_execution_repository(*_database).list_for_run(run_id, after_id, limit);
+}
+
 auto command_execution_repository::list_for_run(std::string_view run_id, std::optional<std::string_view> after_id,
                                                 std::size_t limit) const
     -> std::expected<std::vector<command_execution_record>, error> {

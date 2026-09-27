@@ -130,6 +130,24 @@ auto local_get_run(const std::filesystem::path& database_path, const cs::get_run
                                   principal, audit, authorization_scopes, transport));
 }
 
+auto local_list_run_executions(const std::filesystem::path& database_path, const cs::list_run_executions_request& request,
+                               std::string_view principal, std::span<const std::string> authorization_scopes,
+                               cs::audit_transport transport) -> std::expected<cs::list_run_executions_response, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository  repository(*database);
+  store::console_repository   consoles(*database);
+  store::bundle_repository    bundles(*database);
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::run_service service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles, nullptr, {}, {}, {}, &bundles);
+  return cs::dispatch_list_run_executions(service, request,
+                                          local_gate<cs::rpc_operation::list_run_executions, cs::capability_probe_source::none>(
+                                              principal, audit, authorization_scopes, transport));
+}
+
 auto local_watch_run(const std::filesystem::path& database_path, const cs::watch_run_request& request, std::string_view principal,
                      std::span<const std::string> authorization_scopes, cs::audit_transport transport,
                      cs::watch_run_terminal_observer observer) -> std::expected<std::vector<cs::watch_run_response>, cs::error> {

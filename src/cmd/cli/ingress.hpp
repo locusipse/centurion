@@ -16,6 +16,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <vector>
 
 namespace centurion::cli {
 
@@ -76,6 +77,27 @@ struct show_run_outcome {
   std::optional<std::string> result_json_;         /**< Canonical JSON of the terminal result, when present. */
   std::optional<std::string> error_json_;          /**< Canonical JSON of the terminal error, when present. */
   std::uint64_t              last_event_sequence_; /**< Latest committed history sequence. */
+};
+
+/** @brief One supervised launch as `run executions` prints it (decision 1157). */
+struct execution_summary {
+  std::string                execution_id_;              /**< Execution identity. */
+  std::string                kind_;                      /**< `command` or `provider_agent`. */
+  std::string                policy_entry_;              /**< Policy entry it ran under. */
+  std::optional<std::string> vendor_;                    /**< Provider vendor, when one. */
+  std::optional<std::string> model_;                     /**< Provider model, when named. */
+  std::optional<std::string> workspace_id_;              /**< Workspace, when it ran in one. */
+  std::optional<std::string> terminal_class_;            /**< How it ended; absent while running. */
+  std::optional<std::string> process_group_;             /**< Identity-checkpoint group, when published. */
+  std::optional<std::string> usage_json_;                /**< Provider usage, when reported. */
+  std::optional<std::string> transcript_;                /**< Published id, else staged key, when either exists. */
+  std::int64_t               duration_ms_{};             /**< Completed minus started; zero while running. */
+  bool                       termination_unconfirmed_{}; /**< Group not confirmed gone. */
+};
+
+/** @brief Every launch of one run, oldest first. */
+struct list_executions_outcome {
+  std::vector<execution_summary> executions_; /**< All pages, concatenated. */
 };
 
 /** @brief One committed run event formatted for `run watch`'s line-oriented output. */

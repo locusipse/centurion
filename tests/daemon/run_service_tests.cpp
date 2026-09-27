@@ -94,7 +94,7 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
   // at different positions — silently giving every later operation the wrong limits,
   // deadline, and mutating flag. Every row is therefore bound to its enumerator by
   // name here, so a misordered insertion fails loudly instead of drifting.
-  constexpr std::array<std::pair<rpc_operation, std::string_view>, 39> bindings{{
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, 40> bindings{{
       {rpc_operation::start_run, "centurion.v1.RunService.StartRun"},
       {rpc_operation::get_run, "centurion.v1.RunService.GetRun"},
       {rpc_operation::watch_run, "centurion.v1.RunService.WatchRun"},
@@ -134,8 +134,9 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
       {rpc_operation::abort_artifact_upload, "centurion.v1.ArtifactService.AbortArtifactUpload"},
       {rpc_operation::start_bundle_run, "centurion.v1.RunService.StartBundleRun"},
       {rpc_operation::list_workflow_bundles, "centurion.v1.RunService.ListWorkflowBundles"},
+      {rpc_operation::list_run_executions, "centurion.v1.RunService.ListRunExecutions"},
   }};
-  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::list_workflow_bundles) + 1U,
+  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::list_run_executions) + 1U,
                 "every enumerator must be bound to its canonical method name");
 
   // A size check alone is satisfied by a duplicated entry paired with an
@@ -448,6 +449,7 @@ TEST_CASE("every canonical RPC operation is bound to its declared capability, or
       {rpc_operation::abort_artifact_upload, "centurion.artifacts.upload"},
       {rpc_operation::start_bundle_run, "centurion.workflow.bundles"},
       {rpc_operation::list_workflow_bundles, "centurion.workflow.bundles"},
+      {rpc_operation::list_run_executions, ""},
   }};
   static_assert(gates.size() == centurion::service::rpc_operation_count,
                 "every enumerator must have a declared capability expectation");
@@ -2209,6 +2211,114 @@ TEST_CASE("GetRun cannot read a foreign console's run and leaks no existence ora
   INFO((bare.has_value() ? std::string_view{} : bare.error().message()));
   REQUIRE(bare.has_value());
   CHECK(bare->run().id() == follow_run_id_2);
+}
+
+namespace {
+
+/** @brief Three launches of one run in the ledger: a finished provider agent, a finished command, one still running. */
+auto seed_executions(const std::filesystem::path& path, std::string_view run_id) -> void {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  const std::string sha(64, 'a');
+  const auto        sql     = std::format(R"sql(
+insert into activities (id, run_id, command_key, activity_type, effect_class, reconciliation_policy_json,
+  late_result_policy_json, status, input_json, input_sha256, retry_policy_json, created_at)
+values ('01980000-0000-7000-8000-000000002001', '{0}', 'agent-1', 'provider.agent.fixture@1', 'at_most_once', '{{}}', '{{}}',
+        'pending', '{{}}', '{1}', '{{}}', 1);
+insert into activity_attempts (id, activity_id, ordinal, worker_id, lease_generation, dispatch_state, status, started_at)
+values ('01980000-0000-7000-8000-000000002002', '01980000-0000-7000-8000-000000002001', 1, 'w', 1, 'dispatched', 'running', 1);
+insert into command_policies (id, entry_name, revision, digest, content_json, recorded_at)
+values ('01980000-0000-7000-8000-000000002003', 'provider.agent.fixture', 1, '{1}', '{{}}', 1),
+       ('01980000-0000-7000-8000-000000002004', 'command.exec', 1, '{1}', '{{}}', 1);
+insert into command_executions (id, activity_id, attempt_id, kind, policy_entry_name, policy_digest, executable_path,
+  argument_digest, intent_operation_key, terminal_class, exit_status, started_at, completed_at, model, usage_json,
+  transcript_staged_key, standard_output_bytes)
+values ('01980000-0000-7000-8000-000000002010', '01980000-0000-7000-8000-000000002001', '01980000-0000-7000-8000-000000002002',
+        'provider_agent', 'provider.agent.fixture', '{1}', '/bin/fixture', '{1}', 'k1', 'completed', 0, 1000, 2500,
+        'fixture-model', '{{"output_tokens":7}}', 'attempt.jsonl', 42),
+       ('01980000-0000-7000-8000-000000002011', '01980000-0000-7000-8000-000000002001', '01980000-0000-7000-8000-000000002002',
+        'command', 'command.exec', '{1}', '/bin/echo', '{1}', 'k2', 'failed', 3, 3000, 3100, null, null, null, 0);
+insert into command_executions (id, activity_id, attempt_id, kind, policy_entry_name, policy_digest, executable_path,
+  argument_digest, intent_operation_key, started_at)
+values ('01980000-0000-7000-8000-000000002012', '01980000-0000-7000-8000-000000002001', '01980000-0000-7000-8000-000000002002',
+        'command', 'command.exec', '{1}', '/bin/sleep', '{1}', 'k3', 4000);
+)sql",
+                                          run_id, sha);
+  char*             failure = nullptr;
+  const auto        status  = sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &failure);
+  INFO((failure == nullptr ? std::string{} : std::string(failure)));
+  sqlite3_free(failure);
+  sqlite3_close(raw);
+  REQUIRE(status == SQLITE_OK);
+}
+
+} // namespace
+
+TEST_CASE("ListRunExecutions pages a run's launches and leaks no existence oracle", "[service][run][inspection][6605]") {
+  // Decision 1157: the ledger, through the protocol, authorized exactly like GetRun.
+  service_workspace workspace("list-executions");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              db            = open_database(database_path);
+  prepare_database(db);
+  centurion::store::workflow_repository repo(db);
+  insert_follow_definition(repo);
+  create_follow_run(repo, follow_run_id, "01981000-0000-7000-8000-0000000000a0");
+  link_control_console(database_path, follow_run_id);
+  seed_executions(database_path, follow_run_id);
+
+  centurion::store::console_repository consoles(db);
+  centurion::service::run_service      service(repo, fixed_time, nullptr, std::chrono::milliseconds(5), &consoles);
+  const auto                           request = [](std::string_view run_id, std::uint32_t size, std::string token = {}) {
+    centurion::service::list_run_executions_request built;
+    built.set_run_id(std::string(run_id));
+    built.mutable_page()->set_page_size(size);
+    built.mutable_page()->set_page_token(std::move(token));
+    return built;
+  };
+
+  // The owner reads every launch, oldest first, across pages.
+  auto first = service.list_executions(request(follow_run_id, 2), "principal:operator");
+  INFO((first.has_value() ? std::string_view{} : first.error().message()));
+  REQUIRE(first.has_value());
+  REQUIRE(first->executions_size() == 2);
+  const auto& agent = first->executions(0);
+  CHECK(agent.kind() == "provider_agent");
+  CHECK(agent.vendor() == "fixture");
+  CHECK(agent.model() == "fixture-model");
+  CHECK(agent.terminal_class() == "completed");
+  CHECK(agent.exit_status() == 0);
+  CHECK(agent.standard_output_bytes() == 42U);
+  CHECK(agent.usage_json() == R"({"output_tokens":7})");
+  CHECK(agent.transcript_staged_key() == "attempt.jsonl");
+  CHECK_FALSE(agent.has_transcript_artifact_id());
+  CHECK(agent.completed_at().seconds() * 1000 + agent.completed_at().nanos() / 1'000'000 == 2500);
+  const auto& command = first->executions(1);
+  CHECK(command.kind() == "command");
+  CHECK_FALSE(command.has_vendor());
+  CHECK(command.exit_status() == 3);
+  REQUIRE_FALSE(first->page().next_page_token().empty());
+
+  auto second = service.list_executions(request(follow_run_id, 2, first->page().next_page_token()), "principal:operator");
+  REQUIRE(second.has_value());
+  REQUIRE(second->executions_size() == 1);
+  CHECK_FALSE(second->executions(0).has_terminal_class());
+  CHECK_FALSE(second->executions(0).has_completed_at());
+  CHECK(second->page().next_page_token().empty());
+
+  // A foreign principal gets exactly what an absent run gives.
+  auto denied  = service.list_executions(request(follow_run_id, 10), "principal:intruder");
+  auto missing = service.list_executions(request("01981000-0000-7000-8000-000000009999", 10), "principal:intruder");
+  REQUIRE_FALSE(denied.has_value());
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(denied.error().code() == centurion::service::error_code::not_found);
+  CHECK(missing.error().code() == denied.error().code());
+  CHECK(missing.error().message() == denied.error().message());
+
+  // Through the dispatch gate the same answer holds.
+  const centurion::service::rpc_gate_context gate{.principal_ = "principal:intruder"};
+  auto gated = centurion::service::dispatch_list_run_executions(service, request(follow_run_id, 10), gate);
+  REQUIRE_FALSE(gated.has_value());
+  CHECK(gated.error().code() == centurion::service::error_code::not_found);
 }
 
 TEST_CASE("shared run dispatch denies a foreign principal for each authorized method and target",

@@ -67,6 +67,7 @@ enum class rpc_operation {
   abort_artifact_upload,
   start_bundle_run,
   list_workflow_bundles,
+  list_run_executions,
 };
 
 /**
@@ -83,7 +84,7 @@ enum class rpc_operation {
  * already a build error in this header, and the maintainer fixing it is looking
  * at this line. `rpc_semantics.cpp` additionally pins `policies.size()` to it.
  */
-inline constexpr std::size_t rpc_operation_count = static_cast<std::size_t>(rpc_operation::list_workflow_bundles) + 1U;
+inline constexpr std::size_t rpc_operation_count = static_cast<std::size_t>(rpc_operation::list_run_executions) + 1U;
 
 /**
  * @brief Idempotency behavior fixed for one public operation.
@@ -165,6 +166,7 @@ enum class capability_probe_source : unsigned {
 [[nodiscard]] consteval auto declared_capability_source(rpc_operation operation) -> capability_probe_source {
   switch (operation) {
   case rpc_operation::start_run:
+  case rpc_operation::list_run_executions:
   case rpc_operation::get_run:
   case rpc_operation::watch_run:
   case rpc_operation::check_health:
