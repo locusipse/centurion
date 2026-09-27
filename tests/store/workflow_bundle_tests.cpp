@@ -918,7 +918,7 @@ TEST_CASE("migration 0028 refuses a downgrade that would return a withdrawn bund
 
 TEST_CASE("the gap register is the capability vocabulary", "[store][bundle][grants][6935]") {
   for (const std::string_view registered :
-       {"filesystem.workspace.read", "filesystem.workspace.write", "process.build", "process.test", "process.project_script",
+       {"filesystem.workspace.read", "filesystem.workspace.write", "filesystem.workspace.register", "process.build", "process.test", "process.project_script",
         "process.provider.agent", "git.local.read", "git.local.write", "git.remote.push", "network.github",
         "network.package_registry", "secret.use:github_token", "secret.use:npm.registry-1"}) {
     INFO(registered);

@@ -514,6 +514,7 @@ Tool authorization uses granular capabilities rather than a single shell flag:
 ```text
 filesystem.workspace.read
 filesystem.workspace.write
+filesystem.workspace.register
 process.build
 process.test
 process.project_script
@@ -531,6 +532,12 @@ secret.use:<name>
 capability-gated contract only if its installed definition grants it: bundles
 grant through their manifest's `capabilities`, and absent means none
 ([ADR-0068](adr/0068-workflow-capability-grants.md)).
+
+`filesystem.workspace.register` (task 6704, decision 1156) is the capability
+the `workspace.register` / `workspace.unregister` activities require: the
+power to create or disable a workspace root for the run's owning principal,
+kept separate from `filesystem.workspace.write` because registering a root is
+not writing a file.
 
 Every process activity declares workspace, executable policy, environment
 allowlist, secret references, network policy, CPU/memory/output/time limits, and

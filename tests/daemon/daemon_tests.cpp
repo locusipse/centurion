@@ -1211,6 +1211,14 @@ TEST_CASE("configured providers are probed, projected and registered at startup"
   CHECK(read->effect_ == centurion::store::activity_effect::idempotent);
   CHECK(read->required_capabilities_ == std::vector<std::string>{"filesystem.workspace.read"});
   CHECK(registry->is_authorized("filesystem.workspace.read@1"));
+  // And workspace registration (task 6704), behind its own capability (decision 1156).
+  for (const auto* qualified : {"workspace.register@1", "workspace.unregister@1"}) {
+    INFO(qualified);
+    const auto found = registry->find_descriptor(qualified);
+    REQUIRE(found.has_value());
+    CHECK(found->required_capabilities_ == std::vector<std::string>{"filesystem.workspace.register"});
+    CHECK(registry->is_authorized(qualified));
+  }
   CHECK(registry->find_descriptor("provider.agent.codex@1").has_value());
   CHECK(registry->is_authorized("provider.agent.codex@1"));
 

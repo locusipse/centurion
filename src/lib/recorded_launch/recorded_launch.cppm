@@ -93,6 +93,14 @@ struct workspace_resolution_error {
 };
 
 /**
+ * @brief The principal that admitted the run: its root run's bundle admission.
+ * @return The principal, nothing for a run no principal admitted, or why the
+ *   store could not be read.
+ */
+[[nodiscard]] auto run_owner(store::database& database, std::string_view run_id)
+    -> std::expected<std::optional<std::string>, std::string>;
+
+/**
  * @brief Resolve `workspace_id` as the principal that admitted the run.
  *
  * The owner is the root run's bundle admission's principal. A run no

@@ -56,4 +56,44 @@ struct handler_settings {
 /** @brief The per-attempt handler factory for the descriptor. */
 [[nodiscard]] auto extension_factory(handler_settings settings) -> extension::activity_factory;
 
+/**
+ * @brief The capability `workspace.register` and `workspace.unregister` require (decision 1156).
+ *
+ * The power to create or disable a workspace root for the run's owning
+ * principal, separate from `filesystem.workspace.write`: registering a root
+ * is not writing a file.
+ */
+inline constexpr std::string_view register_capability = "filesystem.workspace.register";
+
+/**
+ * @brief `workspace.register@1`: register a host-native directory as a workspace of the run's owner (task 6704).
+ *
+ * Input `{"root", "display_name"?, "read_only"?}`; result
+ * `{"workspace", "revision", "replayed"}`. It wraps the RegisterWorkspace
+ * path itself, so canonicalisation, the host/daemon path agreement and
+ * idempotency by canonical root are the RPC's own. The activity's id is the
+ * request id, so a retried attempt replays rather than registering twice.
+ * Effect `idempotent`.
+ */
+[[nodiscard]] auto register_descriptor() -> extension::activity_descriptor;
+
+/**
+ * @brief `workspace.unregister@1`: disable one of the run owner's workspaces at its current revision.
+ *
+ * Input `{"workspace"}`; result `{"workspace", "revision", "replayed"}`.
+ * Another principal's workspace reads as missing. Effect `idempotent`.
+ */
+[[nodiscard]] auto unregister_descriptor() -> extension::activity_descriptor;
+
+/** @brief What the registration activities need beyond their input. */
+struct registry_settings {
+  store::options database_; /**< Opened per attempt. */
+};
+
+/** @brief The per-attempt handler factory for `workspace.register@1`. */
+[[nodiscard]] auto register_factory(registry_settings settings) -> extension::activity_factory;
+
+/** @brief The per-attempt handler factory for `workspace.unregister@1`. */
+[[nodiscard]] auto unregister_factory(registry_settings settings) -> extension::activity_factory;
+
 } // namespace centurion::workspace_activity

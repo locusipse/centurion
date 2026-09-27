@@ -2740,6 +2740,28 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       return std::unexpected(
           error(error_code::registration, std::format("authorize {}: {}", qualified, authorized.error().message())));
     }
+
+    // workspace.register / workspace.unregister (task 6704), gated on their
+    // own capability (decision 1156): a bundle must be granted the power to
+    // create or disable its owner's workspace roots.
+    const auto registry = workspace_activity::registry_settings{.database_ = store::options{.path_ = runtime._database->path()}};
+    for (auto [registry_descriptor, factory] :
+         {std::pair{workspace_activity::register_descriptor(), workspace_activity::register_factory(registry)},
+          std::pair{workspace_activity::unregister_descriptor(), workspace_activity::unregister_factory(registry)}}) {
+      const auto registry_qualified = registry_descriptor.qualified_name();
+      auto registry_registered = runtime._configuration.extensions_->register_extension(std::move(registry_descriptor),
+                                                                                        std::move(factory), *runtime._executor);
+      if (!registry_registered) {
+        return std::unexpected(error(error_code::registration,
+                                     std::format("register {}: {}", registry_qualified, registry_registered.error().message())));
+      }
+      if (auto authorized = runtime._configuration.extensions_->authorize(registry_qualified,
+                                                                          {std::string(workspace_activity::register_capability)});
+          !authorized) {
+        return std::unexpected(
+            error(error_code::registration, std::format("authorize {}: {}", registry_qualified, authorized.error().message())));
+      }
+    }
   }
 
   auto activity_registered = runtime._registry->register_activity(activity::activity_registration{

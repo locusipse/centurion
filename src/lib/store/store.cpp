@@ -3085,6 +3085,7 @@ auto registered_capability(std::string_view capability) noexcept -> bool {
   // reverse, is a drift the register test catches.
   constexpr std::array fixed{std::string_view{"filesystem.workspace.read"},
                              std::string_view{"filesystem.workspace.write"},
+                             std::string_view{"filesystem.workspace.register"},
                              std::string_view{"process.build"},
                              std::string_view{"process.test"},
                              std::string_view{"process.project_script"},

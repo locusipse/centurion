@@ -820,3 +820,112 @@ TEST_CASE("filesystem.workspace.read refuses escapes, strangers and unowned runs
           "workspace_read.invalid_input");
   }
 }
+
+namespace {
+
+auto registry_run(const fixture& test, centurion::extension::activity_factory factory, std::string_view input,
+                  std::string run_id = {}, std::string activity_id = {}) -> centurion::activity::execution_result {
+  auto handler = factory();
+  auto context = test.context(std::string(input), std::move(run_id));
+  // Each activity is its own request: its id is the registration's request id.
+  if (!activity_id.empty()) {
+    context.claim_.activity_.id_ = std::move(activity_id);
+  }
+  centurion::async::thread_executor                    executor;
+  centurion::async::task_scope                         scope(executor);
+  centurion::async::task_scope                         owned(executor);
+  std::optional<centurion::activity::execution_result> result;
+  REQUIRE(scope.spawn(run_attempt(*handler, owned, std::move(context), result)));
+  CHECK(scope.join().failures_.empty());
+  CHECK(owned.join().failures_.empty());
+  REQUIRE(result.has_value());
+  return std::move(*result);
+}
+
+auto registry_settings(const fixture& test) -> centurion::workspace_activity::registry_settings {
+  return centurion::workspace_activity::registry_settings{.database_ = centurion::store::options{.path_ = test.database_path()}};
+}
+
+auto workspace_of(const centurion::activity::execution_result& result) -> std::string {
+  const auto json = result.result_json_.value_or("");
+  const auto at   = json.find(R"("workspace":")");
+  REQUIRE(at != std::string::npos);
+  return json.substr(at + 13, 36);
+}
+
+} // namespace
+
+TEST_CASE("a workflow registers a directory for its owner, replays a retry, and unregisters it",
+          "[workspace_registry][host][6704]") {
+  fixture    test("registry");
+  const auto lane = test.root() / "lane-worktree";
+  std::filesystem::create_directories(lane);
+  std::ofstream(lane / "README") << "lane";
+  const auto input = std::format(R"json({{"root":"{}","display_name":"lane 7"}})json", lane.string());
+
+  const auto registered =
+      registry_run(test, centurion::workspace_activity::register_factory(registry_settings(test)), input, {}, uuid(0x50));
+  INFO(registered.error_message_);
+  REQUIRE(registered.status_ == centurion::activity::execution_status::succeeded);
+  CHECK(registered.result_json_.value_or("").contains(R"("replayed":false)"));
+  const auto workspace_id = workspace_of(registered);
+  // Owned by the run's admitting principal, and active.
+  CHECK(sql_text(test.database_path(),
+                 std::format("select g.principal || '|' || w.status from workspace_grants g join workspaces w on w.id = "
+                             "g.workspace_id where w.id = '{}'",
+                             workspace_id)) == std::format("{}|active", owner));
+
+  // The same activity retried replays its registration: same workspace, no second root.
+  const auto retried =
+      registry_run(test, centurion::workspace_activity::register_factory(registry_settings(test)), input, {}, uuid(0x50));
+  REQUIRE(retried.status_ == centurion::activity::execution_status::succeeded);
+  CHECK(workspace_of(retried) == workspace_id);
+  CHECK(retried.result_json_.value_or("").contains(R"("replayed":true)"));
+
+  // A different activity is a different request: its root becomes its own workspace.
+  const auto other_lane = test.root() / "other-lane";
+  std::filesystem::create_directories(other_lane);
+  const auto other = registry_run(test, centurion::workspace_activity::register_factory(registry_settings(test)),
+                                  std::format(R"json({{"root":"{}"}})json", other_lane.string()), {}, uuid(0x52));
+  INFO(other.error_message_);
+  REQUIRE(other.status_ == centurion::activity::execution_status::succeeded);
+  CHECK(workspace_of(other) != workspace_id);
+
+  // What it registered, the read activity can read, by identity.
+  const auto read = read_file(test, read_input(workspace_id, "README"));
+  REQUIRE(read.status_ == centurion::activity::execution_status::succeeded);
+  CHECK(read.result_json_.value_or("").contains(R"("content":"lane")"));
+
+  // Unregistered, it is no longer readable.
+  const auto released = registry_run(test, centurion::workspace_activity::unregister_factory(registry_settings(test)),
+                                     std::format(R"json({{"workspace":"{}"}})json", workspace_id), {}, uuid(0x51));
+  INFO(released.error_message_);
+  REQUIRE(released.status_ == centurion::activity::execution_status::succeeded);
+  CHECK(read_file(test, read_input(workspace_id, "README")).error_class_ == "workspace_read.unknown_workspace");
+}
+
+TEST_CASE("workspace registration refuses what the owner could not do", "[workspace_registry][host][6704]") {
+  fixture test("registry-refusals");
+  SECTION("another principal's workspace cannot be unregistered") {
+    const auto result = registry_run(test, centurion::workspace_activity::unregister_factory(registry_settings(test)),
+                                     std::format(R"json({{"workspace":"{}"}})json", test.stranger_workspace_));
+    CHECK(result.error_class_ == "workspace.unregister.unknown_workspace");
+    CHECK(sql_text(test.database_path(),
+                   std::format("select status from workspaces where id = '{}'", test.stranger_workspace_)) == "active");
+  }
+  SECTION("a run no principal admitted") {
+    const auto result = registry_run(test, centurion::workspace_activity::register_factory(registry_settings(test)),
+                                     std::format(R"json({{"root":"{}"}})json", test.root().string()), uuid(0x99));
+    CHECK(result.error_class_ == "workspace.register.unowned_run");
+  }
+  SECTION("a root that does not exist") {
+    const auto result = registry_run(test, centurion::workspace_activity::register_factory(registry_settings(test)),
+                                     std::format(R"json({{"root":"{}"}})json", (test.root() / "absent").string()));
+    CHECK(result.error_class_ == "workspace.register.invalid_root");
+  }
+  SECTION("a closed input") {
+    const auto result = registry_run(test, centurion::workspace_activity::register_factory(registry_settings(test)),
+                                     R"json({"root":"/tmp","follow":true})json");
+    CHECK(result.error_class_ == "workspace.register.invalid_input");
+  }
+}

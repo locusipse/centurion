@@ -48,26 +48,31 @@ auto outcome_for(store::command_terminal_class terminal, const exec::command_out
 
 } // namespace
 
-auto resolve_owned_workspace(store::database& database, std::string_view run_id, std::string_view workspace_id)
-    -> std::expected<store::workspace, workspace_resolution_error> {
+auto run_owner(store::database& database, std::string_view run_id) -> std::expected<std::optional<std::string>, std::string> {
   store::workflow_repository workflows(database);
   auto                       run = workflows.run(run_id);
   if (!run) {
-    return std::unexpected(workspace_resolution_error{.refusal_ = workspace_refusal::ledger_unavailable,
-                                                      .message_ = std::string(run.error().message())});
+    return std::unexpected(std::string(run.error().message()));
   }
-  std::optional<std::string> owner;
-  if (*run) {
-    store::bundle_repository bundles(database);
-    auto                     admission = bundles.admission((*run)->root_run_id_);
-    if (!admission) {
-      return std::unexpected(workspace_resolution_error{.refusal_ = workspace_refusal::ledger_unavailable,
-                                                        .message_ = std::string(admission.error().message())});
-    }
-    if (*admission) {
-      owner = (*admission)->principal_;
-    }
+  if (!*run) {
+    return std::optional<std::string>{};
   }
+  store::bundle_repository bundles(database);
+  auto                     admission = bundles.admission((*run)->root_run_id_);
+  if (!admission) {
+    return std::unexpected(std::string(admission.error().message()));
+  }
+  return *admission ? std::optional<std::string>{(*admission)->principal_} : std::optional<std::string>{};
+}
+
+auto resolve_owned_workspace(store::database& database, std::string_view run_id, std::string_view workspace_id)
+    -> std::expected<store::workspace, workspace_resolution_error> {
+  auto found = run_owner(database, run_id);
+  if (!found) {
+    return std::unexpected(
+        workspace_resolution_error{.refusal_ = workspace_refusal::ledger_unavailable, .message_ = found.error()});
+  }
+  const auto& owner = *found;
   if (!owner) {
     return std::unexpected(workspace_resolution_error{.refusal_ = workspace_refusal::unowned_run,
                                                       .message_ = "a workspace can be named only in a run a principal admitted"});

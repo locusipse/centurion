@@ -296,6 +296,23 @@ registered workspace:
 It is `idempotent` and requires `filesystem.workspace.read`, so a bundle
 must list that capability to call it.
 
+A workflow can also register workspaces for its run's owner, with
+`workspace.register@1` and `workspace.unregister@1` (task 6704). Both require
+`filesystem.workspace.register` (decision 1156). That is a separate grant
+from reading or writing files, because it creates or disables a workspace
+root.
+
+- **`workspace.register@1`** takes `{"root", "display_name"?, "read_only"?}`.
+  It registers a host-native directory through the same path as the
+  RegisterWorkspace RPC, idempotent by canonical root. It returns
+  `{"workspace", "revision", "replayed"}`. The activity's id is the request
+  id, so a retried attempt replays rather than registering twice.
+- **`workspace.unregister@1`** takes `{"workspace"}` and disables it at its
+  current revision. Another principal's workspace reads as missing.
+
+The returned id is what `filesystem.workspace.read`, `command.exec@2` and the
+provider family take.
+
 The stock daemon also runs allowlisted commands. When its `command_policy`
 configuration names a policy document (ADR-0065), it registers
 `command.exec.read` and `command.exec.write` at two contract versions:
