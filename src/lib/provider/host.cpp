@@ -97,30 +97,6 @@ auto terminal_class_for(provider_class which) -> store::command_terminal_class {
   }
 }
 
-/**
- * @brief The principal that owns an activity's run: its root run's bundle admission.
- *
- * Under ADR-0068 only a bundle definition can be granted process.provider.agent,
- * so every run that reaches this handler was admitted by a principal. A run
- * with no admission has no owner, and is refused rather than served.
- */
-auto owner_of(store::database& database, std::string_view run_id) -> std::expected<std::optional<std::string>, std::string> {
-  store::workflow_repository workflows(database);
-  auto                       run = workflows.run(run_id);
-  if (!run) {
-    return std::unexpected(std::string(run.error().message()));
-  }
-  if (!*run) {
-    return std::optional<std::string>{};
-  }
-  store::bundle_repository bundles(database);
-  auto                     admission = bundles.admission((*run)->root_run_id_);
-  if (!admission) {
-    return std::unexpected(std::string(admission.error().message()));
-  }
-  return *admission ? std::optional<std::string>{(*admission)->principal_} : std::optional<std::string>{};
-}
-
 /** @brief Whether the activity's root run froze a token ceiling (ADR-0070). */
 auto root_token_ceiling(store::database& database, std::string_view run_id) -> std::expected<bool, std::string> {
   store::workflow_repository workflows(database);
@@ -163,20 +139,17 @@ public:
     if (!database) {
       co_return refusal("provider.ledger_unavailable", std::string(database.error().message()));
     }
-    auto owner = owner_of(*database, context.claim_.activity_.run_id_);
-    if (!owner) {
-      co_return refusal("provider.ledger_unavailable", owner.error());
-    }
-    if (!*owner) {
-      co_return refusal("provider.unowned_run", "a provider activity runs only in a run a principal admitted");
-    }
-    // Resolved AS the owner: another principal's workspace is not found, and
-    // the answer is the same as for one that does not exist.
-    store::workspace_repository workspaces(*database);
-    auto                        workspace = workspaces.get(**owner, request->workspace_id_);
-    if (!workspace || !*workspace || (*workspace)->status_ != store::workspace_status::active) {
-      co_return refusal("provider.unknown_workspace",
-                        "the workspace is not registered, active, and owned by this run's principal");
+    // Resolved AS the run's owner (under ADR-0068 only a bundle can be
+    // granted this capability, so an owner exists): another principal's
+    // workspace reads exactly like one that does not exist.
+    auto workspace =
+        recorded_launch::resolve_owned_workspace(*database, context.claim_.activity_.run_id_, request->workspace_id_);
+    if (!workspace) {
+      co_return refusal(workspace.error().refusal_ == recorded_launch::workspace_refusal::unowned_run ? "provider.unowned_run"
+                        : workspace.error().refusal_ == recorded_launch::workspace_refusal::unknown_workspace
+                            ? "provider.unknown_workspace"
+                            : "provider.ledger_unavailable",
+                        workspace.error().message_);
     }
 
     // The token budget (ADR-0070), before anything can spawn. An untrusted
@@ -242,7 +215,7 @@ public:
     }
 
     auto prepared = prepare_provider(host.settings_, *request,
-                                     launch_setting{.workspace_root_    = (*workspace)->canonical_daemon_path_,
+                                     launch_setting{.workspace_root_    = workspace->canonical_daemon_path_,
                                                     .attempt_root_      = attempt_root,
                                                     .default_deadline_  = host.default_deadline_,
                                                     .termination_grace_ = host.termination_grace_,

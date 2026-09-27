@@ -79,6 +79,32 @@ using runner =
                           classifier classify, std::function<std::optional<std::string>()> usage_json = {}, runner run = {})
     -> async::task<std::expected<recorded_outcome, std::string>>;
 
+/** @brief Why a workspace could not be resolved for a run. */
+enum class workspace_refusal : std::uint8_t {
+  ledger_unavailable, /**< The store could not be read. */
+  unowned_run,        /**< The run has no admitting principal to act as. */
+  unknown_workspace,  /**< Not registered, not active, or not the owner's: indistinguishable on purpose. */
+};
+
+/** @brief A workspace refusal and a diagnostic safe to show the caller. */
+struct workspace_resolution_error {
+  workspace_refusal refusal_{}; /**< Which refusal. */
+  std::string       message_;   /**< What happened, naming nothing another principal owns. */
+};
+
+/**
+ * @brief Resolve `workspace_id` as the principal that admitted the run.
+ *
+ * The owner is the root run's bundle admission's principal. A run no
+ * principal admitted has no owner and is refused. Another principal's
+ * workspace, an unregistered one, and an inactive one are all refused
+ * alike, so an answer never reveals whether someone else's workspace
+ * exists. Shared by every launch that runs in a workspace: the provider
+ * family and `command.exec@2`.
+ */
+[[nodiscard]] auto resolve_owned_workspace(store::database& database, std::string_view run_id, std::string_view workspace_id)
+    -> std::expected<store::workspace, workspace_resolution_error>;
+
 /**
  * @brief The canonical digest of an argv: SHA-256 over the executable and
  *   each argument, NUL-separated, so no two argvs share a digest by

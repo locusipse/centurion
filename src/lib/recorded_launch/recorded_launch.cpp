@@ -48,6 +48,40 @@ auto outcome_for(store::command_terminal_class terminal, const exec::command_out
 
 } // namespace
 
+auto resolve_owned_workspace(store::database& database, std::string_view run_id, std::string_view workspace_id)
+    -> std::expected<store::workspace, workspace_resolution_error> {
+  store::workflow_repository workflows(database);
+  auto                       run = workflows.run(run_id);
+  if (!run) {
+    return std::unexpected(workspace_resolution_error{.refusal_ = workspace_refusal::ledger_unavailable,
+                                                      .message_ = std::string(run.error().message())});
+  }
+  std::optional<std::string> owner;
+  if (*run) {
+    store::bundle_repository bundles(database);
+    auto                     admission = bundles.admission((*run)->root_run_id_);
+    if (!admission) {
+      return std::unexpected(workspace_resolution_error{.refusal_ = workspace_refusal::ledger_unavailable,
+                                                        .message_ = std::string(admission.error().message())});
+    }
+    if (*admission) {
+      owner = (*admission)->principal_;
+    }
+  }
+  if (!owner) {
+    return std::unexpected(workspace_resolution_error{.refusal_ = workspace_refusal::unowned_run,
+                                                      .message_ = "a workspace can be named only in a run a principal admitted"});
+  }
+  store::workspace_repository workspaces(database);
+  auto                        workspace = workspaces.get(*owner, workspace_id);
+  if (!workspace || !*workspace || (*workspace)->status_ != store::workspace_status::active) {
+    return std::unexpected(
+        workspace_resolution_error{.refusal_ = workspace_refusal::unknown_workspace,
+                                   .message_ = "the workspace is not registered, active, and owned by this run's principal"});
+  }
+  return std::move(**workspace);
+}
+
 auto argument_digest(const exec::command_request& request) -> std::string {
   std::string canonical = request.executable_.string();
   for (const auto& argument : request.arguments_) {
