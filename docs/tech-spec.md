@@ -974,6 +974,26 @@ snapshot, accepted assistant call, and exact recorded result without reopening
 the file. Cancellation before dispatch performs no read; authoritative
 cancellation after dispatch prevents a late result from entering model context.
 
+### Provider-process activities
+
+Vendor agent CLIs run as the `provider.agent.<vendor>@1` activity family.
+[ADR-0073](adr/0073-provider-process-contract.md) states the whole contract
+as shipped, and cites where each clause was decided. The pieces:
+
+| Piece | Where | What it does |
+|---|---|---|
+| Supervisor | `src/lib/exec/` | Forks the child in its own process group with a closed environment, per-launch ceilings, a deadline and grace, stop on caller request or on what the stream shows (ADR-0058, 0061, 0066, 0069), and stdout redaction before retention (ADR-0071). |
+| Recorded launch | `src/lib/recorded_launch/` | Takes the workspace lease and writes the ledger row before spawn, runs the supervisor off the executor, records the outcome on every terminal path, and resolves a workspace as the run's owner. It is shared with `command.exec@2` and the workspace activities. |
+| Provider adapters | `src/lib/provider/` | Parse the request, build vendor argv, parse the Claude and Codex streams, classify the attempt, scrub the credential, check the vendor's version, and hold the handler that enforces the token budget (ADR-0070). |
+| Configuration | `src/lib/config/` (`providers`, `deployment`) | Holds vendor commands, credential references, version ranges and trust, plus the topology gate (tech spec D3). |
+| Workspace activities | `src/lib/workspace_activity/` | `filesystem.workspace.read@1`, and `workspace.register@1` / `workspace.unregister@1`, so a workflow can create and read the workspaces its provider attempts run in. |
+
+The daemon registers the family from its `providers` document and projects
+each vendor's secret-free configuration as the policy its ledger rows name.
+A vendor that fails its version check stays registered but refuses its
+launches. The workflow-level recovery proof rule (task 6589) is not yet
+implemented; until it lands, an interrupted attempt stays parked.
+
 ## Deterministic workflow replay
 
 ### Command history

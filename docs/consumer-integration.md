@@ -331,6 +331,10 @@ configuration names a policy document (ADR-0065), it registers
 Both versions stay registered, so a workflow pinned to `@1` keeps resolving
 the same contract.
 
+What a provider activity promises, from admission to recovery, is stated in
+one place: [ADR-0073](adr/0073-provider-process-contract.md). The paragraphs
+below are the parts a consumer configures and calls.
+
 The stock daemon provides host authorization for vendor agents through
 its `providers` configuration key. At startup, for each configured vendor, the
 daemon runs its CLI's `--version` and compares the result with the
