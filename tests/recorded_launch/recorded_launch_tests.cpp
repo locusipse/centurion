@@ -259,3 +259,21 @@ TEST_CASE("the argument digest separates arguments", "[recorded_launch][6937]") 
   CHECK(centurion::recorded_launch::argument_digest(test.request("/bin/echo", {"x"})) !=
         centurion::recorded_launch::argument_digest(test.request("/bin/ech", {"ox"})));
 }
+
+TEST_CASE("a launch that stages a transcript still records its outcome", "[recorded_launch][6591]") {
+  // transcript_artifact_id references a PUBLISHED artifact (migration 0029).
+  // A staged transcript is not one yet, so its object key must not be
+  // written there: doing so failed the foreign key and lost the outcome row.
+  const fixture test("staged");
+  std::filesystem::create_directories(test.root() / "staging");
+  auto request        = test.request("/bin/echo", {"staged"});
+  request.transcript_ = centurion::exec::transcript_staging{.directory_ = test.root() / "staging", .object_key_ = "attempt.log"};
+  auto outcome        = launched(test.record(), std::move(request));
+  INFO((outcome.has_value() ? std::string{} : outcome.error()));
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->process_.has_value());
+  REQUIRE(outcome->process_->transcript_.has_value());
+  CHECK(test.column(outcome->execution_id_, "terminal_class") == "completed");
+  CHECK(test.column(outcome->execution_id_, "transcript_artifact_id") == "<null>");
+  CHECK(std::filesystem::exists(test.root() / "staging" / "attempt.log"));
+}
