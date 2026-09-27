@@ -856,6 +856,10 @@ The activity repository owns atomic claim-plus-reservation, fenced completion, f
 
 A root run that cannot reserve (its deadline passed, its attempt ceiling is spent, or its capacity is held) is that run's condition, not the host's. The claim excludes that root and moves on to the next eligible activity, and the refused activity stays `pending`. Only when every pending activity belongs to a run out of budget does the claim report `error_code::exhausted`. The activity worker reads that as nothing to dispatch rather than a fault, so one run's budget can never stop the supervisor (task 6938). A completion whose result or evidence exceeds its unsettled reservation is refused, and the worker records it as the activity's `result_exceeds_reservation` failure (task 6941).
 
+#### `command_executions.termination_unconfirmed` (migration 0035)
+
+Migration 0035 implements [ADR-0072](adr/0072-unconfirmed-termination-keeps-lease.md). The flag (default 0) marks an ending whose force termination could not confirm the process group gone. The row keeps its real `terminal_class`, and `finish` records it without deleting the workspace lease; only `release_unconfirmed`, called by the survivor check, gives the lease back. A command that never started cannot carry it.
+
 #### Token ceiling and `activity_attempt_token_reservations` (migration 0034)
 
 Migration 0034 implements [ADR-0070](adr/0070-run-token-budget.md). `run_resource_budgets` gains `token_ceiling` (the frozen budget snapshot's optional `tokens` key, which is runtime policy's `token_limit`; NULL is unbounded, as for every earlier run) and `tokens_used`. The snapshot carries `tokens` only when a ceiling is set, so a run without one is frozen with the same six keys and fingerprint as before; the store accepts six keys, or seven with `tokens`, and fingerprints the real `token_limit`.

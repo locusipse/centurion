@@ -4387,6 +4387,15 @@ export struct command_execution_outcome {
   /** @brief Whether the stderr ceiling was reached. */
   bool      error_truncated_{};
   timestamp completed_at_{}; /**< When supervision ended. */
+  /**
+   * @brief The child ended, but a force termination could not confirm its
+   *   process group gone (decision 1153).
+   *
+   * Recorded with the row's real terminal class, and the one ending that does
+   * NOT release the workspace lease: a survivor may still be writing there.
+   * Only `release_unconfirmed`, after the survivor check, gives it back.
+   */
+  bool termination_unconfirmed_{};
 };
 
 /** @brief One workspace's current execution lease. */
@@ -4461,11 +4470,21 @@ public:
    * between: the same transaction that makes the execution terminal removes the
    * lease. Every terminal path — completion, deadline, cancellation, spawn
    * failure — therefore releases by construction rather than by discipline.
+   * The one exception is `termination_unconfirmed_`, which records the ending
+   * and keeps the lease for the survivor check (decision 1153).
    *
    * Finishing an already-terminal execution is refused with
    * `error_code::invalid_state`: an outcome is recorded once.
    */
   auto finish(std::string_view execution_id, const command_execution_outcome& outcome) -> std::expected<void, error>;
+
+  /**
+   * @brief Give back the lease an unconfirmed termination kept, once the survivor check has run.
+   * @param execution_id A finished execution recorded `termination_unconfirmed`.
+   * @return Nothing, or `invalid_state` for an execution that is still running,
+   *   finished confirmed, or holds no lease any more.
+   */
+  auto release_unconfirmed(std::string_view execution_id) -> std::expected<void, error>;
 
   /**
    * @brief Read the lease one workspace currently holds.

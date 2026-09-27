@@ -22074,6 +22074,9 @@ auto command_execution_repository::finish(std::string_view execution_id, const c
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot finish a command execution in a closed database"));
   }
+  if (outcome.termination_unconfirmed_ && never_ran(outcome.terminal_class_)) {
+    return std::unexpected(error(error_code::invalid_data, "a command that never started has no termination to confirm"));
+  }
   if (never_ran(outcome.terminal_class_)) {
     if (outcome.exit_status_ || outcome.termination_signal_) {
       return std::unexpected(
@@ -22122,7 +22125,7 @@ UPDATE command_executions
    SET terminal_class = ?2, exit_status = ?3, termination_signal = ?4,
        transcript_artifact_id = ?5, usage_json = ?6, completed_at = ?7,
        standard_output_bytes = ?8, standard_error_bytes = ?9,
-       output_truncated = ?10, error_truncated = ?11
+       output_truncated = ?10, error_truncated = ?11, termination_unconfirmed = ?12
  WHERE id = ?1
 )sql");
         !prepared) {
@@ -22163,7 +22166,8 @@ UPDATE command_executions
         sqlite3_bind_int64(update.get(), 8, static_cast<std::int64_t>(outcome.standard_output_bytes_)) != SQLITE_OK ||
         sqlite3_bind_int64(update.get(), 9, static_cast<std::int64_t>(outcome.standard_error_bytes_)) != SQLITE_OK ||
         sqlite3_bind_int64(update.get(), 10, outcome.output_truncated_ ? 1 : 0) != SQLITE_OK ||
-        sqlite3_bind_int64(update.get(), 11, outcome.error_truncated_ ? 1 : 0) != SQLITE_OK) {
+        sqlite3_bind_int64(update.get(), 11, outcome.error_truncated_ ? 1 : 0) != SQLITE_OK ||
+        sqlite3_bind_int64(update.get(), 12, outcome.termination_unconfirmed_ ? 1 : 0) != SQLITE_OK) {
       auto failure = sqlite_error(connection, "bind command execution completion");
       rollback(connection);
       return std::unexpected(std::move(failure));
@@ -22178,8 +22182,9 @@ UPDATE command_executions
   // The release rides in the same transaction as the outcome. That is what
   // makes "released on completion, deadline, cancellation and spawn failure"
   // structural: there is one terminal path, and it cannot record an ending
-  // without giving the workspace back.
-  {
+  // without giving the workspace back. An unconfirmed termination is the one
+  // ending that keeps it: a survivor may still be writing (decision 1153).
+  if (!outcome.termination_unconfirmed_) {
     statement release;
     if (auto prepared = release.prepare(connection, "DELETE FROM workspace_execution_leases WHERE execution_id = ?1");
         !prepared) {
@@ -22200,6 +22205,34 @@ UPDATE command_executions
   if (auto committed = execute_sql(connection, "COMMIT", "commit command execution outcome"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
+  }
+  return {};
+}
+
+auto command_execution_repository::release_unconfirmed(std::string_view execution_id) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot release a lease in a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement release;
+  if (auto prepared = release.prepare(connection, R"sql(
+DELETE FROM workspace_execution_leases
+ WHERE execution_id = ?1
+   AND EXISTS (SELECT 1 FROM command_executions
+                WHERE id = ?1 AND completed_at IS NOT NULL AND termination_unconfirmed = 1)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, release.get(), 1, execution_id, "bind unconfirmed execution"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(release.get()) != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "release unconfirmed execution lease"));
+  }
+  if (sqlite3_changes(connection) != 1) {
+    return std::unexpected(
+        error(error_code::invalid_state, "only a finished, unconfirmed execution that still holds its lease can be released"));
   }
   return {};
 }

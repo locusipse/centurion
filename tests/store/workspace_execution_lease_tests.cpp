@@ -521,3 +521,62 @@ TEST_CASE("an outcome that describes no real process is refused", "[store][exec]
   CHECK_FALSE(still_running->has_value());
   CHECK(scalar(fx.path(), "select count(*) from workspace_execution_leases") == 1);
 }
+
+TEST_CASE("an unconfirmed termination records its ending and keeps the lease for the survivor check",
+          "[store][exec][lease][6940]") {
+  // Decision 1153: after SIGKILL something of the group may survive, still
+  // writing to the workspace. The outcome is recorded with its real class,
+  // and the lease stays held until the survivor check releases it.
+  fixture                      fx("unconfirmed");
+  command_execution_repository executions(fx.connection);
+  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x200), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000))
+              ->admitted_);
+
+  auto unconfirmed                     = completed_at(40);
+  unconfirmed.terminal_class_          = command_terminal_class::timed_out;
+  unconfirmed.exit_status_             = std::nullopt;
+  unconfirmed.termination_signal_      = 9;
+  unconfirmed.termination_unconfirmed_ = true;
+  // Releasing before the ending is recorded is refused: nothing to release yet.
+  CHECK_FALSE(executions.release_unconfirmed(lease_uuid(0x200)).has_value());
+  REQUIRE(executions.finish(lease_uuid(0x200), unconfirmed).has_value());
+  CHECK(scalar(fx.path(), "select termination_unconfirmed from command_executions where terminal_class = 'timed_out'") == 1);
+
+  // Still held: a second command is refused, not admitted beside a survivor.
+  auto held = executions.lease_for(fx.ids.workspace_id);
+  REQUIRE(held.has_value());
+  REQUIRE(held->has_value());
+  CHECK((*held)->execution_id_ == lease_uuid(0x200));
+  CHECK_FALSE(
+      executions.begin(command_for(fx.ids, lease_uuid(0x201), fx.ids.workspace_id, fx.ids.second_attempt), lease_time(30'000))
+          ->admitted_);
+
+  // The survivor check gives it back, once.
+  REQUIRE(executions.release_unconfirmed(lease_uuid(0x200)).has_value());
+  auto freed = executions.lease_for(fx.ids.workspace_id);
+  REQUIRE(freed.has_value());
+  CHECK_FALSE(freed->has_value());
+  CHECK_FALSE(executions.release_unconfirmed(lease_uuid(0x200)).has_value());
+}
+
+TEST_CASE("only an unconfirmed ending can be released by the survivor check", "[store][exec][lease][6940]") {
+  fixture                      fx("confirmed-release");
+  command_execution_repository executions(fx.connection);
+  REQUIRE(executions.begin(command_for(fx.ids, lease_uuid(0x210), fx.ids.workspace_id, fx.ids.first_attempt), lease_time(30'000))
+              ->admitted_);
+  // Still running: its lease is not the survivor check's to take.
+  CHECK_FALSE(executions.release_unconfirmed(lease_uuid(0x210)).has_value());
+  CHECK(scalar(fx.path(), "select count(*) from workspace_execution_leases") == 1);
+  // Finished confirmed: already released by finish(), nothing to give back.
+  REQUIRE(executions.finish(lease_uuid(0x210), completed_at(40)).has_value());
+  CHECK_FALSE(executions.release_unconfirmed(lease_uuid(0x210)).has_value());
+  // A command that never started has no termination to leave unconfirmed.
+  auto never                     = completed_at(41);
+  never.terminal_class_          = command_terminal_class::spawn_failed;
+  never.exit_status_             = std::nullopt;
+  never.termination_unconfirmed_ = true;
+  REQUIRE(
+      executions.begin(command_for(fx.ids, lease_uuid(0x211), fx.ids.workspace_id, fx.ids.second_attempt), lease_time(30'000))
+          ->admitted_);
+  CHECK_FALSE(executions.finish(lease_uuid(0x211), never).has_value());
+}
