@@ -36,9 +36,9 @@ auto outcome_for(store::command_terminal_class terminal, const exec::command_out
     outcome.standard_error_bytes_  = process->standard_error_.size();
     outcome.output_truncated_      = process->output_truncated_;
     outcome.error_truncated_       = process->error_truncated_;
-    if (process->transcript_) {
-      outcome.transcript_artifact_id_ = process->transcript_->object_key_;
-    }
+    // `transcript_artifact_id` references a PUBLISHED artifact (migration
+    // 0029). A staged transcript is not one yet, so its key stays with the
+    // caller's result until publication writes an artifact row.
   }
   return outcome;
 }
