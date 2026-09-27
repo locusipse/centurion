@@ -102,6 +102,21 @@ auto append_bounded(std::string& sink, bool& truncated, std::size_t limit, const
   sink.append(data, length);
 }
 
+/**
+ * @brief Keep stdout bytes under the ceiling and stream exactly the kept ones.
+ *
+ * Exactly the bytes that were KEPT reach the transcript, so the file and the
+ * buffer cannot diverge, including when the ceiling's character-boundary
+ * backoff drops part of a chunk.
+ */
+auto retain_output(supervision& state, const char* data, std::size_t length) -> void {
+  const auto before = state.standard_output.size();
+  append_bounded(state.standard_output, state.output_truncated, state.output_limit, data, length);
+  if (state.standard_output.size() > before) {
+    stream_transcript(state, state.standard_output.data() + before, state.standard_output.size() - before);
+  }
+}
+
 /** @brief libuv allocation callback: a fixed per-read buffer. */
 auto on_allocate(uv_handle_t* /*handle*/, std::size_t suggested, uv_buf_t* buffer) -> void {
   // A fixed ceiling rather than the suggested size: this bounds the
@@ -756,17 +771,24 @@ auto run(const command_request& request, const launch_observer& observer) -> std
           !self->observer->on_output(std::string_view(buffer->base, static_cast<std::size_t>(count)))) {
         request_stop(*self);
       }
-      auto&      sink   = is_out ? self->standard_output : self->standard_error;
-      const auto before = sink.size();
-      append_bounded(sink, is_out ? self->output_truncated : self->error_truncated, self->output_limit, buffer->base,
-                     static_cast<std::size_t>(count));
-      if (is_out && sink.size() > before) {
-        // Exactly the bytes that were KEPT, so the file and the buffer cannot
-        // diverge — including when the ceiling's character-boundary backoff
-        // drops part of this chunk.
-        stream_transcript(*self, sink.data() + before, sink.size() - before);
+      // Rewritten, when the caller asked, before anything is kept: the
+      // retained buffer, the staged file and its digest then agree on the
+      // same redacted bytes.
+      if (is_out && self->observer != nullptr && self->observer->redact_output) {
+        const auto kept = self->observer->redact_output(std::string_view(buffer->base, static_cast<std::size_t>(count)), false);
+        retain_output(*self, kept.data(), kept.size());
+      } else if (is_out) {
+        retain_output(*self, buffer->base, static_cast<std::size_t>(count));
+      } else {
+        append_bounded(self->standard_error, self->error_truncated, self->output_limit, buffer->base,
+                       static_cast<std::size_t>(count));
       }
     } else if (count < 0) {
+      if (is_out && self->observer != nullptr && self->observer->redact_output) {
+        // End of stream: whatever the redaction held back is released now.
+        const auto rest = self->observer->redact_output({}, true);
+        retain_output(*self, rest.data(), rest.size());
+      }
       uv_read_stop(stream);
       close_handle(reinterpret_cast<uv_handle_t*>(stream));
     }

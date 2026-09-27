@@ -2647,6 +2647,17 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
     std::error_code prepared;
     std::filesystem::remove_all(attempts_root, prepared);
     std::filesystem::create_directories(attempts_root, prepared);
+    // Transcripts are evidence, so unlike attempt scratch they survive a
+    // restart. Owner-only: they are scrubbed of credentials, not of what the
+    // agent read in the workspace.
+    const auto transcripts_root = runtime._database->path().parent_path() / "provider-transcripts";
+    if (!prepared) {
+      std::filesystem::create_directories(transcripts_root, prepared);
+    }
+    if (!prepared) {
+      std::filesystem::permissions(transcripts_root, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace,
+                                   prepared);
+    }
     if (prepared) {
       return std::unexpected(error(error_code::registration, std::format("prepare provider attempt directory {}: {}",
                                                                          attempts_root.string(), prepared.message())));
@@ -2673,11 +2684,12 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       auto vendor_registered = runtime._configuration.extensions_->register_extension(
           std::move(*vendor_descriptor),
           provider::extension_factory(
-              provider::host_settings{.settings_      = settings,
-                                      .database_      = store::options{.path_ = runtime._database->path()},
-                                      .attempts_root_ = attempts_root,
-                                      .policy_digest_ = policy_digest,
-                                      .readiness_     = readiness,
+              provider::host_settings{.settings_         = settings,
+                                      .database_         = store::options{.path_ = runtime._database->path()},
+                                      .attempts_root_    = attempts_root,
+                                      .transcripts_root_ = transcripts_root,
+                                      .policy_digest_    = policy_digest,
+                                      .readiness_        = readiness,
                                       // ADR-0070: configured, or what the probe admitted.
                                       .usage_trusted_ = settings.usage_trusted_.value_or(readiness.available_)}),
           *runtime._executor);

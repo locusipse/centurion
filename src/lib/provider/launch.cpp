@@ -134,9 +134,13 @@ struct prepared_launch::state {
   std::unique_ptr<stream_parser> parser_;
   line_feed                      feed_;
   std::optional<secret>          credential_;
+  std::optional<output_redactor> redactor_; /**< Scrubs stdout as it streams, before retention or staging. */
 
   state(std::string vendor, std::unique_ptr<stream_parser> parser, std::optional<secret> credential)
       : vendor_(std::move(vendor)), parser_(std::move(parser)), feed_(*parser_), credential_(std::move(credential)) {
+    if (credential_) {
+      redactor_.emplace(*credential_);
+    }
   }
 
   /** @brief Scrub the credential from everything the vendor said. */
@@ -162,6 +166,13 @@ struct prepared_launch::state {
 
 prepared_launch::prepared_launch(std::string vendor, std::unique_ptr<stream_parser> parser, std::optional<secret> credential)
     : _state(std::make_unique<state>(std::move(vendor), std::move(parser), std::move(credential))) {
+  // Decision 1152: stdout is scrubbed before the supervisor keeps or stages
+  // it, so a transcript never holds the credential a vendor echoed.
+  if (_state->redactor_) {
+    observer_.redact_output = [owned = _state.get()](std::string_view chunk, bool final) {
+      return owned->redactor_->feed(chunk, final);
+    };
+  }
 }
 
 prepared_launch::~prepared_launch() = default;

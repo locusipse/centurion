@@ -271,3 +271,44 @@ TEST_CASE("redact removes every form of a credential a vendor is known to echo",
   const centurion::provider::secret short_key("abcdefgh12");
   CHECK(redact("abcdefgh12 and abcdefghXY", short_key) == "[redacted] and abcdefghXY");
 }
+
+TEST_CASE("a credential split across stream chunks is redacted as if the stream arrived whole",
+          "[provider][credential][redaction][6591]") {
+  // Decision 1152: the supervisor scrubs stdout chunk by chunk, and a read
+  // boundary can fall anywhere, including inside the credential or its
+  // masked form. Every two-way and three-way split must yield what redacting
+  // the whole stream yields.
+  const secret               key("sk-inval-0123456789-6599");
+  constexpr std::string_view stream =
+      R"({"type":"error","message":"key sk-inval-0123456789-6599 rejected"}
+{"message":"Incorrect API key provided: sk-inval***6599."}
+{"tail":"sk-inval")";
+  const auto whole = centurion::provider::redact(stream, key);
+  REQUIRE_FALSE(whole.contains("sk-inval"));
+  for (std::size_t first = 0; first <= stream.size(); ++first) {
+    centurion::provider::output_redactor split(key);
+    auto                                 out = split.feed(stream.substr(0, first), false);
+    out += split.feed(stream.substr(first), false);
+    out += split.feed({}, true);
+    INFO(first);
+    REQUIRE(out == whole);
+  }
+  for (std::size_t first = 0; first <= stream.size(); first += 7) {
+    for (std::size_t second = first; second <= stream.size(); second += 3) {
+      centurion::provider::output_redactor split(key);
+      auto                                 out = split.feed(stream.substr(0, first), false);
+      out += split.feed(stream.substr(first, second - first), false);
+      out += split.feed(stream.substr(second), false);
+      out += split.feed({}, true);
+      INFO(first << "/" << second);
+      REQUIRE(out == whole);
+    }
+  }
+  // Byte by byte, the worst case.
+  centurion::provider::output_redactor bytes(key);
+  std::string                          out;
+  for (const char character : stream)
+    out += bytes.feed(std::string_view(&character, 1), false);
+  out += bytes.feed({}, true);
+  CHECK(out == whole);
+}

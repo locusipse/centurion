@@ -330,6 +330,12 @@ persisted. That covers the answer, the session id, the captured output and
 the diagnostics. The masked `first8***last4` form a vendor may echo for a
 rejected key is scrubbed too, and so is the first-8 prefix on its own.
 
+Each attempt's stdout transcript is staged owner-only under the daemon's
+`provider-transcripts/` directory as `<attempt id>.jsonl`. It is scrubbed
+while it streams (ADR-0071), so the file and its digest never hold the
+credential. The digest covers the scrubbed bytes. The result's
+`transcript_artifact` gives its key, size, digest, encoding and truncation.
+
 The daemon installs and publishes each bundle after it migrates and before it
 serves, so a caller that reaches a ready daemon reaches a populated catalog. The
 manifest is closed — an unknown key is refused — and both digests are computed

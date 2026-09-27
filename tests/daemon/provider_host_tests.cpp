@@ -94,6 +94,7 @@ public:
     std::filesystem::create_directories(_root / "owner-workspace");
     std::filesystem::create_directories(_root / "stranger-workspace");
     std::filesystem::create_directories(_root / "attempts");
+    std::filesystem::create_directories(_root / "transcripts");
     auto database = centurion::store::database::open({.path_ = database_path()});
     REQUIRE(database.has_value());
     auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
@@ -179,6 +180,7 @@ values ('{3}', '{0}', 1, 'worker-1', 1, 'dispatched', 'running', 1),
                                                                     .usage_trusted_    = std::nullopt};
     host_.database_          = centurion::store::options{.path_ = database_path()};
     host_.attempts_root_     = _root / "attempts";
+    host_.transcripts_root_  = _root / "transcripts";
     host_.default_deadline_  = std::chrono::seconds{20};
     host_.termination_grace_ = std::chrono::milliseconds{300};
     const auto policy        = centurion::provider::provider_policy_json(host_.settings_);
@@ -465,6 +467,13 @@ TEST_CASE("a vendor that echoes its credential leaves no trace of it on any pers
     CHECK_FALSE(surfaces.contains(canary.substr(0, 8)));
     CHECK_FALSE(surfaces.contains(hex_of(canary)));
     CHECK_FALSE(surfaces.contains(base64_of(canary)));
+    // The staged transcript is one of those surfaces, and the scrub reached
+    // it while streaming (decision 1152): it exists and carries the marker.
+    const auto transcript = test.root() / "transcripts" / std::format("{}.jsonl", uuid(0x21));
+    REQUIRE(std::filesystem::exists(transcript));
+    std::ifstream     file(transcript, std::ios::binary);
+    const std::string staged((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(staged.contains("[redacted]"));
   }
   ::unsetenv("CENTURION_6599_CANARY");
 }
@@ -578,4 +587,22 @@ TEST_CASE("a launch that never spawned settles its reservation at zero", "[provi
   CHECK(token_row(test, "status || '|' || tokens_used || '|' || basis") == "settled|0|reported");
   CHECK(token_row(test, "settlement_evidence_json").contains(R"("spawned":false)"));
   CHECK(run_tokens_used(test) == "0");
+}
+
+TEST_CASE("the result names the staged transcript, whose digest is the file on disk", "[provider][host][transcript][6591]") {
+  fixture    test("transcript");
+  const auto result = execute(test, test.context(test.input("succeed", test.owner_workspace_)));
+  REQUIRE(result.status_ == centurion::activity::execution_status::succeeded);
+  const auto transcript = test.root() / "transcripts" / std::format("{}.jsonl", uuid(0x21));
+  REQUIRE(std::filesystem::exists(transcript));
+  std::ifstream     file(transcript, std::ios::binary);
+  const std::string staged((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  CHECK(staged.contains("fixture reply"));
+  REQUIRE(result.result_json_.has_value());
+  CHECK(result.result_json_->contains(std::format(R"("digest":"{}")", centurion::crypto::sha256_hex(staged))));
+  CHECK(result.result_json_->contains(std::format(R"("object_key":"{}.jsonl")", uuid(0x21))));
+  CHECK(result.result_json_->contains(std::format(R"("bytes":{})", staged.size())));
+  // Staged, not published: the ledger's artifact reference stays empty until
+  // publication creates an artifact row for it.
+  CHECK(sql_text(test.database_path(), "select transcript_artifact_id from command_executions") == "<null>");
 }

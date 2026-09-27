@@ -88,6 +88,48 @@ auto redact(std::string_view text, const secret& credential) -> std::string {
   return out;
 }
 
+output_redactor::output_redactor(secret credential) : _credential(std::move(credential)) {
+}
+
+auto output_redactor::feed(std::string_view chunk, bool final) -> std::string {
+  _pending += chunk;
+  const auto  value = _credential.reveal();
+  std::size_t hold  = 0;
+  if (!final && !value.empty()) {
+    // A proper prefix of the value at the very end may be completed by the
+    // next chunk.
+    for (auto length = std::min(value.size() - 1U, _pending.size()); length > 0U; --length) {
+      if (_pending.ends_with(value.substr(0, length))) {
+        hold = length;
+        break;
+      }
+    }
+    // The masked form: its prefix, then only stars, or stars and part of
+    // the last 4, up to the end, is not finished yet.
+    if (value.size() >= 12U) {
+      const auto prefix = value.substr(0, 8);
+      const auto suffix = value.substr(value.size() - 4);
+      if (const auto at = _pending.rfind(prefix); at != std::string::npos) {
+        const auto rest  = std::string_view(_pending).substr(at + prefix.size());
+        const auto stars = rest.find_first_not_of('*');
+        const auto tail  = stars == std::string_view::npos ? std::string_view{} : rest.substr(stars);
+        if (stars == std::string_view::npos || (stars > 0U && tail.size() < suffix.size() && suffix.starts_with(tail))) {
+          hold = std::max(hold, _pending.size() - at);
+        }
+      }
+    }
+    // A run of stars with no end would otherwise be held forever.
+    constexpr std::size_t maximum_hold = 64U * 1024U;
+    if (hold > maximum_hold) {
+      hold = 0;
+    }
+  }
+  const auto cut = _pending.size() - hold;
+  auto       out = redact(std::string_view(_pending).substr(0, cut), _credential);
+  _pending.erase(0, cut);
+  return out;
+}
+
 auto credential_variable(std::string_view vendor) noexcept -> std::string_view {
   if (vendor == "claude") {
     return "ANTHROPIC_API_KEY";

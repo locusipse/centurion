@@ -289,3 +289,49 @@ TEST_CASE("a transcript of a command that was killed is retained", "[exec][trans
   CHECK(on_disk.contains("before-the-end"));
   CHECK(outcome->transcript_->digest_ == centurion::crypto::sha256_hex(on_disk));
 }
+
+TEST_CASE("a redaction hook rewrites stdout before it is kept, staged or digested", "[exec][transcript][redaction][6591]") {
+  // Decision 1152: the staged transcript must never hold what the caller
+  // redacts, and its digest describes the bytes on disk. The secret here is
+  // written in two pieces a quarter-second apart, so it arrives in two
+  // reads; the hook holds back an unterminated line and releases it on the
+  // next call or at end of stream.
+  const scratch_directory scratch("redaction");
+  const auto              talker =
+      scratch.script("talk.sh", "printf 'key=hunt'\nsleep 0.25\nprintf 'er2\\nplain\\n'\nprintf 'tail-hunter2'\n");
+
+  std::string                      raw_seen;
+  std::string                      pending;
+  std::size_t                      final_calls = 0;
+  centurion::exec::launch_observer observer;
+  observer.on_output = [&raw_seen](std::string_view chunk) {
+    raw_seen += chunk;
+    return true;
+  };
+  observer.redact_output = [&pending, &final_calls](std::string_view chunk, bool final) {
+    pending += chunk;
+    const auto newline = pending.rfind('\n');
+    const auto cut     = final ? pending.size() : newline == std::string::npos ? 0U : newline + 1U;
+    auto       out     = pending.substr(0, cut);
+    pending.erase(0, cut);
+    for (auto at = out.find("hunter2"); at != std::string::npos; at = out.find("hunter2"))
+      out.replace(at, 7, "[redacted]");
+    final_calls += final ? 1U : 0U;
+    return out;
+  };
+  auto outcome = run(request_in(scratch, talker, "redacted.log"), observer);
+  INFO((outcome.has_value() ? std::string{} : outcome.error().message_));
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->transcript_.has_value());
+
+  const auto expected = std::string("key=[redacted]\nplain\ntail-[redacted]");
+  CHECK(outcome->standard_output_ == expected);
+  CHECK(file_contents(outcome->transcript_->path_) == expected);
+  CHECK(outcome->transcript_->digest_ == centurion::crypto::sha256_hex(expected));
+  CHECK(outcome->transcript_->bytes_ == expected.size());
+  CHECK_FALSE(outcome->transcript_->partial_);
+  // The observer still saw the raw stream: classification is unchanged.
+  CHECK(raw_seen.contains("hunter2"));
+  // End of stream released the held-back tail exactly once.
+  CHECK(final_calls == 1U);
+}

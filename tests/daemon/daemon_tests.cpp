@@ -1210,6 +1210,10 @@ TEST_CASE("configured providers are probed, projected and registered at startup"
   CHECK(codex->has_value());
   CHECK(std::filesystem::is_directory(workspace.path() / "provider-attempts"));
   CHECK_FALSE(std::filesystem::exists(workspace.path() / "provider-attempts" / "stale-attempt"));
+  // Transcripts are evidence: kept across restarts, owner-only (decision 1152).
+  const auto transcripts = workspace.path() / "provider-transcripts";
+  REQUIRE(std::filesystem::is_directory(transcripts));
+  CHECK((std::filesystem::status(transcripts).permissions() & std::filesystem::perms::all) == std::filesystem::perms::owner_all);
 }
 
 TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's workspace", "[daemon][provider][6594][6600]") {
@@ -1405,6 +1409,10 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
     return;
   }
   CHECK(database_text(workspace.database_path(), "select result_json from activities").value_or("").contains("fixture reply"));
+  // The daemon staged the attempt's transcript and the result names it.
+  const auto result_json = database_text(workspace.database_path(), "select result_json from activities").value_or("");
+  CHECK(result_json.contains(R"("transcript_artifact":{"bytes":)"));
+  CHECK_FALSE(std::filesystem::is_empty(workspace.path() / "provider-transcripts"));
 
   auto                                        database = open_database(workspace.database_path());
   centurion::store::command_policy_repository policies(database);

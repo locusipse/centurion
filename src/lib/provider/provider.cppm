@@ -129,6 +129,33 @@ public:
 [[nodiscard]] auto redact(std::string_view text, const secret& credential) -> std::string;
 
 /**
+ * @brief Redacts a credential from a stream that arrives in pieces (task 6591, decision 1152).
+ *
+ * The supervisor reads stdout in chunks, and a credential can straddle two of
+ * them. `feed` returns what is safe to keep now and holds back only a tail
+ * that could still become a match: a proper prefix of the value, or the
+ * masked form's first 8 characters and `*` run whose last 4 have not
+ * arrived. Fed any split of a stream, the concatenated output equals
+ * `redact` of the whole stream.
+ */
+class output_redactor {
+  secret      _credential;
+  std::string _pending;
+
+public:
+  /** @brief Redact `credential` from what is fed. */
+  explicit output_redactor(secret credential);
+
+  /**
+   * @brief Feed one chunk.
+   * @param chunk The next bytes of the stream.
+   * @param final End of stream: everything held back is released.
+   * @return The bytes safe to keep, already redacted.
+   */
+  auto feed(std::string_view chunk, bool final) -> std::string;
+};
+
+/**
  * @brief The variable a vendor CLI reads its credential from.
  *
  * The credential reaches the child ONLY under this name, whatever variable
@@ -429,7 +456,15 @@ struct host_settings {
   config::provider_settings settings_;      /**< The vendor's configuration. */
   store::options            database_;      /**< Opened per attempt for ownership, workspace and ledger. */
   std::filesystem::path     attempts_root_; /**< Daemon-owned; each attempt gets a directory under it. */
-  std::string               policy_digest_; /**< Digest of the projected `provider_policy_json`. */
+  /**
+   * @brief Daemon-owned directory each attempt's stdout transcript is staged in, as `<attempt id>.jsonl`.
+   *
+   * Scrubbed while streaming (decision 1152), so the file and its digest
+   * never hold the credential. Empty stages none, and the result's
+   * `transcript_artifact` is null.
+   */
+  std::filesystem::path     transcripts_root_{};
+  std::string               policy_digest_;                              /**< Digest of the projected `provider_policy_json`. */
   std::chrono::milliseconds default_deadline_{std::chrono::minutes{30}}; /**< When neither request nor configuration sets one. */
   std::chrono::milliseconds termination_grace_{std::chrono::seconds{5}}; /**< SIGTERM to SIGKILL. */
   std::size_t               output_limit_{16U << 20U};                   /**< Transcript bytes retained. */

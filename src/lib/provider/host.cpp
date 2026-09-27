@@ -71,6 +71,17 @@ auto usage_json(const stream_usage& usage) -> std::string {
       optional_number(usage.cache_creation_tokens_), usage.cost_usd_ ? std::format("{}", *usage.cost_usd_) : std::string{"null"});
 }
 
+/** @brief The staged transcript's reference and fidelity, or `null` when none was staged. */
+auto transcript_json(const provider_outcome& outcome) -> std::string {
+  if (!outcome.process_ || !outcome.process_->transcript_) {
+    return "null";
+  }
+  const auto& staged = *outcome.process_->transcript_;
+  return std::format(R"json({{"bytes":{},"digest":"{}","encoding":"{}","object_key":{},"partial":{},"truncated":{}}})json",
+                     staged.bytes_, staged.digest_, staged.encoding_ == exec::stream_encoding::utf8 ? "utf8" : "lossy_utf8",
+                     json_quoted(staged.object_key_), staged.partial_ ? "true" : "false", staged.truncated_ ? "true" : "false");
+}
+
 auto terminal_class_for(provider_class which) -> store::command_terminal_class {
   switch (which) {
   case provider_class::succeeded:
@@ -236,8 +247,12 @@ public:
                                                     .default_deadline_  = host.default_deadline_,
                                                     .termination_grace_ = host.termination_grace_,
                                                     .output_limit_      = host.output_limit_,
-                                                    .transcript_        = std::nullopt,
-                                                    .stop_              = context.cancellation_});
+                                                    .transcript_ = host.transcripts_root_.empty()
+                                                                       ? std::nullopt
+                                                                       : std::optional{exec::transcript_staging{
+                                                                             .directory_  = host.transcripts_root_,
+                                                                             .object_key_ = std::format("{}.jsonl", attempt_id)}},
+                                                    .stop_       = context.cancellation_});
     if (!prepared) {
       std::error_code ignored;
       std::filesystem::remove_all(attempt_root, ignored);
@@ -304,9 +319,10 @@ public:
     }
     co_return activity::execution_result{
         .status_      = activity::execution_status::succeeded,
-        .result_json_ = std::format(R"json({{"final_text":{},"session_id":{},"transcript_artifact":null,"usage":{}}})json",
+        .result_json_ = std::format(R"json({{"final_text":{},"session_id":{},"transcript_artifact":{},"usage":{}}})json",
                                     json_quoted(outcome.stream_.final_text_.value_or("")),
                                     outcome.stream_.session_id_ ? json_quoted(*outcome.stream_.session_id_) : std::string{"null"},
+                                    transcript_json(outcome),
                                     outcome.stream_.usage_ ? usage_json(*outcome.stream_.usage_) : std::string{"null"}),
         .error_class_ = {},
         .error_message_ = {},

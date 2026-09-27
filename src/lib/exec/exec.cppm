@@ -528,6 +528,18 @@ struct launch_observer {
   std::function<bool(std::string_view)> on_output;
 
   /**
+   * @brief Rewrites stdout before it is retained or staged (task 6591, decision 1152).
+   *
+   * Called with each stdout chunk, after `on_output` has seen it raw, and
+   * returns the bytes to keep in its place; it may hold bytes back (a secret
+   * can straddle two reads) and must return them on the final call, made
+   * once at end of stream with an empty chunk and `final` true. The retained
+   * `standard_output_`, the staged transcript and its digest all describe the
+   * rewritten bytes. Absent keeps stdout exactly as the child wrote it.
+   */
+  std::function<std::string(std::string_view chunk, bool final)> redact_output;
+
+  /**
    * @brief A stop request from the caller: an activity cancelled, a host
    *   shutting down. Honoured within a few milliseconds of being requested,
    *   exactly as `on_output` returning `false` is.
