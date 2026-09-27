@@ -55,6 +55,8 @@ auto domain_error(store::error failure) -> console_error {
     }
   }
   switch (failure.code()) {
+  case store::error_code::exhausted:
+    return {console_error_code::resource_exhausted, std::string(failure.message())};
   case store::error_code::invalid_configuration:
   case store::error_code::invalid_data:
     return {console_error_code::invalid_argument, std::string(failure.message())};

@@ -390,6 +390,8 @@ auto valid_error_options(std::string_view message, const error_options& options)
 
 auto service_error(store::error failure) -> error {
   switch (failure.code()) {
+  case store::error_code::exhausted:
+    return error(error_code::resource_exhausted, std::string(failure.message()));
   case store::error_code::invalid_configuration:
   case store::error_code::invalid_data:
     return error(error_code::invalid_argument, std::string(failure.message()));

@@ -31,6 +31,8 @@ constexpr std::size_t maximum_projection_items = 256U;
 
 auto service_error(store::error failure) -> error {
   switch (failure.code()) {
+  case store::error_code::exhausted:
+    return {error_code::resource_exhausted, std::string(failure.message())};
   case store::error_code::invalid_configuration:
   case store::error_code::invalid_data:
     return {error_code::invalid_argument, std::string(failure.message())};

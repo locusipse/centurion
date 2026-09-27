@@ -462,7 +462,7 @@ TEST_CASE("dispatched cancellation retains and fences uncertain resource settlem
               .has_value());
   auto blocked = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000d27", "worker-blocked", 42, 60));
   REQUIRE_FALSE(blocked.has_value());
-  CHECK(blocked.error().code() == centurion::store::error_code::conflict);
+  CHECK(blocked.error().code() == centurion::store::error_code::exhausted);
 
   const auto reconciliation = centurion::store::reconcile_activity_resource_request{
       .attempt_id_               = attempt_id,
@@ -548,7 +548,7 @@ TEST_CASE("root descendants reserve UTF-8 bytes and settle aggregate capacity", 
       .evidence_bytes_reservation_ = 40U,
   });
   REQUIRE_FALSE(aggregate_blocked.has_value());
-  CHECK(aggregate_blocked.error().code() == error_code::conflict);
+  CHECK(aggregate_blocked.error().code() == error_code::exhausted);
 
   auto completion           = complete_request(**first_claim, "01990000-0000-7000-8000-000000000f27", 40);
   completion.evidence_json_ = "{}";
@@ -647,7 +647,7 @@ TEST_CASE("resource claims reject zero fallback capacity and retain the activity
       .lease_expires_at_ = activity_time(60),
   });
   REQUIRE_FALSE(fallback.has_value());
-  CHECK(fallback.error().code() == error_code::conflict);
+  CHECK(fallback.error().code() == error_code::exhausted);
 
   auto explicit_zero = activities.claim_next({
       .worker_id_                  = "worker-explicit-zero",
@@ -658,7 +658,7 @@ TEST_CASE("resource claims reject zero fallback capacity and retain the activity
       .evidence_bytes_reservation_ = 0U,
   });
   REQUIRE_FALSE(explicit_zero.has_value());
-  CHECK(explicit_zero.error().code() == error_code::conflict);
+  CHECK(explicit_zero.error().code() == error_code::exhausted);
   auto pending = activities.find(scheduled->id_);
   REQUIRE(pending.has_value());
   REQUIRE(pending->has_value());

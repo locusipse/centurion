@@ -84,6 +84,8 @@ auto hex_decode(std::string_view value) -> std::string {
 
 auto store_error(const store::error& failure) -> error {
   switch (failure.code()) {
+  case store::error_code::exhausted:
+    return {error_code::resource_exhausted, std::string(failure.message())};
   case store::error_code::invalid_configuration:
   case store::error_code::invalid_data:
     return {error_code::invalid_argument, "artifact request is invalid"};

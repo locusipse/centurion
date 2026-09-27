@@ -305,6 +305,11 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
           _configuration.resolvable_contracts_ ? std::optional{_configuration.resolvable_contracts_()} : std::nullopt,
   });
   if (!claimed) {
+    // Every pending activity belongs to a run out of budget: those runs'
+    // condition, and nothing to dispatch now, not a worker fault (task 6938).
+    if (claimed.error().code() == store::error_code::exhausted) {
+      return false;
+    }
     return std::unexpected(error(error_code::store, std::string(claimed.error().message())));
   }
   if (!*claimed) {
