@@ -14,7 +14,7 @@
 # cancellation, crash recovery, and liveness holds belong to task 6478.
 
 foreach(required IN ITEMS CENTURION_SOURCE_DIR CONSUMER_SOURCE_DIR CONSUMER_BINARY_DIR RESOURCE_PREFIX
-                          CENTURION_BUILD_DIR INSTALL_DATADIR GENERATOR)
+                          CENTURION_BUILD_DIR INSTALL_DATADIR GENERATOR FIXTURE_VENDOR)
   if(NOT DEFINED ${required})
     message(FATAL_ERROR "${required} is required")
   endif()
@@ -122,7 +122,7 @@ endif()
 
 execute_process(
   COMMAND "${CONSUMER_BINARY_DIR}/centurion-consumer-host" "${migrations_path}" "${run_root}/consumer.db"
-          "${run_root}/centuriond-v1.sock" "${CONSUMER_BINARY_DIR}/centurion-consumer-client"
+          "${run_root}/centuriond-v1.sock" "${CONSUMER_BINARY_DIR}/centurion-consumer-client" "${FIXTURE_VENDOR}"
   TIMEOUT 300
   RESULT_VARIABLE run_result OUTPUT_VARIABLE run_output ERROR_VARIABLE run_error)
 file(REMOVE_RECURSE "${run_root}")
@@ -135,6 +135,14 @@ endif()
 string(FIND "${run_output}" "consumer-implemented contract executed" executed_offset)
 if(executed_offset EQUAL -1)
   message(FATAL_ERROR "The consumer host exited zero without reporting an executed contract.\n${run_output}${run_error}")
+endif()
+
+# The client prints this only after the provider bundle read back the file the
+# fixture vendor wrote in the registered workspace and ListRunExecutions
+# reported exactly that one launch (task 6603).
+string(FIND "${run_output}" "read back the vendor's file through one recorded provider launch" agent_offset)
+if(agent_offset EQUAL -1)
+  message(FATAL_ERROR "The consumer host exited zero without the provider leg reporting success.\n${run_output}${run_error}")
 endif()
 
 message(STATUS "${run_output}")

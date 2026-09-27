@@ -45,6 +45,9 @@ add_test(
     "-DRESOURCE_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/extension-installed-prefix"
     "-DCENTURION_BUILD_DIR=${PROJECT_BINARY_DIR}"
     "-DINSTALL_DATADIR=${CMAKE_INSTALL_DATADIR}"
+    # The vendor CLI the provider leg launches (task 6603). It stands in for an
+    # external program, so the consumer still builds nothing but its own code.
+    "-DFIXTURE_VENDOR=$<TARGET_FILE:centurion_fixture_vendor>"
     "-DGENERATOR=${CMAKE_GENERATOR}"
     "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
     "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"

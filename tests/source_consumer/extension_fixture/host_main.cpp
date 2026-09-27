@@ -76,6 +76,16 @@ constexpr std::string_view bundle_input_contract =
 constexpr std::string_view listener_principal = "acme.consumer-host";
 
 /**
+ * @brief The provider bundle (task 6603): the fixture vendor edits a registered workspace and the stock
+ *   `filesystem.workspace.read` activity reads back what it wrote. Its grants are exactly the capabilities
+ *   those two stock contracts require (ADR-0068).
+ */
+constexpr std::string_view agent_bundle_name = "acme.agent-fixture";
+
+/** @brief The workspace the provider bundle runs in, owned by the listener principal. */
+constexpr std::uint32_t agent_workspace_seed = 0x70;
+
+/**
  * @brief The consumer's own activity implementation, reached only through the public abstract interface.
  *
  * It derives its result from its input rather than returning a constant, so a result that arrives at the
@@ -240,6 +250,88 @@ auto install_bundle(const std::filesystem::path& database_path) -> bool {
   return true;
 }
 
+/** @brief Register the agent workspace for the listener principal and install the bundle that runs in it. */
+auto install_agent_bundle(const std::filesystem::path& database_path, const std::filesystem::path& workspace_root) -> bool {
+  auto database = centurion::store::database::open(centurion::store::options{.path_ = database_path});
+  if (!database) {
+    std::println("consumer host: open database: {}", database.error().message());
+    return false;
+  }
+  const auto                             at           = now();
+  const auto                             workspace_id = uuid(agent_workspace_seed);
+  centurion::store::workspace_repository workspaces(*database);
+  if (auto registered = workspaces.register_root(centurion::store::workspace_registration{
+          .id_                    = workspace_id,
+          .grant_id_              = uuid(agent_workspace_seed + 1U),
+          .workspace_key_         = "registered:consumer-agent",
+          .display_name_          = std::nullopt,
+          .canonical_host_path_   = workspace_root.string(),
+          .canonical_daemon_path_ = workspace_root.string(),
+          .mount_mode_            = centurion::store::workspace_mount_mode::read_write,
+          .registration_mode_     = centurion::store::workspace_registration_mode::host_native,
+          .owner_principal_       = std::string(listener_principal),
+          .created_at_            = at});
+      !registered) {
+    std::println("consumer host: register workspace: {}", registered.error().message());
+    return false;
+  }
+  const auto source = std::format(
+      R"lua(local edited = workflow.activity("agent", "provider.agent.fixture@1", '{{"vendor":"fixture","brief":"fixture:write-file","workspace":"{0}","tool_access":"edit"}}')
+local read = workflow.activity("read", "filesystem.workspace.read@1", '{{"workspace":"{0}","path":"fixture-output.txt"}}')
+return workflow.complete(read))lua",
+      workspace_id);
+  centurion::store::bundle_repository bundles(*database);
+  auto                                installed = bundles.install(centurion::store::install_workflow_bundle_request{
+      .id_ = uuid(0x03),
+      .identity_ =
+          centurion::store::workflow_bundle_identity{
+              .name_                  = std::string(agent_bundle_name),
+              .version_               = 1,
+              .input_contract_json_   = R"json({"schema_version":1,"required":{},"additional_properties":true})json",
+              .input_contract_sha256_ = std::string(64, 'c'),
+              .authorized_principals_ = {std::string(listener_principal)}},
+      .definition_ =
+          centurion::store::workflow_definition{.id_                    = uuid(0x04),
+                                                .name_                  = std::string(agent_bundle_name),
+                                                .version_               = 1,
+                                                .source_                = source,
+                                                .source_sha256_         = std::string(64, 'e'),
+                                                .lua_version_           = "5.5",
+                                                .engine_version_        = "lua-5.5-v3",
+                                                .capabilities_json_     = "{}",
+                                                .default_policy_json_   = "{}",
+                                                .origin_                = centurion::store::workflow_origin::file,
+                                                .created_by_session_id_ = std::nullopt,
+                                                .created_at_            = at,
+                                                .capability_grants_ = {"filesystem.workspace.read", "process.provider.agent"}},
+      .installed_at_ = at,
+  });
+  if (!installed) {
+    std::println("consumer host: install agent bundle: {}", installed.error().message());
+    return false;
+  }
+  if (auto published = bundles.publish(agent_bundle_name, 1, at); !published) {
+    std::println("consumer host: publish agent bundle: {}", published.error().message());
+    return false;
+  }
+  return true;
+}
+
+/** @brief The fixture vendor as a host-native deployment would configure it. */
+auto fixture_provider(const std::filesystem::path& command, const std::filesystem::path& state)
+    -> centurion::config::provider_configuration {
+  return centurion::config::provider_configuration{
+      .providers_ = {centurion::config::provider_settings{.vendor_           = "fixture",
+                                                          .command_          = command,
+                                                          .credential_       = {},
+                                                          .state_dir_        = state,
+                                                          .path_             = {"/usr/bin", "/bin"},
+                                                          .version_range_    = {.at_least_ = "1.4.0", .below_ = "2.0.0"},
+                                                          .default_model_    = std::nullopt,
+                                                          .default_deadline_ = std::nullopt,
+                                                          .usage_trusted_    = std::nullopt}}};
+}
+
 } // namespace
 
 auto main(int argc, char** argv) -> int {
@@ -247,14 +339,17 @@ auto main(int argc, char** argv) -> int {
   // centuriond does: libuv leaves it to the application outside Apple's
   // SO_NOSIGPIPE, so a client closing early would otherwise kill this host.
   ::signal(SIGPIPE, SIG_IGN);
-  if (argc != 5) {
-    std::println("usage: consumer-host <migrations> <database> <socket> <client-binary>");
+  if (argc != 5 && argc != 6) {
+    std::println("usage: consumer-host <migrations> <database> <socket> <client-binary> [fixture-vendor]");
     return static_cast<int>(exit_code::usage);
   }
   const std::filesystem::path migrations_path{argv[1]};
   const std::filesystem::path database_path{argv[2]};
   const std::filesystem::path socket_path{argv[3]};
   std::string                 client_binary{argv[4]};
+  // With a vendor binary the host also composes the provider family and the stock workspace activities,
+  // and the client runs a second bundle through them (task 6603).
+  const bool agent_leg = argc == 6;
 
   if (auto migrated = centurion::daemon::migrate_database(database_path, migrations_path); !migrated) {
     std::println("consumer host: migrate: {}", migrated.error());
@@ -262,6 +357,15 @@ auto main(int argc, char** argv) -> int {
   }
   if (!install_bundle(database_path)) {
     return static_cast<int>(exit_code::bundle_install);
+  }
+  std::optional<centurion::config::provider_configuration> providers;
+  if (agent_leg) {
+    const auto workspace_root = database_path.parent_path() / "agent-workspace";
+    std::filesystem::create_directories(workspace_root);
+    if (!install_agent_bundle(database_path, workspace_root)) {
+      return static_cast<int>(exit_code::bundle_install);
+    }
+    providers = fixture_provider(argv[5], database_path.parent_path() / "fixture-state");
   }
 
   // The host owns the registry and the executor its handlers' owned work is bound to, so those objects
@@ -304,6 +408,7 @@ auto main(int argc, char** argv) -> int {
       centurion::daemon::runtime runtime(centurion::daemon::runtime_configuration{
           .database_path_            = database_path,
           .migrations_path_          = migrations_path,
+          .providers_                = providers,
           .extensions_               = extensions,
           .mode_                     = centurion::daemon::run_mode::continuous,
           .max_activity_concurrency_ = 2,
@@ -355,8 +460,13 @@ auto main(int argc, char** argv) -> int {
     std::string          socket_argument(socket_path.string());
     std::string          principal_argument(listener_principal);
     std::string          bundle_argument(bundle_name);
-    std::array<char*, 5> arguments{client_binary.data(), socket_argument.data(), bundle_argument.data(),
-                                   principal_argument.data(), nullptr};
+    std::string          agent_argument(agent_bundle_name);
+    std::array<char*, 6> arguments{client_binary.data(),
+                                   socket_argument.data(),
+                                   bundle_argument.data(),
+                                   principal_argument.data(),
+                                   agent_leg ? agent_argument.data() : nullptr,
+                                   nullptr};
     ::pid_t              client_pid = 0;
     if (::posix_spawn(&client_pid, client_binary.c_str(), nullptr, nullptr, arguments.data(), environ) != 0) {
       std::println("consumer host: could not spawn the consumer client at {}", client_binary);

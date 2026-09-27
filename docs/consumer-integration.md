@@ -42,9 +42,16 @@ runs in CI as `centurion.source-consumer.independent-acceptance`:
 
 - [`tests/source_consumer/extension_fixture/host_main.cpp`](../tests/source_consumer/extension_fixture/host_main.cpp)
   — the host: migrate, install and publish a bundle, register and authorize an
-  extension, serve the runtime.
+  extension, serve the runtime. Given a vendor CLI path it also configures that
+  vendor through `runtime_configuration::providers_`, registers a workspace for
+  its listener principal, and publishes a second bundle granted
+  `process.provider.agent` and `filesystem.workspace.read` (task 6603).
 - [`tests/source_consumer/extension_fixture/client_main.cpp`](../tests/source_consumer/extension_fixture/client_main.cpp)
-  — the caller: a separate process linking only `centurion::client`.
+  — the caller: a separate process linking only `centurion::client`. It runs
+  the extension bundle, then the provider bundle: the fixture vendor writes a
+  file in the registered workspace, `filesystem.workspace.read@1` returns it as
+  the run's result, and `list_run_executions` must report exactly one completed
+  `provider_agent` launch.
 - [`tests/source_consumer/extension_fixture/CMakeLists.txt`](../tests/source_consumer/extension_fixture/CMakeLists.txt)
   — the superproject: foundation stack, both stock command targets off, link
   closures asserted.

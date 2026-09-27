@@ -385,6 +385,13 @@ auto main(int argc, char** argv) -> int {
   if (behaviour == "succeed") {
     return succeed(call);
   }
+  if (behaviour == "write-file") {
+    // An agent that edits its workspace: writes one file in its working
+    // directory (the registered workspace root), then answers. Task 6603's
+    // consumer reads the file back through filesystem.workspace.read.
+    std::ofstream("fixture-output.txt") << "written by the fixture vendor\n";
+    return succeed(call);
+  }
   if (behaviour == "succeed-then-chatter") {
     // Answers first, then keeps writing: the answer is inside any ceiling that
     // holds the first few lines, even though the transcript overflows later.
