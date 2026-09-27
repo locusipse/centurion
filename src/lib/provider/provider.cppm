@@ -20,6 +20,7 @@ import centurion.async;
 import centurion.config;
 import centurion.exec;
 import centurion.extension;
+import centurion.recorded_launch;
 import centurion.store;
 import std;
 
@@ -485,6 +486,8 @@ struct host_settings {
    * `limits.token_limit` request, since nothing it reports could be settled.
    */
   bool usage_trusted_{false};
+  /** @brief What runs the vendor; empty means the supervisor. A test seam (ADR-0072). */
+  recorded_launch::runner run_{};
 };
 
 /**

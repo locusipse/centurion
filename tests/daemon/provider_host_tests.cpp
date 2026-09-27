@@ -25,6 +25,7 @@ import centurion.activity;
 import centurion.async;
 import centurion.config;
 import centurion.crypto;
+import centurion.exec;
 import centurion.extension;
 import centurion.notify;
 import centurion.provider;
@@ -605,4 +606,29 @@ TEST_CASE("the result names the staged transcript, whose digest is the file on d
   // Staged, not published: the ledger's artifact reference stays empty until
   // publication creates an artifact row for it.
   CHECK(sql_text(test.database_path(), "select transcript_artifact_id from command_executions") == "<null>");
+}
+
+TEST_CASE("an unconfirmed kill keeps the workspace, the attempt directory and the token reservation", "[provider][host][6940]") {
+  // ADR-0072: a survivor of the process group may still be writing, so the
+  // lease stays held, the attempt's scratch stays for recovery (scenario
+  // 2803), and the tokens stay charged for the survivor check.
+  fixture test("unconfirmed");
+  test.host_.usage_trusted_ = true;
+  test.token_ceiling(100);
+  test.host_.run_ =
+      [](const centurion::exec::command_request&,
+         const centurion::exec::launch_observer&) -> std::expected<centurion::exec::command_outcome, centurion::exec::error> {
+    centurion::exec::command_outcome outcome;
+    outcome.disposition_        = centurion::exec::disposition::timed_out;
+    outcome.termination_signal_ = 9;
+    outcome.termination_        = centurion::exec::termination_confirmation::unconfirmed;
+    return outcome;
+  };
+  const auto result = execute(test, test.context(test.input("hang", test.owner_workspace_, 40U)));
+  CHECK(result.error_class_ == "provider.termination_unconfirmed");
+  CHECK(sql_text(test.database_path(), "select terminal_class || '|' || termination_unconfirmed from command_executions") ==
+        "timed_out|1");
+  CHECK(sql_text(test.database_path(), "select count(*) from workspace_execution_leases") == "1");
+  CHECK(std::filesystem::exists(test.root() / "attempts" / uuid(0x21)));
+  CHECK(token_row(test, "status") == "reserved");
 }

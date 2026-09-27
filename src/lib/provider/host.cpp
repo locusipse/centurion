@@ -276,15 +276,29 @@ public:
         [&launch](const exec::command_outcome& process) {
           // The class needs the parsed stream, which finish() completes;
           // classify a copy so the real finish below still owns the outcome.
-          auto copy = process;
-          return terminal_class_for(launch.finish(std::move(copy)).class_);
+          auto       copy  = process;
+          const auto which = launch.finish(std::move(copy)).class_;
+          // Unconfirmed is not how the child ended but whether its group is
+          // gone (ADR-0072): the row keeps the real ending, and the flag
+          // carries the doubt.
+          if (which == provider_class::termination_unconfirmed) {
+            return process.disposition_ == exec::disposition::timed_out   ? store::command_terminal_class::timed_out
+                   : process.disposition_ == exec::disposition::cancelled ? store::command_terminal_class::cancelled
+                                                                          : store::command_terminal_class::failed;
+          }
+          return terminal_class_for(which);
         },
         [&launch]() -> std::optional<std::string> {
           const auto& usage = launch.verdict().usage_;
           return usage ? std::optional{usage_json(*usage)} : std::nullopt;
-        });
-    std::error_code ignored;
-    std::filesystem::remove_all(attempt_root, ignored);
+        },
+        host.run_);
+    // An unconfirmed termination keeps the attempt's scratch for recovery,
+    // which removes it after the survivor check (ADR-0072, scenario 2803).
+    if (!recorded || !recorded->process_ || recorded->process_->termination_ != exec::termination_confirmation::unconfirmed) {
+      std::error_code ignored;
+      std::filesystem::remove_all(attempt_root, ignored);
+    }
 
     if (!recorded) {
       co_return refusal("provider.ledger_unavailable", recorded.error());
