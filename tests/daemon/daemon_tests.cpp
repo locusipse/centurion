@@ -1278,6 +1278,13 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
   // admitted it, so the attempt reserves and its reported usage settles.
   std::string policy_snapshot;
   std::string budget_snapshot;
+  // The containerised topology (tech spec D3, task 6604): the contract is
+  // known but never authorized, so the same granted bundle's request is a
+  // terminal authority violation, and nothing launches.
+  bool containerised = false;
+  SECTION("the containerised topology") {
+    containerised = true;
+  }
   SECTION("a run frozen with a token ceiling") {
     const std::array limited{centurion::runtime_policy::configuration_entry{"token_limit", "1000"}};
     const auto       resolved = centurion::runtime_policy::resolve_configuration(limited, {});
@@ -1318,6 +1325,7 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
     auto             result = run_daemon(centurion::daemon::runtime_configuration{
         .database_path_            = workspace.database_path(),
         .providers_                = centurion::config::provider_configuration{.providers_ = {provider}},
+        .containerised_            = containerised,
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
         .max_workflow_concurrency_ = 1,
@@ -1401,6 +1409,15 @@ TEST_CASE("a granted bundle's workflow runs a vendor agent in its owner's worksp
     CHECK(outcome->has_value());
   }
   INFO(database_text(workspace.database_path(), "select coalesce(error_json, '') from activities").value_or("<none>"));
+  if (containerised) {
+    REQUIRE(final_status == std::optional{centurion::store::run_status::failed});
+    CHECK(database_text(workspace.database_path(), "select coalesce(error_json, '') from workflow_runs")
+              .value_or("")
+              .contains("unauthorized"));
+    CHECK(table_row_count(workspace.database_path(), "command_executions") == 0);
+    CHECK(table_row_count(workspace.database_path(), "activities") == 0);
+    return;
+  }
   if (!in_range) {
     REQUIRE(final_status == std::optional{centurion::store::run_status::failed});
     CHECK(database_text(workspace.database_path(), "select error_json from activities")

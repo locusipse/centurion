@@ -105,6 +105,7 @@ export struct engine_configuration {
    * Forwarded verbatim from `runtime_configuration::providers_`.
    */
   std::optional<config::provider_configuration> providers_{};
+  bool containerised_{false};           /**< Forwarded from `runtime_configuration::containerised_`. */
   bool workspace_tools_enabled_{false}; /**< Startup-configured `workspace.tools.enabled`; advertisement opt-in only. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */
   std::string                       run_policy_snapshot_{}; /**< Validated canonical policy used for every newly admitted run. */

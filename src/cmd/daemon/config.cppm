@@ -43,6 +43,12 @@ using centurion::daemon::runtime_configuration;
 // Validators shared by the schema entries below.
 constexpr auto positive = [](const ecfg::value& candidate) -> bool { return std::get<std::int64_t>(candidate) > 0; };
 
+/** @brief The two deployment topologies (tech spec D3). */
+constexpr auto deployment_mode = [](const ecfg::value& candidate) -> bool {
+  const auto mode = std::get<std::string_view>(candidate);
+  return mode == "host_native" || mode == "containerised";
+};
+
 auto container_bind_opt_in() -> bool {
   const char* value = std::getenv("CENTURION_CONTAINER_BIND");
   return value != nullptr && std::string_view(value) == "1";
@@ -85,6 +91,14 @@ constexpr std::array process_entries{
     ecfg::entry{.key_         = "providers",
                 .default_     = ecfg::value{std::string_view{""}},
                 .description_ = "provider configuration document naming the vendor agent CLIs this host may launch"},
+    // Where the daemon runs (tech spec D3, task 6604). `containerised` does
+    // not advertise or admit provider activities: a workflow requesting one is
+    // a terminal authority violation, never a missing-executable error. The
+    // installed image sets it through CENTURION_DEPLOYMENT.
+    ecfg::entry{.key_         = "deployment",
+                .default_     = ecfg::value{std::string_view{"host_native"}},
+                .description_ = "deployment topology: host_native or containerised",
+                .validator_   = deployment_mode},
     ecfg::entry{.key_ = "listen", .default_ = ecfg::value{true}, .description_ = "start the loopback TCP listener"},
     ecfg::entry{.key_         = "max_activities",
                 .default_     = ecfg::value{std::int64_t{4}},
@@ -271,13 +285,14 @@ export struct invocation_configuration {
   std::filesystem::path command_policy_path_{};
   /** @brief Validated provider configuration; absent when the `providers` key is empty. */
   std::optional<cfg::provider_configuration> providers_{};
-  run_mode                                   mode_{run_mode::continuous};            /**< Requested daemon lifecycle mode. */
-  std::size_t                                max_activity_concurrency_{4};           /**< Logical activity admission limit. */
-  std::size_t                                max_workflow_concurrency_{1};           /**< Workflow evaluation admission limit. */
-  std::chrono::milliseconds                  activity_poll_interval_{250};           /**< Activity-supervisor polling interval. */
-  std::chrono::milliseconds                  workflow_poll_interval_{250};           /**< Workflow-supervisor polling interval. */
-  std::chrono::milliseconds                  console_projection_poll_interval_{250}; /**< Console projection polling interval. */
-  std::stop_token                            shutdown_token_{};                      /**< Edge-provided cancellation token. */
+  bool        containerised_{false}; /**< The `containerised` topology: provider activities are not admitted (tech spec D3). */
+  run_mode    mode_{run_mode::continuous};                            /**< Requested daemon lifecycle mode. */
+  std::size_t max_activity_concurrency_{4};                           /**< Logical activity admission limit. */
+  std::size_t max_workflow_concurrency_{1};                           /**< Workflow evaluation admission limit. */
+  std::chrono::milliseconds   activity_poll_interval_{250};           /**< Activity-supervisor polling interval. */
+  std::chrono::milliseconds   workflow_poll_interval_{250};           /**< Workflow-supervisor polling interval. */
+  std::chrono::milliseconds   console_projection_poll_interval_{250}; /**< Console projection polling interval. */
+  std::stop_token             shutdown_token_{};                      /**< Edge-provided cancellation token. */
   bool                        start_run_{false};       /**< Whether to begin the builtin workflow through the embedded service. */
   std::string                 start_input_json_{"{}"}; /**< Canonical JSON input for the embedded start. */
   std::optional<std::string>  start_request_id_{};     /**< Optional UUIDv7 idempotency key for the embedded start. */
@@ -354,6 +369,7 @@ export auto to_runtime_configuration(invocation_configuration configuration) -> 
       .bundles_path_                     = std::move(configuration.bundles_path_),
       .command_policy_path_              = std::move(configuration.command_policy_path_),
       .providers_                        = std::move(configuration.providers_),
+      .containerised_                    = configuration.containerised_,
       .profile_configuration_            = std::move(configuration.profile_configuration_),
       .invocation_configuration_         = std::move(configuration.invocation_configuration_),
       .mode_                             = configuration.mode_,
@@ -584,6 +600,7 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
     }
     configuration.providers_ = std::move(*providers);
   }
+  configuration.containerised_                  = effective.get<"deployment">() == "containerised";
   configuration.transport_.enabled_             = effective.get<"listen">();
   configuration.transport_.port_                = static_cast<std::uint16_t>(effective.get<"port">());
   configuration.transport_.bind_all_interfaces_ = container_bind_opt_in();

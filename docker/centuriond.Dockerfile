@@ -327,6 +327,11 @@ RUN mkdir -p /home/centurion/.centurion/runtime /var/lib/centuriond \
     && chmod 0755 /usr/local/bin/centuriond-entrypoint
 
 ENV HOME=/home/centurion
+# The installed image is the containerised topology (tech spec D3, task
+# 6604): it ships no vendor agent CLIs, so provider activities are neither
+# advertised nor admitted, and a workflow requesting one fails as an authority
+# violation rather than a missing executable.
+ENV CENTURION_DEPLOYMENT=containerised
 
 # Loopback TCP transport slice of centurion.v1 (ADR-0003/ADR-0004, tech-spec
 # 468). The daemon binds 127.0.0.1 in this namespace by default, or every

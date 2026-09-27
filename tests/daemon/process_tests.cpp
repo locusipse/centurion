@@ -1558,3 +1558,20 @@ TEST_CASE("two daemons whose configuration profiles differ contend for one ident
   CHECK(after->pid_ == static_cast<std::int64_t>(owner.pid()));
   CHECK(::kill(owner.pid(), 0) == 0);
 }
+
+TEST_CASE("the deployment topology is configuration, validated at startup", "[daemon][process][configuration][topology][6604]") {
+  // Tech spec D3: host_native or containerised, nothing else, and the
+  // installed image declares itself through the environment override.
+  process_workspace workspace;
+  static_cast<void>(report_configuration(workspace, "{}"));
+  static_cast<void>(report_configuration(workspace, R"({"deployment":"host_native"})"));
+  static_cast<void>(report_configuration(workspace, R"({"deployment":"containerised"})"));
+  static_cast<void>(report_configuration(workspace, "{}", {"CENTURION_DEPLOYMENT=containerised"}));
+
+  const auto refused    = refuse_configuration(workspace, R"({"deployment":"docker"})");
+  const auto diagnostic = refused.out + refused.err;
+  INFO(diagnostic);
+  REQUIRE(WIFEXITED(refused.status));
+  CHECK(WEXITSTATUS(refused.status) == 2);
+  CHECK(diagnostic.contains("deployment"));
+}

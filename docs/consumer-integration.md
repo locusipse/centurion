@@ -343,6 +343,14 @@ configured `version_range`:
   as the `provider.agent.<vendor>` policy. It then registers
   `provider.agent.<vendor>@1` and authorizes it for `process.provider.agent`.
 
+All of this is host-native. Under `deployment: containerised`, which the
+installed image sets through `CENTURION_DEPLOYMENT`, the provider descriptors
+are known but never authorized (tech spec D3):
+- they are not advertised;
+- nothing is probed;
+- a workflow requesting one fails as an authority violation
+  (`unauthorized_contract`), never as a missing executable.
+
 A workflow calls it like any other contract:
 
 ```lua

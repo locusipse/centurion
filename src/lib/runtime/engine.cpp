@@ -2677,6 +2677,31 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
         return std::unexpected(error(error_code::registration, vendor_descriptor.error()));
       }
       const auto qualified = vendor_descriptor->qualified_name();
+      // Containerised (tech spec D3, ADR-0040's rule for git.local.read):
+      // registered so the contract is KNOWN, never authorized, so it is not
+      // advertised and a workflow naming it is refused as unauthorized, a
+      // terminal authority violation. Nothing is probed or projected; the
+      // image has no vendor CLIs to run.
+      if (configuration.containerised_) {
+        auto refused = runtime._configuration.extensions_->register_extension(
+            std::move(*vendor_descriptor),
+            provider::extension_factory(provider::host_settings{
+                .settings_         = settings,
+                .database_         = store::options{.path_ = runtime._database->path()},
+                .attempts_root_    = attempts_root,
+                .transcripts_root_ = {},
+                .policy_digest_    = {},
+                .readiness_        = provider::vendor_readiness{.available_  = false,
+                                                                .version_    = std::nullopt,
+                                                                .diagnostic_ = "not available in the containerised topology"}}),
+            *runtime._executor);
+        if (!refused) {
+          return std::unexpected(
+              error(error_code::registration, std::format("register {}: {}", qualified, refused.error().message())));
+        }
+        etc::log::info("Provider {} is not advertised: the containerised topology admits no provider activities", qualified);
+        continue;
+      }
       const auto readiness = provider::probe_vendor(settings);
       if (!readiness.available_) {
         etc::log::warn("Provider {} is unavailable; its activities will be refused: {}", qualified, readiness.diagnostic_);
@@ -3594,6 +3619,7 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
                                       .on_phase_enter_       = std::move(test_configuration.on_phase_enter_)},
       .command_policy_path_        = std::move(configuration.command_policy_path_),
       .providers_                  = std::move(configuration.providers_),
+      .containerised_              = configuration.containerised_,
       .workspace_tools_enabled_    = configuration.workspace_tools_enabled_,
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
       .run_policy_snapshot_        = runtime_policy::policy_snapshot_json(policy),

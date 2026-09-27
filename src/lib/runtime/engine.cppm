@@ -118,7 +118,13 @@ export struct runtime_configuration {
    * Absent when none are configured. Holds credential references only, never
    * a credential value (task 6592).
    */
-  std::optional<config::provider_configuration>    providers_{};
+  std::optional<config::provider_configuration> providers_{};
+  /**
+   * @brief The `containerised` topology (tech spec D3): provider descriptors
+   *   are registered but never authorized, so they are not advertised and a
+   *   workflow requesting one is a terminal authority violation.
+   */
+  bool                                             containerised_{false};
   std::vector<runtime_policy::configuration_entry> profile_configuration_{}; /**< Selected closed profile settings. */
   std::vector<runtime_policy::configuration_entry>
       invocation_configuration_{}; /**< Explicit settings that override the profile. */
