@@ -53,12 +53,22 @@ struct recorded_outcome {
 using classifier = std::function<store::command_terminal_class(const exec::command_outcome&)>;
 
 /**
+ * @brief What runs the child: `exec::run` unless a caller supplies another.
+ *
+ * A seam for outcomes no real launch can be made to produce on demand, such
+ * as a force termination the supervisor could not confirm.
+ */
+using runner =
+    std::function<std::expected<exec::command_outcome, exec::error>(const exec::command_request&, const exec::launch_observer&)>;
+
+/**
  * @brief Launch `request` under the lease and ledger, and record how it ended.
  * @param record Who is launching what.
  * @param request The supervised command.
  * @param observer Hooks and cancellation handed to the supervisor.
  * @param classify The caller's terminal class for a child that ran.
  * @param usage_json Provider usage to record with the outcome, when any.
+ * @param run What runs the child; empty means `exec::run`.
  * @return The outcome, or why the ledger itself could not be written. A
  *   ledger failure before spawn spawns nothing.
  *
@@ -66,7 +76,7 @@ using classifier = std::function<store::command_terminal_class(const exec::comma
  * from the launch's own thread.
  */
 [[nodiscard]] auto launch(launch_record record, exec::command_request request, const exec::launch_observer& observer,
-                          classifier classify, std::function<std::optional<std::string>()> usage_json = {})
+                          classifier classify, std::function<std::optional<std::string>()> usage_json = {}, runner run = {})
     -> async::task<std::expected<recorded_outcome, std::string>>;
 
 /**

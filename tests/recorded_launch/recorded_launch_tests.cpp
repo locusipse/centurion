@@ -277,3 +277,38 @@ TEST_CASE("a launch that stages a transcript still records its outcome", "[recor
   CHECK(test.column(outcome->execution_id_, "transcript_artifact_id") == "<null>");
   CHECK(std::filesystem::exists(test.root() / "staging" / "attempt.log"));
 }
+
+TEST_CASE("an unconfirmed force termination is recorded and keeps the workspace lease", "[recorded_launch][6940]") {
+  // Decision 1153 / ADR-0072: the supervisor could not confirm the group
+  // gone, so a survivor may still write to the workspace. The outcome is
+  // recorded, flagged, and the lease stays held for the survivor check.
+  const fixture                                               test("unconfirmed");
+  std::optional<std::expected<recorded_outcome, std::string>> result;
+  const auto                                                  unconfirmed =
+      [](const centurion::exec::command_request&,
+         const centurion::exec::launch_observer&) -> std::expected<centurion::exec::command_outcome, centurion::exec::error> {
+    centurion::exec::command_outcome outcome;
+    outcome.disposition_        = centurion::exec::disposition::timed_out;
+    outcome.termination_signal_ = 9;
+    outcome.termination_        = centurion::exec::termination_confirmation::unconfirmed;
+    return outcome;
+  };
+  const auto launching = [&]() -> centurion::async::task<void> {
+    const centurion::exec::launch_observer observer;
+    result = co_await launch(
+        test.record(), test.request("/bin/echo", {"never-run"}), observer,
+        [](const centurion::exec::command_outcome&) { return command_terminal_class::timed_out; }, {}, unconfirmed);
+  };
+  {
+    centurion::async::thread_executor executor;
+    centurion::async::task_scope      scope(executor);
+    REQUIRE(scope.spawn(launching()));
+    CHECK(scope.join().failures_.empty());
+  }
+  REQUIRE(result.has_value());
+  INFO((result->has_value() ? std::string{} : result->error()));
+  REQUIRE(result->has_value());
+  CHECK(test.column((*result)->execution_id_, "terminal_class") == "timed_out");
+  CHECK(test.column((*result)->execution_id_, "termination_unconfirmed") == "1");
+  CHECK(scalar_text(test.database_path(), "select count(*) from workspace_execution_leases") == "1");
+}

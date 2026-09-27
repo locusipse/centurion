@@ -55,7 +55,8 @@ auto argument_digest(const exec::command_request& request) -> std::string {
 }
 
 auto launch(launch_record record, exec::command_request request, const exec::launch_observer& observer, classifier classify,
-            std::function<std::optional<std::string>()> usage_json) -> async::task<std::expected<recorded_outcome, std::string>> {
+            std::function<std::optional<std::string>()> usage_json, runner run)
+    -> async::task<std::expected<recorded_outcome, std::string>> {
   auto database = store::database::open(record.database_);
   if (!database) {
     co_return std::unexpected(std::format("open the ledger: {}", database.error().message()));
@@ -96,7 +97,8 @@ auto launch(launch_record record, exec::command_request request, const exec::lau
     co_return result;
   }
 
-  auto process = co_await async::offload([&request, &observer] { return exec::run(request, observer); });
+  auto process = co_await async::offload(
+      [&request, &observer, &run] { return run ? run(request, observer) : exec::run(request, observer); });
 
   store::command_execution_outcome outcome;
   if (!process) {
