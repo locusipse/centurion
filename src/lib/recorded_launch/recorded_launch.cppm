@@ -39,6 +39,7 @@ struct launch_record {
   std::string                policy_entry_name_;                           /**< Projected policy entry it was admitted under. */
   std::string                policy_digest_;                               /**< That revision's digest. */
   store::network_access      network_access_{store::network_access::none}; /**< Authorized network posture. */
+  std::optional<std::string> model_{};                                     /**< Provider model, when named (migration 0037). */
 };
 
 /** @brief How a launch ended, before and after the ledger. */

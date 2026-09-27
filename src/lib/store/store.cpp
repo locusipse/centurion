@@ -21642,8 +21642,8 @@ auto insert_command_execution(sqlite3* connection, const command_execution_reque
 INSERT INTO command_executions (
     id, activity_id, attempt_id, workspace_id, kind, policy_entry_name, policy_digest,
     executable_path, argument_digest, intent_operation_key, terminal_class,
-    exit_status, termination_signal, started_at, completed_at, network_access
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?13, ?14)
+    exit_status, termination_signal, started_at, completed_at, network_access, model
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?13, ?14, ?15)
 )sql");
       !prepared) {
     return std::unexpected(std::move(prepared.error()));
@@ -21689,6 +21689,9 @@ INSERT INTO command_executions (
   if (auto bound = bind_text(connection, insert.get(), 14, network_access_name(request.network_access_),
                              "bind command execution network access");
       !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_optional_text(connection, insert.get(), 15, request.model_, "bind command execution model"); !bound) {
     return std::unexpected(std::move(bound.error()));
   }
   if (sqlite3_step(insert.get()) != SQLITE_DONE) {
@@ -22130,7 +22133,8 @@ UPDATE command_executions
    SET terminal_class = ?2, exit_status = ?3, termination_signal = ?4,
        transcript_artifact_id = ?5, usage_json = ?6, completed_at = ?7,
        standard_output_bytes = ?8, standard_error_bytes = ?9,
-       output_truncated = ?10, error_truncated = ?11, termination_unconfirmed = ?12
+       output_truncated = ?10, error_truncated = ?11, termination_unconfirmed = ?12,
+       transcript_staged_key = ?13
  WHERE id = ?1
 )sql");
         !prepared) {
@@ -22172,7 +22176,8 @@ UPDATE command_executions
         sqlite3_bind_int64(update.get(), 9, static_cast<std::int64_t>(outcome.standard_error_bytes_)) != SQLITE_OK ||
         sqlite3_bind_int64(update.get(), 10, outcome.output_truncated_ ? 1 : 0) != SQLITE_OK ||
         sqlite3_bind_int64(update.get(), 11, outcome.error_truncated_ ? 1 : 0) != SQLITE_OK ||
-        sqlite3_bind_int64(update.get(), 12, outcome.termination_unconfirmed_ ? 1 : 0) != SQLITE_OK) {
+        sqlite3_bind_int64(update.get(), 12, outcome.termination_unconfirmed_ ? 1 : 0) != SQLITE_OK ||
+        !bind_optional_text(connection, update.get(), 13, outcome.transcript_staged_key_, "bind staged transcript key")) {
       auto failure = sqlite_error(connection, "bind command execution completion");
       rollback(connection);
       return std::unexpected(std::move(failure));
@@ -22212,6 +22217,93 @@ UPDATE command_executions
     return std::unexpected(std::move(committed.error()));
   }
   return {};
+}
+
+auto command_execution_repository::list_for_run(std::string_view run_id, std::optional<std::string_view> after_id,
+                                                std::size_t limit) const
+    -> std::expected<std::vector<command_execution_record>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot list command executions from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT e.id, e.activity_id, e.attempt_id, e.workspace_id, e.kind, e.policy_entry_name, e.policy_digest,
+       e.executable_path, e.network_access, e.model,
+       (SELECT r.process_group FROM activity_effect_records r
+         WHERE r.attempt_id = e.attempt_id AND r.process_group IS NOT NULL
+         ORDER BY r.published_at DESC LIMIT 1),
+       e.started_at, e.completed_at,
+       e.terminal_class, e.exit_status, e.termination_signal, e.standard_output_bytes, e.standard_error_bytes,
+       e.output_truncated, e.error_truncated, e.termination_unconfirmed, e.usage_json, e.transcript_artifact_id,
+       e.transcript_staged_key
+  FROM command_executions e
+  JOIN activities a ON a.id = e.activity_id
+ WHERE a.run_id = ?1
+   AND (?2 IS NULL OR (e.started_at, e.id) > (SELECT started_at, id FROM command_executions WHERE id = ?2))
+ ORDER BY e.started_at, e.id
+ LIMIT ?3
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, run_id, "bind listed run"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound =
+          bind_optional_text(connection, query.get(), 2,
+                             after_id ? std::optional<std::string>(std::string(*after_id)) : std::nullopt, "bind listing cursor");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 3, static_cast<sqlite3_int64>(std::min<std::size_t>(limit, 1000U))) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind listing limit"));
+  }
+  const auto optional_text = [&](int column) -> std::optional<std::string> {
+    const auto* text = sqlite3_column_text(query.get(), column);
+    return text == nullptr ? std::nullopt : std::optional<std::string>(reinterpret_cast<const char*>(text));
+  };
+  const auto optional_integer = [&](int column) -> std::optional<std::int64_t> {
+    return sqlite3_column_type(query.get(), column) == SQLITE_NULL ? std::nullopt
+                                                                   : std::optional(sqlite3_column_int64(query.get(), column));
+  };
+  std::vector<command_execution_record> records;
+  for (;;) {
+    const auto stepped = sqlite3_step(query.get());
+    if (stepped == SQLITE_DONE) {
+      break;
+    }
+    if (stepped != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "list command executions"));
+    }
+    records.push_back(command_execution_record{
+        .id_                      = optional_text(0).value_or(""),
+        .activity_id_             = optional_text(1).value_or(""),
+        .attempt_id_              = optional_text(2).value_or(""),
+        .workspace_id_            = optional_text(3),
+        .kind_                    = optional_text(4).value_or(""),
+        .policy_entry_name_       = optional_text(5).value_or(""),
+        .policy_digest_           = optional_text(6).value_or(""),
+        .executable_path_         = optional_text(7).value_or(""),
+        .network_access_          = optional_text(8).value_or(""),
+        .model_                   = optional_text(9),
+        .process_group_           = optional_text(10),
+        .started_at_              = from_milliseconds(sqlite3_column_int64(query.get(), 11)),
+        .completed_at_            = optional_integer(12).transform([](std::int64_t at) { return from_milliseconds(at); }),
+        .terminal_class_          = optional_text(13),
+        .exit_status_             = optional_integer(14),
+        .termination_signal_      = optional_integer(15),
+        .standard_output_bytes_   = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 16)),
+        .standard_error_bytes_    = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 17)),
+        .output_truncated_        = sqlite3_column_int(query.get(), 18) != 0,
+        .error_truncated_         = sqlite3_column_int(query.get(), 19) != 0,
+        .termination_unconfirmed_ = sqlite3_column_int(query.get(), 20) != 0,
+        .usage_json_              = optional_text(21),
+        .transcript_artifact_id_  = optional_text(22),
+        .transcript_staged_key_   = optional_text(23),
+    });
+  }
+  return records;
 }
 
 auto command_execution_repository::release_unconfirmed(std::string_view execution_id) -> std::expected<void, error> {

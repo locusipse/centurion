@@ -4349,6 +4349,8 @@ export struct command_execution_request {
   /** Network posture this command was admitted under; authorization, not containment. */
   network_access network_access_{network_access::none};
   timestamp      started_at_{}; /**< When supervision began. */
+  /** @brief The model a provider launch runs with, when it names one (migration 0037). */
+  std::optional<std::string> model_{};
 };
 
 /**
@@ -4397,6 +4399,41 @@ export struct command_execution_outcome {
    * Only `release_unconfirmed`, after the survivor check, gives it back.
    */
   bool termination_unconfirmed_{};
+  /** @brief Key of the staged, unpublished transcript, when one was staged (migration 0037). */
+  std::optional<std::string> transcript_staged_key_{};
+};
+
+/**
+ * @brief One launch as run inspection reads it (decision 1157, task 6605).
+ *
+ * Classes and postures are their stored spellings: this is a read for
+ * display and clients, not an input to anything that branches on them.
+ */
+export struct command_execution_record {
+  std::string                 id_;                /**< Execution identity. */
+  std::string                 activity_id_;       /**< Owning activity. */
+  std::string                 attempt_id_;        /**< Attempt that launched it. */
+  std::optional<std::string>  workspace_id_;      /**< Workspace it ran in, when it ran in one. */
+  std::string                 kind_;              /**< `command` or `provider_agent`. */
+  std::string                 policy_entry_name_; /**< Policy entry it was admitted under. */
+  std::string                 policy_digest_;     /**< That revision's digest. */
+  std::string                 executable_path_;   /**< Absolute executable. */
+  std::string                 network_access_;    /**< Admitted network posture. */
+  std::optional<std::string>  model_;             /**< Provider model, when named. */
+  std::optional<std::string>  process_group_;  /**< The attempt's process-identity checkpoint group (ADR-0045), when published. */
+  timestamp                   started_at_{};   /**< When supervision began. */
+  std::optional<timestamp>    completed_at_;   /**< When it ended; absent while running. */
+  std::optional<std::string>  terminal_class_; /**< How it ended; absent while running. */
+  std::optional<std::int64_t> exit_status_;    /**< Exit status, when it exited. */
+  std::optional<std::int64_t> termination_signal_;        /**< Signal, when one ended it. */
+  std::uint64_t               standard_output_bytes_{};   /**< Stdout bytes kept. */
+  std::uint64_t               standard_error_bytes_{};    /**< Stderr bytes kept. */
+  bool                        output_truncated_{};        /**< Stdout hit its ceiling. */
+  bool                        error_truncated_{};         /**< Stderr hit its ceiling. */
+  bool                        termination_unconfirmed_{}; /**< Group not confirmed gone (ADR-0072). */
+  std::optional<std::string>  usage_json_;                /**< Provider-reported usage, when any. */
+  std::optional<std::string>  transcript_artifact_id_;    /**< Published transcript, when published. */
+  std::optional<std::string>  transcript_staged_key_;     /**< Staged transcript key, when staged. */
 };
 
 /** @brief One workspace's current execution lease. */
@@ -4486,6 +4523,15 @@ public:
    *   finished confirmed, or holds no lease any more.
    */
   auto release_unconfirmed(std::string_view execution_id) -> std::expected<void, error>;
+
+  /**
+   * @brief One page of a run's launches, oldest first (decision 1157).
+   * @param run_id The run whose activities launched them.
+   * @param after_id The last execution of the previous page; absent starts at the beginning.
+   * @param limit At most this many rows.
+   */
+  [[nodiscard]] auto list_for_run(std::string_view run_id, std::optional<std::string_view> after_id, std::size_t limit) const
+      -> std::expected<std::vector<command_execution_record>, error>;
 
   /**
    * @brief Read the lease one workspace currently holds.

@@ -312,3 +312,67 @@ TEST_CASE("an unconfirmed force termination is recorded and keeps the workspace 
   CHECK(test.column((*result)->execution_id_, "termination_unconfirmed") == "1");
   CHECK(scalar_text(test.database_path(), "select count(*) from workspace_execution_leases") == "1");
 }
+
+TEST_CASE("a launch records what run inspection reads: model and staged transcript", "[recorded_launch][6605]") {
+  // Decision 1157: inspection names the child's process group and the model
+  // a provider ran with, and points at the staged transcript.
+  const fixture test("inspected");
+  std::filesystem::create_directories(test.root() / "staging");
+  auto record   = test.record();
+  record.model_ = "fixture-model-1";
+  auto request  = test.request("/bin/echo", {"inspected"});
+  request.transcript_ =
+      centurion::exec::transcript_staging{.directory_ = test.root() / "staging", .object_key_ = "inspected.log"};
+  auto outcome = launched(std::move(record), std::move(request));
+  REQUIRE(outcome.has_value());
+  CHECK(test.column(outcome->execution_id_, "model") == "fixture-model-1");
+  CHECK(test.column(outcome->execution_id_, "transcript_staged_key") == "inspected.log");
+  // Process identity is not copied into the ledger (ADR-0045/0046): it is
+  // read from the attempt's identity checkpoint, which this launch did not
+  // publish.
+
+  // And the listing returns it with everything filled.
+  auto database = centurion::store::database::open({.path_ = test.database_path()});
+  REQUIRE(database.has_value());
+  centurion::store::command_execution_repository ledger(*database);
+  auto                                           listed = ledger.list_for_run(id(2), std::nullopt, 10);
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 1U);
+  const auto& row = listed->front();
+  CHECK(row.id_ == outcome->execution_id_);
+  CHECK(row.terminal_class_ == std::optional<std::string>{"completed"});
+  CHECK(row.model_ == std::optional<std::string>{"fixture-model-1"});
+  CHECK_FALSE(row.process_group_.has_value());
+  CHECK(row.transcript_staged_key_ == std::optional<std::string>{"inspected.log"});
+  CHECK(row.standard_output_bytes_ == 10U);
+  CHECK(row.workspace_id_ == std::optional<std::string>{id(7)});
+}
+
+TEST_CASE("a run's launches page oldest first", "[recorded_launch][6605]") {
+  const fixture            test("paging");
+  std::vector<std::string> launched_ids;
+  for (const auto* attempt : {"a", "b", "c"}) {
+    // Each on its own attempt row would need seeding; the lease is on the
+    // workspace, so run them without one.
+    auto record          = test.record(attempt == std::string_view{"a"} ? id(4) : id(5));
+    record.workspace_id_ = std::nullopt;
+    auto outcome         = launched(std::move(record), test.request("/bin/echo", {attempt}));
+    REQUIRE(outcome.has_value());
+    launched_ids.push_back(outcome->execution_id_);
+  }
+  auto database = centurion::store::database::open({.path_ = test.database_path()});
+  REQUIRE(database.has_value());
+  centurion::store::command_execution_repository ledger(*database);
+  auto                                           first = ledger.list_for_run(id(2), std::nullopt, 2);
+  REQUIRE(first.has_value());
+  REQUIRE(first->size() == 2U);
+  CHECK(first->at(0).id_ == launched_ids[0]);
+  CHECK(first->at(1).id_ == launched_ids[1]);
+  auto second = ledger.list_for_run(id(2), first->back().id_, 2);
+  REQUIRE(second.has_value());
+  REQUIRE(second->size() == 1U);
+  CHECK(second->front().id_ == launched_ids[2]);
+  auto other_run = ledger.list_for_run(id(99), std::nullopt, 10);
+  REQUIRE(other_run.has_value());
+  CHECK(other_run->empty());
+}

@@ -244,7 +244,8 @@ public:
                                        .kind_              = store::command_kind::provider_agent,
                                        .policy_entry_name_ = provider_policy_entry(host.settings_.vendor_),
                                        .policy_digest_     = host.policy_digest_,
-                                       .network_access_    = store::default_network_access(store::command_kind::provider_agent)},
+                                       .network_access_    = store::default_network_access(store::command_kind::provider_agent),
+                                       .model_             = request->model_ ? request->model_ : host.settings_.default_model_},
         launch.request_, launch.observer_,
         [&launch](const exec::command_outcome& process) {
           // The class needs the parsed stream, which finish() completes;
