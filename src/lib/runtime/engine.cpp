@@ -2593,22 +2593,29 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
       // so a daemon that grants commands must have one.
       runtime._configuration.extensions_ = std::make_shared<extension::registry>();
     }
-    for (const auto kind : {command_exec::descriptor_kind::read, command_exec::descriptor_kind::write}) {
-      auto       stock_descriptor = command_exec::descriptor(kind);
+    // Both contract versions stay registered (decision 1155): v1 for
+    // workflows pinned to it, v2 for a leased, owner-resolved workspace.
+    for (const auto& [kind, version] : {std::pair{command_exec::descriptor_kind::read, std::uint32_t{1}},
+                                        std::pair{command_exec::descriptor_kind::write, std::uint32_t{1}},
+                                        std::pair{command_exec::descriptor_kind::read, command_exec::latest_contract_version},
+                                        std::pair{command_exec::descriptor_kind::write, command_exec::latest_contract_version}}) {
+      auto       stock_descriptor = command_exec::descriptor(kind, version);
       const auto qualified        = stock_descriptor.qualified_name();
       // Named for what it is rather than `registered`, which an enclosing
       // evaluator registration already holds in this function.
       auto stock_registered = runtime._configuration.extensions_->register_extension(
           stock_descriptor,
           command_exec::extension_factory(
-              kind, command_exec::handler_settings{.policy_           = *policy,
-                                                   .daemon_directory_ = daemon_directory,
-                                                   .deadline_         = std::chrono::seconds{120},
-                                                   .output_limit_     = 1U << 20U,
-                                                   // Every launch leaves a ledger row naming the
-                                                   // revision projected just above (task 6937).
-                                                   .ledger_        = store::options{.path_ = runtime._database->path()},
-                                                   .policy_digest_ = policy->digest_}),
+              kind,
+              command_exec::handler_settings{.policy_           = *policy,
+                                             .daemon_directory_ = daemon_directory,
+                                             .deadline_         = std::chrono::seconds{120},
+                                             .output_limit_     = 1U << 20U,
+                                             // Every launch leaves a ledger row naming the
+                                             // revision projected just above (task 6937).
+                                             .ledger_        = store::options{.path_ = runtime._database->path()},
+                                             .policy_digest_ = policy->digest_},
+              version),
           *runtime._executor);
       if (!stock_registered) {
         return std::unexpected(

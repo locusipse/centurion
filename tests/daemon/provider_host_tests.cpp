@@ -23,6 +23,7 @@
 
 import centurion.activity;
 import centurion.async;
+import centurion.command_exec;
 import centurion.config;
 import centurion.crypto;
 import centurion.exec;
@@ -631,4 +632,110 @@ TEST_CASE("an unconfirmed kill keeps the workspace, the attempt directory and th
   CHECK(sql_text(test.database_path(), "select count(*) from workspace_execution_leases") == "1");
   CHECK(std::filesystem::exists(test.root() / "attempts" / uuid(0x21)));
   CHECK(token_row(test, "status") == "reserved");
+}
+
+namespace {
+
+/** @brief command.exec@2 over the fixture's run: one `workspace_cwd` entry printing where it ran. */
+auto command_v2(const fixture& test, std::string_view input, std::string run_id = {}) -> centurion::activity::execution_result {
+  auto policy = centurion::exec::parse_command_policy(
+      R"json({"entries":[{"name":"where","binary":"/bin/pwd","verb":["-P"],"effect":"idempotent","workspace_cwd":true}]})json");
+  REQUIRE(policy.has_value());
+  {
+    auto database = centurion::store::database::open({.path_ = test.database_path()});
+    REQUIRE(database.has_value());
+    centurion::store::command_policy_repository policies(*database);
+    auto                                        current = policies.current("command.exec");
+    REQUIRE(current.has_value());
+    if (!*current) {
+      REQUIRE(policies.project(uuid(0x31), "command.exec", policy->canonical_json_, policy->digest_, fixed_time()).has_value());
+    }
+  }
+  auto handler = centurion::command_exec::extension_factory(
+      centurion::command_exec::descriptor_kind::read,
+      centurion::command_exec::handler_settings{.policy_           = *policy,
+                                                .daemon_directory_ = test.root(),
+                                                .deadline_         = std::chrono::seconds{20},
+                                                .output_limit_     = 1U << 16U,
+                                                .ledger_           = centurion::store::options{.path_ = test.database_path()},
+                                                .policy_digest_    = policy->digest_},
+      2)();
+  auto context                            = test.context(std::string(input), std::move(run_id));
+  context.claim_.activity_.activity_type_ = "command.exec.read@2";
+  centurion::async::thread_executor                    executor;
+  centurion::async::task_scope                         scope(executor);
+  centurion::async::task_scope                         owned(executor);
+  std::optional<centurion::activity::execution_result> result;
+  REQUIRE(scope.spawn(run_attempt(*handler, owned, std::move(context), result)));
+  CHECK(scope.join().failures_.empty());
+  CHECK(owned.join().failures_.empty());
+  REQUIRE(result.has_value());
+  return std::move(*result);
+}
+
+auto where_input(std::string_view workspace) -> std::string {
+  return std::format(R"json({{"entry":"where","workspace":"{}"}})json", workspace);
+}
+
+} // namespace
+
+TEST_CASE("command.exec@2 runs in its owner's workspace and leases it for the launch", "[command_exec][host][6937]") {
+  fixture    test("command-owned");
+  const auto result = command_v2(test, where_input(test.owner_workspace_));
+  INFO(result.error_message_);
+  REQUIRE(result.status_ == centurion::activity::execution_status::succeeded);
+  // It ran in the workspace the id names.
+  const auto expected = std::filesystem::canonical(test.root() / "owner-workspace").string();
+  CHECK(result.result_json_.value_or("").contains(std::format(R"("standard_output":"{}\n")", expected)));
+  // The ledger names the workspace, and the lease was given back.
+  CHECK(sql_text(test.database_path(), "select workspace_id || '|' || kind || '|' || terminal_class from command_executions") ==
+        std::format("{}|command|completed", test.owner_workspace_));
+  CHECK(sql_text(test.database_path(), "select count(*) from workspace_execution_leases") == "0");
+}
+
+TEST_CASE("command.exec@2 refuses another principal's workspace, an unowned run, and a held workspace",
+          "[command_exec][host][6937]") {
+  SECTION("another principal's workspace reads as missing") {
+    fixture    test("command-stranger");
+    const auto theirs  = command_v2(test, where_input(test.stranger_workspace_));
+    const auto missing = command_v2(test, where_input(uuid(0x7f)));
+    CHECK(theirs.error_class_ == "command_exec.unknown_workspace");
+    CHECK(missing.error_class_ == "command_exec.unknown_workspace");
+    CHECK(theirs.error_message_ == missing.error_message_);
+    CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+  }
+  SECTION("a run no principal admitted") {
+    fixture    test("command-unowned");
+    const auto result = command_v2(test, where_input(test.owner_workspace_), uuid(0x99));
+    CHECK(result.error_class_ == "command_exec.unowned_run");
+    CHECK(sql_text(test.database_path(), "select count(*) from command_executions") == "0");
+  }
+  SECTION("a held workspace is refused without queueing") {
+    fixture test("command-busy");
+    auto    database = centurion::store::database::open({.path_ = test.database_path()});
+    REQUIRE(database.has_value());
+    centurion::store::command_policy_repository policies(*database);
+    auto                                        policy = centurion::exec::parse_command_policy(
+        R"json({"entries":[{"name":"where","binary":"/bin/pwd","verb":["-P"],"effect":"idempotent","workspace_cwd":true}]})json");
+    REQUIRE(policy.has_value());
+    REQUIRE(policies.project(uuid(0x31), "command.exec", policy->canonical_json_, policy->digest_, fixed_time()).has_value());
+    centurion::store::command_execution_repository ledger(*database);
+    REQUIRE(ledger
+                .begin(centurion::store::command_execution_request{.id_                = uuid(0x42),
+                                                                   .activity_id_       = uuid(0x20),
+                                                                   .attempt_id_        = uuid(0x22),
+                                                                   .workspace_id_      = test.owner_workspace_,
+                                                                   .kind_              = centurion::store::command_kind::command,
+                                                                   .policy_entry_name_ = "command.exec",
+                                                                   .policy_digest_     = policy->digest_,
+                                                                   .executable_path_   = "/bin/pwd",
+                                                                   .argument_digest_   = std::string(64, 'e'),
+                                                                   .intent_operation_key_ = "holder",
+                                                                   .network_access_ = centurion::store::network_access::none,
+                                                                   .started_at_     = fixed_time()},
+                       fixed_time() + std::chrono::hours{1})
+                ->admitted_);
+    const auto result = command_v2(test, where_input(test.owner_workspace_));
+    CHECK(result.error_class_ == "command_exec.workspace_busy");
+  }
 }

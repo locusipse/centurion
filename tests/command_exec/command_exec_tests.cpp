@@ -401,3 +401,31 @@ TEST_CASE("a supervised command does not hold the executor's thread", "[command_
   CHECK(owned.join().failures_.empty());
   CHECK(done->load(std::memory_order_acquire));
 }
+
+TEST_CASE("command.exec@2 names a registered workspace, and each version accepts only its own key", "[command_exec][6937]") {
+  // Decision 1155: v2 takes a workspace id to resolve and lease; v1 keeps its
+  // path. Each input stays closed, so neither key is silently ignored by the
+  // other version.
+  auto v2 = centurion::command_exec::parse_invocation(
+      R"json({"entry":"planar.read","workspace":"019a0000-0000-7000-8000-000000000001"})json", 2);
+  REQUIRE(v2.has_value());
+  CHECK(v2->workspace_id_ == std::optional<std::string>{"019a0000-0000-7000-8000-000000000001"});
+  CHECK_FALSE(v2->workspace_root_.has_value());
+
+  CHECK_FALSE(
+      centurion::command_exec::parse_invocation(R"json({"entry":"planar.read","workspace_root":"/w"})json", 2).has_value());
+  CHECK_FALSE(centurion::command_exec::parse_invocation(
+                  R"json({"entry":"planar.read","workspace":"019a0000-0000-7000-8000-000000000001"})json", 1)
+                  .has_value());
+  CHECK_FALSE(centurion::command_exec::parse_invocation(R"json({"entry":"planar.read","workspace":""})json", 2).has_value());
+  CHECK(centurion::command_exec::parse_invocation(R"json({"entry":"planar.read","workspace_root":"/w"})json").has_value());
+
+  // Two contracts, not one: a workflow pinned to @1 resolves the same bytes it always did.
+  const auto first  = centurion::command_exec::descriptor(centurion::command_exec::descriptor_kind::read, 1);
+  const auto second = centurion::command_exec::descriptor(centurion::command_exec::descriptor_kind::read, 2);
+  CHECK(first.qualified_name() == "command.exec.read@1");
+  CHECK(second.qualified_name() == "command.exec.read@2");
+  CHECK(first.input_schema_digest_ != second.input_schema_digest_);
+  CHECK(first.result_schema_digest_ == second.result_schema_digest_);
+  CHECK(first.effect_ == second.effect_);
+}

@@ -277,6 +277,24 @@ Each entry must be in the gap register's vocabulary (docs/gap-analysis.md,
 GAP-005), listed once. Changing a bundle's grants is a new bundle version,
 never an edit of an installed one.
 
+The stock daemon also runs allowlisted commands. When its `command_policy`
+configuration names a policy document (ADR-0065), it registers
+`command.exec.read` and `command.exec.write` at two contract versions:
+
+- **`@1`** takes `{"entry", "arguments", "workspace_root"}`, where
+  `workspace_root` is a path. It takes no workspace lease.
+- **`@2`** takes `{"entry", "arguments", "workspace"}`, where `workspace` is a
+  registered workspace id (decision 1155). The id is resolved as the
+  principal that admitted the run, so another principal's workspace is
+  refused as `command_exec.unknown_workspace`, the same answer as a missing
+  one. A run no principal admitted is refused as `command_exec.unowned_run`.
+  The launch holds the workspace's execution lease: a held lease fails at
+  once as `command_exec.workspace_busy`, and an entry with `workspace_cwd`
+  starts in that workspace.
+
+Both versions stay registered, so a workflow pinned to `@1` keeps resolving
+the same contract.
+
 The stock daemon provides host authorization for vendor agents through
 its `providers` configuration key. At startup, for each configured vendor, the
 daemon runs its CLI's `--version` and compares the result with the

@@ -41,6 +41,16 @@ enum class descriptor_kind : std::uint8_t {
   write,
 };
 
+/**
+ * @brief The contract versions the stock descriptors are published at.
+ *
+ * `1` names the workspace by `workspace_root`, a path, and takes no lease.
+ * `2` names it by `workspace`, a registered workspace id resolved as the
+ * run's owner, and takes the workspace lease (decision 1155, task 6937).
+ * Both stay registered: a workflow pinned to v1 keeps working unchanged.
+ */
+inline constexpr std::uint32_t latest_contract_version = 2;
+
 /** @brief The activity type name one descriptor registers under. */
 [[nodiscard]] auto descriptor_type(descriptor_kind kind) noexcept -> std::string_view;
 
@@ -73,6 +83,8 @@ struct invocation {
   std::vector<std::string> arguments_;
   /** @brief Workspace root, used as the cwd when the entry asks for it. */
   std::optional<std::filesystem::path> workspace_root_;
+  /** @brief v2: a registered workspace id, resolved as the run's owner and leased. */
+  std::optional<std::string> workspace_id_{};
 };
 
 /** @brief Everything the handler needs that is not the activity's own input. */
@@ -104,8 +116,10 @@ struct handler_settings {
  *
  * Closed, like the policy itself: an unknown key is refused rather than
  * ignored, so a misspelled `arguments` cannot silently run a command with none.
+ * Version 1 accepts `workspace_root`; version 2 accepts `workspace` instead.
  */
-[[nodiscard]] auto parse_invocation(std::string_view input_json) -> std::expected<invocation, std::string>;
+[[nodiscard]] auto parse_invocation(std::string_view input_json, std::uint32_t version = 1)
+    -> std::expected<invocation, std::string>;
 
 /**
  * @brief Build the supervisor request one invocation describes.
@@ -147,7 +161,7 @@ struct handler_settings {
  * `pure` — which is precisely the caller-chosen effect these two descriptors
  * exist to prevent.
  */
-[[nodiscard]] auto descriptor(descriptor_kind kind) -> extension::activity_descriptor;
+[[nodiscard]] auto descriptor(descriptor_kind kind, std::uint32_t version = 1) -> extension::activity_descriptor;
 
 /**
  * @brief The per-attempt handler factory for one stock descriptor.
@@ -155,7 +169,8 @@ struct handler_settings {
  * @param settings Policy and host facts, shared by every attempt.
  * @return A factory the extension registry binds to an executor.
  */
-[[nodiscard]] auto extension_factory(descriptor_kind kind, handler_settings settings) -> extension::activity_factory;
+[[nodiscard]] auto extension_factory(descriptor_kind kind, handler_settings settings, std::uint32_t version = 1)
+    -> extension::activity_factory;
 
 /**
  * @brief The activity registration for one stock descriptor.
@@ -167,6 +182,7 @@ struct handler_settings {
  * the effect contract differs, the code does not, so the two cannot drift into
  * behaving differently for the same entry.
  */
-[[nodiscard]] auto registration(descriptor_kind kind, handler_settings settings) -> activity::activity_registration;
+[[nodiscard]] auto registration(descriptor_kind kind, handler_settings settings, std::uint32_t version = 1)
+    -> activity::activity_registration;
 
 } // namespace centurion::command_exec

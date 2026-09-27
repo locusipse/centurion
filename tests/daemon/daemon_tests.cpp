@@ -1002,6 +1002,15 @@ TEST_CASE("a workflow can resolve command.exec with the effect its descriptor pr
   // the `pure` placeholder the Lua path starts from.
   CHECK(write->effect_ == centurion::store::activity_effect::reconcilable);
   CHECK(registry->is_authorized("command.exec.write@1"));
+
+  // Version 2 (decision 1155) is registered beside v1, not instead of it: a
+  // workflow pinned to @1 keeps resolving, and @2 is there to name a leased,
+  // owner-resolved workspace.
+  for (const auto* qualified : {"command.exec.read@2", "command.exec.write@2"}) {
+    INFO(qualified);
+    CHECK(registry->find_descriptor(qualified).has_value());
+    CHECK(registry->is_authorized(qualified));
+  }
 }
 
 TEST_CASE("a workflow's command.exec launch leaves a ledger row naming its policy revision",

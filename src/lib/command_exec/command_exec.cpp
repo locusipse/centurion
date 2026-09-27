@@ -14,6 +14,7 @@ namespace centurion::command_exec {
 namespace {
 
 constexpr std::array<std::string_view, 3> invocation_keys{"entry", "arguments", "workspace_root"};
+constexpr std::array<std::string_view, 3> invocation_keys_v2{"entry", "arguments", "workspace"};
 
 /** @brief How dangerous repetition is, ascending. Used only to compare strictness. */
 auto strictness(exec::policy_effect effect) noexcept -> int {
@@ -105,7 +106,7 @@ auto admits(descriptor_kind descriptor, exec::policy_effect entry) noexcept -> b
   return strictness(entry) <= strictness(contract_effect(descriptor));
 }
 
-auto parse_invocation(std::string_view input_json) -> std::expected<invocation, std::string> {
+auto parse_invocation(std::string_view input_json, std::uint32_t version) -> std::expected<invocation, std::string> {
   auto parsed = etc::json::document::parse(input_json);
   if (!parsed) {
     return std::unexpected(std::string{"command.exec input is not valid JSON"});
@@ -117,9 +118,10 @@ auto parse_invocation(std::string_view input_json) -> std::expected<invocation, 
 
   // Closed, for the same reason the policy is: a misspelled `arguments` would
   // otherwise run the command with none, silently.
+  const auto& keys = version >= 2 ? invocation_keys_v2 : invocation_keys;
   for (const auto& member : *object) {
-    if (std::ranges::find(invocation_keys, member.key_) == invocation_keys.end()) {
-      return std::unexpected(std::format("unknown key '{}' in command.exec input", member.key_));
+    if (std::ranges::find(keys, member.key_) == keys.end()) {
+      return std::unexpected(std::format("unknown key '{}' in command.exec@{} input", member.key_, version));
     }
   }
   const auto member_of = [&](std::string_view key) -> std::optional<etc::json::value> {
@@ -162,6 +164,13 @@ auto parse_invocation(std::string_view input_json) -> std::expected<invocation, 
       return std::unexpected(std::string{"command.exec 'workspace_root' must be a non-empty string"});
     }
     request.workspace_root_ = std::filesystem::path(*text);
+  }
+  if (const auto workspace = member_of("workspace")) {
+    auto text = workspace->get<std::string>();
+    if (!text.has_value() || text->empty()) {
+      return std::unexpected(std::string{"command.exec 'workspace' must be a registered workspace id"});
+    }
+    request.workspace_id_ = std::move(*text);
   }
 
   return request;
@@ -256,6 +265,9 @@ namespace {
 /** @brief The input schema one invocation is validated against, as frozen text. */
 constexpr std::string_view input_schema = R"json({"entry":"string","arguments":["string"],"workspace_root":"string?"})json";
 
+/** @brief Version 2's input schema: a registered workspace id instead of a path. */
+constexpr std::string_view input_schema_v2 = R"json({"entry":"string","arguments":["string"],"workspace":"string?"})json";
+
 /** @brief The result schema this activity produces, as frozen text. */
 constexpr std::string_view result_schema =
     R"json({"disposition":"string","duration_ms":"integer","exit_status":"integer","standard_error":"string",)json"
@@ -266,9 +278,11 @@ constexpr std::string_view result_schema =
 class stock_handler final : public extension::activity_handler {
   descriptor_kind                   _kind;
   std::shared_ptr<handler_settings> _settings;
+  std::uint32_t                     _version;
 
 public:
-  stock_handler(descriptor_kind kind, std::shared_ptr<handler_settings> settings) : _kind(kind), _settings(std::move(settings)) {
+  stock_handler(descriptor_kind kind, std::shared_ptr<handler_settings> settings, std::uint32_t version)
+      : _kind(kind), _settings(std::move(settings)), _version(version) {
   }
 
   auto execute(async::task_scope& /*owned_work*/, activity::activity_context context)
@@ -277,18 +291,18 @@ public:
     // two paths cannot diverge: there is one implementation and this is an
     // adapter to a second interface, not a second implementation.
     auto shared = _settings;
-    co_return co_await registration(_kind, *shared).handler_(std::move(context));
+    co_return co_await registration(_kind, *shared, _version).handler_(std::move(context));
   }
 };
 
 } // namespace
 
-auto descriptor(descriptor_kind kind) -> extension::activity_descriptor {
+auto descriptor(descriptor_kind kind, std::uint32_t version) -> extension::activity_descriptor {
   return extension::activity_descriptor{
       .namespace_            = "command",
       .name_                 = kind == descriptor_kind::read ? "exec.read" : "exec.write",
-      .contract_version_     = 1,
-      .input_schema_digest_  = crypto::sha256_hex(input_schema),
+      .contract_version_     = version,
+      .input_schema_digest_  = crypto::sha256_hex(version >= 2 ? input_schema_v2 : input_schema),
       .result_schema_digest_ = crypto::sha256_hex(result_schema),
       .result_nullable_      = false,
       .effect_               = descriptor_effect(kind),
@@ -303,21 +317,47 @@ auto descriptor(descriptor_kind kind) -> extension::activity_descriptor {
   };
 }
 
-auto extension_factory(descriptor_kind kind, handler_settings settings) -> extension::activity_factory {
+auto extension_factory(descriptor_kind kind, handler_settings settings, std::uint32_t version) -> extension::activity_factory {
   auto shared = std::make_shared<handler_settings>(std::move(settings));
-  return
-      [kind, shared]() -> std::unique_ptr<extension::activity_handler> { return std::make_unique<stock_handler>(kind, shared); };
+  return [kind, shared, version]() -> std::unique_ptr<extension::activity_handler> {
+    return std::make_unique<stock_handler>(kind, shared, version);
+  };
 }
 
-auto registration(descriptor_kind kind, handler_settings settings) -> activity::activity_registration {
+auto registration(descriptor_kind kind, handler_settings settings, std::uint32_t version) -> activity::activity_registration {
   auto shared = std::make_shared<handler_settings>(std::move(settings));
   return activity::activity_registration{
       .activity_type_ = std::string(descriptor_type(kind)),
       .effect_        = descriptor_effect(kind),
-      .handler_       = [kind, shared](activity::activity_context context) -> async::task<activity::execution_result> {
-        auto request = parse_invocation(context.claim_.activity_.input_json_);
+      .handler_       = [kind, shared, version](activity::activity_context context) -> async::task<activity::execution_result> {
+        auto request = parse_invocation(context.claim_.activity_.input_json_, version);
         if (!request) {
           co_return refusal("command_exec.invalid_input", request.error());
+        }
+
+        // v2 names a registered workspace: resolved as the run's owner, it
+        // supplies the cwd and is leased for the launch (decision 1155).
+        std::optional<std::string> leased_workspace;
+        if (request->workspace_id_) {
+          if (!shared->ledger_) {
+            co_return refusal("command_exec.ledger_unavailable", "a named workspace needs the execution ledger to lease it");
+          }
+          auto database = store::database::open(*shared->ledger_);
+          if (!database) {
+            co_return refusal("command_exec.ledger_unavailable", std::string(database.error().message()));
+          }
+          auto workspace =
+              recorded_launch::resolve_owned_workspace(*database, context.claim_.activity_.run_id_, *request->workspace_id_);
+          if (!workspace) {
+            co_return refusal(workspace.error().refusal_ == recorded_launch::workspace_refusal::unowned_run
+                                  ? "command_exec.unowned_run"
+                              : workspace.error().refusal_ == recorded_launch::workspace_refusal::unknown_workspace
+                                  ? "command_exec.unknown_workspace"
+                                  : "command_exec.ledger_unavailable",
+                              workspace.error().message_);
+          }
+          request->workspace_root_ = workspace->canonical_daemon_path_;
+          leased_workspace         = *request->workspace_id_;
         }
 
         auto built = build_request(kind, *shared, *request);
@@ -338,7 +378,7 @@ auto registration(descriptor_kind kind, handler_settings settings) -> activity::
               recorded_launch::launch_record{.database_          = *shared->ledger_,
                                              .activity_id_       = context.claim_.activity_.id_,
                                              .attempt_id_        = context.claim_.attempt_.id_,
-                                             .workspace_id_      = std::nullopt,
+                                             .workspace_id_      = leased_workspace,
                                              .kind_              = store::command_kind::command,
                                              .policy_entry_name_ = "command.exec",
                                              .policy_digest_     = shared->policy_digest_,
@@ -356,6 +396,10 @@ auto registration(descriptor_kind kind, handler_settings settings) -> activity::
               });
           if (!recorded) {
             co_return refusal("command_exec.ledger_unavailable", recorded.error());
+          }
+          if (recorded->workspace_busy_) {
+            // Refused without queueing (tech spec D13): nothing ran.
+            co_return refusal("command_exec.workspace_busy", "another launch holds this workspace");
           }
           if (recorded->spawn_error_) {
             outcome = std::unexpected(*recorded->spawn_error_);
