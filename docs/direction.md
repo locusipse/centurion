@@ -245,10 +245,11 @@ proof.
 
 ## Build loop
 
-The main goal: a local harness designs a loop, and Centurion runs it as a large
-autonomous run that builds one feature from a spec.
+The main goal: Centurion's [loop authoring agent](#loop-authoring-skills-and-agent)
+builds a loop for a spec bundle, and Centurion runs it as a large autonomous
+run that builds one feature from that spec.
 
-Skeleton: input a spec plus acceptance checks; plan; implement one step in a
+Skeleton: input a spec bundle with its acceptance checks; plan; implement one step in a
 sandboxed worktree; run the build and tests and feed failures back; repeat
 within a budget; open a pull request, which the PR triage loop grades.
 
@@ -308,10 +309,14 @@ together.
 ## Spec loops and comparing methodologies
 
 A spec methodology can be built as a loop, so it can be measured against others
-and swapped quickly. A spec's quality shows only downstream, so the comparison
-is end to end: the same feature brief, spec loop A versus spec loop B, the same
-build loop after both. Compare checks passed, cost and rework. The comparison is
-noisy and needs several features and repeats. Centurion supplies the measuring
+and swapped quickly. This is a way to compare how specs get written; it does
+not move the spec process into Centurion, and build loops are still authored
+per bundle, not prepared per methodology. A spec's quality shows only
+downstream, so the comparison is end to end: the same feature brief, spec loop
+A versus spec loop B, and the same version of the authoring skills building the
+loop for each resulting bundle. Compare checks passed, cost and rework. The
+comparison is noisy and needs several features and repeats; an authored loop
+differs each time, which adds to the noise. Centurion supplies the measuring
 stick, not the verdict: the team decides what better means and how much
 evidence is enough.
 
@@ -394,9 +399,10 @@ Human gates have engine support: durable pause, resume and cancel; the
 - Planar's conductor plugin uses planar-impulsor to launch real Planar runs in
   host sessions, which is outside impulsor's stated scope (scenario tests).
   Does launching stay in impulsor or move to Centurion?
-- Does Planar keep its own loop shapes (`plugins/planar/references/loop.md`,
-  its profiles, and `workflows/run.js`, a Claude Code dynamic workflow) or
-  eventually use Centurion's?
+- Planar's job ends at the spec bundle, so Planar does not author the loops
+  Centurion runs. Does Planar keep its own local loop shapes
+  (`plugins/planar/references/loop.md`, its profiles, and `workflows/run.js`,
+  a Claude Code dynamic workflow) for its own process, or retire them?
 - Should each Centurion block trace to a Planar gap-log entry or to a loop that
   has actually run? Planar's gap logs are per project
   (`~/.planar/projects/<p>/gaps.md`) and record Planar-side tooling needs, so
