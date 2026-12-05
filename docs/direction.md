@@ -30,7 +30,7 @@ Proposals here that change the engine need an engine ADR.
 | Run-event stream, TUI, web run page | Planned | — |
 | PR triage loop | Planned | — |
 | Build loop, attachments, archived-run benchmarks | Planned | — |
-| Loop authoring skills and agent | Planned | [Loop authoring skills and agent](#loop-authoring-skills-and-agent) |
+| Loop authoring skills and agent | Planned | [Loop authoring skills and agent](#loop-authoring-skills-and-agent); [substrate-roadmap.md](substrate-roadmap.md) step 9 |
 
 The daemon (`centuriond`), console CLI and embedded engine modules on `main`
 are the previous product. They remain until the engine is consumed and the

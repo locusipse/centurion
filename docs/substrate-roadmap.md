@@ -18,6 +18,7 @@ The previous roadmap, [roadmap.md](roadmap.md), is superseded.
 | 6 | The Anthropic API adapter, so the loop can run in CI. | Planned |
 | 7 | The PR triage loop in shadow mode on centurion-engine's own pull requests, as one CI step. | Planned |
 | 8 | A web run page that the pull-request comment links to. | Planned |
+| 9 | Loop authoring skills and agent ([direction](direction.md#loop-authoring-skills-and-agent)): author a loop from a spec bundle and submit the loop and the bundle together, starting with a loop of step 4's kind. Settle what the bundle must carry first. Comes before the build loop. | Planned |
 
 Still to design before steps 2 and 3: the tool-call activity's interface and
 the content-block message format in detail.
