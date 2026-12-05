@@ -47,7 +47,7 @@ user-facing harness.
 | centurion-engine | The pure workflow engine: mechanical runtime, workflow execution state, scheduling. Embedded in other applications. It never learns the words model, prompt, token or tool. |
 | centurion | The harness substrate, a consumer of the engine. Agent loops are Lua workflows; model calls and tools are native activities. |
 | planar-impulsor | The engine's first consumer: scenario tests of the real interactive apps (Claude Code, Codex) through herdr. Its engine pin is at the ADR-0013 level (`cbdf7db`), behind engine master. |
-| planar | Skills, agents and Markdown specs for Claude Code and Codex, plus the conductor plugin (which depends on planar-impulsor and herdr). No engine. |
+| planar | Spec methodology as skills, agents and Markdown for Claude Code and Codex, plus the conductor plugin (which depends on planar-impulsor and herdr). No engine. Its job ends at the spec bundle. It is being refocused on spec shapes: swappable spec methodologies that each end in a bundle ([Planar PRD](https://github.com/locumipsum/products/blob/main/planar/prd.md)). |
 | media-vault | A Swift macOS app with its own durable workflow runtime (`src/MediaVaultWorkflows`); a target consumer of centurion-engine with no AI in it. Named in the engine's [use cases](https://github.com/locumipsum/centurion-engine/blob/master/docs/use-cases.md) and [ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md). |
 
 Centurion covers what planar-impulsor rules out: loops you own and run
@@ -107,10 +107,12 @@ fees. Known limits of the stripped-down `claude -p` backend:
   tool-call blocks for Centurion's tools, so the adapter prompts for structured
   output and parses it. This goes away on the API.
 - **A small system prompt remains:** about 100 tokens of hardcoded base prompt
-  survive the flags, per one wrapper library's notes.
+  survive the flags, per
+  [one wrapper library's notes](https://docs.rs/crate/claude-code/latest/source/docs/claude-cli.md).
 - **No sampling controls.** Temperature cannot be set.
 - **Billing can surprise.** With `ANTHROPIC_API_KEY` set the CLI bills at API
-  rates, and one bug report describes API billing with the key unset.
+  rates, and [one bug report](https://github.com/anthropics/claude-code/issues/43333)
+  describes API billing with the key unset.
 - **Unverified command.** Check each flag against `claude --help` before
   relying on it.
 
@@ -363,9 +365,10 @@ engine hands over the next event and gets commands back), avoiding a coroutine
 suspended across a language boundary; binding external libraries mostly in
 activities unless the library is pure.
 
-**Handing ideas to running sessions.** A GitHub issue or a note file in the
-repo both work, and both depend on the session checking. Access to the repos'
-issues is not attached and issue creation is untested.
+**Handing ideas to running sessions.** Ideas and consumer requests go in the
+product inbox
+([products/centurion/inbox](https://github.com/locumipsum/products/blob/main/centurion/inbox/README.md)),
+one file per item. A session sees an item only when it checks the inbox.
 
 ## Engine constraints
 
