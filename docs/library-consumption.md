@@ -2,6 +2,8 @@
 
 ## Status and scope
 
+**Superseded 2026-12-05 by [direction.md](direction.md). Historical; not authoritative.**
+
 Accepted Centurion-only runtime-extraction design, governed by
 [ADR-0042](adr/0042-consumer-boundary-for-library-consumption.md), which
 supersedes [ADR-0041](adr/0041-embeddable-runtime-and-registered-extensions.md).

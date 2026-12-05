@@ -2,6 +2,8 @@
 
 ## Status
 
+**Superseded 2026-12-05 by [direction.md](direction.md). Historical; not authoritative.**
+
 Draft. This document captures the intended product direction for Centurion's
 durable, Lua-driven agent harness; the authoritative implementation status lives
 in [roadmap.md](roadmap.md). As of 2026-08-02 the durable kernel, authenticated

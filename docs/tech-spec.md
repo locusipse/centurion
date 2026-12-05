@@ -2,6 +2,8 @@
 
 ## Status and scope
 
+**Superseded 2026-12-05 by [direction.md](direction.md). Historical; not authoritative.**
+
 Draft architecture for the durable Lua workflow and agent runtime. This
 specification defines the target boundaries and invariants so they can be
 implemented incrementally. The durable kernel subsystems (`centurion.store`,

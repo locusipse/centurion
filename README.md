@@ -1,23 +1,31 @@
 # centurion
-Workflow agent runner
+Agent-facing harness substrate
 
-Centurion is the daemon that runs workflow agents, plus a terminal CLI. The
-daemon owns workflow execution; the CLI communicates with it through the
-shared service contract.
+Centurion is the set of building blocks a person or an agent uses to construct,
+run, watch and evaluate agent loops. Loops are Lua workflows on
+[centurion-engine](https://github.com/locumipsum/centurion-engine); model calls
+and tools are native activities. Its product shape is CI for agent loops. See
+[docs/direction.md](docs/direction.md) and
+[docs/substrate-roadmap.md](docs/substrate-roadmap.md).
+
+**Status:** the direction changed on 2026-12-05 and the code has not caught up.
+`main` still ships the previous product, documented below: a daemon
+(`centuriond`) that owns workflow execution, a terminal console CLI
+(`centurion`), and its own embedded copy of the engine modules.
 
 ## Layout
 
 | Path           | What                                                               |
 |----------------|--------------------------------------------------------------------|
-| `src/lib/activity/` | `centurion::activity` — registry and durable coroutine workers    |
-| `src/lib/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
+| `src/lib/activity/` | `centurion::activity` — registry and durable coroutine workers (moving to centurion-engine) |
+| `src/lib/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes (moving to centurion-engine) |
 | `src/lib/client/`  | `centurion::client` — protocol client with no execution dependency  |
 | `src/lib/http/`    | Bounded libuv/libcurl transport and incremental SSE framing       |
 | `src/lib/identity/` | Shared UUIDv7 generation and stable cross-command identifiers     |
 | `src/lib/model/`   | Provider-neutral failures and OpenAI chat normalization           |
-| `src/lib/workflow/` | `centurion::workflow` — durable evaluation workers and supervisor |
-| `src/lib/lua/`     | `centurion::lua` — source-only sandboxed Lua evaluator            |
-| `src/lib/store/`   | `centurion::store` — durable SQLite state                           |
+| `src/lib/workflow/` | `centurion::workflow` — durable evaluation workers and supervisor (moving to centurion-engine) |
+| `src/lib/lua/`     | `centurion::lua` — source-only sandboxed Lua evaluator (moving to centurion-engine) |
+| `src/lib/store/`   | `centurion::store` — durable SQLite state (engine repositories moving to centurion-engine) |
 | `src/cmd/daemon/`  | `centuriond` — daemon engine and private service/server adapters     |
 | `src/cmd/cli/`     | `centurion` — terminal commands and client transport adapter        |
 
@@ -777,13 +785,18 @@ workspace-tool result rows or retention command to operate on them.
 
 ## Design documents
 
-The planned durable Lua workflow and agent harness is described in:
+- [Direction](docs/direction.md): what Centurion is for, repository roles, and
+  design decisions (canonical).
+- [Substrate roadmap](docs/substrate-roadmap.md): the ordered delivery slice.
+- [SQLite data model](docs/data-model.md): the schema on `main`.
+- [centurion-engine](https://github.com/locumipsum/centurion-engine): the
+  workflow engine Centurion consumes.
 
-- [Product specification](docs/product-spec.md)
-- [Technical specification](docs/tech-spec.md)
-- [SQLite data model](docs/data-model.md)
-- [Implementation roadmap](docs/roadmap.md)
-- [Design gap analysis](docs/gap-analysis.md)
+Superseded on 2026-12-05 and kept as history:
+[product specification](docs/product-spec.md),
+[technical specification](docs/tech-spec.md),
+[implementation roadmap](docs/roadmap.md),
+[design gap analysis](docs/gap-analysis.md).
 
 The daemon-private application boundary accepts generated `centurion.v1`
 Protobuf run messages and supports idempotent run creation, durable lookup, and

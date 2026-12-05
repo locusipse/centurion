@@ -2,6 +2,12 @@
 
 ## Status and scope
 
+**Pending decision (2026-12-05).** This spec is accurate for the daemon on
+`main`. Whether the daemon, its gRPC transport and the console survive the move
+to an agent-facing substrate is an open question in
+[direction.md](direction.md#open-questions); the answer also decides where the
+run-event stream is served.
+
 This document is the source of truth for the **daemon transport**: how a client
 request crosses the process boundary into the daemon's `centurion.v1`
 application services and how results (including live streams) return. It

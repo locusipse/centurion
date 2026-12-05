@@ -1,9 +1,16 @@
 # centurion
 
-Workflow agent runner — the daemon (`centuriond`) plus a terminal CLI
-(`centurion`). C++23, built with CMake. Reusable project modules live under
-`src/lib/`, command applications under `src/cmd/`, and shared CMake machinery
-under `cmake/`.
+Agent-facing harness substrate: the building blocks for constructing, running,
+watching and evaluating agent loops. Loops are Lua workflows on
+[centurion-engine](https://github.com/locumipsum/centurion-engine); model calls
+and tools are native activities. Product shape: CI for agent loops. See
+[docs/direction.md](docs/direction.md).
+
+`main` still holds the previous product: a daemon (`centuriond`), a terminal
+console CLI (`centurion`) and an embedded copy of the engine modules, until
+Centurion consumes centurion-engine. C++23, built with CMake. Reusable project
+modules live under `src/lib/`, command applications under `src/cmd/`, and shared
+CMake machinery under `cmake/`.
 
 ## Context routing table
 
@@ -12,16 +19,13 @@ authoritative for its column.
 
 | If the work is about…                                      | Read first                                   |
 |------------------------------------------------------------|----------------------------------------------|
-| Product intent, goals, user journeys, success criteria      | [docs/product-spec.md](docs/product-spec.md) |
-| Runtime architecture, component boundaries, invariants      | [docs/tech-spec.md](docs/tech-spec.md)       |
-| Workflow replay engine (definitions, runs, evaluators, control) | [docs/workflow-engine.md](docs/workflow-engine.md) |
-| Library consumption — runtime/extension/client boundaries, consumer acceptance | [docs/library-consumption.md](docs/library-consumption.md) |
-| Integrating Centurion as a library — consuming the source, authoring an extension, installing a bundle, upgrade and recovery | [docs/consumer-integration.md](docs/consumer-integration.md) |
+| Product direction, repository roles, substrate design decisions | [docs/direction.md](docs/direction.md) |
+| Delivery order and status of the substrate slice            | [docs/substrate-roadmap.md](docs/substrate-roadmap.md) |
+| Workflow engine — replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locumipsum/centurion-engine) (`docs/architecture.md`, `docs/adr/`, `docs/extraction-plan.md`) |
 | Daemon internal layout — where components live, layering, invariants | [src/cmd/daemon/README.md](src/cmd/daemon/README.md) |
 | Daemon transport — wire protocol, framing, auth, threading, streaming | [docs/transport.md](docs/transport.md)       |
 | SQLite entities, columns, state machines, transaction rules | [docs/data-model.md](docs/data-model.md)     |
-| Delivery sequence, current implementation status, exit gates| [docs/roadmap.md](docs/roadmap.md)           |
-| Accepted design-gap worklist (GAP-001…019) and closure      | [docs/gap-analysis.md](docs/gap-analysis.md) |
+| Superseded (historical, not authoritative): old product and tech specs, roadmap, gap register, library consumption, in-repo engine spec | [product-spec](docs/product-spec.md), [tech-spec](docs/tech-spec.md), [roadmap](docs/roadmap.md), [gap-analysis](docs/gap-analysis.md), [library-consumption](docs/library-consumption.md), [consumer-integration](docs/consumer-integration.md), [workflow-engine](docs/workflow-engine.md) |
 | Recorded architecture decisions                             | [docs/adr/](docs/adr/)                       |
 | Documentation authoring — READMEs, specs, now-vs-future convention | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | C++ coding style, modules, naming, in-code Doxygen policy   | [docs/coding_style_guide.md](docs/coding_style_guide.md) |
@@ -37,9 +41,10 @@ Routing rules:
   boundaries) needs an ADR first — see below.
 - Schema changes update `docs/data-model.md` and add a reversible migration
   pair in the same change.
-- When implementation status changes materially, update the status paragraphs
-  in `docs/roadmap.md` (and the register in `docs/gap-analysis.md` if a gap's
-  closure criteria are affected) in the same commit.
+- When implementation status changes materially, update the step table in
+  `docs/substrate-roadmap.md` (and the status matrix in `docs/direction.md`) in
+  the same commit. The superseded `roadmap.md` and `gap-analysis.md` are not
+  updated.
 
 ## Architecture decision records (ADRs)
 
@@ -48,13 +53,15 @@ following the conventions in [docs/adr/README.md](docs/adr/README.md):
 
 - One decision per file, named `NNNN-short-slug.md` with a monotonically
   increasing number. Statuses: `proposed`, `accepted`, `superseded by NNNN`.
-- **When an ADR is required:** anything that changes the durability/replay
-  model, the SQLite schema's architectural invariants, the `centurion.v1` wire
-  contract, the coroutine/executor/store concurrency topology, the Lua host
-  surface or sandbox policy, security/authorization boundaries, or adds a
-  dependency outside the established vendoring convention.
-- Closing a P0 gap in `docs/gap-analysis.md` requires an accepted ADR; link it
-  from the gap register.
+- **When an ADR is required:** anything that changes Centurion's own contracts —
+  activity contracts (model call, tools, sandbox), the content-block message
+  format and provider adapters, the run-event stream, eval and trace records,
+  Centurion's SQLite schema invariants, the `centurion.v1` wire contract,
+  security/authorization boundaries, or a dependency outside the established
+  vendoring convention.
+- **Engine-surface changes** (durability/replay model, the Lua host surface or
+  sandbox policy, scheduling, the engine schema) need an engine ADR in
+  centurion-engine, not a Centurion ADR.
 - Accepted ADRs are immutable — write a new ADR that supersedes the old one
   rather than editing history.
 - Keep the index in `docs/adr/README.md` current when adding an ADR.
