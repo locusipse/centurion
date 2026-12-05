@@ -25,7 +25,7 @@ Proposals here that change the engine need an engine ADR.
 | Model-call activity and content-block message format | Planned | [substrate-roadmap.md](substrate-roadmap.md) |
 | Backends: claude -p, replay, Anthropic API | Planned | [substrate-roadmap.md](substrate-roadmap.md) |
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity |
-| Write and exec tools in a sandbox | Planned | ADR-0040 (accepted, no code) |
+| Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
 | Lua loop framework | Planned | — |
 | Run-event stream, TUI, web run page | Planned | — |
 | PR triage loop | Planned | — |
@@ -67,6 +67,7 @@ Centurion, not the engine.
 | Message format | Centurion's own thin format, modelled on content blocks, with one adapter per provider and an opaque extras field. |
 | Provider order | Anthropic first. OpenAI and OpenRouter follow as adapters. |
 | First backends | Headless Claude Code and headless Codex, stripped down to a single model call; temporary adapters on the way to direct API calls. |
+| Vendor agents | Centurion has no activity that hands a whole task to a vendor's agent (decided 2026-12-05). Whole-prompt runs belong to planar-impulsor, which drives whole agents from the outside. Centurion owns every step of a loop itself, so each model call is recorded and comparable. The `provider.agent.<vendor>` activity on unmerged pull request #21 is dropped, and that branch's ADR-0073 is not carried over. |
 | Fan-out | Supported. Parallel tool calls and subagents map to engine child runs ([ADR-0015](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)). |
 | Evals | Pin everything except the model; record cost, tokens and latency on every trace. |
 | UI | One run-event stream, built once, with two clients: a live TUI first, then a web run page that a pull-request check links to. Comparison views come later from the same history. |
@@ -136,10 +137,17 @@ What exists at `b98cb4aa`:
 - **A model client** speaking OpenAI chat-completions through CLIProxyAPI
   ([tech-spec.md §Model routing and failover](tech-spec.md#model-routing-and-failover),
   ADR-0025, ADR-0026).
-- **A decision without code:**
+- **A decision without code on `main`:**
   [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md)
   (accepted 2026-08-03) covers workspace mutation and contained execution. No
-  write or exec tool exists.
+  write tool exists anywhere. Unmerged pull request #21 adds a host-native
+  command runner, `command.exec` (contracts @1 and @2), as extension-registry
+  activities allowlisted by the daemon's `command_policy`. It is not
+  ADR-0040's contained exec tool: it requires no capability grant, takes its
+  workspace from arguments, contains neither filesystem nor network access
+  (network posture is recorded, not enforced), and classes process runs as
+  `idempotent` or `reconcilable` rather than `opaque_effect`. See the
+  [assessment](assessments/2026-12-05-pr-21-process-supervision.md).
 
 What carries over: the tool definition shape (name, version, effect class,
 capability, argument and result schemas, digest); the capability vocabulary and
@@ -447,6 +455,9 @@ Human gates have engine support: durable pause, resume and cancel; the
 ## Cross-references
 
 - [substrate-roadmap.md](substrate-roadmap.md): the ordered delivery slice.
+- [Assessment of pull request #21](assessments/2026-12-05-pr-21-process-supervision.md):
+  what on the process-supervision branch fits this direction, what belongs in
+  the engine, and the order to re-land it.
 - centurion-engine: [architecture](https://github.com/locumipsum/centurion-engine/blob/master/docs/architecture.md),
   [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md),
   [use cases](https://github.com/locumipsum/centurion-engine/blob/master/docs/use-cases.md),
