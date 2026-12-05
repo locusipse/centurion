@@ -12,6 +12,8 @@ document was committed; the sequence is reproduced in
 
 ## Status and scope
 
+**Superseded 2026-12-05 by [direction.md](direction.md). Historical; not authoritative.**
+
 This document owns the consumer-facing procedure: prerequisites, source
 consumption, extension authoring, bundle installation, runtime configuration,
 upgrade, and recovery. It is **descriptive** — it describes what a consumer can

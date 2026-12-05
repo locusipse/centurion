@@ -2,6 +2,17 @@
 
 ## Status
 
+**Engine tables move out (2026-12-05).** The tables created or altered by
+migrations 0001–0003, 0009, 0010, 0023–0026 and 0028 (workflow definitions,
+runs and events; activities and attempts; durable timers; run control;
+interactions; resource reservations; activity contracts; effect records;
+bundles and their lifecycle) transfer to centurion-engine's own migration
+series when Centurion consumes the engine
+([extraction plan §3.3](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md)).
+Centurion keeps the console, model-registry, workspace and tool, agent-turn,
+RPC and artifact tables. Until then this document describes the schema on
+`main`. See [direction.md](direction.md).
+
 Draft logical schema for Centurion's SQLite database. Names and columns may
 change during implementation, but the entity boundaries, provenance, and
 transaction invariants are architectural requirements.

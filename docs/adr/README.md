@@ -194,6 +194,34 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0039 — Terminal tool-authority violations](0039-terminal-tool-authority-violations.md) (accepted)
 - [0040 — Capability-gated workspace mutation and contained execution](0040-capability-gated-workspace-mutation-and-contained-execution.md) (accepted; extends ADR-0020 with separately grantable mutation, process, and Git-inspection capabilities without weakening its read-only boundary)
 
+### Superseded by centurion-engine
+
+As of 2026-12-05 the workflow engine lives in
+[centurion-engine](https://github.com/locumipsum/centurion-engine), which
+Centurion will consume ([direction](../direction.md)). The decisions below
+govern engine code that is moving there
+([extraction plan §3](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md)).
+They stay accepted for the copy on `main`, but new engine decisions are made by
+[engine ADRs](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md),
+not here. The files themselves are unchanged.
+
+| Centurion ADR | Topic | Engine home |
+|---|---|---|
+| 0001 | Versioned Lua durable-activity host | engine Lua host surface (engine ADR-0007 and later) |
+| 0018 | Durable run control and safe quiescence | engine run control; ownership per engine ADR-0003 |
+| 0019 | Durable workflow interactions | engine interactions |
+| 0041, 0042 | Embeddable runtime and the library-consumption boundary | the engine is the embeddable library (engine ADR-0001) |
+| 0043 | Durable run resource reservations | engine run budgets (engine ADR-0012) |
+| 0044, 0045, 0046 | Activity contract references and effect evidence | engine activity and extension modules |
+| 0047, 0048 | Bundle admission and lifecycle | engine bundles; idempotency per engine ADR-0002 |
+| 0052 | Host-composed extension runtime | engine runtime composition (engine ADR-0009) |
+| 0054 | Journaled Lua liveness holds | engine Lua host surface |
+
+The daemon-side decisions (0049–0051 host lifecycle and shutdown, 0053, and
+0055–0057 stock-daemon bundles, registry and run control) stay with Centurion
+until the open question on whether the daemon survives is decided. Retroactive
+backlog items 1–4, 7 and 9 below are now engine concerns.
+
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
 (context authority), ADR-0014/0015 (redacted agent lineage and ambiguous model

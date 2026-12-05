@@ -2,6 +2,8 @@
 
 ## Status
 
+**Superseded 2026-12-05 by [direction.md](direction.md). Historical; not authoritative.**
+
 The library-consumption independent-consumer slice now reaches the public
 extension contract from outside this repository. `runtime_configuration::extensions_`
 ([ADR-0052](adr/0052-host-composed-extension-runtime.md)) lets a host compose an
