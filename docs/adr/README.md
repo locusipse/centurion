@@ -22,7 +22,7 @@ reader can distinguish "deliberate contract" from "incidental implementation."
   outside the vendoring convention.
 - **Gap closure:** closing a P0 gap in [the gap register](../legacy/gap-analysis.md)
   required an accepted ADR linked from it. The register was retired with the
-  daemon product ([ADR-0058](0058-centurion-consumes-centurion-engine.md)) and
+  daemon product (ADR-0058, indexed below) and
   is historical.
 - **Index:** add every new ADR to the index below in the same commit. From
   ADR-0053 onward the index entry's parenthetical names the ratification —
