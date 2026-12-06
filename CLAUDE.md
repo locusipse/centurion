@@ -34,7 +34,8 @@ Register every new README or spec in this table or from a linked document.
 
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: the
   registry of its activities and its runtime options.
-- `src/cmds/centurion/`: the `centurion` binary.
+- `src/cmds/centurion/`: the `centurion` binary: the engine's command
+  families over Centurion's runtime options, plus `version`.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
   lint, as in impulsor. `extern/centurion-engine/`: the engine.
 

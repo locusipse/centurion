@@ -4,6 +4,8 @@ module centurion.cmd.centurion.application;
 
 import std;
 import centurion.engine.cli;
+import centurion.engine.commands;
+import centurion.engine.runtime;
 import centurion.engine.version;
 
 namespace centurion::cmd::centurion {
@@ -12,8 +14,14 @@ auto version() -> std::string_view {
   return CENTURION_VERSION;
 }
 
-auto make_application() -> std::expected<engine::cli::application, std::string> {
+auto make_application(engine::runtime::runtime_options const& base) -> std::expected<engine::cli::application, std::string> {
   auto application = engine::cli::application("centurion", "Agent loops as Lua workflows on centurion-engine");
+  if (auto added = engine::commands::add_globals(application, defaults); !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  if (auto added = engine::commands::add_commands(application, base); !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   auto added =
       application.add(engine::cli::command{.path_    = {"version"},
                                            .help_    = "print the versions this binary was built from",

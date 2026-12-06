@@ -9,9 +9,12 @@ does. That is ADR-0058's recorded exception to the dependency convention, for
 the first-party engine only: the engine has no releases, and features Centurion
 needs land there first.
 
-**Pinned:** `65ba476` (engine `master` on 2026-12-05: ADR-0024, engine
-version 0.1.0). Bump the pin in its own change, and say in the pull request
-what the bump brings.
+**Pinned:** `9d83645`, the head of engine pull request
+[#79](https://github.com/locumipsum/centurion-engine/pull/79), which shares the
+engine's command families with consumer binaries (engine ADR-0025). It is
+engine `master` on 2026-12-05 (ADR-0024, engine version 0.1.0) plus that
+change. Once #79 merges, move the pin to the merge commit. Bump the pin in its
+own change otherwise, and say in the pull request what the bump brings.
 
 ## Cloning and updating
 
@@ -64,7 +67,10 @@ party.
 - `centurion.host` builds the extension registry of Centurion's activities
   and the runtime options a Centurion process opens the engine with. Its test
   runs a Lua bundle through an activity on that registry.
-- The `centurion` binary is built on `centurion.engine.cli`. It has only
-  `version` until the engine's run, bundle and script commands are available
-  to consumer binaries: they are private to `centurion-workflow` today (engine
-  `docs/cli.md`, "Building another binary").
+- The `centurion` binary adds the engine's command families
+  (`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
+  `run`, `interaction`, `serve`) over Centurion's runtime options, so they run
+  Centurion's activities, plus its own `version`. The database is
+  `--database`, else `$CENTURION_DATABASE`, else `centurion.db`. The commands
+  are documented once, in the engine's
+  [docs/cli.md](https://github.com/locumipsum/centurion-engine/blob/master/docs/cli.md).
