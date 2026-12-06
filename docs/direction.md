@@ -13,15 +13,15 @@ history.
 This document owns the product direction, the repository boundaries and the
 design decisions for the substrate. The ordered delivery slice lives in
 [substrate-roadmap.md](substrate-roadmap.md). Engine semantics belong to
-[centurion-engine](https://github.com/locumipsum/centurion-engine/blob/master/docs/architecture.md)
-and its [ADRs](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md).
+[centurion-engine](https://github.com/locusipse/centurion-engine/blob/master/docs/architecture.md)
+and its [ADRs](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md).
 Proposals here that change the engine need an engine ADR.
 
 ## Implementation status
 
 | Capability | Status | Reference |
 |---|---|---|
-| Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
+| Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
 | Model-call activity and content-block message format | Planned | [substrate-roadmap.md](substrate-roadmap.md) |
 | Backends: claude -p, replay, Anthropic API | Planned | [substrate-roadmap.md](substrate-roadmap.md) |
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity |
@@ -49,8 +49,8 @@ user-facing harness.
 | centurion-engine | The pure workflow engine: mechanical runtime, workflow execution state, scheduling. Embedded in other applications. It never learns the words model, prompt, token or tool. |
 | centurion | The harness substrate, a consumer of the engine. Agent loops are Lua workflows; model calls and tools are native activities. |
 | impulsor (planar-impulsor until 2026-12-05) | The engine's first consumer: scenario tests of the real interactive apps (Claude Code, Codex) through herdr. Its engine pin is at the ADR-0013 level (`cbdf7db`), behind engine master. |
-| planar | Spec methodology as skills, agents and Markdown for Claude Code and Codex, plus the conductor plugin (which depends on impulsor and herdr). No engine. Its job ends at the spec bundle. It is being refocused on spec shapes: swappable spec methodologies that each end in a bundle ([Planar PRD](https://github.com/locumipsum/products/blob/main/planar/prd.md)). |
-| media-vault | A Swift macOS app with its own durable workflow runtime (`src/MediaVaultWorkflows`); a target consumer of centurion-engine with no AI in it. Named in the engine's [use cases](https://github.com/locumipsum/centurion-engine/blob/master/docs/use-cases.md) and [ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md). |
+| planar | Spec methodology as skills, agents and Markdown for Claude Code and Codex, plus the conductor plugin (which depends on impulsor and herdr). No engine. Its job ends at the spec bundle. It is being refocused on spec shapes: swappable spec methodologies that each end in a bundle ([Planar PRD](https://github.com/locusipse/products/blob/main/planar/prd.md)). |
+| media-vault | A Swift macOS app with its own durable workflow runtime (`src/MediaVaultWorkflows`); a target consumer of centurion-engine with no AI in it. Named in the engine's [use cases](https://github.com/locusipse/centurion-engine/blob/master/docs/use-cases.md) and [ADR-0014](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md). |
 
 Centurion covers what impulsor rules out: loops you own and run
 yourself, and headless evaluation.
@@ -72,8 +72,8 @@ Centurion, not the engine.
 | Vendor agents | Centurion has no activity that hands a whole task to a vendor's agent (decided 2026-12-05). Whole-prompt runs belong to impulsor, which drives whole agents from the outside. Centurion owns every step of a loop itself, so each model call is recorded and comparable. The `provider.agent.<vendor>` activity on unmerged pull request #21 is dropped, and that branch's ADR-0073 is not carried over. |
 | The previous product | Its code retires (decided 2026-12-05, [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)). The old daemon, console, TUI, `centurion.v1` gRPC contract and embedded engine are tagged `legacy/daemon-final` and removed from `main`. Centurion is rebuilt on the engine as a submodule, with the engine's toolchain and libraries. Designs carry over, not code, and no database is migrated. |
 | `centuriond` | Rebuilt on the engine (decided 2026-12-05, [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)): the engine's daemon composed with Centurion's activities. A loop runs in-process in the `centurion` CLI, in an on-demand daemon the CLI starts and that retires after an idle cooldown, or in a long-running daemon. The transport and the on-demand lifecycle land in the engine first. |
-| Transport | No gRPC. Callers reach a daemon over the engine's protocol: a Unix socket, owner-only, length-prefixed JSON frames ([engine ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md)). New socket communication extends that protocol in the engine. |
-| Fan-out | Supported. Parallel tool calls and subagents map to engine child runs ([ADR-0015](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)). |
+| Transport | No gRPC. Callers reach a daemon over the engine's protocol: a Unix socket, owner-only, length-prefixed JSON frames ([engine ADR-0014](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md)). New socket communication extends that protocol in the engine. |
+| Fan-out | Supported. Parallel tool calls and subagents map to engine child runs ([ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)). |
 | Evals | Pin everything except the model; record cost, tokens and latency on every trace. |
 | UI | One run-event stream, built once, with two clients: a live TUI first, then a web run page that a pull-request check links to. Comparison views come later from the same history. |
 | C++ and other-language workflows | Parked. |
@@ -381,7 +381,7 @@ activities unless the library is pure.
 
 **Handing ideas to running sessions.** Ideas and consumer requests go in the
 product inbox
-([products/centurion/inbox](https://github.com/locumipsum/products/blob/main/centurion/inbox/README.md)),
+([products/centurion/inbox](https://github.com/locusipse/products/blob/main/centurion/inbox/README.md)),
 one file per item. A session sees an item only when it checks the inbox.
 
 ## Engine constraints
@@ -390,9 +390,9 @@ Constraints in centurion-engine that agent loops press on:
 
 | Constraint | Effect on agent loops |
 |---|---|
-| Each evaluation issues one new durable command. Fan-out uses child runs ([ADR-0015](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md), `workflow.children` / `workflow.child`, `lua-5.5-v6`): at most 10,000 children per group, and a tree child ceiling of 64 by default, not yet configurable. | Parallel tool calls and subagents work as child runs. The open item is the tree ceiling, not missing fan-out. |
+| Each evaluation issues one new durable command. Fan-out uses child runs ([ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md), `workflow.children` / `workflow.child`, `lua-5.5-v6`): at most 10,000 children per group, and a tree child ceiling of 64 by default, not yet configurable. | Parallel tool calls and subagents work as child runs. The open item is the tree ceiling, not missing fan-out. |
 | Every evaluation replays the full history in a fresh Lua state, under a 4 MiB memory cap and about 1M instructions. These are fixed defaults, not consumer-settable. History rollover (`continue_as_new`) is a listed engine gap. | Loops with hundreds of turns and large transcripts get expensive. |
-| Run budgets: at most 2^20 (1,048,576) attempts per run tree (default 16) and a 24-hour deadline cap ([ADR-0012](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0012-consumer-run-budgets.md)). (65,536 is the `activity_concurrency` bound, not the attempt ceiling.) | The deadline cap is shorter than a 24 to 48 hour job. |
+| Run budgets: at most 2^20 (1,048,576) attempts per run tree (default 16) and a 24-hour deadline cap ([ADR-0012](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0012-consumer-run-budgets.md)). (65,536 is the `activity_concurrency` bound, not the attempt ceiling.) | The deadline cap is shorter than a 24 to 48 hour job. |
 | Heartbeats only renew an activity's lease. `evidence_publisher::publish_checkpoint` records progress durably, readable by polling; there is no push. `run history --follow` is not built, and ADR-0014 defers progress on the follow stream. | Confirmed missing: the live view needs an engine piece for pushed progress. |
 
 Human gates have engine support: durable pause, resume and cancel; the
@@ -405,9 +405,9 @@ Human gates have engine support: durable pause, resume and cancel; the
   caching both lean on it.
 - Where does rate limiting live? One option is a generic keyed limiter in the
   engine, with Centurion mapping keys to providers. Related engine mechanisms:
-  capacity lanes ([ADR-0017](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0017-claim-only-what-a-lane-can-take.md);
+  capacity lanes ([ADR-0017](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0017-claim-only-what-a-lane-can-take.md);
   concurrency, not rate) and exclusive keys
-  ([ADR-0023](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0023-deduplicated-starts-and-exclusive-keys.md);
+  ([ADR-0023](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0023-deduplicated-starts-and-exclusive-keys.md);
   accepted, not built).
 - Planar's conductor plugin uses impulsor to launch real Planar runs in
   host sessions, which is outside impulsor's stated scope (scenario tests).
@@ -460,9 +460,9 @@ Human gates have engine support: durable pause, resume and cancel; the
 - [Assessment of pull request #21](assessments/2026-12-05-pr-21-process-supervision.md):
   what on the process-supervision branch fits this direction, what belongs in
   the engine, and the order to re-land it.
-- centurion-engine: [architecture](https://github.com/locumipsum/centurion-engine/blob/master/docs/architecture.md),
-  [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md),
-  [use cases](https://github.com/locumipsum/centurion-engine/blob/master/docs/use-cases.md),
-  [ADRs](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md).
+- centurion-engine: [architecture](https://github.com/locusipse/centurion-engine/blob/master/docs/architecture.md),
+  [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md),
+  [use cases](https://github.com/locusipse/centurion-engine/blob/master/docs/use-cases.md),
+  [ADRs](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md).
 - Centurion ADRs carried forward: [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md),
   [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md).
