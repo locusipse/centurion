@@ -9,12 +9,9 @@ does. That is ADR-0058's recorded exception to the dependency convention, for
 the first-party engine only: the engine has no releases, and features Centurion
 needs land there first.
 
-**Pinned:** `9d83645`, the head of engine pull request
-[#79](https://github.com/locumipsum/centurion-engine/pull/79), which shares the
-engine's command families with consumer binaries (engine ADR-0025). It is
-engine `master` on 2026-12-05 (ADR-0024, engine version 0.1.0) plus that
-change. Once #79 merges, move the pin to the merge commit. Bump the pin in its
-own change otherwise, and say in the pull request what the bump brings.
+**Pinned:** `17afcbf` (engine `master` on 2026-12-05: ADR-0025 merged, engine
+version 0.1.0). Bump the pin in its own change, and say in the pull request
+what the bump brings.
 
 ## Cloning and updating
 
