@@ -1,5 +1,0 @@
-drop trigger activity_attempt_resource_reservations_settlement_is_fenced;
-drop trigger activity_attempt_resource_reservations_same_root;
-drop index activity_attempt_resource_reservations_run_status_idx;
-drop table activity_attempt_resource_reservations;
-drop table run_resource_budgets;

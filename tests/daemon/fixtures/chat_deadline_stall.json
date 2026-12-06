@@ -1,9 +1,0 @@
-{
-  "required_api_key": "test-key",
-  "models": [{"id": "gpt-5.4-mini", "object": "model", "owned_by": "openai"}],
-  "responses": [{
-    "request": {"method": "POST", "path": "/v1/chat/completions"},
-    "response": {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "delay_before_fragments_ms": 5000,
-      "stream": [{"id": "deadline-stall", "model": "gpt-5.4-mini-2026-07-17", "choices": [{"index": 0, "delta": {"content": "too late"}, "finish_reason": "stop"}]}, "[DONE]"]}
-  }]
-}

@@ -4,7 +4,7 @@
 
 Descriptive delivery order for [direction.md](direction.md), 2026-12-05. No
 step has landed; step 1 is in progress. Flip a step's status here, in the same change, when it lands.
-The previous roadmap, [roadmap.md](roadmap.md), is superseded.
+The previous roadmap, [roadmap.md](legacy/roadmap.md), is superseded.
 
 ## The smallest real slice, in order
 

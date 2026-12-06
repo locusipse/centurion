@@ -1,2 +1,0 @@
-drop trigger agent_tool_snapshot_entries_validate_exact_authority;
-drop trigger agent_tool_snapshots_validate_context_principal;
