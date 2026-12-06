@@ -46,11 +46,11 @@ user-facing harness.
 |---|---|
 | centurion-engine | The pure workflow engine: mechanical runtime, workflow execution state, scheduling. Embedded in other applications. It never learns the words model, prompt, token or tool. |
 | centurion | The harness substrate, a consumer of the engine. Agent loops are Lua workflows; model calls and tools are native activities. |
-| planar-impulsor | The engine's first consumer: scenario tests of the real interactive apps (Claude Code, Codex) through herdr. Its engine pin is at the ADR-0013 level (`cbdf7db`), behind engine master. |
-| planar | Spec methodology as skills, agents and Markdown for Claude Code and Codex, plus the conductor plugin (which depends on planar-impulsor and herdr). No engine. Its job ends at the spec bundle. It is being refocused on spec shapes: swappable spec methodologies that each end in a bundle ([Planar PRD](https://github.com/locumipsum/products/blob/main/planar/prd.md)). |
+| impulsor (planar-impulsor until 2026-12-05) | The engine's first consumer: scenario tests of the real interactive apps (Claude Code, Codex) through herdr. Its engine pin is at the ADR-0013 level (`cbdf7db`), behind engine master. |
+| planar | Spec methodology as skills, agents and Markdown for Claude Code and Codex, plus the conductor plugin (which depends on impulsor and herdr). No engine. Its job ends at the spec bundle. It is being refocused on spec shapes: swappable spec methodologies that each end in a bundle ([Planar PRD](https://github.com/locumipsum/products/blob/main/planar/prd.md)). |
 | media-vault | A Swift macOS app with its own durable workflow runtime (`src/MediaVaultWorkflows`); a target consumer of centurion-engine with no AI in it. Named in the engine's [use cases](https://github.com/locumipsum/centurion-engine/blob/master/docs/use-cases.md) and [ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md). |
 
-Centurion covers what planar-impulsor rules out: loops you own and run
+Centurion covers what impulsor rules out: loops you own and run
 yourself, and headless evaluation.
 
 **The engine-boundary test.** If an application with no AI in it (media-vault
@@ -67,7 +67,7 @@ Centurion, not the engine.
 | Message format | Centurion's own thin format, modelled on content blocks, with one adapter per provider and an opaque extras field. |
 | Provider order | Anthropic first. OpenAI and OpenRouter follow as adapters. |
 | First backends | Headless Claude Code and headless Codex, stripped down to a single model call; temporary adapters on the way to direct API calls. |
-| Vendor agents | Centurion has no activity that hands a whole task to a vendor's agent (decided 2026-12-05). Whole-prompt runs belong to planar-impulsor, which drives whole agents from the outside. Centurion owns every step of a loop itself, so each model call is recorded and comparable. The `provider.agent.<vendor>` activity on unmerged pull request #21 is dropped, and that branch's ADR-0073 is not carried over. |
+| Vendor agents | Centurion has no activity that hands a whole task to a vendor's agent (decided 2026-12-05). Whole-prompt runs belong to impulsor, which drives whole agents from the outside. Centurion owns every step of a loop itself, so each model call is recorded and comparable. The `provider.agent.<vendor>` activity on unmerged pull request #21 is dropped, and that branch's ADR-0073 is not carried over. |
 | Fan-out | Supported. Parallel tool calls and subagents map to engine child runs ([ADR-0015](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)). |
 | Evals | Pin everything except the model; record cost, tokens and latency on every trace. |
 | UI | One run-event stream, built once, with two clients: a live TUI first, then a web run page that a pull-request check links to. Comparison views come later from the same history. |
@@ -407,7 +407,7 @@ Human gates have engine support: durable pause, resume and cancel; the
   [ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md)
   (shared engine daemon; accepted, no code) assumes `centuriond` keeps serving
   its CLI and TUI. The answer also decides where the run-event stream is served.
-- Planar's conductor plugin uses planar-impulsor to launch real Planar runs in
+- Planar's conductor plugin uses impulsor to launch real Planar runs in
   host sessions, which is outside impulsor's stated scope (scenario tests).
   Does launching stay in impulsor or move to Centurion?
 - Planar's job ends at the spec bundle, so Planar does not author the loops
