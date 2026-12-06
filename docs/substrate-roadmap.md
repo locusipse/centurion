@@ -10,7 +10,7 @@ The previous roadmap, [roadmap.md](legacy/roadmap.md), is superseded.
 
 | # | Step | Status |
 |---|---|---|
-| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md) phase P5), per [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | Done (2026-12-05) |
+| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5), per [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | Done (2026-12-05) |
 | 2 | Model calls as Lua activities over the process-execution capability, with replay from recorded calls. | Planned; the [next slice](#next-slice-agent-calls-metrics-and-evals), ADR-0059 and ADR-0060 proposed |
 | 3 | A tool-call activity, starting from the existing `workspace.read_file.v1` definition. | Planned |
 | 4 | One short Lua loop that uses both. | Planned; a loop without tools comes first, in the [next slice](#next-slice-agent-calls-metrics-and-evals) |
@@ -62,7 +62,7 @@ file is mentioned, no file is invented, and the summary stays short.
 
 - **Fan-out maps to engine child runs.** Parallel tool calls and subagents run
   as child workflows
-  ([engine ADR-0015](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)).
+  ([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)).
   The tree child ceiling (64 by default, not yet configurable) is the limit to
   watch.
 - **Step 5 needs an engine piece.** Activity progress is recorded but not

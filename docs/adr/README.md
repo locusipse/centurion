@@ -203,12 +203,12 @@ What becomes easier, what becomes harder, what is now a commitment.
 ### Superseded by centurion-engine
 
 As of 2026-12-05 the workflow engine lives in
-[centurion-engine](https://github.com/locumipsum/centurion-engine), which
+[centurion-engine](https://github.com/locusipse/centurion-engine), which
 Centurion will consume ([direction](../direction.md)). The decisions below
 govern engine code that is moving there
-([extraction plan §3](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md)).
+([extraction plan §3](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md)).
 They stay accepted for the copy on `main`, but new engine decisions are made by
-[engine ADRs](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md),
+[engine ADRs](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md),
 not here. The files themselves are unchanged.
 
 | Centurion ADR | Topic | Engine home |
