@@ -22,8 +22,9 @@ Proposals here that change the engine need an engine ADR.
 | Capability | Status | Reference |
 |---|---|---|
 | Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
-| Model-call activity and content-block message format | Planned | [substrate-roadmap.md](substrate-roadmap.md) |
-| Backends: claude -p, replay, Anthropic API | Planned | [substrate-roadmap.md](substrate-roadmap.md) |
+| Model-call activity and content-block message format | Planned; contract proposed | [ADR-0059](adr/0059-model-call-activity-and-content-blocks.md) (proposed), [substrate-roadmap.md](substrate-roadmap.md) |
+| Backends: claude -p, codex, replay, Anthropic API | Planned; claude -p, codex and replay proposed | [ADR-0060](adr/0060-headless-claude-and-codex-backends-and-replay.md) (proposed), [substrate-roadmap.md](substrate-roadmap.md) |
+| Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity |
 | Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
 | Lua loop framework | Planned | — |
@@ -75,6 +76,7 @@ Centurion, not the engine.
 | Transport | No gRPC. Callers reach a daemon over the engine's protocol: a Unix socket, owner-only, length-prefixed JSON frames ([engine ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md)). New socket communication extends that protocol in the engine. |
 | Fan-out | Supported. Parallel tool calls and subagents map to engine child runs ([ADR-0015](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)). |
 | Evals | Pin everything except the model; record cost, tokens and latency on every trace. |
+| Eval files | An eval lives beside the Lua file it evaluates, as `<name>_eval.lua`, like Go's `_test.go` (decided 2026-12-05). Each native activity has a thin Lua module (`claude.lua`, `codex.lua`) for its eval to sit beside, and a loop's eval sits beside the loop. An eval file is declarative: it returns its target, cases and scorers. Evals replay recorded calls by default and call live only when asked (decided 2026-12-06). Detail in [ADR-0061](adr/0061-lua-evals-beside-the-code.md), proposed. |
 | UI | One run-event stream, built once, with two clients: a live TUI first, then a web run page that a pull-request check links to. Comparison views come later from the same history. |
 | C++ and other-language workflows | Parked. |
 
@@ -178,6 +180,10 @@ in efficiency and output.
 
 - **Pin everything but the model:** versioned loops, a fixed case set, and
   scorers independent of the backend that produced the trace.
+- **Evals beside the code:** `<name>_eval.lua` next to the Lua file it
+  evaluates, declarative cases and scorers, run by `centurion eval ./...`,
+  replaying committed recordings unless `--live` (see the Eval files
+  decision; [ADR-0061](adr/0061-lua-evals-beside-the-code.md), proposed).
 - **Measure every call:** cost, tokens and latency on each trace.
 - **Keep blocks modular:** the same loop runs against another model or backend
   by changing one input.
