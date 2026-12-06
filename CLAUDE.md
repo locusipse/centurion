@@ -3,7 +3,8 @@
 Agent-facing harness substrate: the building blocks for constructing, running,
 watching and evaluating agent loops. Loops are Lua workflows on
 [centurion-engine](https://github.com/locumipsum/centurion-engine); model calls
-and tools are native activities. Product shape: CI for agent loops. See
+and tools are activities, which may be Lua over native capabilities
+implemented here. Product shape: CI for agent loops. See
 [docs/direction.md](docs/direction.md).
 
 C++26 with named modules and `import std`, built with CMake presets on the
@@ -46,9 +47,10 @@ Register every new README or spec in this table or from a linked document.
   belongs here, not in the engine. A feature Centurion needs from the engine
   lands there first, then the pin moves here in its own change.
 - **ADR first** for anything that changes Centurion's own contracts: activity
-  contracts (model call, tools, sandbox), the content-block message format and
-  provider adapters, the run-event stream, eval and trace records, Centurion's
-  own tables, security boundaries, or a dependency outside the convention.
+  contracts (model call, tools, sandbox), capabilities and their grants, the
+  content-block message format and provider adapters, the run-event stream,
+  eval and trace records, Centurion's own tables, security boundaries, or a
+  dependency outside the convention.
   Engine-surface changes need an engine ADR. Conventions and the index are in
   [docs/adr/README.md](docs/adr/README.md); accepted ADRs are immutable.
 - **C++** follows the engine's conventions: named modules `centurion.<name>`,
