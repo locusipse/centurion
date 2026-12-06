@@ -2,7 +2,7 @@
 
 An agent-facing harness substrate: the building blocks a person or an agent
 uses to construct, run, watch and evaluate agent loops. Loops are Lua workflows
-on [centurion-engine](https://github.com/locumipsum/centurion-engine); model
+on [centurion-engine](https://github.com/locusipse/centurion-engine); model
 calls and tools are native activities. The product shape is CI for agent loops.
 
 - Direction: [docs/direction.md](docs/direction.md)
@@ -24,10 +24,10 @@ TUI and gRPC contract, is at the tag `legacy/daemon-final` and its docs are in
 ## Build
 
 Needs LLVM clang 23+ with its libc++ modules, CMake 4.5+ and Ninja; see the
-engine's [toolchain guide](https://github.com/locumipsum/centurion-engine/blob/master/docs/toolchain.md).
+engine's [toolchain guide](https://github.com/locusipse/centurion-engine/blob/master/docs/toolchain.md).
 
 ```sh
-git clone --recurse-submodules git@github.com:locumipsum/centurion.git
+git clone --recurse-submodules git@github.com:locusipse/centurion.git
 cd centurion
 make build
 build/debug/bin/centurion version
