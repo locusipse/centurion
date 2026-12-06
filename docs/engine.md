@@ -1,10 +1,10 @@
 # The engine dependency
 
-Centurion runs on [centurion-engine](https://github.com/locumipsum/centurion-engine)
+Centurion runs on [centurion-engine](https://github.com/locusipse/centurion-engine)
 ([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)). The engine is a
 **git submodule** at `extern/centurion-engine`, pinned to an engine commit and
 built from source as a CMake subproject, as
-[impulsor](https://github.com/locumipsum/impulsor/blob/main/docs/engine.md)
+[impulsor](https://github.com/locusipse/impulsor/blob/main/docs/engine.md)
 does. That is ADR-0058's recorded exception to the dependency convention, for
 the first-party engine only: the engine has no releases, and features Centurion
 needs land there first.
@@ -16,7 +16,7 @@ what the bump brings.
 ## Cloning and updating
 
 ```sh
-git clone --recurse-submodules git@github.com:locumipsum/centurion.git
+git clone --recurse-submodules git@github.com:locusipse/centurion.git
 # or, in an existing clone:
 git submodule update --init
 ```
@@ -70,4 +70,4 @@ party.
   Centurion's activities, plus its own `version`. The database is
   `--database`, else `$CENTURION_DATABASE`, else `centurion.db`. The commands
   are documented once, in the engine's
-  [docs/cli.md](https://github.com/locumipsum/centurion-engine/blob/master/docs/cli.md).
+  [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md).

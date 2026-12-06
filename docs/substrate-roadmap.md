@@ -10,7 +10,7 @@ The previous roadmap, [roadmap.md](legacy/roadmap.md), is superseded.
 
 | # | Step | Status |
 |---|---|---|
-| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md) phase P5), per [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | Done (2026-12-05) |
+| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5), per [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | Done (2026-12-05) |
 | 2 | Model calls as Lua activities over the process-execution capability, with replay from recorded calls. | Planned; the [next slice](#next-slice-agent-calls-metrics-and-evals), ADR-0059 and ADR-0060 proposed |
 | 3 | A tool-call activity, starting from the existing `workspace.read_file.v1` definition. | Planned |
 | 4 | One short Lua loop that uses both. | Planned; a loop without tools comes first, in the [next slice](#next-slice-agent-calls-metrics-and-evals) |
@@ -40,7 +40,7 @@ are engine features, and Centurion builds on them after its pin moves.
 
 | # | Piece | Where | Decided by |
 |---|---|---|---|
-| a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. Done (2026-12-06). | centurion-engine | engine ADR-0029 ([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)), ADR-0030 to ADR-0032 ([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)) |
+| a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. Done (2026-12-06). | centurion-engine | engine ADR-0029 ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), ADR-0030 to ADR-0032 ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)) |
 | b | Build them in the engine, with an example consumer that has toy capabilities. Done (2026-12-06): engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94) to [#97](https://github.com/locusipse/centurion-engine/pull/97), the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/master/src/examples/lua-activity/README.md) and [impulsor PR #57](https://github.com/locusipse/impulsor/pull/57). A Lua way for a child run to narrow its grants follows on a new workflow surface. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | the same |
 | c | Accept Centurion's decisions | here | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md), [ADR-0061](adr/0061-lua-evals-beside-the-code.md) |
 | d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | — |
@@ -63,7 +63,7 @@ file is mentioned, no file is invented, and the summary stays short.
 
 - **Fan-out maps to engine child runs.** Parallel tool calls and subagents run
   as child workflows
-  ([engine ADR-0015](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)).
+  ([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)).
   The tree child ceiling (64 by default, not yet configurable) is the limit to
   watch.
 - **Step 5 needs an engine piece.** Activity progress is recorded but not
