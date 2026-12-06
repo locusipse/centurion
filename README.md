@@ -3,7 +3,8 @@
 An agent-facing harness substrate: the building blocks a person or an agent
 uses to construct, run, watch and evaluate agent loops. Loops are Lua workflows
 on [centurion-engine](https://github.com/locusipse/centurion-engine); model
-calls and tools are native activities. The product shape is CI for agent loops.
+calls and tools are activities, which may be Lua over native capabilities
+implemented here. The product shape is CI for agent loops.
 
 - Direction: [docs/direction.md](docs/direction.md)
 - What gets built next: [docs/substrate-roadmap.md](docs/substrate-roadmap.md)
