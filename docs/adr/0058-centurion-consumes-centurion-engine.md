@@ -110,8 +110,8 @@ Adopt option 2.
    modules replace `etc`, so ADR-0028 no longer applies to new code. C++
    conventions follow the engine's
    [conventions](https://github.com/locumipsum/centurion-engine/blob/master/docs/conventions/README.md).
-   Centurion's [coding style guide](../coding_style_guide.md) is updated to
-   point there.
+   Centurion's own C++ style guide, which governed the removed code, moves to
+   `docs/legacy/` with the other retired docs.
 6. **The first binary is `centurion`.** It is built on the engine's runtime
    and CLI, with Centurion's activities registered on the extension
    registry. At P5 it has no activities of its own. A test registers a stub
