@@ -40,8 +40,8 @@ are engine features, and Centurion builds on them after its pin moves.
 | # | Piece | Where | Decided by |
 |---|---|---|---|
 | a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log | centurion-engine | engine ADR-0029 ([proposed](https://github.com/locumipsum/centurion-engine/pull/92)), ADR-0030 to ADR-0032 ([proposed](https://github.com/locumipsum/centurion-engine/pull/93)) |
-| b | Build them in the engine, with an example consumer that has toy capabilities | centurion-engine | the same |
-| c | Accept Centurion's decisions | here | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md), [ADR-0061](adr/0061-lua-evals-beside-the-code.md), and the owner's choice of where recordings come from (ADR-0060 §4) |
+| b | Build them in the engine, with an example consumer that has toy capabilities. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | the same |
+| c | Accept Centurion's decisions | here | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md), [ADR-0061](adr/0061-lua-evals-beside-the-code.md) |
 | d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | — |
 | e | The `process.exec` capability, the supervisor from pull request #21 re-landed, with credential injection and redaction, its grant limits, and the fixture vendor | `src/` | ADR-0060 §1, §5 |
 | f | The `clock` capability | `src/` | ADR-0060 §2 |

@@ -186,9 +186,13 @@ retry rule (direction,
     Not retryable.
   - `rate_limited`: retryable, with the CLI's retry-after when it gives one.
   - `invalid_output`: the reply didn't parse or didn't match
-    `response_schema`. **Not retryable inside the activity,** because a retry
-    would get the same memoized reply back. The workflow decides whether to
-    call again, which is a new model call.
+    `response_schema`. These two activities report it as not retryable,
+    because a retry would get the same memoized reply back, and let the
+    workflow decide whether to call again, which is a new model call. That is
+    how these activities are written, not a platform rule (direction,
+    "Which failures to retry is the author's choice"). Another author may
+    handle a bad reply differently, for example by asking once more inside
+    the activity with the error included, which is a new input.
   - `not_recorded`: a replay substitute had no recording. Not retryable.
 
 ## Alternatives rejected

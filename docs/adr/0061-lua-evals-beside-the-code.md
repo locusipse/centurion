@@ -26,8 +26,8 @@ The owner's decisions on evals:
 - **When evals run** (2026-12-06): by default against recorded responses,
   which is free and fast; live only on request, through a flag or when a new
   model comes out.
-- **Version pinning** (2026-12-06): an archived run stores hashes of the
-  loop, of every Lua activity file it used, and of the Centurion build.
+- **Version pinning** (2026-12-06): every run records hashes of the loop, of
+  every Lua activity file it used, and of the Centurion build.
 
 An earlier draft of this ADR, in the same pull request, evaluated thin Lua
 modules wrapping a native activity, and replayed a `replay` backend. The
@@ -76,6 +76,12 @@ return {
 - **`cases`** is a list. `cases_from = "<pattern>"` reads a case set kept as
   files instead, and `testdata(path)` reads one file. Case files are part of
   the pinned inputs.
+- **The eval's data folder** is `testdata/<name>_eval/`, one subfolder per
+  eval, holding its case files and its recordings, the way Go keeps fixtures
+  in `testdata` (decided by the owner on 2026-12-06; not final, and
+  restructured later if it gets unwieldy). The eval file itself stays flat,
+  beside its activity. The library folder's own name and place in this
+  repository are chosen when it is created.
 - **`scorers`** are plain Lua functions over the case and the target's
   output. They run in the engine's workflow sandbox, so they are deterministic
   and can't do I/O. A scorer that needs judgment, such as a model grading a
@@ -123,12 +129,10 @@ centurion eval [--live] [--model M] [--json] [--run NAME] [packages…]
   ([ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md)
   §3). The target's Lua runs in full against recorded output. A missing
   recording fails the case as `not_recorded`, naming the call.
-- **With `--live`,** the real capabilities run, and the calls land in the
-  effect log. Where they go next, and so where replay reads them from, is the
-  owner's choice in
-  [ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md) §4.
-  The recommendation there is files beside the eval, in which case `--live`
-  also rewrites them.
+- **With `--live`,** the real capabilities run, the calls land in the effect
+  log, and the eval's recordings are refreshed by exporting them from it
+  ([ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md)
+  §4). An eval never reads an earlier run in the database.
 - **"When a new model comes out"** is `centurion eval --live --model M`. What
   triggers it, such as a CI job watching a model list, is not designed here.
 
@@ -143,8 +147,9 @@ The parent run records:
 - the hashes of the case files and recordings;
 - the model override.
 
-This is the owner's version-pinning rule applied to an eval. A rerun can say
-exactly what differs.
+Every run records the hashes of its loop, its Lua activity files and the
+Centurion build (direction, decided 2026-12-06), so an eval's runs carry
+them already. A rerun can say exactly what differs.
 
 ### 6. The report, and metrics
 
@@ -184,17 +189,6 @@ exactly what differs.
   reports carry their cost.
 - Fork-and-compare, and result caching across a variants-by-cases matrix,
   stay out of this slice (direction, Evals, proposed).
-
-## Open for the owner
-
-- **Where case files and recordings sit.** The library folder is flat. A
-  sibling folder per eval (Go's `testdata/` idiom, for example
-  `testdata/claude_call_eval/`) keeps the folder's Lua files flat but adds a
-  folder. Cases inline in the eval file, with recordings in one file per eval
-  beside it (`claude_call_eval.recorded.json`), keeps it strictly flat. This
-  depends on the choice in
-  [ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md) §4.
-- **The library folder's name and place** in this repository is not decided.
 
 ## References
 

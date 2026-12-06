@@ -25,7 +25,8 @@ It also settles:
 - **Secrets.** Credentials never enter Lua, and redaction happens at the
   capability boundary, before anything is written (Secrets and retention).
 - **Where evals get their responses.** They run against recorded responses by
-  default, and live only on request (Evals, "When evals run").
+  default, and live only on request; the recordings are files committed
+  beside the eval (Evals).
 - **The effect log.** Every capability call is recorded with its input and
   output (The effect log).
 
@@ -103,22 +104,24 @@ implementation of the engine's capability interface.
   activity's metrics as `replayed`.
 - **The clock is not replayed.** It runs for real in an eval.
 
-### 4. Where the recordings come from: a choice for the owner
+### 4. Recordings are files beside the eval, refreshed from the effect log
 
-Every live call already lands in the effect log, already redacted. So
-whatever the eval replays, the effect log is where it was first recorded. The
-open choice is where an eval reads recorded responses from.
+Decided by the owner on 2026-12-06.
 
-| Option | How it works | For | Against |
-|---|---|---|---|
-| **A. Files beside the eval, exported from the effect log** | `centurion eval --live` runs the cases, then exports each case's `process.exec` calls from the effect log to files committed beside the eval. Replay reads the files. | CI replays with no database and no login. A changed recording shows in the pull request's diff. | Two copies of the same call: the log and the file. Prompts and outputs land in the repository. |
-| **B. The effect log of an earlier run** | An eval names a baseline run, or an archived benchmark run. Replay reads that run's effect log directly. | One source of truth. Nothing is committed. Archived runs become replay sources for free. | CI needs the database or an archive of it. A recording can't be reviewed in a pull request. Retention and capture `metadata` can remove what replay needs. |
-
-**Recommended: A.** Evals live beside the code, and their recorded responses
-should too, reviewed in the same pull request. B stays available later for
-re-running archived runs as benchmarks, which read their own effect log. The
-earlier draft's recordings, keyed by the model request, are dropped under
-either option: a recording is a capability call now.
+- **An eval's recorded responses are files committed beside the eval,** in
+  its data folder `testdata/<name>_eval/`
+  ([ADR-0061](0061-lua-evals-beside-the-code.md) §1). Replay reads only
+  those files.
+- **A live run refreshes them.** `centurion eval --live` runs the cases, then
+  exports each case's `process.exec` calls from the effect log, already
+  redacted at the capability boundary, into the files.
+- **An eval never reads an earlier run in the database,** so CI needs no
+  database and no login, and a changed recording shows in the pull request's
+  diff.
+- **The earlier draft's recordings, keyed by the model request, are
+  dropped.** A recording is a capability call now.
+- Recorded prompts and outputs land in the repository. A case that would
+  record something private uses inputs that are safe to commit.
 
 ### 5. Tests
 

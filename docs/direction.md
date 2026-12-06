@@ -118,7 +118,7 @@ and cache hints, travel in the extras field.
 |---|---|---|
 | Headless Claude Code (`claude -p`) | First live backend | Own system prompt; tools and MCP servers off; one turn; JSON output; run from an empty directory. |
 | Headless Codex | Second live backend | The same stripped-down treatment. Flags checked on 2026-12-06 ([ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), proposed). |
-| Replay | Development and tests | Returns recorded results at no cost. Where an eval's recorded responses come from is [open](#open-questions). |
+| Replay | Development and tests | Returns recorded results at no cost, from files committed beside the eval ([Evals](#evals)). |
 | Local model | Plumbing tests | Any OpenAI-compatible local server. |
 | Anthropic API | The target | The activity is designed to this shape. CI needs it, because a subscription login does not fit there, so this adapter moves up. |
 | OpenAI, OpenRouter | Later | Adapters behind the same interface. |
@@ -156,6 +156,12 @@ Decided 2026-12-05 and 2026-12-06. The engine interface is engine ADR-0030
 - **The grant is on the run, not on the capability,** so a PR loop can have
   read-only files while a build loop has write access to its sandbox. An
   activity can call exactly the capabilities its run was granted.
+- **One authorization rule** (decided 2026-12-06). Anything that uses a
+  capability needs the run's grant for it, whether a Lua activity or a native
+  one. A native activity that declares no capabilities is unaffected.
+- **A child run may only drop grants** in this slice, not narrow a grant's
+  limits (decided 2026-12-06). That is a known limit: it will matter when a
+  build loop fans out over different paths.
 - **The list to start from:** process execution, HTTP, file read and clock.
   Credentials are handled inside process execution and HTTP. The set is not
   final.
@@ -194,9 +200,12 @@ Retries:
   recorded no result runs again on the retry.
 - **A call that changes something outside can be marked once.** It is an
   option on the call, written in the Lua activity. If the outcome of a once
-  call is unclear, it is not run again blindly: the activity stops, or it
-  first runs a check the author supplied that answers whether the thing
-  already happened.
+  call is unclear, it is not run again blindly: it first runs a check the
+  author supplied that answers whether the thing already happened. Without a
+  check, the activity parks or fails (decided 2026-12-06). The run sets which
+  is the default, and a call can override it. The overall default is park,
+  with a timeout that turns into a fail. A run with nobody watching, such as
+  CI, sets fail.
 - **A capability carries its own default.** Clock, file read and a model call
   default to run again. A capability that changes something outside, such as
   posting a comment or pushing, defaults to once. **Process execution defaults
@@ -207,6 +216,16 @@ Retries:
 - **Latency comes from each call's own record,** because a retry that mixes
   recorded and fresh clock readings would give wrong latencies.
 - **The effect log keeps every attempt,** so the cost of retries stays visible.
+- **A run that doesn't store payloads still memoizes** (decided 2026-12-06).
+  Results stay in memory while the run is alive, so an ordinary retry
+  memoizes and nothing sensitive is written to disk. After a crash the memory
+  is gone, but the effect log still knows which calls finished: a finished
+  call that defaults to run again runs again, and a finished once call with no
+  stored result parks or fails, as above. It is never run a second time
+  blindly.
+- **Which failures to retry is the author's choice.** The platform gives an
+  activity a way to fail as not retryable, and sets no rule beyond that
+  (decided 2026-12-06).
 - **A retry does not pay twice.** A model call with the same input as a
   recorded call returns the recorded result, under the memoize rule.
 
@@ -256,6 +275,10 @@ Decided 2026-12-06.
 
 - **Centurion has a Lua library folder, flat:** one file per activity, with
   its eval beside it, for example `claude_call.lua` and `claude_call_eval.lua`.
+- **An eval's data goes in a folder,** with one subfolder per eval for its
+  recordings and case files, the way Go keeps fixtures in `testdata`:
+  `testdata/<name>_eval/` (decided 2026-12-06; not final, and restructured
+  later if it gets unwieldy).
 - **Loops follow the same rule.**
 - **A bundle uses the same layout** inside the bundle.
 - **The loop authoring skills live in this repository, as a plugin folder.**
@@ -325,6 +348,10 @@ in efficiency and output.
 - **When evals run** (decided 2026-12-06): by default against recorded
   responses, which is free and fast; live only on request, through a flag or
   when a new model comes out.
+- **Recorded responses are files committed beside the eval** (decided
+  2026-12-06). A live run (`--live`) refreshes them by exporting from the
+  effect log. An eval never reads an earlier run in the database, so CI needs
+  no database.
 - **Measure every call:** cost, tokens and latency on each trace.
 - **Keep blocks modular:** the same loop runs against another model or backend
   by changing one input.
@@ -468,9 +495,9 @@ The flow:
 3. The loop and the bundle are submitted together and run durably in
    Centurion.
 
-*Proposed, not decided:* a run records the exact loop that ran, because a
-generated loop differs each time. (For archived runs, see the hashes under
-[Archived runs as benchmarks](#archived-runs-as-benchmarks).)
+**Every run records the exact code it ran** (decided 2026-12-06), because a
+generated loop differs each time: hashes of the loop, of every Lua activity
+file it used, and of the Centurion build, recorded when it runs.
 
 **Where they live** (decided 2026-12-06): in this repository, as a plugin
 folder, versioned with the Lua framework and the capability list.
@@ -551,9 +578,9 @@ pinned sandbox image.
   compared.
 - **Pin the environment.** The sandbox image is archived with the run, so a
   rebuild does not fail for reasons unrelated to the method.
-- **Pin the code** (decided 2026-12-06). An archived run stores hashes of the
+- **Pin the code** (decided 2026-12-06). Every run records hashes of the
   loop, of every Lua activity file it used, and of the Centurion build, so a
-  re-run can say exactly what differs.
+  re-run of an archived run can say exactly what differs.
 - **Re-runs cost fresh tokens;** caching cannot help on a new model. Centurion
   shows an estimated cost up front from the archived token counts and caps the
   re-run with a budget. Whether to spend is the team's call.
@@ -639,10 +666,6 @@ Human gates have engine support: durable pause, resume and cancel; the
 - Is the rule that an activity does not decide what the loop does next
   enforced at all, for example by a call limit carried on a grant, or does it
   stay a convention?
-- Where do an eval's recorded responses come from: files committed beside the
-  eval, exported from the effect log, or the effect log of an earlier run? See
-  [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)
-  (proposed).
 
 ## Gaps
 
