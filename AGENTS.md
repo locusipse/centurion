@@ -29,6 +29,7 @@ long-running, over the engine's socket protocol. No gRPC.
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
+| Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md) |
 
 Register every new README or spec in this table or from a linked document.
 
@@ -40,6 +41,13 @@ Register every new README or spec in this table or from a linked document.
   families over Centurion's runtime options, plus `version`.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
   lint, as in impulsor. `extern/centurion-engine/`: the engine.
+
+## Owning product and inbox
+
+Centurion owns this repository ([product map](https://github.com/locusipse/products/blob/main/AGENTS.md#product-map)). To raise a need or hand
+off work, add a file to [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox) in the products repository.
+Before starting work, check that inbox for items addressed to this
+repository. How it works: [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md).
 
 ## Rules
 

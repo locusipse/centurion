@@ -611,10 +611,8 @@ engine hands over the next event and gets commands back), avoiding a coroutine
 suspended across a language boundary; binding external libraries mostly in
 activities unless the library is pure.
 
-**Handing ideas to running sessions.** Ideas and consumer requests go in the
-product inbox
-([products/centurion/inbox](https://github.com/locusipse/products/blob/main/centurion/inbox/README.md)),
-one file per item. A session sees an item only when it checks the inbox.
+**Handing ideas to running sessions** is no longer parked: decided
+2026-12-06 as [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md).
 
 ## Engine constraints
 
