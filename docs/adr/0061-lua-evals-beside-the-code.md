@@ -109,7 +109,7 @@ centurion eval [--live] [--model M] [--json] [--run NAME] [packages…]
 
 - **One parent run per eval file:** the framework's `eval` workflow, which
   loads the eval file as a module (engine ADR-0029,
-  [proposed](https://github.com/locumipsum/centurion-engine/pull/92)).
+  [accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)).
 - **One child run per case** (engine ADR-0015 fan-out), with a concurrency
   bound. Each child calls the target and returns its output. The parent
   applies the scorers, then completes with the results.
@@ -183,7 +183,7 @@ them already. A rerun can say exactly what differs.
   request. `centurion eval ./...` is the substrate's `go test ./...`.
 - Evals depend on the engine: Lua modules (ADR-0029, to load the eval file),
   capabilities with substitutes (ADR-0030), Lua activities (ADR-0031) and the
-  effect log (ADR-0032), all proposed.
+  effect log (ADR-0032), all accepted on 2026-12-06 and not yet built.
 - Recorded runs prove the activity and the loop are wired correctly and parse
   what the CLI returned. Claims about quality come from `--live` runs, whose
   reports carry their cost.
@@ -198,6 +198,6 @@ them already. A rerun can say exactly what differs.
 - [ADR-0059](0059-model-calls-as-lua-activities-and-content-blocks.md),
   [ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md).
 - centurion-engine: ADR-0015 (child workflows); ADR-0029
-  ([proposed](https://github.com/locumipsum/centurion-engine/pull/92));
+  ([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md));
   ADR-0030 to ADR-0032
-  ([proposed](https://github.com/locumipsum/centurion-engine/pull/93)).
+  ([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)).

@@ -15,7 +15,7 @@ clock, to measure latency. Credentials stay inside process execution, and
 nothing else stays in C++ (Capabilities and grants, decided 2026-12-06).
 Every Centurion capability is implemented in Centurion, against the engine's
 interface (engine ADR-0030,
-[proposed](https://github.com/locumipsum/centurion-engine/pull/93)).
+[accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)).
 
 It also settles:
 
@@ -165,4 +165,4 @@ catch flag drift when a CLI updates.
   [ADR-0061](0061-lua-evals-beside-the-code.md), ADR-0040 (contained
   execution).
 - centurion-engine: ADR-0030, ADR-0031 and ADR-0032
-  ([proposed](https://github.com/locumipsum/centurion-engine/pull/93)).
+  ([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)).
