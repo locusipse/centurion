@@ -109,7 +109,7 @@ centurion eval [--live] [--model M] [--json] [--run NAME] [packages…]
 
 - **One parent run per eval file:** the framework's `eval` workflow, which
   loads the eval file as a module (engine ADR-0029,
-  [accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)).
+  [accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
 - **One child run per case** (engine ADR-0015 fan-out), with a concurrency
   bound. Each child calls the target and returns its output. The parent
   applies the scorers, then completes with the results.
@@ -198,6 +198,6 @@ them already. A rerun can say exactly what differs.
 - [ADR-0059](0059-model-calls-as-lua-activities-and-content-blocks.md),
   [ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md).
 - centurion-engine: ADR-0015 (child workflows); ADR-0029
-  ([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md));
+  ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md));
   ADR-0030 to ADR-0032
-  ([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)).
+  ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).

@@ -24,7 +24,7 @@ Proposals here that change the engine need an engine ADR.
 | Capability | Status | Reference |
 |---|---|---|
 | Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
-| Capability interface, grants on the run, Lua activities, effect log (engine) | Planned; engine ADRs accepted (2026-12-06), not built | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0030 to ADR-0032 ([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)) |
+| Capability interface, grants on the run, Lua activities, effect log (engine) | Planned; engine ADRs accepted (2026-12-06), not built | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0030 to ADR-0032 ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)) |
 | Process-execution and clock capabilities (Centurion) | Planned | [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (proposed) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [substrate-roadmap.md](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Planned; Claude Code, Codex and replay proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (both proposed) |
@@ -142,7 +142,7 @@ fees. Known limits of the stripped-down `claude -p` backend:
 ## Capabilities and grants
 
 Decided 2026-12-05 and 2026-12-06. The engine interface is engine ADR-0030
-([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)).
+([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
 
 - **A capability is the native C++ part.** Capabilities are the only code
   that touches the world: run a process, make an HTTP request, read a file,
@@ -173,7 +173,7 @@ Decided 2026-12-05 and 2026-12-06. The engine interface is engine ADR-0030
 ## Lua activities and retries
 
 Decided 2026-12-05 and 2026-12-06. The engine surface is engine ADR-0031
-([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)).
+([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
 
 - **Lua activities exist.** As in Temporal, an activity is where
   non-deterministic work happens. Workflow Lua stays deterministic and is
@@ -239,7 +239,7 @@ Safety of an agent-written Lua activity:
 ## The effect log
 
 Decided 2026-12-05. The engine side is engine ADR-0032
-([accepted 2026-12-06](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md)).
+([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
 
 - **A capability records itself.** Calling a capability logs its input and
   output automatically. No activity author has to remember to log.
