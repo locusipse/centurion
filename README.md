@@ -13,9 +13,10 @@ calls and tools are native activities. The product shape is CI for agent loops.
 **Status, 2026-12-05:** Centurion builds on centurion-engine
 ([ADR-0058](docs/adr/0058-centurion-consumes-centurion-engine.md)). The
 `centurion` binary has only `version`, and no Centurion activity exists yet;
-the model-call activity is the next roadmap step. The previous product, the
-`centuriond` daemon with its console, TUI and gRPC contract, is retired: its
-code is at the tag `legacy/daemon-final` and its docs are in
+the model-call activity is the next roadmap step. `centuriond` is rebuilt on
+the engine later (roadmap step 4b), with the on-demand daemon and idle
+cooldown. The previous product's code, the old `centuriond` with its console,
+TUI and gRPC contract, is at the tag `legacy/daemon-final` and its docs are in
 [docs/legacy/](docs/legacy/).
 
 ## Build

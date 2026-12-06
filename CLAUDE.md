@@ -10,8 +10,10 @@ C++26 with named modules and `import std`, built with CMake presets on the
 engine's toolchain, and laid out like centurion-engine and impulsor
 ([ADR-0058](docs/adr/0058-centurion-consumes-centurion-engine.md)). The engine
 is a submodule at `extern/centurion-engine` ([docs/engine.md](docs/engine.md)).
-The previous product (the `centuriond` daemon, console, TUI and gRPC contract)
-is retired; its code is at the tag `legacy/daemon-final`.
+The previous product's code (the old `centuriond`, console, TUI and gRPC
+contract) is at the tag `legacy/daemon-final`. `centuriond` comes back on the
+engine (roadmap step 4b): in-process, on demand with an idle cooldown, or
+long-running, over the engine's socket protocol. No gRPC.
 
 ## Context routing table
 
