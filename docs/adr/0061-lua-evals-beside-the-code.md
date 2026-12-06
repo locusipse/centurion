@@ -183,7 +183,8 @@ them already. A rerun can say exactly what differs.
   request. `centurion eval ./...` is the substrate's `go test ./...`.
 - Evals depend on the engine: Lua modules (ADR-0029, to load the eval file),
   capabilities with substitutes (ADR-0030), Lua activities (ADR-0031) and the
-  effect log (ADR-0032), all accepted on 2026-12-06 and not yet built.
+  effect log (ADR-0032), all accepted and built in the engine on 2026-12-06;
+  Centurion's engine pin has not moved to them yet.
 - Recorded runs prove the activity and the loop are wired correctly and parse
   what the CLI returned. Claims about quality come from `--live` runs, whose
   reports carry their cost.
