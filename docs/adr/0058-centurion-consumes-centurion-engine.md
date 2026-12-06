@@ -1,4 +1,4 @@
-# 0058 — Centurion consumes centurion-engine, and the daemon product retires
+# 0058 — Centurion consumes centurion-engine; the old daemon's code retires and `centuriond` is rebuilt on the engine
 
 - Status: accepted
 - Date: 2026-12-05
@@ -6,7 +6,7 @@
 - Accepted-by: the owner (human operator)
 - Accepted-on: 2026-12-05
 - Ratification: independent
-- Ratification-evidence: centurion pull request #26 — the owner chose option 2 (fresh start) over the two alternatives, and confirmed that no existing Centurion database needs its data kept.
+- Ratification-evidence: centurion pull request #26 — the owner chose option 2 (fresh start) over the two alternatives, and confirmed that no existing Centurion database needs its data kept. Before merge, the owner amended it the same day: `centuriond` is rebuilt on the engine (decision 7), with the on-demand daemon and idle cooldown kept, and no gRPC.
 
 ## Context
 
@@ -42,10 +42,16 @@ stays. That question decides P5's size, so this ADR answers it.
 
 Facts that bear on it:
 
-- **No step of the substrate roadmap needs the daemon.** It needs a
-  model-call activity, a tool-call activity, a Lua loop, a TUI that watches
-  a run, an API adapter and CI use. The engine runs in-process against one
-  SQLite file, as impulsor's `impulsor` binary does.
+- **Roadmap steps 2 to 4 don't need a daemon.** They need a model-call
+  activity, a tool-call activity and a Lua loop, and the engine runs
+  in-process against one SQLite file, as impulsor's `impulsor` binary does.
+  A daemon matters from the TUI on (step 5), which watches a running loop.
+- **The daemon's lifecycle is worth keeping; its code isn't.** The on-demand
+  daemon a CLI spawns and that retires when idle
+  ([ADR-0049](0049-on-demand-shared-host-ownership.md),
+  [ADR-0050](0050-host-retirement-and-admission-drain-serialization.md),
+  [ADR-0053](0053-daemon-composed-host-lifecycle.md)) is how the owner wants
+  to use Centurion. Its implementation sits on the embedded engine and gRPC.
 - **No database needs migrating.** The daemon's database defaults to a
   relative `centurion.db`. The last installed release on the owner's machine
   is from 2026-07-17, and there is no database under `~/.centurion`. The
@@ -83,11 +89,11 @@ Facts that bear on it:
 
 Adopt option 2.
 
-1. **The old product retires.** Before anything is removed, tag `main` as
-   `legacy/daemon-final`. Then remove from `main` the daemon, the console
-   CLI, the TUI, the `centurion.v1` contract and gRPC, the embedded engine
-   modules, the migrations, their tests, and the vendored packages only they
-   use. The tag keeps the code readable. Accepted ADRs stay as the record;
+1. **The old product's code retires.** Before anything is removed, tag
+   `main` as `legacy/daemon-final`. Then remove from `main` the daemon's
+   code, the console CLI, the TUI, the `centurion.v1` contract and gRPC, the
+   embedded engine modules, the migrations, their tests, and the vendored
+   packages only they use. The tag keeps the code readable. Accepted ADRs stay as the record;
    docs that describe only removed code move to `docs/legacy/`.
 2. **What carries over is design, not code.** This includes the tool
    definition shape, the capability vocabulary and handle-based containment
@@ -117,6 +123,27 @@ Adopt option 2.
    registry. At P5 it has no activities of its own. A test registers a stub
    activity and runs a Lua workflow through it to completion. Roadmap step 2
    adds the first real one.
+7. **`centuriond` is rebuilt on the engine.** It is the engine's daemon
+   ([engine ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md))
+   composed with Centurion's activities, so it is the single owner of run
+   evaluation for one database. A Centurion loop runs in one of three ways:
+   - **in-process,** directly in the `centurion` CLI (`--local`), with no
+     daemon;
+   - **on demand:** the CLI starts `centuriond` when none is running, joins
+     it, and the daemon retires after an idle cooldown, as before;
+   - **long-running:** `centuriond` started explicitly, kept up until it is
+     stopped.
+
+   **No gRPC.** Callers reach the daemon over the engine's protocol: a Unix
+   socket, owner-only, with length-prefixed JSON frames (ADR-0014). Any new
+   socket communication uses that protocol, extended in the engine.
+   **Engine first.** The transport and the on-demand lifecycle (exclusive
+   startup, join, stale-endpoint recovery, idle retirement) are generic, so
+   they land in the engine, where media-vault can use them too. The old
+   ADR-0049, ADR-0050, ADR-0051 and ADR-0053 are the design reference. The
+   engine needs an ADR for the on-demand lifecycle; ADR-0014 covers the
+   transport. `centuriond` comes after both, in its own roadmap step, and
+   isn't part of P5.
 
 ### Exit criteria for P5
 
@@ -129,22 +156,25 @@ Adopt option 2.
 
 ## Consequences
 
-- direction.md's open question about the daemon is answered: the daemon,
-  gRPC transport and console do not stay. Following the direction-first
-  rule, direction.md changes before the other docs.
+- direction.md's open question about the daemon is answered: the old
+  daemon's code, the gRPC transport and the console do not stay, and
+  `centuriond` is rebuilt on the engine with the same three ways to run.
+  Following the direction-first rule, direction.md changes before the other
+  docs.
 - The schema baseline, backfills and store split for Centurion in the
   extraction plan's P5 are dropped.
 - Centurion's later tables (tool ledger, eval records) become a consumer
   migration series in the engine's database file, as impulsor's are (engine
   ADR-0005, gap G6). Each one needs its own ADR when it is introduced.
 - Engine [ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md)
-  (shared engine daemon; accepted, no code) assumes `centuriond` keeps
-  serving its CLI and TUI. That assumption no longer holds. Whether the engine
-  keeps, supersedes or revises ADR-0014 is the engine's decision, and roadmap
-  step 5 (the TUI) will need an answer about where the run-event stream is
-  served.
-- The console, the TUI and the gRPC transport are gone until something
-  rebuilds them for the substrate. Nothing on the roadmap uses them.
+  (shared engine daemon; accepted, no code) holds: `centuriond` is the
+  Centurion-side daemon it describes, built with `transport::serve` from
+  Centurion's own binary. Its context still describes the old `centuriond`
+  with gRPC; the engine updates that when it builds the transport.
+- The run-event stream is served by `centuriond`, through the engine's
+  `run.follow`. The TUI (roadmap step 5) is a client of it.
+- Between this change and the rebuilt `centuriond`, Centurion runs only
+  in-process. The console and the old TUI are gone; the new TUI is step 5.
 - Centurion ADRs 0001 to 0057 that govern removed code stay accepted as
   history. The ADR index says which decisions still apply.
 - Centurion's guide (`CLAUDE.md`), README and build docs are rewritten for
@@ -169,6 +199,11 @@ Each item is one pull request, in order.
    and mark P5 done in the engine's extraction plan.
 
 ## References
+
+- Old lifecycle design: [ADR-0049](0049-on-demand-shared-host-ownership.md),
+  [ADR-0050](0050-host-retirement-and-admission-drain-serialization.md),
+  [ADR-0051](0051-bounded-shutdown-and-the-independent-force-deadline.md),
+  [ADR-0053](0053-daemon-composed-host-lifecycle.md).
 
 - [direction.md](../direction.md): open questions, implementation status.
 - [substrate-roadmap.md](../substrate-roadmap.md): step 1.

@@ -14,7 +14,8 @@ The previous roadmap, [roadmap.md](roadmap.md), is superseded.
 | 2 | A model-call activity with the stripped-down `claude -p` backend and a replay backend. | Planned |
 | 3 | A tool-call activity, starting from the existing `workspace.read_file.v1` definition. | Planned |
 | 4 | One short Lua loop that uses both. | Planned |
-| 5 | A live TUI that watches that run. | Planned |
+| 4b | `centuriond` on the engine ([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7): the engine's socket transport (engine ADR-0014) and on-demand lifecycle land in the engine first, then `centuriond` composes them with Centurion's activities. The CLI runs a loop in-process, in an on-demand daemon with an idle cooldown, or in a long-running one. | Planned |
+| 5 | A live TUI that watches that run, as a client of `centuriond`'s run-event stream. | Planned |
 | 6 | The Anthropic API adapter, so the loop can run in CI. | Planned |
 | 7 | The PR triage loop in shadow mode on centurion-engine's own pull requests, as one CI step. | Planned |
 | 8 | A web run page that the pull-request comment links to. | Planned |

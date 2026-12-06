@@ -27,15 +27,16 @@ Proposals here that change the engine need an engine ADR.
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity |
 | Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
 | Lua loop framework | Planned | — |
+| `centuriond` on the engine: in-process, on demand with idle cooldown, long-running | Planned | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7; engine ADR-0014 (transport) and an engine ADR for the on-demand lifecycle |
 | Run-event stream, TUI, web run page | Planned | — |
 | PR triage loop | Planned | — |
 | Build loop, attachments, archived-run benchmarks | Planned | — |
 | Loop authoring skills and agent | Planned | [Loop authoring skills and agent](#loop-authoring-skills-and-agent); [substrate-roadmap.md](substrate-roadmap.md) step 9 |
 
 The daemon (`centuriond`), console CLI and embedded engine modules on `main`
-are the previous product. They retire: [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)
-tags them as `legacy/daemon-final` and removes them from `main`, and Centurion
-is rebuilt on the engine.
+are the previous product. Their code retires: [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)
+tags it as `legacy/daemon-final` and removes it from `main`. Centurion is
+rebuilt on the engine, and so is `centuriond`.
 
 ## Direction
 
@@ -69,7 +70,9 @@ Centurion, not the engine.
 | Provider order | Anthropic first. OpenAI and OpenRouter follow as adapters. |
 | First backends | Headless Claude Code and headless Codex, stripped down to a single model call; temporary adapters on the way to direct API calls. |
 | Vendor agents | Centurion has no activity that hands a whole task to a vendor's agent (decided 2026-12-05). Whole-prompt runs belong to impulsor, which drives whole agents from the outside. Centurion owns every step of a loop itself, so each model call is recorded and comparable. The `provider.agent.<vendor>` activity on unmerged pull request #21 is dropped, and that branch's ADR-0073 is not carried over. |
-| The previous product | Retired (decided 2026-12-05, [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)). The daemon, console, TUI, `centurion.v1` gRPC contract and embedded engine are tagged `legacy/daemon-final` and removed from `main`. Centurion is rebuilt on the engine as a submodule, with the engine's toolchain and libraries. Designs carry over, not code, and no database is migrated. |
+| The previous product | Its code retires (decided 2026-12-05, [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)). The old daemon, console, TUI, `centurion.v1` gRPC contract and embedded engine are tagged `legacy/daemon-final` and removed from `main`. Centurion is rebuilt on the engine as a submodule, with the engine's toolchain and libraries. Designs carry over, not code, and no database is migrated. |
+| `centuriond` | Rebuilt on the engine (decided 2026-12-05, [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)): the engine's daemon composed with Centurion's activities. A loop runs in-process in the `centurion` CLI, in an on-demand daemon the CLI starts and that retires after an idle cooldown, or in a long-running daemon. The transport and the on-demand lifecycle land in the engine first. |
+| Transport | No gRPC. Callers reach a daemon over the engine's protocol: a Unix socket, owner-only, length-prefixed JSON frames ([engine ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md)). New socket communication extends that protocol in the engine. |
 | Fan-out | Supported. Parallel tool calls and subagents map to engine child runs ([ADR-0015](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)). |
 | Evals | Pin everything except the model; record cost, tokens and latency on every trace. |
 | UI | One run-event stream, built once, with two clients: a live TUI first, then a web run page that a pull-request check links to. Comparison views come later from the same history. |
@@ -406,11 +409,6 @@ Human gates have engine support: durable pause, resume and cancel; the
   concurrency, not rate) and exclusive keys
   ([ADR-0023](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0023-deduplicated-starts-and-exclusive-keys.md);
   accepted, not built).
-- Where is the run-event stream served, now that the daemon retires
-  ([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md))? Engine
-  [ADR-0014](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md)
-  (shared engine daemon; accepted, no code) assumed `centuriond` kept serving
-  its CLI and TUI. Roadmap step 5 (the TUI) needs the answer.
 - Planar's conductor plugin uses impulsor to launch real Planar runs in
   host sessions, which is outside impulsor's stated scope (scenario tests).
   Does launching stay in impulsor or move to Centurion?
