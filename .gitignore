@@ -1,2 +1,22 @@
 # git worktrees
 .worktrees/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# C++ build (CMake presets build into build/<preset>)
+build/
+CMakeUserPresets.json
+compile_commands.json
+Testing/
+.cache/
+doxygen-lint-output/
+*.log
+
+# Local databases made by running centurion from the repository root
+/*.db
+/*.db-wal
+/*.db-shm

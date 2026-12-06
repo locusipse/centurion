@@ -3,7 +3,8 @@
 How to decide *where* a piece of documentation goes, *what voice* it uses, and
 *how to keep it from rotting*. This governs prose documentation — directory
 READMEs and `docs/` pages. It does **not** cover in-code comments or Doxygen
-(that policy lives in [coding_style_guide.md](legacy/coding_style_guide.md)) or the ADR process
+(that policy lives in the engine's [conventions](https://github.com/locumipsum/centurion-engine/blob/master/docs/conventions/README.md),
+which Centurion follows) or the ADR process
 (that lives in [adr/README.md](adr/README.md)); it references both at the seam.
 
 This guide is itself normative and timeless — it describes rules, not an

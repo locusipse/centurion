@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 4.5)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+  message(FATAL_ERROR "In-source builds are not supported. Use a preset: cmake --preset debug")
+endif()
+
+# Must precede project() so the C++ compiler is detected with std-module support.
+include(cmake/import-std-gate.cmake)
+
+project(centurion
+  VERSION 0.2.0
+  DESCRIPTION "Agent-facing harness substrate: agent loops as Lua workflows on centurion-engine"
+  LANGUAGES C CXX)
+
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS CENTURION_LLVM_MIN_MAJOR)
+  message(FATAL_ERROR
+    "centurion requires LLVM clang ${CENTURION_LLVM_MIN_MAJOR}+ selected by cmake/llvm-toolchain.cmake; "
+    "got ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}. Configure through a preset.")
+endif()
+
+# CMake 4.5 reports a toolchain that cannot provide `import std` through this message.
+if(CMAKE_CXX_COMPILER_IMPORT_STD_ERROR_MESSAGE)
+  message(FATAL_ERROR "${CMAKE_CXX_COMPILER} cannot provide `import std`: ${CMAKE_CXX_COMPILER_IMPORT_STD_ERROR_MESSAGE}")
+endif()
+
+include(CTest)
+include(cmake/dependencies.cmake)
+include(cmake/architecture.cmake)
+include(cmake/targets.cmake)
+include(cmake/lint.cmake)
+
+# centurion-engine, from the git submodule at extern/centurion-engine (ADR-0058, docs/engine.md). Its
+# sanitizer follows this build's; only the engine targets linked here are built.
+set(CENTURION_ENGINE_SANITIZER "${CENTURION_SANITIZER}" CACHE STRING "" FORCE)
+add_subdirectory(extern/centurion-engine EXCLUDE_FROM_ALL SYSTEM)
+
+add_subdirectory(src)
+
+# The ADR ratification convention (docs/adr/README.md), checked as tests.
+if(BUILD_TESTING)
+  add_test(NAME centurion.docs.adr-ratification
+           COMMAND "${PROJECT_SOURCE_DIR}/scripts/check-adr-ratification.sh"
+           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+  add_test(NAME centurion.docs.adr-ratification.self-test
+           COMMAND "${PROJECT_SOURCE_DIR}/scripts/check-adr-ratification.sh" --self-test
+           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+  set_tests_properties(centurion.docs.adr-ratification centurion.docs.adr-ratification.self-test
+                       PROPERTIES LABELS "docs")
+endif()
+
+centurion_check_architecture()
+centurion_write_test_manifest()

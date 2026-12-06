@@ -1,0 +1,3 @@
+[submodule "extern/centurion-engine"]
+	path = extern/centurion-engine
+	url = ../centurion-engine.git

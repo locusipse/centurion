@@ -6,12 +6,12 @@ watching and evaluating agent loops. Loops are Lua workflows on
 and tools are native activities. Product shape: CI for agent loops. See
 [docs/direction.md](docs/direction.md).
 
-**State, 2026-12-05:** the previous product (the `centuriond` daemon, the
-console CLI and TUI, the `centurion.v1` gRPC contract and an embedded copy of
-the engine) is retired and removed from `main`
-([ADR-0058](docs/adr/0058-centurion-consumes-centurion-engine.md)). Its code is
-at the tag `legacy/daemon-final`. Centurion is being rebuilt on the engine; the
-build arrives with the next change. Until then this repository holds docs only.
+C++26 with named modules and `import std`, built with CMake presets on the
+engine's toolchain, and laid out like centurion-engine and impulsor
+([ADR-0058](docs/adr/0058-centurion-consumes-centurion-engine.md)). The engine
+is a submodule at `extern/centurion-engine` ([docs/engine.md](docs/engine.md)).
+The previous product (the `centuriond` daemon, console, TUI and gRPC contract)
+is retired; its code is at the tag `legacy/daemon-final`.
 
 ## Context routing table
 
@@ -19,25 +19,48 @@ build arrives with the next change. Until then this repository holds docs only.
 |---|---|
 | Product direction, repository roles, substrate design decisions | [docs/direction.md](docs/direction.md) |
 | Delivery order and status of the substrate slice | [docs/substrate-roadmap.md](docs/substrate-roadmap.md) |
-| Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locumipsum/centurion-engine) (`docs/architecture.md`, `docs/adr/`, `docs/use-cases.md`) |
+| The engine pin, how it builds, and the one dependency set | [docs/engine.md](docs/engine.md) |
+| Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locumipsum/centurion-engine) (`docs/architecture.md`, `docs/cli.md`, `docs/adr/`, `docs/use-cases.md`, `src/examples/`) |
+| C++ style, modules, naming, Doxygen, CMake, tests | the engine's [conventions](https://github.com/locumipsum/centurion-engine/blob/master/docs/conventions/README.md) |
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
 
+Register every new README or spec in this table or from a linked document.
+
+## Layout
+
+- `src/host/`: `centurion.host`, Centurion's composition of the engine: the
+  registry of its activities and its runtime options.
+- `src/cmds/centurion/`: the `centurion` binary.
+- `cmake/`: target helpers, the architecture check, the LLVM toolchain and
+  lint, as in impulsor. `extern/centurion-engine/`: the engine.
+
 ## Rules
 
+- **Engine boundary.** The engine never learns the words model, prompt,
+  token or tool. A feature an application with no AI in it could not use
+  belongs here, not in the engine. A feature Centurion needs from the engine
+  lands there first, then the pin moves here in its own change.
 - **ADR first** for anything that changes Centurion's own contracts: activity
   contracts (model call, tools, sandbox), the content-block message format and
   provider adapters, the run-event stream, eval and trace records, Centurion's
   own tables, security boundaries, or a dependency outside the convention.
-  Engine-surface changes need an engine ADR in centurion-engine. Conventions
-  and the index are in [docs/adr/README.md](docs/adr/README.md); accepted ADRs
-  are immutable.
-- **Engine first.** A feature Centurion needs from the engine lands in
-  centurion-engine before Centurion uses it.
-- **One source of truth per fact.** Link, never duplicate. Update docs in the
-  same change as what they describe. Register every new README or spec in the
-  routing table above.
+  Engine-surface changes need an engine ADR. Conventions and the index are in
+  [docs/adr/README.md](docs/adr/README.md); accepted ADRs are immutable.
+- **C++** follows the engine's conventions: named modules `centurion.<name>`,
+  namespaces `centurion::<name>`, `snake_case`, private members with a leading
+  underscore at the top of the class, a `@file`/`@brief` on every `.cppm` and a
+  `///` contract on every exported declaration, expected failures as
+  `std::expected`, never `assert()` for invariants.
+- Create targets only through `centurion_add_module()` /
+  `centurion_add_executable()` ([cmake/targets.cmake](cmake/targets.cmake)).
+  Tests live next to the code as `*.t.cpp` (Catch2).
+- **Dependencies:** one set, the engine's ([docs/engine.md](docs/engine.md)).
+  Never `find_package`, `FetchContent` or git sources for a third-party
+  package.
+- **Docs** change in the same commit as what they describe. One source of
+  truth per fact: link, never duplicate.
 - **Git.** Branch by intent (`feat/`, `fix/`, `docs/`, `chore/`), never commit
   to `main`, open draft pull requests; the owner merges. Conventional commit
   subjects, signed off (`git commit -s`).
@@ -45,4 +68,16 @@ build arrives with the next change. Until then this repository holds docs only.
   `legacy/daemon-final` only when a roadmap step needs it, rewritten onto the
   engine's libraries.
 
-Check ADR ratification with `scripts/check-adr-ratification.sh`.
+## Build and verify
+
+```sh
+git submodule update --init   # once, in a fresh clone
+make build                    # PRESET=debug|asan|tsan|release, default debug
+make test-all                 # unit and docs tests, discovery, format check, doc lint
+make test PRESET=asan
+```
+
+Run both `make test-all` and `make test PRESET=asan` before reporting work
+done. `make fmt` formats; `make cpp-lint` is advisory. The toolchain is the
+engine's: LLVM clang 23+ with its libc++ modules, CMake 4.5+ and Ninja (engine
+[docs/toolchain.md](https://github.com/locumipsum/centurion-engine/blob/master/docs/toolchain.md)).

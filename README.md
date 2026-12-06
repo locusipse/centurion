@@ -8,9 +8,25 @@ calls and tools are native activities. The product shape is CI for agent loops.
 - Direction: [docs/direction.md](docs/direction.md)
 - What gets built next: [docs/substrate-roadmap.md](docs/substrate-roadmap.md)
 - Decisions: [docs/adr/](docs/adr/README.md)
+- The engine dependency: [docs/engine.md](docs/engine.md)
 
-**Status, 2026-12-05:** being rebuilt on centurion-engine
+**Status, 2026-12-05:** Centurion builds on centurion-engine
 ([ADR-0058](docs/adr/0058-centurion-consumes-centurion-engine.md)). The
-previous product, the `centuriond` daemon with its console, TUI and gRPC
-contract, is retired; its code is at the tag `legacy/daemon-final` and its docs
-are in [docs/legacy/](docs/legacy/).
+`centurion` binary has only `version`, and no Centurion activity exists yet;
+the model-call activity is the next roadmap step. The previous product, the
+`centuriond` daemon with its console, TUI and gRPC contract, is retired: its
+code is at the tag `legacy/daemon-final` and its docs are in
+[docs/legacy/](docs/legacy/).
+
+## Build
+
+Needs LLVM clang 23+ with its libc++ modules, CMake 4.5+ and Ninja; see the
+engine's [toolchain guide](https://github.com/locumipsum/centurion-engine/blob/master/docs/toolchain.md).
+
+```sh
+git clone --recurse-submodules git@github.com:locumipsum/centurion.git
+cd centurion
+make build
+build/debug/bin/centurion version
+make test-all
+```
