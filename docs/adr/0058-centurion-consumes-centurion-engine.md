@@ -1,11 +1,12 @@
 # 0058 — Centurion consumes centurion-engine, and the daemon product retires
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-05
 - Author: Claude Code agent, substrate roadmap step 1
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: the owner (human operator)
+- Accepted-on: 2026-12-05
+- Ratification: independent
+- Ratification-evidence: centurion pull request #26 — the owner chose option 2 (fresh start) over the two alternatives, and confirmed that no existing Centurion database needs its data kept.
 
 ## Context
 
@@ -47,8 +48,8 @@ Facts that bear on it:
   SQLite file, as impulsor's `impulsor` binary does.
 - **No database needs migrating.** The daemon's database defaults to a
   relative `centurion.db`. The last installed release on the owner's machine
-  is from 2026-07-17, and there is no database under `~/.centurion`. *To
-  confirm with the owner.*
+  is from 2026-07-17, and there is no database under `~/.centurion`. The
+  owner confirmed that no Centurion database needs its data kept.
 - **The two dependency sets overlap.** Centurion vendors sqlite, lua, botan,
   uuidv7, and abseil and re2 for gRPC. The engine vendors the same libraries
   at its own pins, so one binary can't link both sets. Keeping gRPC means

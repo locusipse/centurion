@@ -3,14 +3,14 @@
 ## Status
 
 Descriptive delivery order for [direction.md](direction.md), 2026-12-05. No
-step has landed. Flip a step's status here, in the same change, when it lands.
+step has landed; step 1 is in progress. Flip a step's status here, in the same change, when it lands.
 The previous roadmap, [roadmap.md](roadmap.md), is superseded.
 
 ## The smallest real slice, in order
 
 | # | Step | Status |
 |---|---|---|
-| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md) phase P5, with a Centurion ADR for the dependency and C++26). | Planned |
+| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md) phase P5), per [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | In progress |
 | 2 | A model-call activity with the stripped-down `claude -p` backend and a replay backend. | Planned |
 | 3 | A tool-call activity, starting from the existing `workspace.read_file.v1` definition. | Planned |
 | 4 | One short Lua loop that uses both. | Planned |
