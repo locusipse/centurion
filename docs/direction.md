@@ -21,7 +21,7 @@ Proposals here that change the engine need an engine ADR.
 
 | Capability | Status | Reference |
 |---|---|---|
-| Centurion consumes centurion-engine | In progress (decided 2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
+| Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
 | Model-call activity and content-block message format | Planned | [substrate-roadmap.md](substrate-roadmap.md) |
 | Backends: claude -p, replay, Anthropic API | Planned | [substrate-roadmap.md](substrate-roadmap.md) |
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity |

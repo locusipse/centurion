@@ -1,0 +1,30 @@
+# The `centurion` binary: the engine's command families over Centurion's activities (ADR-0058, engine ADR-0025).
+centurion_add_executable(centurion
+  LAYER cmd
+  ENTRY main.cpp
+  OUTPUT_NAME centurion
+  INTERFACES application.cppm
+  SOURCES application.cpp
+  DEPS
+    centurion::host
+    centurion_engine::async
+    centurion_engine::cli
+    centurion_engine::commands
+    centurion_engine::runtime
+    centurion_engine::version
+  TEST_DEPS
+    centurion_engine::activity
+    centurion_engine::crypto
+    centurion_engine::extension
+    centurion_engine::json
+    centurion_engine::store)
+
+foreach(target centurion centurion_tests)
+  if(TARGET ${target})
+    target_compile_definitions(${target} PRIVATE CENTURION_VERSION="${PROJECT_VERSION}")
+  endif()
+endforeach()
+if(TARGET centurion_tests)
+  target_compile_definitions(centurion_tests PRIVATE
+    CENTURION_TEST_BUNDLES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles")
+endif()
