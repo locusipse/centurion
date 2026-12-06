@@ -20,7 +20,7 @@ reader can distinguish "deliberate contract" from "incidental implementation."
   coroutine/executor/store concurrency topology, the Lua host surface or
   sandbox policy, security/authorization boundaries, or dependency additions
   outside the vendoring convention.
-- **Gap closure:** closing a P0 gap in [../gap-analysis.md](../gap-analysis.md)
+- **Gap closure:** closing a P0 gap in [../gap-analysis.md](../legacy/gap-analysis.md)
   requires an accepted ADR linked from the gap register.
 - **Index:** add every new ADR to the index below in the same commit. From
   ADR-0053 onward the index entry's parenthetical names the ratification —
@@ -151,7 +151,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0046 — Effect-evidence admission, outcome identity, and per-attempt operation scope](0046-effect-evidence-admission-and-outcome-identity.md) (accepted; supersedes 0045, fixing what a terminal record's content is, when an unadmitted outcome parks, which record counts as proof, what makes a fence obsolete, and what an attempt's disposition covers)
 - [0045 — Fenced durable extension evidence](0045-fenced-durable-extension-evidence.md) (superseded by 0046; added the durable intent/checkpoint/evidence record ADR-0044's contract references and ADR-0043's reservations both presuppose)
 - [0043 — Durable run resource reservations](0043-durable-run-resource-reservations.md) (accepted)
-- [0042 — Consumer boundary for library consumption](0042-consumer-boundary-for-library-consumption.md) (accepted; supersedes ADR-0041; [library-consumption status and delivery plan](../library-consumption.md))
+- [0042 — Consumer boundary for library consumption](0042-consumer-boundary-for-library-consumption.md) (accepted; supersedes ADR-0041; [library-consumption status and delivery plan](../legacy/library-consumption.md))
 - [0041 — Embeddable runtime and registered extensions](0041-embeddable-runtime-and-registered-extensions.md) (superseded by ADR-0042)
 
 - [0001 — Versioned Lua durable-activity host](0001-versioned-lua-activity-host.md) (accepted)
@@ -326,7 +326,7 @@ counter, while preserving published migration bytes and checksums.
 
 ## Retroactive backlog
 
-Phase 0 of [../roadmap.md](../roadmap.md) called for ADRs that predate this
+Phase 0 of [../roadmap.md](../legacy/roadmap.md) called for ADRs that predate this
 directory. The decisions were made and are recorded informally in the
 tech-spec/roadmap status prose; they should be captured here retroactively,
 highest-leverage first:

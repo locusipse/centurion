@@ -81,7 +81,7 @@ worker from the fixed pool that also serves unary store reads, so the ceiling on
 concurrent live watches equals `worker_count_`, and the pool is shared with
 other blocking work. This bound is documented here and related to GAP-004
 (coroutine/thread/SQLite topology) and GAP-012 (quantitative concurrency
-budgets) in [../gap-analysis.md](../gap-analysis.md); this ADR does not by itself
+budgets) in [../gap-analysis.md](../legacy/gap-analysis.md); this ADR does not by itself
 close either gap.
 
 ## Alternatives considered

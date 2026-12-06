@@ -4,10 +4,10 @@
 
 Accepted direction, 2026-12-05. This is the canonical statement of what
 Centurion is for. It supersedes the product intent in
-[product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md),
-[roadmap.md](roadmap.md), [gap-analysis.md](gap-analysis.md),
-[library-consumption.md](library-consumption.md) and
-[consumer-integration.md](consumer-integration.md), which stay in place as
+[product-spec.md](legacy/product-spec.md), [tech-spec.md](legacy/tech-spec.md),
+[roadmap.md](legacy/roadmap.md), [gap-analysis.md](legacy/gap-analysis.md),
+[library-consumption.md](legacy/library-consumption.md) and
+[consumer-integration.md](legacy/consumer-integration.md), which stay in place as
 history.
 
 This document owns the product direction, the repository boundaries and the
@@ -140,7 +140,7 @@ What exists at `b98cb4aa`:
   (ADR-0020).
 - **A C++ loop:** the model and tool loop is sequential and owned by the daemon.
 - **A model client** speaking OpenAI chat-completions through CLIProxyAPI
-  ([tech-spec.md §Model routing and failover](tech-spec.md#model-routing-and-failover),
+  ([tech-spec.md §Model routing and failover](legacy/tech-spec.md#model-routing-and-failover),
   ADR-0025, ADR-0026).
 - **A decision without code on `main`:**
   [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md)

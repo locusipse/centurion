@@ -83,4 +83,4 @@ admission work. On-demand startup and effectful headless-agent execution remain
 explicit milestones, not consequences of linking a library. No existing plan or
 accepted authority contract is cancelled by this decision.
 
-See the [library-consumption status and delivery plan](../library-consumption.md).
+See the [library-consumption status and delivery plan](../legacy/library-consumption.md).

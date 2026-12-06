@@ -1,8 +1,0 @@
-# Applied only by centurion-stack after its frozen service-plane policy has
-# enabled remote mTLS and validated the configured listener port. Keeping this
-# separate from compose.yaml means local-only installations reserve no remote
-# host port at all.
-services:
-  centuriond:
-    ports:
-      - "127.0.0.1:${CENTURION_REMOTE_TLS_PORT:?launcher must supply the validated remote TLS port}:${CENTURION_REMOTE_TLS_PORT:?launcher must supply the validated remote TLS port}"
