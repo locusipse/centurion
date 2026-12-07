@@ -2,10 +2,10 @@
 /// @brief Centurion's composition of centurion-engine: the registry of Centurion's activities, and the runtime
 /// options a Centurion process opens the engine with.
 ///
-/// Model calls and tools are native activities registered on the engine's extension registry; agent loops are Lua
-/// workflows that call them (docs/direction.md). `make_extensions` is where each activity is registered as the
-/// substrate roadmap adds it. Until the first one (roadmap step 2) the registry is empty; it is still passed to the
-/// runtime, because a registry turns on the engine's contract-resolving host surfaces.
+/// Model calls and tools are activities registered on the engine's extension registry, native or Lua over native
+/// capabilities; agent loops are Lua workflows that call them (docs/architecture.md). `make_extensions` is where each
+/// activity is registered as the construction plan adds it. Until the first one (step 2) the registry is empty; it is
+/// still passed to the runtime, because a registry turns on the engine's contract-resolving host surfaces.
 export module centurion.host;
 
 import std;

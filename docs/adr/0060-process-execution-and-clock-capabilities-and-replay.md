@@ -158,8 +158,12 @@ catch flag drift when a CLI updates.
 
 ## References
 
-- [direction.md](../direction.md): Capabilities and grants, Lua activities
-  and retries, The effect log, Secrets and retention, Evals, Backends.
+- [direction.md](../direction.md), as it stood when this ADR was written; its
+  content is now in [spec.md](../spec.md) (Capabilities and grants, Lua
+  activities and retries, The effect log, Secrets and retention, Evals,
+  Backends), [ADR-0063](0063-effects-reach-the-world-through-granted-capabilities.md),
+  [ADR-0064](0064-capability-call-retries-and-memoization.md) and
+  [ADR-0065](0065-secrets-stay-out-of-lua-and-off-disk.md).
 - [Assessment of pull request #21](../assessments/2026-12-05-pr-21-process-supervision.md).
 - [ADR-0059](0059-model-calls-as-lua-activities-and-content-blocks.md),
   [ADR-0061](0061-lua-evals-beside-the-code.md), ADR-0040 (contained

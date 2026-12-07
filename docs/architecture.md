@@ -1,0 +1,270 @@
+# Centurion architecture
+
+How Centurion is built. What it does is in [spec.md](spec.md); why each choice
+was made is in [the ADR index](adr/README.md). The pieces still to build, and
+what each depends on, are in the [construction plan](substrate-roadmap.md).
+
+## Boundary with the engine
+
+Centurion is a consumer of
+[centurion-engine](https://github.com/locusipse/centurion-engine), the pure
+durable workflow engine
+([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)).
+
+**The engine-boundary test.** If an application with no AI in it (media-vault
+is the standing example) cannot use a feature, the feature belongs in
+Centurion, not the engine. The engine never learns the words model, prompt,
+token or tool. A feature Centurion needs from the engine lands there first,
+with an engine ADR where the engine's guide requires one.
+
+| The engine ships | Centurion implements |
+|---|---|
+| Workflow execution, replay, scheduling, runs and their state | Every capability it uses ([ADR-0063](adr/0063-effects-reach-the-world-through-granted-capabilities.md)) |
+| The capability interface and example capabilities, none of its own (engine ADR-0030) | The Lua library of activities: model calls, tools |
+| Lua activities over capabilities (engine ADR-0031) | The Lua loop framework and the loops |
+| The effect log (engine ADR-0032) | The content-block format and provider adapters ([ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), proposed) |
+| Child runs (engine ADR-0015), interactions, signals and timers | The eval runner ([ADR-0061](adr/0061-lua-evals-beside-the-code.md), proposed) |
+| The socket protocol and daemon (engine ADR-0014), the command families (engine ADR-0025) | The loop authoring skills, as a plugin folder |
+
+Promoting a capability later to a third repository or into the engine is not
+decided.
+
+## Parts
+
+```mermaid
+flowchart TD
+    cli["centurion CLI<br/>src/cmds/centurion"]
+    daemon["centuriond (planned)"]
+    host["centurion.host<br/>src/host: registry and runtime options"]
+    runtime["engine runtime<br/>workflows, replay, runs"]
+    registry["extension registry"]
+    activities["activities<br/>native, and Lua from the library folder"]
+    caps["capabilities<br/>process.exec, clock, HTTP, file read"]
+    world(["the world:<br/>processes, network, files, time"])
+    history[("workflow history")]
+    effects[("effect log")]
+
+    cli --> host
+    daemon --> host
+    host --> runtime
+    host --> registry
+    runtime --> registry
+    registry --> activities
+    activities -->|"only through the run's grants"| caps
+    caps --> world
+    runtime --> history
+    caps --> effects
+```
+
+- **`centurion.host`** (`src/host/`) is Centurion's composition of the
+  engine: the registry of its activities and the runtime options a Centurion
+  process opens the engine with. A registry is always passed to the runtime,
+  even an empty one, because a registry turns on the engine's
+  contract-resolving host surfaces.
+- **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
+  families over those runtime options, plus `version`
+  ([spec](spec.md#the-centurion-command)).
+- **Capabilities** are C++ in `src/`, against the engine's interface. None
+  exists yet ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
+  proposed).
+
+## Code layout
+
+- `src/host/`: `centurion.host`.
+- `src/cmds/centurion/`: the `centurion` binary.
+- `cmake/`: target helpers, the architecture check, the LLVM toolchain and
+  lint, as in impulsor.
+- `extern/centurion-engine/`: the engine, a submodule.
+
+Named modules are `centurion.<name>`, namespaces `centurion::<name>`. Targets
+are created only through `centurion_add_module()` and
+`centurion_add_executable()` ([cmake/targets.cmake](../cmake/targets.cmake)).
+Tests live next to the code as `*.t.cpp` (Catch2). The engine pin, how the
+engine builds as a subproject and the one dependency set are in
+[engine.md](engine.md).
+
+## The effect layers in flight
+
+A workflow is deterministic Lua that calls activities. An activity may be Lua
+that calls capabilities. Each capability call is checked against the run's
+grants and recorded in the effect log
+([spec](spec.md#effects-workflows-activities-and-capabilities)). Loop
+shapes, policies and retries are composed in Lua, from a framework on top of
+activities.
+
+```mermaid
+sequenceDiagram
+    participant W as workflow (Lua, replayed)
+    participant E as engine
+    participant A as claude_call.lua (activity attempt)
+    participant C as process.exec (capability)
+    participant L as effect log
+
+    W->>E: call activity claude_call
+    E->>A: start attempt 1
+    A->>C: run claude -p (call 1)
+    Note over A,C: an activity can call exactly the capabilities its run was granted
+    C->>L: record input and output
+    C-->>A: result
+    A-->>E: fails (retryable)
+    E->>A: start attempt 2 (from the top)
+    A->>C: call 1 again
+    C-->>A: memoized result from attempt 1
+    A-->>E: content blocks, usage, cost
+    E-->>W: activity result (in workflow history)
+```
+
+The retry rules are in [spec.md](spec.md#lua-activities-and-retries) and
+[ADR-0064](adr/0064-capability-call-retries-and-memoization.md).
+
+## Where files live
+
+[ADR-0066](adr/0066-where-lua-files-and-the-authoring-skills-live.md).
+
+- **Centurion has a Lua library folder, flat:** one file per activity, with
+  its eval beside it, for example `claude_call.lua` and `claude_call_eval.lua`.
+- **An eval's data goes in a folder,** with one subfolder per eval for its
+  recordings and case files, the way Go keeps fixtures in `testdata`:
+  `testdata/<name>_eval/` (not final, and restructured later if it gets
+  unwieldy).
+- **Loops follow the same rule.**
+- **A bundle uses the same layout** inside the bundle.
+- **The loop authoring skills live in this repository, as a plugin folder.**
+  They version with the Lua framework and the capability list.
+
+None of these folders exists yet.
+
+## centuriond and transport
+
+`centuriond` is the engine's daemon composed with Centurion's activities
+([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7). A
+loop runs in one of three places:
+
+- in-process, in the `centurion` CLI;
+- in an on-demand daemon the CLI starts, which retires after an idle
+  cooldown;
+- in a long-running daemon.
+
+There is no gRPC. Callers reach a daemon over the engine's protocol: a Unix
+socket, owner-only, length-prefixed JSON frames
+([engine ADR-0014](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md)).
+New socket communication extends that protocol in the engine. The transport
+and the on-demand lifecycle land in the engine first. The on-demand
+lifecycle itself is left to a future engine ADR.
+
+## The run-event stream
+
+One run-event stream, built once, with two clients: a live TUI and a web run
+page that a pull-request check links to
+([ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md)). A viewer is a
+read-only subscriber. The stream weaves the workflow history and the effect
+log into one timeline. Comparison views read the same history. Pushed
+progress needs an engine piece ([Engine constraints](#engine-constraints)).
+
+## Fan-out
+
+Parallel tool calls and subagents run as engine child runs
+([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)).
+The tree child ceiling (64 by default, not yet configurable) is the limit to
+watch.
+
+## Tool calls from the daemon era
+
+Centurion has durable tool calls, built in July 2026 for the user-facing
+harness ([ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md),
+2026-07-16). They are thorough but narrow, and wired to the daemon. They are
+at the tag `legacy/daemon-final`.
+
+What exists at `b98cb4aa`:
+
+- **One tool**, `workspace.read_file.v1`. `store::tool_effect_class` has one
+  value, `idempotent_read`. (Activities have a separate, wider
+  `activity_effect` enum.)
+- **A full ledger:** tool definitions, logical tool calls and dispatch attempts
+  (migrations 0011 to 0013), with call-key idempotency, argument and result
+  hashes, and ambiguous attempts that fail closed.
+- **Authority:** workspaces, grants and frozen tool snapshots per agent session
+  (ADR-0020).
+- **A C++ loop:** the model and tool loop is sequential and owned by the daemon.
+- **A model client** speaking OpenAI chat-completions through CLIProxyAPI
+  ([tech-spec.md §Model routing and failover](legacy/tech-spec.md#model-routing-and-failover),
+  ADR-0025, ADR-0026).
+- **A decision without code on `main`:**
+  [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md)
+  (accepted 2026-08-03) covers workspace mutation and contained execution. No
+  write tool exists anywhere. Unmerged pull request #21 adds a host-native
+  command runner, `command.exec` (contracts @1 and @2), as extension-registry
+  activities allowlisted by the daemon's `command_policy`. It is not
+  ADR-0040's contained exec tool: it requires no capability grant, takes its
+  workspace from arguments, contains neither filesystem nor network access
+  (network posture is recorded, not enforced), and classes process runs as
+  `idempotent` or `reconcilable` rather than `opaque_effect`. See the
+  [assessment](assessments/2026-12-05-pr-21-process-supervision.md).
+
+What carries over: the tool definition shape (name, version, effect class,
+capability, argument and result schemas, digest); the capability vocabulary and
+handle-based containment of ADR-0020 and ADR-0040; and failing closed on an
+effect whose completion cannot be proven, which the engine's effect-evidence
+records already do for activities.
+
+What changes:
+
+- Each tool becomes an engine activity, so the engine's history is the tool
+  ledger. A tool may be a Lua activity over capabilities: the read-file tool
+  over the file-read capability.
+- The loop moves from the daemon's C++ into Lua.
+- Session, snapshot and grant tables are tied to the console and daemon,
+  and retire with them ([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)).
+  Grants come back on the run ([spec](spec.md#capabilities-and-grants)).
+- The new content-block format needs a new model client or an adapter over the
+  existing OpenAI-format one.
+
+## Engine constraints
+
+Constraints in centurion-engine that agent loops press on:
+
+| Constraint | Effect on agent loops |
+|---|---|
+| Each evaluation issues one new durable command. Fan-out uses child runs ([ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md), `workflow.children` / `workflow.child`, `lua-5.5-v6`): at most 10,000 children per group, and a tree child ceiling of 64 by default, not yet configurable. | Parallel tool calls and subagents work as child runs. The open item is the tree ceiling, not missing fan-out. |
+| Every evaluation replays the full history in a fresh Lua state, under a 4 MiB memory cap and about 1M instructions. These are fixed defaults, not consumer-settable. History rollover (`continue_as_new`) is a listed engine gap. | Loops with hundreds of turns and large transcripts get expensive. |
+| Run budgets: at most 2^20 (1,048,576) attempts per run tree (default 16) and a 24-hour deadline cap ([ADR-0012](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0012-consumer-run-budgets.md)). (65,536 is the `activity_concurrency` bound, not the attempt ceiling.) | The deadline cap is shorter than a 24 to 48 hour job. |
+| A Lua activity (engine [ADR-0031](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0031-lua-activities-over-capabilities.md), `lua-5.5-activity-v1`) runs in a fresh state per attempt with 64 MiB of memory and 100 million instructions by default, a host may set its own; its effect must be `idempotent`; the host registers it, a bundle can't carry one, and a remote worker doesn't serve one. | A Claude or Codex call fits the defaults; its prompt and transcript go through capabilities, not the Lua state. Centurion registers its Lua activities in its own binary. |
+| The effect log ([ADR-0032](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0032-the-effect-log.md)) keeps one row per capability call, under a byte ceiling per run tree (64 MiB by default) and a retention the run sets at start. A finished call's value is reused from its record only when the capability marks the record as the value; otherwise it comes from memory, so after a restart such a call runs again, or, if it is a once call, counts as unclear. | Model calls are recorded in their redacted form, so a retry after a restart repeats a finished model call unless the activity has moved past it. |
+| Heartbeats only renew an activity's lease. `evidence_publisher::publish_checkpoint` records progress durably, readable by polling; there is no push. `run history --follow` is not built, and ADR-0014 defers progress on the follow stream. | Confirmed missing: the live view needs an engine piece for pushed progress. |
+
+Human gates have engine support: durable pause, resume and cancel; the
+`workflow.interact` call and CLI `interaction list` / `answer`; signals
+(`workflow.receive`, `lua-5.5-v9`); and durable timers (`lua-5.5-v8`).
+
+## Parked designs
+
+Not being built. Ideas recorded so far for **workflows in C++ and other
+languages:** one native workflow interface where all time, randomness and
+effects go through a context object, with the Lua runner as one
+implementation; Lua is sandboxed while C++ workflow code is on the honour
+system, and replay failing closed on divergence catches a workflow that reads a
+clock or does I/O; a C ABI first, giving Python and any language with a C FFI a
+way in; an ABI shaped as a state-machine step (the engine hands over the next
+event and gets commands back), avoiding a coroutine suspended across a language
+boundary; binding external libraries mostly in activities unless the library is
+pure.
+
+## Decisions
+
+- [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): Centurion
+  consumes centurion-engine; `centuriond` is rebuilt on it.
+- [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md),
+  [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
+  [ADR-0061](adr/0061-lua-evals-beside-the-code.md): model calls, the first
+  capabilities and evals (proposed).
+- [ADR-0062](adr/0062-no-vendor-agent-activity.md) to
+  [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md): the
+  substrate decisions of 2026-12-05 and 2026-12-06.
+- ADRs from the retired daemon product that still bear on this design:
+  [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md),
+  [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md).
+- The full index: [adr/README.md](adr/README.md).
+- centurion-engine: [architecture](https://github.com/locusipse/centurion-engine/blob/master/docs/architecture.md),
+  [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md),
+  [use cases](https://github.com/locusipse/centurion-engine/blob/master/docs/use-cases.md),
+  [ADRs](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md).

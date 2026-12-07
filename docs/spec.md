@@ -1,0 +1,589 @@
+# Centurion spec
+
+What Centurion does. This is the anchor of its spec: it states the behaviour
+here and links the documents that hold the detail of one area
+([Specialized documents](#specialized-documents)).
+
+- Why Centurion exists, for whom and in what order: the owning product,
+  Centurion, in the products repository
+  ([centurion/prd.md](https://github.com/locusipse/products/blob/main/centurion/prd.md),
+  private).
+- How it is built: [architecture.md](architecture.md).
+- Why a choice was made: [the ADR index](adr/README.md).
+- The engine's own behaviour (replay, runs, activities, bundles, the Lua host
+  surface): [centurion-engine](https://github.com/locusipse/centurion-engine/blob/master/docs/architecture.md)
+  and its [ADRs](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md).
+
+Sections marked **Planned** describe behaviour that is decided and not built.
+What is built today is in [Implementation status](#implementation-status).
+The retired product's documents in [legacy/](legacy/) are history, not
+authority.
+
+## Scope
+
+Centurion is a set of building blocks for constructing, running, watching and
+evaluating agent loops.
+
+- An agent loop is a Lua workflow on centurion-engine.
+- Model calls and tools are activities. An activity may be Lua over native
+  capabilities that Centurion implements.
+- Every model call and every effect on the world is recorded, so a run can be
+  inspected, re-run and compared.
+- Centurion runs a loop from its CLI, so a loop can run as one step in an
+  existing CI pipeline. Builds and tests stay in that pipeline
+  ([Running in CI](#running-in-ci)).
+
+## Implementation status
+
+Status (2026-12-07).
+
+| Capability | Status | Reference |
+|---|---|---|
+| Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
+| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version` | Done (2026-12-05); no Centurion activity is registered yet | [The centurion command](#the-centurion-command) |
+| Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md#lua-activities) |
+| Process-execution and clock capabilities (Centurion) | Planned | [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (proposed) |
+| Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
+| Backends: headless Claude Code, headless Codex, replay, Anthropic API | Planned; Claude Code, Codex and replay proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (both proposed) |
+| Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
+| Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity ([architecture](architecture.md#tool-calls-from-the-daemon-era)) |
+| Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
+| Lua loop framework | Planned | — |
+| `centuriond` on the engine: in-process, on demand with idle cooldown, long-running | Planned | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7; engine ADR-0014 (transport) and an engine ADR for the on-demand lifecycle; [architecture](architecture.md#centuriond-and-transport) |
+| Run-event stream, TUI, web run page | Planned | [Live view](#live-view), [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md) |
+| PR triage loop | Planned | [PR triage loop](#pr-triage-loop) |
+| Build loop, attachments, archived-run benchmarks | Planned | [Build loop](#build-loop), [Specs, attachments and submission](#specs-attachments-and-submission), [Archived runs and re-runs](#archived-runs-and-re-runs) |
+| Loop authoring skills and agent | Planned; they live in this repository as a plugin folder (decided 2026-12-06) | [Loop authoring skills and agent](#loop-authoring-skills-and-agent); [construction plan](substrate-roadmap.md) step 9 |
+| Human gates: TUI item, CLI approve, reject and list, watching skill | Planned | [Human gates](#human-gates); engine primitives exist |
+
+The `centurion` binary runs Lua bundles and scripts through the engine's
+commands (`bundle`, `script`, `run`, …), with Centurion's activities
+registered. No Centurion activity exists yet. `centuriond` is rebuilt on the
+engine later. The previous product's code, the old `centuriond` with its
+console, TUI and gRPC contract, is at the tag `legacy/daemon-final`
+([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)), and its docs
+are in [legacy/](legacy/).
+
+## The centurion command
+
+The `centurion` binary carries the engine's command families
+(`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
+`run`, `interaction`, `serve`) over Centurion's runtime options, so they run
+Centurion's activities. It adds its own `version`.
+
+- The database is `--database`, else `$CENTURION_DATABASE`, else
+  `centurion.db`.
+- The commands are documented once, in the engine's
+  [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md).
+- Centurion's own commands, such as `centurion eval` and
+  `centurion run metrics`, are **planned**
+  ([ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md),
+  [ADR-0061](adr/0061-lua-evals-beside-the-code.md), both proposed).
+
+How the binary is built on the engine is in [engine.md](engine.md).
+
+## Effects: workflows, activities and capabilities
+
+There are three layers ([ADR-0063](adr/0063-effects-reach-the-world-through-granted-capabilities.md)):
+
+- A **workflow** is deterministic Lua, frozen per run. It calls activities and
+  holds the loop's decisions.
+- An **activity** is where non-deterministic work happens. It may be Lua, run
+  once per attempt and never replayed. It may call other Lua scripts and the
+  capabilities its run was granted.
+- A **capability** is native C++, and the only code that touches the world.
+
+A workflow reaches a capability only through an activity. Loop shapes,
+policies and retries are composed in Lua, from a framework on top of
+activities.
+
+## Capabilities and grants
+
+The engine interface is engine ADR-0030
+([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+Centurion's side is [ADR-0063](adr/0063-effects-reach-the-world-through-granted-capabilities.md).
+
+- **A capability is the native C++ part.** Capabilities are the only code
+  that touches the world: run a process, make an HTTP request, read a file,
+  read the clock. The engine ships the interface; Centurion supplies the
+  implementations.
+- **One name, two objects.** A capability has a name and the limits it
+  understands, such as which hosts or which paths. A grant belongs to the
+  caller: this run may use HTTP, only to these hosts. In ADR-0020, ADR-0040
+  and the engine's extension authorization, "capability" names a permission
+  that is granted; read it as a grant of the capability with that name.
+- **The grant is on the run, not on the capability,** so a PR loop can have
+  read-only files while a build loop has write access to its sandbox. An
+  activity can call exactly the capabilities its run was granted.
+- **One authorization rule.** Anything that uses a capability needs the run's
+  grant for it, whether a Lua activity or a native one. A native activity
+  that declares no capabilities is unaffected.
+- **A child run may only drop grants,** not narrow a grant's limits. That is a
+  known limit: it will matter when a build loop fans out over different
+  paths.
+- **The list to start from:** process execution, HTTP, file read and clock.
+  Credentials are handled inside process execution and HTTP. The set is not
+  final.
+- **The first set, for the Claude and Codex activities:** process execution,
+  to launch the CLIs, and clock, to measure latency. HTTP comes with the API
+  adapter, and file read with the read-file tool. Nothing else is in C++ for
+  these activities
+  ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
+  proposed, has the detail).
+
+## Lua activities and retries
+
+The engine surface is engine ADR-0031
+([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+Centurion's retry rules are [ADR-0064](adr/0064-capability-call-retries-and-memoization.md).
+
+- **Lua activities exist.** As in Temporal, an activity is where
+  non-deterministic work happens. Workflow Lua stays deterministic and is
+  replayed; activity Lua runs once per attempt and is not replayed, so it may
+  do I/O through capabilities.
+- **An activity is not only a model call.** It may run functions, prepare
+  context and then make the model call, in one activity. It may call other Lua
+  scripts. A new provider adapter, tool or preparation step is a Lua file,
+  with no rebuild.
+
+Retries:
+
+- **The activity is the retry unit.** A retry starts the activity's Lua from
+  the top. The retry policy (attempts and backoff) is configurable per
+  activity.
+- **A finished capability call is memoized by default, whatever the
+  capability.** On a retry, a call that finished in an earlier attempt returns
+  its recorded result, so the activity carries on from where it failed,
+  working on the same inputs it saw the first time.
+- **A call can be marked fresh.** It runs again on a retry, for example to
+  read the latest version of a file.
+- **An unfinished call counts as never started.** A call that started and
+  recorded no result runs again on the retry.
+- **A call that changes something outside can be marked once.** It is an
+  option on the call, written in the Lua activity. If the outcome of a once
+  call is unclear, it is not run again blindly: it first runs a check the
+  author supplied that answers whether the thing already happened. Without a
+  check, the activity parks or fails. The run sets which is the default, and
+  a call can override it. The overall default is park, with a timeout that
+  turns into a fail. A run with nobody watching, such as CI, sets fail.
+- **A capability carries its own default.** Clock, file read and a model call
+  default to run again. A capability that changes something outside, such as
+  posting a comment or pushing, defaults to once. **Process execution defaults
+  to once**, because it could run any command; the Claude and Codex activities
+  mark their calls as fine to run again.
+- **A memoized call is matched by its position in the activity's call order
+  plus its input,** so two identical calls in one attempt stay distinct.
+- **Latency comes from each call's own record,** because a retry that mixes
+  recorded and fresh clock readings would give wrong latencies.
+- **The effect log keeps every attempt,** so the cost of retries stays visible.
+- **A run that doesn't store payloads still memoizes.** Results stay in memory
+  while the run is alive, so an ordinary retry memoizes and nothing sensitive
+  is written to disk. After a crash the memory is gone, but the effect log
+  still knows which calls finished: a finished call that defaults to run
+  again runs again, and a finished once call with no stored result parks or
+  fails, as above. It is never run a second time blindly.
+- **Which failures to retry is the author's choice.** The platform gives an
+  activity a way to fail as not retryable, and sets no rule beyond that.
+- **A retry does not pay twice.** A model call with the same input as a
+  recorded call returns the recorded result, under the memoize rule.
+
+Safety of an agent-written Lua activity:
+
+- Grants limit what it can reach.
+- Timeouts and memory limits on the activity stop runaway code.
+- A new activity is dry-run against fake capabilities before it runs for real.
+- No human approval is required for a new activity.
+
+## The effect log
+
+The engine side is engine ADR-0032
+([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+
+- **A capability records itself.** Calling a capability logs its input and
+  output automatically. No activity author has to remember to log.
+- **Two streams.** The workflow's event history stays small, and replay
+  depends on every event in it. Beside it is the effect log: every capability
+  call with its input, output and timing, keyed by run and activity attempt.
+  For any run, every capability call's input and output can be seen.
+- **It ages on its own terms.** It can be redacted or pruned by policy without
+  endangering replay. A run archived as a benchmark keeps everything. Capture
+  is full by default, and a sensitive run can turn payload capture down.
+- **One timeline for a viewer.** The run view weaves the workflow history and
+  the effect log together.
+- The engine records an activity's result, not what happened inside it. The
+  effect log is what keeps context assembled inside an activity in the
+  record.
+- *Proposed, not settled:* large payloads, such as a file read or a model
+  response, are stored by hash in the attachment store, and the entry keeps
+  only the hash.
+
+## Secrets and retention
+
+[ADR-0065](adr/0065-secrets-stay-out-of-lua-and-off-disk.md).
+
+- **Credentials never enter Lua.** The capability injects them.
+- **Redaction happens at the capability boundary,** before anything is
+  written, so a secret never lands on disk.
+- **Retention is a per-run setting.** The default keeps everything locally.
+- Who may read a run is not designed ([Open questions and gaps](#open-questions-and-gaps)).
+
+## Model-call activity
+
+**Planned.** A model call has the shape of a direct API call, and it is one
+capability call, recorded on its own in the effect log. The activity around it
+may prepare the context first, and may make more than one call. The loop that
+decides what to call next lives in the workflow. The format and the activities
+are proposed in
+[ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md),
+which is the specialized definition of the content-block format.
+
+- **Input:** model; system prompt; messages in Centurion's content-block
+  format; tool definitions; sampling settings (best effort, because headless
+  Claude Code has no temperature control). Which backend is the activity
+  called: `claude_call` or `codex_call`.
+- **Output:** content blocks (text and tool calls); stop reason; token usage,
+  latency and cost; the raw provider response, kept opaque.
+- **In the headless backends** the call is one run of the CLI through the
+  process-execution capability. The activity's Lua builds the arguments,
+  parses the output and extracts usage and cost. Latency comes from the call's
+  own record.
+- **While running:** progress events for the live view.
+
+Centurion's message format is its own thin format, modelled on content blocks,
+with one adapter per provider and an opaque extras field. Traces are stored in
+it and stay comparable as models change: a vendor's format revision must not
+break old runs. Each provider adapter translates to and from it.
+Provider-specific fields, such as thinking blocks and cache hints, travel in
+the extras field.
+
+No activity hands a whole task to a vendor's agent
+([ADR-0062](adr/0062-no-vendor-agent-activity.md)).
+
+## Backends
+
+**Planned.** Each backend is an activity behind the same model-call shape.
+
+| Backend | Purpose | Notes |
+|---|---|---|
+| Headless Claude Code (`claude -p`) | Live backend | Own system prompt; tools and MCP servers off; one turn; JSON output; run from an empty directory. |
+| Headless Codex | Live backend | The same stripped-down treatment. Flags checked on 2026-12-06 ([ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), proposed). |
+| Replay | Development and tests | Returns recorded results at no cost, from files committed beside the eval ([Evals](#evals)). |
+| Local model | Plumbing tests | Any OpenAI-compatible local server. |
+| Anthropic API | The target | The activity is designed to this shape. |
+| OpenAI, OpenRouter | Other providers | Adapters behind the same interface. |
+
+The headless backends each run a stripped-down CLI as a single model call,
+through a Lua activity over the process-execution capability. Known limits of
+the stripped-down `claude -p` backend:
+
+- **Tool calls are lossy.** With the CLI's tools off it returns no native
+  tool-call blocks for Centurion's tools, so the adapter prompts for structured
+  output and parses it. This goes away on the API.
+- **A small system prompt remains:** about 100 tokens of hardcoded base prompt
+  survive the flags, per
+  [one wrapper library's notes](https://docs.rs/crate/claude-code/latest/source/docs/claude-cli.md).
+- **No sampling controls.** Temperature cannot be set.
+- **Billing can surprise.** With `ANTHROPIC_API_KEY` set the CLI bills at API
+  rates, and [one bug report](https://github.com/anthropics/claude-code/issues/43333)
+  describes API billing with the key unset.
+- **Unverified command.** Check each flag against `claude --help` before
+  relying on it.
+
+The `claude -p` backend is good for checking that a loop shape works and weak
+for showing one variant is reliably better, because it has no temperature
+control and runs under plan limits.
+
+## Tool calls
+
+**Planned.**
+
+- Each tool is an engine activity, so the engine's history is the tool
+  ledger. A tool may be a Lua activity over capabilities: the read-file tool
+  over the file-read capability.
+- The first tool is `workspace.read_file.v1`, from the daemon era
+  ([ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md)).
+- Write and exec tools run inside a sandbox
+  ([ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md),
+  accepted, no code).
+- The loop that calls tools is Lua, in the workflow.
+- An effect whose completion cannot be proven fails closed.
+
+What exists from the daemon era, and what carries over, is in
+[architecture.md](architecture.md#tool-calls-from-the-daemon-era).
+
+## Evals
+
+**Planned;** proposed in [ADR-0061](adr/0061-lua-evals-beside-the-code.md).
+
+- **Pin everything but the model:** versioned loops, a fixed case set, and
+  scorers independent of the backend that produced the trace.
+- **Evals beside the code:** `<name>_eval.lua` next to the Lua file it
+  evaluates, like Go's `_test.go`: `claude_call.lua` and
+  `claude_call_eval.lua`, and a loop's eval beside the loop. An eval file is
+  declarative: it returns its target, cases and scorers. `centurion eval`
+  runs them.
+- **When evals run:** by default against recorded responses, which is free and
+  fast; live only on request, through a flag or when a new model comes out.
+- **Recorded responses are files committed beside the eval.** A live run
+  (`--live`) refreshes them by exporting from the effect log. An eval never
+  reads an earlier run in the database, so CI needs no database.
+- **Measure every call:** cost, tokens and latency on each trace.
+- **Keep blocks modular:** the same loop runs against another model or backend
+  by changing one input.
+- **Reuse recorded results** *(proposed)*: caching model results by input hash,
+  so a variants-by-cases matrix pays only for unseen calls.
+- **Fork and compare** *(proposed; needs an engine ADR, because replay fails
+  closed on divergence)*: start a run from another run's history up to step N,
+  with one block changed.
+
+Where eval files and their data live is in
+[architecture.md](architecture.md#where-files-live).
+
+## Live view
+
+**Planned.**
+
+- The viewer is a read-only subscriber to the run's event stream.
+- Long activities such as model calls emit progress while they run; otherwise
+  the view updates only when a call finishes. The engine has no push path for
+  this yet ([architecture](architecture.md#engine-constraints)).
+- The run-event stream is its own surface, built once. The TUI and a web run
+  page are its clients. The web page serves CI: a pull-request check links
+  straight to the run
+  ([ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md)).
+- A comparison view over finished runs reads the same history.
+
+## Human gates
+
+**Planned.** The engine primitives exist
+([architecture](architecture.md#engine-constraints)); this is how a gate
+appears to a person.
+
+- A pending-approval item in the TUI.
+- A CLI command to approve or reject a named gate.
+- A CLI command that lists pending gates, with structured output.
+- A skill that lets a sub-agent watch a run from a Claude Code session and
+  surface gates, failures and budget warnings to the person.
+- The watching skill relays and never approves. Approval comes from a person,
+  and the record says who gave it.
+- No notifications yet.
+
+## PR triage loop
+
+**Planned.** A loop that triages pull requests into lanes and reviews them. In
+shadow mode it is advisory and read-only; how long shadow mode lasts is a
+product decision
+([PRD R25](https://github.com/locusipse/products/blob/main/centurion/prd.md#pr-triage-loop),
+private).
+
+Flow: a CI step fires on a pull request and calls the Centurion CLI with the
+repository and the diff; a classify step assigns a lane from hard signals
+(size, paths touched, whether tests changed) plus a model's read of the risk;
+the lane's loop runs; one summary comment is posted with annotations and a link
+to the run.
+
+| Lane | For | What runs | Outcome |
+|---|---|---|---|
+| Light | Trivial changes | A light check | Auto-merge eligible, or escalate |
+| Thorough | Complex changes | The full review loop, checking specific things by complexity | Auto-merge eligible, another pass, or needs human review |
+| Human | Risky changes | No automated verdict | Needs human review, annotated with where to look |
+
+The review loop gathers context with read-only tools, makes one model call that
+returns structured findings, then makes a second pass that checks each finding
+against the code to drop false positives.
+
+Guardrails:
+
+- **Shadow mode.** A pull request is labelled auto-merge eligible without
+  being merged, and the build is never failed.
+- Lane rules are configuration the team owns.
+- Read-only tooling; `workspace.read_file.v1` covers most of what the loop
+  needs. The loop runs with read-only grants.
+- **Untrusted input** ([ADR-0068](adr/0068-pr-triage-treats-pull-request-content-as-untrusted.md)).
+  The model can only make a lane stricter. Auto-merge eligibility comes from
+  hard signals: size, paths and tests. The model's read can send a pull
+  request to a human, never the other way. Pull-request content is data.
+
+Every run records lane, cost, tokens, latency, finding counts and whether the
+human agreed. The same loop re-runs on a new model, with cost and quality side
+by side.
+
+## Build loop
+
+**Planned.** Centurion's [loop authoring agent](#loop-authoring-skills-and-agent)
+builds a loop for a spec bundle, and Centurion runs it as a large autonomous
+run that builds one feature from that spec.
+
+Skeleton: input a spec bundle with its acceptance checks; plan; implement one
+step in a sandboxed worktree; run the build and tests and feed failures back;
+repeat within a budget; open a pull request, which the PR triage loop grades.
+
+Rules:
+
+- **Done is mechanical.** Checks passing ends the run, never the model saying
+  it has finished.
+- **Each step ends in a commit**, so the engine's fork and rollback line up with
+  git history.
+
+It needs write and exec tools inside a sandbox (ADR-0040, no code), and the
+PR triage loop as its grader.
+
+## Loop authoring skills and agent
+
+**Planned.** Centurion ships its own skills and an agent that author a loop on
+demand from a spec bundle, then submit the loop and the bundle together. The
+skills run in the engineer's local harness (Claude Code, Codex). A loop is
+authored live, for the bundle at hand; loops are not prepared in advance for
+each spec methodology. They live in this repository as a plugin folder
+([ADR-0066](adr/0066-where-lua-files-and-the-authoring-skills-live.md)).
+
+The flow:
+
+1. The engineer produces the spec artifacts, the bundle, with a spec tool
+   (Planar today).
+2. The engineer invokes Centurion's skills, and the agent builds a loop for
+   that bundle.
+3. The loop and the bundle are submitted together and run durably in
+   Centurion.
+
+**Every run records the exact code it ran:** hashes of the loop, of every Lua
+activity file it used, and of the Centurion build, recorded when it runs
+([ADR-0067](adr/0067-agent-written-loops-are-checked-and-pinned.md)).
+
+**Checking an agent-written loop before it runs**
+([ADR-0067](adr/0067-agent-written-loops-are-checked-and-pinned.md)):
+
+- **A validator** confirms the loop loads in the sandbox, calls only
+  activities that exist, declares its grants and has a budget.
+- **A dry run against fakes** returns a structured answer to the caller: the
+  steps that would run, the grants needed and a cost range. The estimate is
+  rough until similar archived runs exist to base it on.
+- **A cost estimate is shown before anything live starts.**
+- **A policy ceiling.** The team sets maximum grants and budget per
+  repository, and a loop that asks for more is refused.
+- **A done check** confirms the loop's exit depends on the acceptance checks
+  passing, not on the model saying so.
+
+## Specs, attachments and submission
+
+**Planned.** A submission is a loop and a spec bundle, submitted together.
+
+- A submission carries **attachments**: any artifact the loop needs, including
+  a frozen snapshot of the spec and its acceptance checks.
+- Attachments are **content-addressed and immutable**, stored by hash, so the
+  run record points at exact inputs and a re-run gets the same spec. The
+  frozen spec is what a grader judges done against.
+- *Proposed:* the blob store is generic enough to live in the engine as an
+  opaque store.
+
+**Spec amendments and steering**
+([ADR-0069](adr/0069-amendments-arrive-at-the-step-boundary.md)). A running
+loop can take an amended spec, and an engineer can steer a running loop,
+without the workflow rewriting itself.
+
+- **Inputs changed, same loop: a signal.** The signal waits in a queue. The
+  loop picks it up only at its next step boundary, right after a step's
+  commit, never in the middle of an activity. It takes the new bundle hash,
+  re-plans from a clean tree, and the change is recorded in the run's history.
+- **The loop's shape must change:** the run stops at its last commit and a new
+  run starts, linked to the old one, with the new loop and the new bundle.
+  Whether the engine can start that linked run is
+  [open](#open-questions-and-gaps).
+- Centurion's authoring skills decide which case an amendment is. Steering
+  uses the same signal path.
+
+A spec methodology can itself run as a loop. Its resulting bundles are built
+into loops by the same version of the authoring skills, so two methodologies
+can be compared end to end by checks passed, cost and rework.
+
+## Archived runs and re-runs
+
+**Planned.** A finished feature can be rebuilt later with a new methodology or
+model in one command: pick an archived run, swap the model or method, go.
+
+Each archived run keeps the brief and attachments, the repository's starting
+commit, the acceptance checks, the original trace with its numbers, and the
+pinned sandbox image.
+
+- **Separate method from model.** The old workflow can also be re-run on the
+  new model, and those two runs are compared.
+- **Pin the environment.** The sandbox image is archived with the run, so a
+  rebuild does not fail for reasons unrelated to the method.
+- **Pin the code.** Every run records hashes of the loop, of every Lua
+  activity file it used, and of the Centurion build, so a re-run of an
+  archived run can say exactly what differs
+  ([ADR-0067](adr/0067-agent-written-loops-are-checked-and-pinned.md)).
+- **Re-runs cost fresh tokens;** caching cannot help on a new model. Centurion
+  shows an estimated cost up front from the archived token counts and caps the
+  re-run with a budget.
+
+## Metrics and context views
+
+**Planned.**
+
+- **Per-run drill-down**, stage by stage, built in Centurion.
+- **Context at every step.** Every model call is a recorded capability call
+  with its full input in the [effect log](#the-effect-log), so the exact
+  context at any step can be shown, including context an activity assembled
+  before the call.
+- **Context diffs.** One step against the one before: what was added, what
+  compaction dropped, how tokens split between spec, tool output and history.
+- **Aggregate metrics are exported** to tools teams already use.
+
+## Running in CI
+
+**Planned.** Centurion runs as one step in an existing pipeline, through its
+CLI. It runs the parts where a model decides what happens next; builds and
+tests stay in the pipeline. Records and controls apply to submitted workflows.
+
+## Invariants
+
+- The engine never learns the words model, prompt, token or tool.
+- Each model call is one capability call, recorded on its own. An activity
+  may make more than one; the loop's decisions stay in the workflow.
+- A workflow reaches the world only through an activity, and an activity only
+  through the capabilities its run was granted.
+- Credentials never enter Lua.
+- Traces are stored in Centurion's content-block format, never a vendor's.
+- Done is mechanical: checks passing ends a build run.
+- Submitted inputs are content-addressed and immutable.
+
+## Open questions and gaps
+
+Design questions. Product questions are in the products repository
+([centurion/open-questions.md](https://github.com/locusipse/products/blob/main/centurion/open-questions.md),
+private).
+
+- Does fork-from-history belong in the engine? Eval comparison and result
+  caching both lean on it.
+- Where does rate limiting live? One option is a generic keyed limiter in the
+  engine, with Centurion mapping keys to providers. Related engine mechanisms:
+  capacity lanes ([ADR-0017](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0017-claim-only-what-a-lane-can-take.md);
+  concurrency, not rate) and exclusive keys
+  ([ADR-0023](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0023-deduplicated-starts-and-exclusive-keys.md);
+  accepted, not built).
+- Can the engine start a linked new run for an amendment that changes the
+  loop's shape? History rollover is a listed engine gap.
+- Is the rule that an activity does not decide what the loop does next
+  enforced at all, for example by a call limit carried on a grant, or does it
+  stay a convention?
+- **What gets redacted.** Redaction happens at the capability boundary; the
+  rules each capability applies are undesigned.
+- **Who may read a run** is deferred until there is a shared server.
+
+## Specialized documents
+
+- [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md):
+  the content-block format, v1, and the Claude and Codex activities
+  (proposed).
+- [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md):
+  the `process.exec` and `clock` capabilities and replay (proposed).
+- [ADR-0061](adr/0061-lua-evals-beside-the-code.md): the eval file format and
+  `centurion eval` (proposed).
+- [engine.md](engine.md): the engine pin, the build and the one dependency
+  set.
+- The engine's [cli.md](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md),
+  [protocol.md](https://github.com/locusipse/centurion-engine/blob/master/docs/protocol.md)
+  and [data-model.md](https://github.com/locusipse/centurion-engine/blob/master/docs/data-model.md).
+- [The assessment of pull request #21](assessments/2026-12-05-pr-21-process-supervision.md):
+  a dated assessment of the process-supervision branch (history).

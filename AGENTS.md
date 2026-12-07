@@ -4,8 +4,10 @@ Agent-facing harness substrate: the building blocks for constructing, running,
 watching and evaluating agent loops. Loops are Lua workflows on
 [centurion-engine](https://github.com/locusipse/centurion-engine); model calls
 and tools are activities, which may be Lua over native capabilities
-implemented here. Product shape: CI for agent loops. See
-[docs/direction.md](docs/direction.md).
+implemented here. Owning product: Centurion
+([PRD](https://github.com/locusipse/products/blob/main/centurion/prd.md),
+private). Behaviour: [docs/spec.md](docs/spec.md). Construction:
+[docs/architecture.md](docs/architecture.md).
 
 C++26 with named modules and `import std`, built with CMake presets on the
 engine's toolchain, and laid out like centurion-engine and impulsor
@@ -13,15 +15,18 @@ engine's toolchain, and laid out like centurion-engine and impulsor
 is a submodule at `extern/centurion-engine` ([docs/engine.md](docs/engine.md)).
 The previous product's code (the old `centuriond`, console, TUI and gRPC
 contract) is at the tag `legacy/daemon-final`. `centuriond` comes back on the
-engine (roadmap step 4b): in-process, on demand with an idle cooldown, or
-long-running, over the engine's socket protocol. No gRPC.
+engine (construction plan step 4b): in-process, on demand with an idle
+cooldown, or long-running, over the engine's socket protocol. No gRPC.
 
 ## Context routing table
 
 | If the work is about… | Read first |
 |---|---|
-| Product direction, repository roles, substrate design decisions | [docs/direction.md](docs/direction.md) |
-| Delivery order and status of the substrate slice | [docs/substrate-roadmap.md](docs/substrate-roadmap.md) |
+| What Centurion does: behaviour, implementation status, invariants, open design questions | [docs/spec.md](docs/spec.md) |
+| How it is built: boundary with the engine, parts, layout, effect layers, `centuriond`, engine constraints | [docs/architecture.md](docs/architecture.md) |
+| What each next step builds, where, and what it depends on | [docs/substrate-roadmap.md](docs/substrate-roadmap.md) (the construction plan) |
+| Why, for whom, in what order (including the order and status of the construction steps), non-goals | Products repository: [centurion/prd.md](https://github.com/locusipse/products/blob/main/centurion/prd.md), `centurion/roadmap.md`, `centurion/positioning.md`, `centurion/open-questions.md` (private; link, never copy) |
+| Old links into the former direction document | [docs/direction.md](docs/direction.md), a pointer: each heading names where its content lives |
 | The engine pin, how it builds, and the one dependency set | [docs/engine.md](docs/engine.md) |
 | Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/architecture.md`, `docs/cli.md`, `docs/adr/`, `docs/use-cases.md`, `src/examples/`) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
@@ -29,6 +34,7 @@ long-running, over the engine's socket protocol. No gRPC.
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
+| Dated point-in-time assessments (history) | [docs/assessments/](docs/assessments/) |
 | Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md) |
 
 Register every new README or spec in this table or from a linked document.
@@ -75,14 +81,20 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   package.
 - **Docs** change in the same commit as what they describe. One source of
   truth per fact: link, never duplicate.
+- **Docs by layer**
+  ([documentation standard](https://github.com/locusipse/project-standards/blob/main/general/documentation.md#layers)):
+  product content (why, for whom, in what order) goes only to the products
+  repository; behaviour to [docs/spec.md](docs/spec.md); construction to
+  [docs/architecture.md](docs/architecture.md); decisions to ADRs. A step's
+  status flips in products, in a pull request linked to the one here.
 - **Git.** Branch by intent (`feat/`, `fix/`, `docs/`, `chore/`), never commit
   to `main`, open draft pull requests; the owner merges. Conventional commit
   subjects, signed off (`git commit -s`). Bug fixes start with a failing test
   committed first, its subject starting `Red test:`
   ([git rules](https://github.com/locusipse/project-standards/blob/main/general/git.md)).
 - **The legacy tag is reference only.** Bring code back from
-  `legacy/daemon-final` only when a roadmap step needs it, rewritten onto the
-  engine's libraries.
+  `legacy/daemon-final` only when a construction step needs it, rewritten
+  onto the engine's libraries.
 
 ## Build and verify
 
