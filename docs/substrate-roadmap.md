@@ -55,6 +55,39 @@ structured output (`response_schema`) instead of tools, so it needs nothing
 from step 3. Its eval scores what is checkable without a model: every changed
 file is mentioned, no file is invented, and the summary stays short.
 
+## Colours session acceptance
+
+Centurion's step 2b acceptance runs Colours as a Centurion workflow through
+its Impulsor-backed session capability. The fixture comes from the earlier
+herdr-backed T-071 runs and the Planar Colours test. Each case gets its own
+temporary copy. The workflow starts T-001 (red) and T-003 (count) independently
+and starts T-002 (blue) after T-001 succeeds. The fixture must end with `red`
+and `blue` in `NOTES.md` and exactly `2` in `COLOURS.md`.
+[Impulsor T-071 on Codex](https://github.com/locusipse/impulsor/tree/main/scenarios/t071) ·
+[Impulsor T-071 on Claude Code](https://github.com/locusipse/impulsor/tree/main/scenarios/t071-claude) ·
+[Planar fixture tests](https://github.com/locusipse/planar/blob/24b2c312e5ac4c6c45669c83621b562b12edeae4/evals/planar/cases/cross-host-handoff/fixture/home/projects/colours/testing-spec.md)
+
+| Case | How Centurion invokes the agent |
+|---|---|
+| Interactive Codex | Start the Codex TUI in an Impulsor terminal session and submit the task in that session. |
+| Interactive Claude Code | Start the Claude Code TUI in an Impulsor terminal session and submit the task in that session. |
+| Headless Codex | Give the task to `codex exec` at launch through the same capability and read the result when it exits. |
+| Headless Claude Code | Give the task to `claude -p` at launch through the same capability and read the result when it exits. |
+
+All four cases check the task order and exact fixture changes. They also
+check that Centurion identifies the vendor and mode and can associate the
+terminal evidence with the run. The interactive cases observe the submitted
+turn and its completion. The headless cases observe output and exit without
+sending interactive input. The historical K7 refusal remains a separate
+case: an unsupported execution surface refuses before dispatch and leaves
+the fixture untouched.
+
+The automated baseline exercises the Colours workflow with deterministic
+test activities. The four vendor cases use the production capability once
+its invocation, grants, and evidence contract are defined under
+[ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md) and
+[ADR-0072](adr/0072-whole-prompts-only-through-the-impulsor-capability.md).
+
 ## Notes
 
 - **Fan-out maps to engine child runs**
