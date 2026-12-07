@@ -5,7 +5,8 @@
 - Author: Claude Code agent, documentation conformance of 2026-12-07, from the decision recorded in direction.md
 - Accepted-by: the owner
 - Accepted-on: 2026-12-07
-- Ratification: the owner's instruction of 2026-12-07 to record decisions already made as accepted
+- Ratification: independent
+- Ratification-evidence: centurion pull request #35, which brought this ADR in as accepted and which the owner merged on 2026-12-07 after instructing that decisions already made be recorded as accepted
 - Decided: 2026-12-05, centurion `docs/direction.md` §Decisions, row "UI", part of the direction accepted on 2026-12-05 (its §Status and scope), merged with centurion pull request #22
 
 ## Context

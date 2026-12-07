@@ -5,7 +5,8 @@
 - Author: Claude Code agent, documentation conformance of 2026-12-07, from the decisions recorded in direction.md
 - Accepted-by: the owner
 - Accepted-on: 2026-12-07
-- Ratification: the owner's instruction of 2026-12-07 to record decisions already made as accepted
+- Ratification: independent
+- Ratification-evidence: centurion pull request #35, which brought this ADR in as accepted and which the owner merged on 2026-12-07 after instructing that decisions already made be recorded as accepted
 - Decided: 2026-12-05 (evals beside the code) and 2026-12-06 (the rest), products `centurion/inbox/2026-12-06-open-questions-settled.md` §Where files live and §Loop authoring skills, carried into centurion `docs/direction.md` §Where files live, §Decisions row "Eval files" and §Loop authoring skills and agent by centurion pull request #29 (merged 2026-12-06)
 
 ## Context
