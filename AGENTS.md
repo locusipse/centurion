@@ -28,6 +28,7 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | Why, for whom, in what order (including the order and status of the construction steps), non-goals | Products repository: [centurion/prd.md](https://github.com/locusipse/products/blob/main/centurion/prd.md), `centurion/roadmap.md`, `centurion/positioning.md`, `centurion/open-questions.md` (private; link, never copy) |
 | Old links into the former direction document | [docs/direction.md](docs/direction.md), a pointer: each heading names where its content lives |
 | The engine pin, how it builds, and the one dependency set | [docs/engine.md](docs/engine.md) |
+| The Impulsor session library pin, platform option and fixture test | [docs/impulsor.md](docs/impulsor.md) |
 | Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/architecture.md`, `docs/cli.md`, `docs/adr/`, `docs/use-cases.md`, `src/examples/`) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
@@ -76,11 +77,10 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
 - Create targets only through `centurion_add_module()` /
   `centurion_add_executable()` ([cmake/targets.cmake](cmake/targets.cmake)).
   Tests live next to the code as `*.t.cpp` (Catch2).
-- **Dependencies:** one set, the engine's ([docs/engine.md](docs/engine.md)).
-  Never `find_package`, `FetchContent` or git sources for a third-party
-  package. The impulsor library is a planned dependency of the session
-  capability ([ADR-0071](docs/adr/0071-the-session-capability-links-the-impulsor-library.md));
-  how it is pinned is not decided, so nothing links it yet.
+- **Dependencies:** keep the engine's pinned package set shared
+  ([docs/engine.md](docs/engine.md)). Never `find_package`, `FetchContent`
+  or git sources for third-party dependencies. ADR-0073 pins first-party
+  Impulsor as a library-only source submodule ([docs/impulsor.md](docs/impulsor.md)).
 - **Docs** change in the same commit as what they describe. One source of
   truth per fact: link, never duplicate.
 - **Docs by layer**
@@ -101,7 +101,8 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
 ## Build and verify
 
 ```sh
-git submodule update --init   # once, in a fresh clone
+git submodule update --init extern/centurion-engine extern/impulsor
+make -C extern/impulsor git-setup
 make build                    # PRESET=debug|asan|tsan|release, default debug
 make test-all                 # unit and docs tests, discovery, format check, doc lint
 make test PRESET=asan
