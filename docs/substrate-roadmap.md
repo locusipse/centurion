@@ -87,8 +87,10 @@ The deterministic baseline writes scratch files. The frozen Colours session
 workflow uses the native session activity with approved response fixtures
 for all four profile identities. Those tests check the workflow, grant,
 and durable receipts without launching vendor clients. Synthetic processes
-exercise Impulsor's transport separately. Live acceptance requires the
-four vendor profiles and the filesystem oracle together.
+exercise Impulsor's transport and the one-turn prompt gate separately.
+The file oracle checks the exact notes and count checkpoints, rejects
+unexpected fixture entries, and requires regular files. Live acceptance
+requires the four vendor profiles and the file oracle together.
 [ADR-0073](adr/0073-bounded-impulsor-session-calls.md)
 
 The Herdr campaigns bootstrapped trust for the exact disposable fixture

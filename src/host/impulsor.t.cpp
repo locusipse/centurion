@@ -13,6 +13,7 @@ import centurion.engine.scheduler;
 import centurion.engine.store;
 import centurion.engine.workflow;
 import centurion.host;
+import centurion.host.session_turn;
 import impulsor.session;
 import impulsor.session.local;
 import impulsor.session.recording;
@@ -27,6 +28,7 @@ namespace json    = centurion::engine::json;
 namespace rt      = centurion::engine::runtime;
 namespace st      = centurion::engine::store;
 namespace session = impulsor::session;
+namespace turn    = centurion::host::session_turn;
 using namespace std::chrono_literals;
 
 constexpr auto capability_name = "test.session_fixture";
@@ -307,5 +309,107 @@ return workflow.complete(workflow.activity("capture", "test.session_capture@1", 
   REQUIRE(after_replay.has_value());
   CHECK(rt::effects_json(*after_replay) == rt::effects_json(*calls));
   CHECK(read_cast(cast) == bytes);
+}
+
+TEST_CASE("The native turn gate forwards one prompt through an owned terminal", "[host][impulsor]") {
+  constexpr auto ready    = "fixture-ready";
+  constexpr auto returned = "fixture-returned";
+  constexpr auto prompt   = "fixture prompt;$literal\\end";
+  auto           overlay  = std::string{};
+  auto           blocked  = turn::state::ready;
+  SECTION("the child is ready to read") {
+  }
+  SECTION("a trust observation blocks input") {
+    overlay = "fixture-trust";
+    blocked = turn::state::trust_blocked;
+  }
+  SECTION("a permission observation blocks input") {
+    overlay = "fixture-permission";
+    blocked = turn::state::permission_blocked;
+  }
+
+  constexpr auto script   = R"sh(
+/bin/stty -echo || exit 1
+printf 'fixture-ready\n'
+if [ -n "$1" ]; then printf '%s\n' "$1"; fi
+IFS= read -r line || exit 2
+printf 'fixture-result=%s\nfixture-returned\n' "$line"
+)sh";
+  auto const     scratch  = scratch_directory{};
+  auto           terminal = session::local::local_host{};
+  auto const     group    = terminal.open_empty_group("synthetic turn");
+  REQUIRE(group.has_value());
+  auto const child = terminal.spawn({.group_id_            = group->group_id_,
+                                     .label_               = "synthetic turn",
+                                     .cwd_                 = scratch.path(),
+                                     .command_             = {},
+                                     .env_                 = {},
+                                     .size_                = {},
+                                     .argv_                = {"/bin/sh", "-c", script, "fixture", overlay},
+                                     .terminal_replies_    = false,
+                                     .inherit_environment_ = false});
+  REQUIRE(child.has_value());
+  auto const& id = child->session_id_;
+
+  auto const watch          = [&](std::string_view marker) { REQUIRE(terminal.watch(id, marker).has_value()); };
+  auto const wait_for_match = [&](std::string_view marker) {
+    auto const deadline = std::chrono::steady_clock::now() + 5s;
+    do {
+      auto const events = terminal.events(id, 0);
+      REQUIRE(events.has_value());
+      if (std::ranges::any_of(*events, [&](session::event const& item) {
+            return item.kind_ == session::event_kind::matched && item.session_id_ == id && item.data_ == marker;
+          })) {
+        return;
+      }
+      std::this_thread::sleep_for(5ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    FAIL("Synthetic terminal marker did not appear: " << marker);
+  };
+  watch(ready);
+  wait_for_match(ready);
+
+  auto const digest = centurion::engine::crypto::sha256_hex(prompt);
+  auto       gate   = turn::gate{id, "fixture-turn", digest};
+  // The known child's markers supply the test observations. Vendor observers are outside this fixture.
+  gate.observe({.kind_ = turn::kind::session_start, .session_ = id});
+  gate.observe({.kind_ = turn::kind::composer_ready, .session_ = id});
+  REQUIRE(gate.status() == turn::state::ready);
+  auto       sends = 0;
+  auto const send  = [&](std::string_view text) {
+    ++sends;
+    return terminal.prompt(id, text).has_value();
+  };
+  if (!overlay.empty()) {
+    watch(overlay);
+    wait_for_match(overlay);
+    gate.observe({.kind_ = blocked == turn::state::trust_blocked ? turn::kind::trust : turn::kind::permission});
+    CHECK_FALSE(gate.submit(prompt, send));
+    CHECK(gate.status() == blocked);
+    CHECK(sends == 0);
+    auto const events = terminal.events(id, 0);
+    REQUIRE(events.has_value());
+    CHECK(std::ranges::none_of(*events, [](session::event const& item) { return item.kind_ == session::event_kind::input; }));
+    return;
+  }
+
+  auto const result = std::format("fixture-result={}", prompt);
+  watch(result);
+  watch(returned);
+  REQUIRE(gate.submit(prompt, send));
+  wait_for_match(result);
+  gate.observe({.kind_ = turn::kind::prompt_submitted, .session_ = id, .turn_ = "fixture-turn", .prompt_sha256_ = digest});
+  wait_for_match(returned);
+  gate.observe({.kind_ = turn::kind::stop, .session_ = id, .turn_ = "fixture-turn"});
+  gate.observe({.kind_ = turn::kind::composer_ready, .session_ = id});
+  CHECK(gate.status() == turn::state::completed);
+  CHECK_FALSE(gate.submit(prompt, send));
+  CHECK(sends == 1);
+  auto const events = terminal.events(id, 0);
+  REQUIRE(events.has_value());
+  auto inputs = *events |
+                std::views::filter([](session::event const& item) { return item.kind_ == session::event_kind::input; }) |
+                std::views::transform(&session::event::data_);
+  CHECK(std::ranges::equal(inputs, std::array<std::string_view, 2>{prompt, "\r"}));
 }
 #endif
