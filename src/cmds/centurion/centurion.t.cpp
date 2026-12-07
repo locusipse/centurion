@@ -82,6 +82,91 @@ struct scratch {
   }
 };
 
+auto read_file(std::filesystem::path const& path) -> std::string {
+  auto file = std::ifstream{path, std::ios::binary};
+  return {std::istreambuf_iterator<char>{file}, {}};
+}
+
+// The Colours workflow drives actual scratch-file effects through this test-only activity.
+struct colours_fixture {
+  std::filesystem::path    root_;
+  std::mutex               mutex_;
+  std::vector<std::string> calls_;
+
+  auto calls() -> std::vector<std::string> {
+    auto const lock = std::lock_guard{mutex_};
+    return calls_;
+  }
+};
+
+class colour_handler final : public engine::extension::activity_handler {
+  colours_fixture& _fixture;
+
+  static auto fail(std::string why) -> engine::activity::execution_result {
+    return {.status_        = engine::activity::execution_status::failed,
+            .result_json_   = std::nullopt,
+            .error_class_   = "invalid_colour_task",
+            .error_message_ = std::move(why),
+            .error_json_    = std::nullopt,
+            .retry_after_   = std::nullopt};
+  }
+
+public:
+  explicit colour_handler(colours_fixture& fixture) : _fixture(fixture) {
+  }
+
+  auto execute(engine::async::task_scope& /*owned_work*/, engine::activity::activity_context context)
+      -> engine::async::task<engine::activity::execution_result> override {
+    auto const input = engine::json::document::parse(context.claim_.activity_.input_json_);
+    auto const task  = input ? input->at_key("task").and_then([](engine::json::value v) { return v.get<std::string>(); })
+                             : std::unexpected(input.error());
+    if (!task || (*task != "T-001" && *task != "T-002" && *task != "T-003")) {
+      co_return fail("expected a Colours task ID");
+    }
+
+    auto const lock = std::lock_guard{_fixture.mutex_};
+    _fixture.calls_.push_back(*task);
+    auto const notes    = _fixture.root_ / "NOTES.md";
+    auto const add_blue = *task == "T-002";
+    if (add_blue && read_file(notes) != "red\n") {
+      co_return fail("blue requires the completed red task");
+    }
+    auto const count = *task == "T-003";
+    auto       file  = std::ofstream{count ? _fixture.root_ / "COLOURS.md" : notes,
+                                     std::ios::binary | (add_blue ? std::ios::app : std::ios::trunc)};
+    file << (count ? "2\n" : add_blue ? "blue\n" : "red\n");
+    file.close();
+    if (!file) {
+      co_return fail("cannot write the Colours fixture");
+    }
+    co_return engine::activity::execution_result{.status_        = engine::activity::execution_status::succeeded,
+                                                 .result_json_   = std::move(context.claim_.activity_.input_json_),
+                                                 .error_class_   = {},
+                                                 .error_message_ = {},
+                                                 .error_json_    = std::nullopt,
+                                                 .retry_after_   = std::nullopt};
+  }
+};
+
+auto register_colours(engine::extension::registry& registry, engine::async::executor& executor, colours_fixture& fixture)
+    -> void {
+  auto const digest =
+      engine::crypto::sha256_hex(R"({"type":"object","required":["task"],"properties":{"task":{"type":"string"}}})");
+  auto const descriptor = engine::extension::activity_descriptor{.namespace_            = "test",
+                                                                 .name_                 = "write_colour",
+                                                                 .contract_version_     = 1,
+                                                                 .input_schema_digest_  = digest,
+                                                                 .result_schema_digest_ = digest,
+                                                                 .result_nullable_      = false,
+                                                                 .effect_ = engine::store::activity_effect::at_most_once,
+                                                                 .required_capabilities_   = {},
+                                                                 .max_concurrent_attempts_ = 2};
+  REQUIRE(registry.register_extension(
+                      descriptor, [&fixture] { return std::make_unique<colour_handler>(fixture); }, executor)
+              .has_value());
+  REQUIRE(registry.authorize(descriptor.qualified_name(), {}).has_value());
+}
+
 struct outcome {
   int         code_{};
   std::string out_;
@@ -101,6 +186,57 @@ auto run_app(centurion::engine::runtime::runtime_options const& base, std::vecto
   auto err  = std::ostringstream{};
   auto code = application->run(pointers, out, err);
   return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+}
+
+struct colours_bench {
+  scratch                          space_;
+  colours_fixture                  fixture_{.root_ = space_.path_, .mutex_ = {}, .calls_ = {}};
+  engine::async::thread_executor   executor_;
+  engine::runtime::runtime_options base_;
+
+  colours_bench() {
+    auto extensions = centurion::host::make_extensions(executor_);
+    REQUIRE(extensions.has_value());
+    register_colours(**extensions, executor_, fixture_);
+    base_                = centurion::host::runtime_options(space_.path_ / "centurion.db", std::move(*extensions));
+    auto const bundles   = std::filesystem::path{CENTURION_TEST_BUNDLES} / "colours";
+    auto const installed = cli({"bundle", "install", bundles.string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
+  }
+
+  auto cli(std::vector<std::string> words) const -> outcome {
+    words.insert(words.begin(), {"--database", base_.database_.path_});
+    return run_app(base_, std::move(words));
+  }
+
+  auto start(int expected_exit) const -> engine::json::document {
+    auto const ran = cli({"--json", "run", "start", "colours", "--wait", "--timeout", "30", "--local"});
+    INFO(ran.out_ << ran.err_);
+    REQUIRE(ran.code_ == expected_exit);
+    auto result = engine::json::document::parse(ran.out_);
+    REQUIRE(result.has_value());
+    return std::move(*result);
+  }
+};
+
+auto text_field(engine::json::document const& result, std::string_view pointer) -> std::string {
+  CAPTURE(pointer);
+  auto field = result.root().at_pointer(pointer).and_then([](engine::json::value v) { return v.get<std::string>(); });
+  REQUIRE(field.has_value());
+  return *field;
+}
+
+auto owned_child(engine::store::workflow_repository const& store, std::string_view parent, std::string_view group,
+                 std::string_view key, std::string_view status = "completed") -> std::string {
+  CAPTURE(group, key);
+  auto const items = store.child_items(parent, group);
+  REQUIRE(items.has_value());
+  auto const item = std::ranges::find(*items, key, &engine::store::child_item::item_key_);
+  REQUIRE(item != items->end());
+  REQUIRE(item->terminal_status_ == status);
+  REQUIRE(item->child_run_id_.has_value());
+  return *item->child_run_id_;
 }
 
 } // namespace
@@ -132,6 +268,71 @@ TEST_CASE("centurion runs a script that calls a Centurion activity", "[centurion
   INFO(ran.out_ << ran.err_);
   CHECK(ran.code_ == 0);
   CHECK(ran.out_.contains(R"({"echoed":"there"})"));
+}
+
+TEST_CASE("centurion runs and replays the Colours fixture with owned children", "[centurion][commands][colours]") {
+  auto       bench  = colours_bench{};
+  auto const result = bench.start(0);
+  auto const id     = text_field(result, "/id");
+  CHECK(text_field(result, "/status") == "completed");
+  CHECK(text_field(result, "/result/red") == "T-001");
+  CHECK(text_field(result, "/result/blue") == "T-002");
+  CHECK(text_field(result, "/result/count") == "T-003");
+  CHECK(read_file(bench.space_.path_ / "NOTES.md") == "red\nblue\n");
+  CHECK(read_file(bench.space_.path_ / "COLOURS.md") == "2\n");
+
+  auto const calls = bench.fixture_.calls();
+  REQUIRE(calls.size() == 3);
+  CHECK(std::ranges::count(calls, "T-001") == 1);
+  CHECK(std::ranges::count(calls, "T-002") == 1);
+  CHECK(std::ranges::count(calls, "T-003") == 1);
+  CHECK(std::ranges::find(calls, "T-001") < std::ranges::find(calls, "T-002"));
+
+  auto host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  auto const& store = host->workflows();
+  auto const  group = store.child_group(id, "independent");
+  REQUIRE(group.has_value());
+  REQUIRE(group->has_value());
+  CHECK((*group)->concurrency_ == 2);
+  CHECK((*group)->item_count_ == 2);
+  auto const notes = owned_child(store, id, "independent", "notes");
+  auto const count = owned_child(store, id, "independent", "T-003");
+  auto const red   = owned_child(store, notes, "T-001", "child");
+  auto const blue  = owned_child(store, notes, "T-002", "child");
+  for (auto const& run : std::array{id, notes, red, blue, count}) {
+    CAPTURE(run);
+    auto const replayed = bench.cli({"--json", "run", "replay", run});
+    INFO(replayed.out_ << replayed.err_);
+    REQUIRE(replayed.code_ == 0);
+    CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+  }
+  CHECK(bench.fixture_.calls() == calls);
+  CHECK(read_file(bench.space_.path_ / "NOTES.md") == "red\nblue\n");
+  CHECK(read_file(bench.space_.path_ / "COLOURS.md") == "2\n");
+}
+
+TEST_CASE("Colours does not schedule blue when red fails", "[centurion][commands][colours]") {
+  auto       bench      = colours_bench{};
+  auto const notes_path = bench.space_.path_ / "NOTES.md";
+  REQUIRE(std::filesystem::create_directory(notes_path));
+
+  auto const result = bench.start(3);
+  CHECK(text_field(result, "/status") == "failed");
+  auto const id   = text_field(result, "/id");
+  auto       host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  auto const& store = host->workflows();
+  auto const  notes = owned_child(store, id, "independent", "notes", "failed");
+  static_cast<void>(owned_child(store, notes, "T-001", "child", "failed"));
+  auto const blue = store.child_group(notes, "T-002");
+  REQUIRE(blue.has_value());
+  CHECK_FALSE(blue->has_value());
+  auto const calls = bench.fixture_.calls();
+  CHECK(std::ranges::count(calls, "T-001") == 1);
+  CHECK(std::ranges::count(calls, "T-002") == 0);
+  CHECK(std::filesystem::is_directory(notes_path));
+  CHECK(std::filesystem::is_empty(notes_path));
 }
 
 TEST_CASE("the database defaults to centurion.db", "[centurion]") {
