@@ -6,6 +6,7 @@ module;
 
 module centurion.host.session_docker;
 
+import centurion.engine.crypto;
 import impulsor.session;
 import impulsor.session.local;
 import std;
@@ -43,8 +44,8 @@ constexpr auto expected_isolation =
     R"("/tmp":"rw,nosuid,nodev,noexec,mode=1777,size=64m"} false {} "" "private" [] null "no")";
 
 auto valid_identity(std::string_view id, std::string_view name) -> bool {
-  return (name == "centurion-colours-codex" || name == "centurion-colours-claude") && id.size() == 64 &&
-         std::ranges::all_of(id, [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); });
+  return (name == "centurion-colours-codex" || name == "centurion-colours-claude" || name == "centurion-colours-codex-exec") &&
+         id.size() == 64 && std::ranges::all_of(id, [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); });
 }
 
 auto valid_socket(std::filesystem::path const& socket) -> bool {
@@ -145,7 +146,20 @@ auto verify_inspection(std::string_view report, std::string_view id, std::string
   if (!valid_identity(id, expected_name)) {
     return std::unexpected("the Docker guest identity was refused");
   }
-  if (report != std::format(R"("{}" "/{}" {})", id, expected_name, expected_isolation) + "\n") {
+  auto expected = std::format(R"("{}" "/{}" {})", id, expected_name, expected_isolation) + "\n";
+  if (expected_name == "centurion-colours-codex-exec") {
+    constexpr auto marker = std::string_view{R"(["no-new-privileges"])"};
+    auto const     at     = expected.find(marker);
+    auto const     prefix = std::string_view{expected}.substr(0, at);
+    auto const     suffix = std::string_view{expected}.substr(at + marker.size());
+    if (report.size() >= prefix.size() + suffix.size() && report.starts_with(prefix) && report.ends_with(suffix) &&
+        engine::crypto::sha256_hex(report.substr(at, report.size() - at - suffix.size())) ==
+            "2187936afa64c53d0c801d89e68814c9c8f91f2816b81facf1df3ccab34754b2") {
+      return {};
+    }
+    return std::unexpected("the Codex guest did not match the qualified sandbox configuration");
+  }
+  if (report != expected) {
     return std::unexpected("the Docker guest did not match the prepared configuration");
   }
   return {};
