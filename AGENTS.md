@@ -98,6 +98,13 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   `legacy/daemon-final` only when a construction step needs it, rewritten
   onto the engine's libraries.
 
+For a live Codex session in the running Colours Docker guest, use
+`make codex-login`. It prepares the guest's CA bundle and checks the login.
+When the guest is signed out, the target tries the local file-backed
+Codex login. It copies only the auth cache into the guest. If there is
+no usable cache, approve the device code in your browser while the
+command runs. The guest's in-memory home loses its login on stop.
+
 ## Build and verify
 
 ```sh
