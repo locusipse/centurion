@@ -22,6 +22,13 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
   if (auto added = engine::commands::add_commands(application, base); !added) {
     return std::unexpected(std::move(added.error()));
   }
+  if (auto added = application.add(engine::cli::command{.path_        = {"run", "watch"},
+                                                        .help_        = "watch a run on the local daemon",
+                                                        .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                                                        .handler_     = engine::commands::bind(base, watch)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   auto added =
       application.add(engine::cli::command{.path_    = {"version"},
                                            .help_    = "print the versions this binary was built from",

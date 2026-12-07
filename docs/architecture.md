@@ -168,7 +168,9 @@ lifecycle itself is left to a future engine ADR.
 One run-event stream, built once, with two clients: a live TUI and a web run
 page that a pull-request check links to
 ([ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md)). A viewer is a
-read-only subscriber. The stream weaves the workflow history and the effect
+read-only subscriber. The local terminal client uses the engine C++ socket client
+to read `run.get` for the overview and `run.follow` from its last sequence for
+history. Explorer consumes those same operations. In the planned combined timeline, the stream weaves the workflow history and the effect
 log into one timeline. Comparison views read the same history. Pushed
 progress needs an engine piece ([Engine constraints](#engine-constraints)).
 
