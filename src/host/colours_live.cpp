@@ -1,0 +1,284 @@
+/// @file
+/// @brief Attests the Claude guest and runs only the frozen profile with verified file effects.
+module centurion.host.colours_live;
+
+import std;
+import centurion.engine.async;
+import centurion.engine.capability;
+import centurion.engine.crypto;
+import centurion.engine.json;
+import centurion.host.colours_fixture;
+import centurion.host.colours_session;
+import centurion.host.session_docker;
+import centurion.host.session_guest;
+import centurion.host.session_process;
+import centurion.host.session_profile;
+
+namespace centurion::host::colours_live {
+namespace {
+
+namespace async = engine::async;
+namespace cap   = engine::capability;
+namespace json  = engine::json;
+using namespace std::chrono_literals;
+using colours_fixture::count;
+using colours_fixture::notes;
+using session_guest::checkpoint;
+using time = std::chrono::steady_clock;
+
+constexpr auto guest_name = "centurion-colours-claude";
+constexpr auto fixture    = "colours-v1";
+constexpr auto profile    = "claude-print";
+
+auto read_text(json::value input, std::string_view key) -> std::string_view {
+  return input.at_key(key).and_then([](json::value value) { return value.get<std::string_view>(); }).value_or("");
+}
+
+auto read_deadline(json::value input) -> std::uint64_t {
+  return input.at_key("deadline_ms").and_then([](json::value value) { return value.get<std::uint64_t>(); }).value_or(0);
+}
+
+auto safe_exit(std::string_view table) -> bool {
+  // Docker top's pinned output has a header and exactly the two expected lifecycle processes.
+  auto lines = table | std::views::split('\n');
+  auto seen  = std::vector<std::string_view>{};
+  for (auto const& line : lines) {
+    auto view = std::string_view(line.begin(), line.end());
+    if (auto const last = view.find_last_not_of(" \t\r"); last != view.npos) {
+      view             = view.substr(0, last + 1);
+      auto const split = view.find_last_of(" \t");
+      seen.push_back(view.substr(split == view.npos ? 0 : split + 1));
+    }
+  }
+  return seen == std::vector<std::string_view>{"COMMAND", "docker-init", "sleep"};
+}
+
+auto idle(request const& guest, time::time_point deadline) -> bool {
+  auto const args   = std::array{std::string{"top"}, guest.guest_, std::string{"-eo"}, std::string{"pid,comm"}};
+  auto const result = session_docker::command(guest.socket_, args, deadline, 2048);
+  return result && safe_exit(*result);
+}
+
+auto stop_guest(request const& guest) -> bool {
+  auto const deadline = time::now() + 5s;
+  auto const kill     = std::array{std::string{"kill"}, guest.guest_};
+  static_cast<void>(session_docker::command(guest.socket_, kill, deadline, 128));
+  auto const inspect = std::array{std::string{"inspect"}, std::string{"--type=container"}, std::string{"--format"},
+                                  std::string{"{{.State.Running}}"}, guest.guest_};
+  auto const state   = session_docker::command(guest.socket_, inspect, deadline, 128);
+  return state && *state == "false\n";
+}
+
+auto valid_change(std::string_view task, checkpoint before, checkpoint after) -> bool {
+  if (task == "T-001") {
+    return (before.notes_ == notes::empty || before.notes_ == notes::absent) && after.notes_ == notes::red &&
+           before.count_ == after.count_;
+  }
+  if (task == "T-002") {
+    return before.notes_ == notes::red && after.notes_ == notes::red_blue && before.count_ == after.count_;
+  }
+  return task == "T-003" && before.count_ == count::absent && after.count_ == count::written && before.notes_ == after.notes_;
+}
+
+auto outcome_name(session_process::outcome result) -> std::string_view {
+  using enum session_process::outcome;
+  switch (result) {
+  case completed:
+    return "completed";
+  case blocked:
+    return "blocked";
+  case timed_out:
+    return "timed_out";
+  case cancelled:
+    return "cancelled";
+  case output_limit:
+    return "output_limit";
+  case evidence_failure:
+    return "evidence_failure";
+  case launch_failure:
+    return "launch_failure";
+  case unknown:
+    return "unknown";
+  case invalid_stdout:
+    return "invalid_stdout";
+  case vendor_failed:
+    return "vendor_failed";
+  case nonzero_exit:
+    return "nonzero_exit";
+  }
+  return "unknown";
+}
+
+auto receipt(std::string_view task, std::string_view outcome, std::optional<std::string> const& digest) -> cap::call_outcome {
+  auto writer = json::writer{};
+  writer.begin_object()
+      .key("outcome")
+      .value(outcome)
+      .key("vendor")
+      .value("claude")
+      .key("mode")
+      .value("headless")
+      .key("profile")
+      .value(profile)
+      .key("fixture")
+      .value(fixture)
+      .key("task")
+      .value(task)
+      .key("implementation")
+      .value("docker-claude-print");
+  if (digest) {
+    writer.key("recording").value(std::string(task) + ".cast").key("recording_sha256").value(*digest);
+  }
+  auto bytes = writer.end_object().finish();
+  if (bytes) {
+    auto result   = json::document::parse(*bytes);
+    auto recorded = json::document::parse(*bytes);
+    if (result && recorded) {
+      return cap::capability_result{.value_ = std::move(*result), .recorded_ = std::move(*recorded)};
+    }
+  }
+  return std::unexpected(cap::capability_failure{.code_ = "receipt_error", .message_ = "could not encode the session receipt"});
+}
+
+class live final : public cap::capability {
+  request                    _guest;
+  std::mutex                 _mutex;
+  bool                       _halted{};
+  bool                       _reserved{};
+  cap::capability_descriptor _descriptor{
+      .name_    = "session.run",
+      .version_ = 1,
+      .input_schema_digest_ =
+          engine::crypto::sha256_hex("session.run:v1:vendor,mode,fixture,profile,task,task_sha256,deadline_ms"),
+      .output_schema_digest_ = engine::crypto::sha256_hex("session.run:v1:bounded terminal receipt"),
+      .limits_schema_digest_ = engine::crypto::sha256_hex("session.run:v1:bound vendor,mode,fixture,profile,deadline_ms"),
+      .default_              = cap::call_default::once,
+      .implementation_       = "docker-claude-print"};
+
+public:
+  explicit live(request guest) : _guest(std::move(guest)) {
+  }
+
+  auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+
+  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
+    auto const request      = session_profile::request{.vendor_      = read_text(input, "vendor"),
+                                                       .mode_        = read_text(input, "mode"),
+                                                       .fixture_     = read_text(input, "fixture"),
+                                                       .profile_     = read_text(input, "profile"),
+                                                       .task_        = read_text(input, "task"),
+                                                       .task_sha256_ = read_text(input, "task_sha256"),
+                                                       .deadline_ms_ = read_deadline(input)};
+    auto const keys         = std::array{"vendor", "mode", "fixture", "profile"};
+    auto const input_object = input.get_object();
+    auto const limit_object = limits.get_object();
+    if (!input_object || input_object->size() != 7 || !limit_object || limit_object->size() != 5 || request.profile_ != profile ||
+        request.deadline_ms_ > read_deadline(limits) ||
+        !std::ranges::all_of(keys, [&](std::string_view key) { return read_text(input, key) == read_text(limits, key); })) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "profile_denied", .message_ = "the grant did not allow the profile"});
+    }
+    auto launch = session_profile::resolve(request);
+    if (!launch) {
+      co_return std::unexpected(cap::capability_failure{.code_ = "profile_denied", .message_ = "unknown session request"});
+    }
+    auto const guard    = std::lock_guard{_mutex};
+    auto const deadline = std::min(time::now() + launch->deadline_, context.deadline_.value_or(time::time_point::max()));
+    if (_halted || context.cancellation_.stop_requested() ||
+        !session_docker::verify_guest(_guest.socket_, _guest.guest_, guest_name, deadline) || !idle(_guest, deadline)) {
+      co_return receipt(request.task_, "preflight_refused", {});
+    }
+    if (!_reserved) {
+      // Retain the lease for the lifetime of the disposable guest, including after an ambiguous launch.
+      auto const lease = std::vector<std::string>{"exec",
+                                                  _guest.guest_,
+                                                  "/usr/bin/env",
+                                                  "-i",
+                                                  "/usr/local/bin/node",
+                                                  "-e",
+                                                  "require('node:fs').mkdirSync('/tmp/centurion-colours-run',{mode:0o700})"};
+      if (!session_docker::command(_guest.socket_, lease, deadline, 32)) {
+        _halted = true;
+        co_return receipt(request.task_, "guest_already_reserved", {});
+      }
+      _reserved = true;
+    }
+    auto const before = session_guest::inspect_fixture(_guest.socket_, _guest.guest_, deadline);
+    if (!before || (request.task_ == "T-001" && before->notes_ != notes::empty && before->notes_ != notes::absent) ||
+        (request.task_ == "T-002" && before->notes_ != notes::red) ||
+        (request.task_ == "T-003" && before->count_ != count::absent)) {
+      _halted = true;
+      co_return receipt(request.task_, "fixture_refused", {});
+    }
+
+    auto argv = std::vector<std::string>{"/opt/homebrew/bin/docker",
+                                         "--config",
+                                         "/var/empty",
+                                         "--host",
+                                         "unix://" + _guest.socket_.string(),
+                                         "exec",
+                                         "--workdir",
+                                         launch->cwd_.string(),
+                                         _guest.guest_,
+                                         "/usr/bin/env",
+                                         "-i"};
+    for (auto const& [name, value] : launch->environment_) {
+      argv.push_back(name + "=" + value);
+    }
+    argv.insert(argv.end(), launch->argv_.begin(), launch->argv_.end());
+    auto const result = session_process::run({.vendor_          = "claude",
+                                              .fixture_         = _guest.directory_,
+                                              .recording_       = _guest.directory_ / (std::string(request.task_) + ".cast"),
+                                              .argv_            = std::move(argv),
+                                              .environment_     = {},
+                                              .deadline_        = deadline,
+                                              .stop_            = context.cancellation_,
+                                              .stdout_limit_    = 1024 * 1024,
+                                              .recording_limit_ = 32 * 1024});
+    if (result.outcome_ != session_process::outcome::completed || !idle(_guest, time::now() + 3s)) {
+      _halted            = true;
+      auto const stopped = stop_guest(_guest);
+      auto const name = result.outcome_ == session_process::outcome::completed ? "guest_stopped" : outcome_name(result.outcome_);
+      co_return receipt(request.task_, stopped ? name : "unknown", result.recording_sha256_);
+    }
+    auto const after = session_guest::inspect_fixture(_guest.socket_, _guest.guest_, deadline);
+    if (!after || !valid_change(request.task_, *before, *after)) {
+      _halted = true;
+      co_return receipt(request.task_, "fixture_mismatch", result.recording_sha256_);
+    }
+    co_return receipt(request.task_, "completed", result.recording_sha256_);
+  }
+};
+
+} // namespace
+
+auto run(request const& invocation) -> std::expected<engine::store::workflow_run, std::string> {
+  auto const deadline = time::now() + 8s;
+  if (!session_docker::verify_guest(invocation.socket_, invocation.guest_, guest_name, deadline) || !idle(invocation, deadline)) {
+    return std::unexpected("the prepared Claude guest could not be verified as idle");
+  }
+  auto const authentication = std::vector<std::string>{
+      "exec",
+      invocation.guest_,
+      "/usr/bin/env",
+      "-i",
+      "PATH=/usr/local/bin:/usr/bin:/bin",
+      "HOME=/home/node",
+      "CLAUDE_CONFIG_DIR=/home/node/claude",
+      "/usr/local/bin/node",
+      "-e",
+      "require('node:child_process').execFileSync('/usr/local/bin/claude',['auth','status'],{stdio:'ignore'})"};
+  if (!session_docker::command(invocation.socket_, authentication, deadline, 32)) {
+    return std::unexpected("authenticate the isolated Claude profile before running Colours");
+  }
+  auto const fixture_before = session_guest::inspect_fixture(invocation.socket_, invocation.guest_, deadline);
+  if (!fixture_before || fixture_before->count_ != count::absent ||
+      (fixture_before->notes_ != notes::empty && fixture_before->notes_ != notes::absent)) {
+    return std::unexpected("the Claude guest does not contain a fresh Colours fixture");
+  }
+  return colours_session::run(invocation.directory_, colours_session::profile::claude_print, std::make_shared<live>(invocation));
+}
+
+} // namespace centurion::host::colours_live

@@ -9,7 +9,8 @@ namespace centurion::host::session_stdout {
 /// What the vendor's structured stdout establishes about a single invocation.
 export enum class outcome {
   completed, ///< The vendor reported successful completion in a valid output.
-  failed,    ///< The vendor reported failure or a permission denial.
+  failed,    ///< The vendor reported failure.
+  blocked,   ///< The vendor's structured output reports a permission denial.
   invalid,   ///< The vendor or its output was unsupported, malformed or incomplete.
 };
 

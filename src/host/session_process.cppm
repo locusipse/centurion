@@ -22,6 +22,7 @@ export struct request {
 /// The host reports lifecycle and stdout classification without returning process output.
 export enum class outcome {
   completed,        ///< Structured stdout and process exit report success.
+  blocked,          ///< The vendor denied permission to complete a required operation.
   vendor_failed,    ///< The vendor's result reported a failure.
   invalid_stdout,   ///< The output was malformed or incomplete.
   output_limit,     ///< The private stdout limit was exceeded.

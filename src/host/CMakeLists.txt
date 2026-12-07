@@ -2,8 +2,8 @@
 if(CENTURION_IMPULSOR_SESSION)
   set(_centurion_host_session_test_deps
     centurion_engine::capability centurion_engine::workflow impulsor::session_library)
-  set(_centurion_host_session_interfaces session_process.cppm)
-  set(_centurion_host_session_sources session_process.cpp)
+  set(_centurion_host_session_interfaces colours_live.cppm session_claude_hooks.cppm session_docker.cppm session_guest.cppm session_process.cppm)
+  set(_centurion_host_session_sources colours_live.cpp session_claude_hooks.cpp session_docker.cpp session_guest.cpp session_process.cpp)
   set(_centurion_host_session_deps impulsor::session_library)
 endif()
 
@@ -12,9 +12,9 @@ endif()
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES host.cppm colours_fixture.cppm colours_session.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
+  INTERFACES host.cppm colours_fixture.cppm colours_session.cppm session_claude_observer.cppm session_profile.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES host.cpp colours_fixture.cpp colours_session.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
+  SOURCES host.cpp colours_fixture.cpp colours_session.cpp session_claude_observer.cpp session_profile.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion_engine::async
