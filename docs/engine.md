@@ -19,10 +19,12 @@ what the bump brings.
 ## Cloning and updating
 
 ```sh
-git clone --recurse-submodules git@github.com:locusipse/centurion.git
-# or, in an existing clone:
-git submodule update --init
+git clone git@github.com:locusipse/centurion.git
+cd centurion
+git submodule update --init extern/centurion-engine
 ```
+
+For session builds, also initialize the [Impulsor dependency](impulsor.md).
 
 The submodule's URL is relative (`../centurion-engine.git`), so it uses the
 same host and protocol as this clone's `origin`.
@@ -50,10 +52,11 @@ The top-level [CMakeLists.txt](../CMakeLists.txt) adds the engine with
 - `CENTURION_ENGINE_SANITIZER` follows `CENTURION_SANITIZER`, so the `asan`
   and `tsan` presets instrument the engine too.
 
-**One dependency set.** Every third-party package comes from the engine's
-committed trees under `extern/centurion-engine/vendor/`, at the engine's pins
-([cmake/dependencies.cmake](../cmake/dependencies.cmake)). Centurion vendors
-nothing of its own yet. Catch2, which the engine adds only as a top-level
+**Shared dependency set.** Centurion's common packages come from the
+engine's committed trees under `extern/centurion-engine/vendor/`, at the
+engine's pins ([cmake/dependencies.cmake](../cmake/dependencies.cmake)). The
+Impulsor library shares the engine's Glaze pin and builds its own vendored
+libghostty-vt. Catch2, which the engine adds only as a top-level
 project, is declared here with the engine's exact arguments so it resolves to
 the engine's tree; keep the two declarations equal. A package the engine
 doesn't have gets this repository's own `vendor/`, under the engine's rules.
