@@ -3,8 +3,17 @@
 export module centurion.host.session_process;
 
 import std;
+import centurion.host.live_terminal;
 
 namespace centurion::host::session_process {
+
+/// Binds an owned process to a live-session registry with an explicit content policy.
+export struct observation {
+  std::shared_ptr<live_terminal::registry> feed_;  ///< Native host registry.
+  live_terminal::attempt                   owner_; ///< Identity from the native activity claim.
+  std::function<std::optional<std::string>(std::string_view)>
+      project_{}; ///< Sanitizes the rendered screen. Absence withholds all content.
+};
 
 /// A native profile supplies these values after checking its launch and evidence directories.
 export struct request {
@@ -17,6 +26,7 @@ export struct request {
   std::stop_token                                  stop_;            ///< Cancels the call and stops its terminal.
   std::size_t                                      stdout_limit_;    ///< Bound for unretained stdout bytes.
   std::size_t                                      recording_limit_; ///< Bound for the encoded cast.
+  std::optional<observation>                       live_{};          ///< Optional live discovery and approved screen projection.
 };
 
 /// The host reports lifecycle and stdout classification without returning process output.

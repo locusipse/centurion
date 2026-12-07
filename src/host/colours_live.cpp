@@ -228,15 +228,18 @@ public:
       argv.push_back(name + "=" + value);
     }
     argv.insert(argv.end(), launch->argv_.begin(), launch->argv_.end());
-    auto const result = session_process::run({.vendor_          = "claude",
-                                              .fixture_         = _guest.directory_,
-                                              .recording_       = _guest.directory_ / (std::string(request.task_) + ".cast"),
-                                              .argv_            = std::move(argv),
-                                              .environment_     = {},
-                                              .deadline_        = deadline,
-                                              .stop_            = context.cancellation_,
-                                              .stdout_limit_    = 1024 * 1024,
-                                              .recording_limit_ = 32 * 1024});
+    auto const result = session_process::run(
+        {.vendor_          = "claude",
+         .fixture_         = _guest.directory_,
+         .recording_       = _guest.directory_ / (std::string(request.task_) + ".cast"),
+         .argv_            = std::move(argv),
+         .environment_     = {},
+         .deadline_        = deadline,
+         .stop_            = context.cancellation_,
+         .stdout_limit_    = 1024 * 1024,
+         .recording_limit_ = 32 * 1024,
+         .live_ = session_process::observation{.feed_  = _guest.terminals_,
+                                               .owner_ = {context.run_id_, context.activity_id_, context.attempt_id_}}});
     if (result.outcome_ != session_process::outcome::completed || !idle(_guest, time::now() + 3s)) {
       _halted            = true;
       auto const stopped = stop_guest(_guest);

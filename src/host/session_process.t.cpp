@@ -4,6 +4,7 @@
 
 import std;
 import centurion.engine.crypto;
+import centurion.host.live_terminal;
 import centurion.host.session_process;
 
 namespace {
@@ -73,5 +74,77 @@ TEST_CASE("the headless transport separates stdout and suppresses raw cast conte
   CHECK_FALSE(cast.contains("raw stdout marker"));
   CHECK_FALSE(cast.contains("raw transcript marker"));
   CHECK(result.recording_sha256_ == centurion::engine::crypto::sha256_hex(cast));
+}
+
+TEST_CASE("the native process registers its owned terminal and only publishes approved projections", "[host][session]") {
+  namespace live       = centurion::host::live_terminal;
+  auto const directory = scratch{};
+  auto const feed      = std::make_shared<live::registry>([](std::string_view principal, std::string_view run) {
+    return principal == "operator" && run == "run-1" ? live::access::screen : live::access::denied;
+  });
+  auto       scope     = std::stop_source{};
+  auto request  = process::request{.vendor_          = "claude",
+                                   .fixture_         = directory.path(),
+                                   .recording_       = directory.path() / "turn.cast",
+                                   .argv_            = {"/bin/sh", "-c", "printf 'raw marker\n' >&2; exec /bin/sleep 30"},
+                                   .environment_     = {},
+                                   .deadline_        = std::chrono::steady_clock::now() + 8s,
+                                   .stop_            = scope.get_token(),
+                                   .stdout_limit_    = 4096,
+                                   .recording_limit_ = 4096,
+                                   .live_ = process::observation{.feed_ = feed, .owner_ = {"run-1", "activity-1", "attempt-1"}}};
+  auto withhold = std::atomic<bool>{false};
+  auto expected = live::availability::withheld;
+  SECTION("sensitive output is discoverable without a screen") {
+  }
+  SECTION("revoking the projection withdraws a previously visible screen") {
+    expected                = live::availability::ready;
+    request.live_->project_ = [&](std::string_view rendered) -> std::optional<std::string> {
+      if (!withhold.load() && rendered.contains("raw marker")) {
+        return "sanitized marker";
+      }
+      return std::nullopt;
+    };
+  }
+  auto       result   = std::optional<process::result>{};
+  auto       worker   = std::jthread([&](std::stop_token stopped) {
+    auto cancel = std::stop_callback(stopped, [&] { scope.request_stop(); });
+    result      = process::run(request);
+  });
+  auto const end      = std::chrono::steady_clock::now() + 4s;
+  auto       sessions = feed->list("operator");
+  while (sessions.empty() && std::chrono::steady_clock::now() < end) {
+    std::this_thread::sleep_for(5ms);
+    sessions = feed->list("operator");
+  }
+  REQUIRE(sessions.size() == 1);
+  CHECK(sessions.front().owner_.attempt_ == "attempt-1");
+  CHECK(feed->list("outsider").empty());
+  auto const& id    = sessions.front().session_;
+  auto        state = feed->read("operator", id);
+  while (state.state_ != expected && std::chrono::steady_clock::now() < end) {
+    std::this_thread::sleep_for(5ms);
+    state = feed->read("operator", id);
+  }
+  REQUIRE(state.state_ == expected);
+  if (expected == live::availability::ready) {
+    REQUIRE(state.screen_);
+    CHECK(state.screen_->text_ == "sanitized marker");
+    withhold            = true;
+    auto const deadline = std::chrono::steady_clock::now() + 2s;
+    while (feed->read("operator", id).screen_ && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(5ms);
+    }
+    CHECK(feed->read("operator", id).state_ == live::availability::waiting);
+  } else {
+    CHECK_FALSE(state.screen_);
+  }
+  worker.request_stop();
+  worker.join();
+  REQUIRE(result);
+  CHECK(result->outcome_ == process::outcome::cancelled);
+  CHECK(feed->list("operator").empty());
+  CHECK(feed->read("operator", id).state_ == live::availability::unavailable);
+  CHECK_FALSE(read(request.recording_).contains("raw marker"));
 }
 #endif

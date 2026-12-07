@@ -47,12 +47,31 @@ auto cast_digest(std::filesystem::path const& path, std::size_t limit) -> std::o
   return engine::crypto::sha256_hex(data);
 }
 
-auto wait(session::local::local_host& terminal, std::string_view id, request const& profile) -> result {
+void update_screen(session::local::local_host& terminal, std::string_view id, observation const& observer,
+                   live_terminal::registration const& registration) {
+  try {
+    auto const rendered = terminal.take_snapshot(id);
+    if (rendered && rendered->size_) {
+      auto text = observer.project_(rendered->text_);
+      if (text && registration.publish({rendered->size_->cols_, rendered->size_->rows_, std::move(*text)})) {
+        return;
+      }
+    }
+  } catch (...) {
+    // A native projection failure can neither expose the last frame nor change the running task.
+  }
+  registration.withdraw();
+}
+
+auto wait(session::local::local_host& terminal, std::string_view id, request const& profile,
+          std::optional<live_terminal::registration>& registration) -> result {
+  auto next_screen = std::chrono::steady_clock::time_point::min();
   while (true) {
     if (profile.stop_.stop_requested()) {
       return {outcome::cancelled};
     }
-    auto const remaining = profile.deadline_ - std::chrono::steady_clock::now();
+    auto const now       = std::chrono::steady_clock::now();
+    auto const remaining = profile.deadline_ - now;
     if (remaining <= std::chrono::steady_clock::duration::zero()) {
       return {outcome::timed_out};
     }
@@ -61,6 +80,7 @@ auto wait(session::local::local_host& terminal, std::string_view id, request con
       return {outcome::unknown};
     }
     if (exit->has_value()) {
+      registration.reset();
       auto const code = (**exit).code_;
       if (!code && !(**exit).signal_) {
         return {outcome::unknown};
@@ -87,6 +107,9 @@ auto wait(session::local::local_host& terminal, std::string_view id, request con
           return {outcome::invalid_stdout, code};
         }
       }
+    } else if (registration && profile.live_->project_ && now >= next_screen) {
+      update_screen(terminal, id, *profile.live_, *registration);
+      next_screen = now + 100ms;
     }
     std::this_thread::sleep_for(std::min(remaining, std::chrono::steady_clock::duration{5ms}));
   }
@@ -142,7 +165,12 @@ auto run(request const& profile) -> result {
     auto closed = terminal.close_group(group->group_id_);
     return {closed && !launched.error().opened_ ? outcome::launch_failure : outcome::unknown};
   }
-  auto result = wait(terminal, launched->session_id_, profile);
+  auto registration = std::optional<live_terminal::registration>{};
+  if (profile.live_ && profile.live_->feed_) {
+    registration = profile.live_->feed_->activate(profile.live_->owner_, static_cast<bool>(profile.live_->project_));
+  }
+  auto result = wait(terminal, launched->session_id_, profile, registration);
+  registration.reset();
   if ((result.outcome_ == outcome::timed_out || result.outcome_ == outcome::cancelled) &&
       !stop_and_confirm(terminal, launched->session_id_)) {
     result.outcome_ = outcome::unknown;
