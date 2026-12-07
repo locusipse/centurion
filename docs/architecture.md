@@ -174,6 +174,16 @@ history. Explorer consumes those same operations. In the planned combined timeli
 log into one timeline. Comparison views read the same history. Pushed
 progress needs an engine piece ([Engine constraints](#engine-constraints)).
 
+### Live terminal sessions
+
+[ADR-0074](adr/0074-shared-live-terminal-views.md) defines the shared
+read-only terminal feed. The host's in-memory registry binds each terminal
+to its activity attempt. It rechecks run access for discovery and every
+screen read, and stores only the latest bounded frame when the profile
+allows screen content. Dropping the worker's registration removes the
+terminal and its frame. Native producer registration and the local service
+will connect the registry to the TUI and Explorer.
+
 ## Fan-out
 
 Parallel tool calls and subagents run as engine child runs
