@@ -20,6 +20,7 @@ export struct request {
   std::shared_ptr<engine::capability::capability> implementation_; ///< The already configured session.run v1 profile dispatcher.
   std::chrono::milliseconds                       timeout_{120'000}; ///< Bound of the root workflow wait.
   std::optional<std::filesystem::path>            bundles_{};        ///< Directory of trusted child bundles, when needed.
+  std::optional<std::filesystem::path>            query_socket_{};   ///< Optional read-only endpoint for the lifetime of the run.
 };
 
 /// Runs a host-controlled workflow on a new private runtime serving centurion.session_run@1.

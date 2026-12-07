@@ -70,6 +70,14 @@ then use `centurion terminal list` and `centurion terminal attach SESSION_ID`.
 You can also pass the parent in place of the socket path. Discovery checks
 only immediate private run directories and skips unavailable sockets.
 
+To open that same run in Explorer while it is active, start Explorer with
+`EXPLORER_SOCKET=/absolute/evidence/run.sock`,
+`EXPLORER_SCOPE=centurion.session`, and
+`EXPLORER_TERMINAL_SOCKET=/absolute/evidence/terminals.sock`. Use a short
+absolute evidence path to fit both Unix socket paths. The query socket is
+read-only and closes at the end of the invocation. The database remains
+in the evidence directory for later inspection.
+
 ### Run one Codex task through Impulsor
 
 On the macOS Docker Desktop host with the pinned Colours image already installed,

@@ -27,10 +27,12 @@ centurion_add_module(host
   PRIVATE_DEPS
     centurion_engine::activity
     centurion_engine::scheduler
+    centurion_engine::transport
     centurion_engine::workflow
     ${_centurion_host_session_deps}
   TEST_DEPS
     centurion_engine::activity
+    centurion_engine::client
     centurion_engine::crypto
     centurion_engine::json
     centurion_engine::scheduler

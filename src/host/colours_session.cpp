@@ -173,7 +173,8 @@ auto run(std::filesystem::path const& directory, profile selected, std::shared_p
                            .limits_json_    = std::move(limits),
                            .implementation_ = std::move(implementation),
                            .timeout_        = std::chrono::minutes{3},
-                           .bundles_        = bundles});
+                           .bundles_        = bundles,
+                           .query_socket_   = endpoint ? std::optional{directory / "run.sock"} : std::nullopt});
 }
 
 } // namespace centurion::host::colours_session

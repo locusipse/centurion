@@ -2,10 +2,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
+import centurion.engine.async;
+import centurion.engine.capability;
+import centurion.engine.client;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
 import centurion.host.colours_session;
+import centurion.host.live_terminal;
 import centurion.host.session_replay;
 
 namespace {
@@ -13,6 +17,33 @@ namespace {
 namespace colours = centurion::host::colours_session;
 namespace replay  = centurion::host::session_replay;
 namespace json    = centurion::engine::json;
+namespace cap     = centurion::engine::capability;
+namespace client  = centurion::engine::client;
+using namespace std::chrono_literals;
+
+class paused_replay final : public cap::capability {
+  std::shared_ptr<cap::capability> _replay;
+
+public:
+  std::promise<std::string> running_;
+  std::promise<void>        resume_;
+
+  explicit paused_replay(std::shared_ptr<cap::capability> replay) : _replay(std::move(replay)) {
+  }
+
+  auto descriptor() const -> cap::capability_descriptor const& override {
+    return _replay->descriptor();
+  }
+
+  auto call(cap::capability_context context, json::value input, json::value limits)
+      -> centurion::engine::async::task<cap::call_outcome> override {
+    running_.set_value(context.run_id_);
+    if (resume_.get_future().wait_for(10s) != std::future_status::ready) {
+      co_return std::unexpected(cap::capability_failure{.code_ = "fixture_timeout", .message_ = "query test never resumed"});
+    }
+    co_return co_await _replay->call(std::move(context), input, limits);
+  }
+};
 
 // These are the approved synthetic inputs, pinned independently of the workflow emitting its requests.
 struct approved_profile {
@@ -124,4 +155,57 @@ TEST_CASE("The Codex qualification settles from exactly one approved replay reco
   REQUIRE(receipt);
   CHECK(step_field(receipt->root(), "task") == "T-001");
   CHECK(step_field(receipt->root(), "implementation") == "replay");
+}
+
+TEST_CASE("Colours exposes scoped read-only queries while a task is active", "[host][colours_session]") {
+  auto replay = replay::make({{.input_sha256_ = std::string(codex_exec.request_digests_.front()),
+                               .task_sha256_  = std::string(task_digests.front()),
+                               .fixture_      = "colours-v1",
+                               .profile_      = "codex-exec"}});
+  REQUIRE(replay);
+  auto implementation = std::make_shared<paused_replay>(*replay);
+  auto running        = implementation->running_.get_future();
+  // Use a short path for the Unix socket names, including on macOS.
+  auto const directory = std::filesystem::path{"/tmp"} / ("centurion-colours-" + centurion::engine::crypto::random_hex_token());
+  auto       session   = std::async(std::launch::async, [&] {
+    auto terminals = std::make_shared<centurion::host::live_terminal::registry>(
+        [](std::string_view, std::string_view) { return centurion::host::live_terminal::access::metadata; });
+    return colours::run(directory, colours::profile::codex_exec, implementation, std::move(terminals), true);
+  });
+  auto const cleanup   = [&] {
+    auto error = std::error_code{};
+    std::filesystem::remove_all(directory, error);
+  };
+  auto const resume = [&] { implementation->resume_.set_value(); };
+  try {
+    REQUIRE(running.wait_for(5s) == std::future_status::ready);
+    auto const id     = running.get();
+    auto const socket = directory / "run.sock";
+    CHECK(std::filesystem::is_socket(directory / "terminals.sock"));
+    auto owner = client::connection::open(socket, {.scope_ = "centurion.session"});
+    REQUIRE(owner);
+    auto const args = std::format(R"({{"run_id":"{}"}})", id);
+    CHECK(owner->call("run.get", args, 1s).has_value());
+    auto cancel = owner->call("run.cancel", args, 1s);
+    REQUIRE_FALSE(cancel);
+    CHECK(cancel.error().code() == client::error_code::unsupported);
+    auto other = client::connection::open(socket);
+    REQUIRE(other);
+    auto hidden = other->call("run.get", args, 1s);
+    REQUIRE_FALSE(hidden);
+    CHECK(hidden.error().code() == client::error_code::not_found);
+  } catch (...) {
+    resume();
+    session.wait();
+    cleanup();
+    throw;
+  }
+  resume();
+  auto result = session.get();
+  CHECK_FALSE(std::filesystem::exists(directory / "terminals.sock"));
+  CHECK_FALSE(std::filesystem::exists(directory / "run.sock"));
+  CHECK(std::filesystem::is_regular_file(directory / "run.db"));
+  cleanup();
+  REQUIRE(result);
+  CHECK(result->status_ == centurion::engine::store::run_status::completed);
 }
