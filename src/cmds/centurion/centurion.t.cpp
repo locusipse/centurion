@@ -13,11 +13,13 @@ import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.version;
 import centurion.host;
+import centurion.host.colours_fixture;
 
 namespace {
 
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
+namespace files  = centurion::host::colours_fixture;
 
 constexpr std::string_view echo_schema = R"({"type":"object","required":["text"],"properties":{"text":{"type":"string"}}})";
 
@@ -82,11 +84,6 @@ struct scratch {
   }
 };
 
-auto read_file(std::filesystem::path const& path) -> std::string {
-  auto file = std::ifstream{path, std::ios::binary};
-  return {std::istreambuf_iterator<char>{file}, {}};
-}
-
 // The Colours workflow drives actual scratch-file effects through this test-only activity.
 struct colours_fixture {
   std::filesystem::path    root_;
@@ -128,7 +125,8 @@ public:
     _fixture.calls_.push_back(*task);
     auto const notes    = _fixture.root_ / "NOTES.md";
     auto const add_blue = *task == "T-002";
-    if (add_blue && read_file(notes) != "red\n") {
+    if (add_blue && !files::verify(_fixture.root_, files::notes::red, files::count::absent) &&
+        !files::verify(_fixture.root_, files::notes::red, files::count::written)) {
       co_return fail("blue requires the completed red task");
     }
     auto const count = *task == "T-003";
@@ -190,11 +188,12 @@ auto run_app(centurion::engine::runtime::runtime_options const& base, std::vecto
 
 struct colours_bench {
   scratch                          space_;
-  colours_fixture                  fixture_{.root_ = space_.path_, .mutex_ = {}, .calls_ = {}};
+  colours_fixture                  fixture_{.root_ = space_.path_ / "fixture", .mutex_ = {}, .calls_ = {}};
   engine::async::thread_executor   executor_;
   engine::runtime::runtime_options base_;
 
   colours_bench() {
+    REQUIRE(std::filesystem::create_directory(fixture_.root_));
     auto extensions = centurion::host::make_extensions(executor_);
     REQUIRE(extensions.has_value());
     register_colours(**extensions, executor_, fixture_);
@@ -278,8 +277,7 @@ TEST_CASE("centurion runs and replays the Colours fixture with owned children", 
   CHECK(text_field(result, "/result/red") == "T-001");
   CHECK(text_field(result, "/result/blue") == "T-002");
   CHECK(text_field(result, "/result/count") == "T-003");
-  CHECK(read_file(bench.space_.path_ / "NOTES.md") == "red\nblue\n");
-  CHECK(read_file(bench.space_.path_ / "COLOURS.md") == "2\n");
+  CHECK(files::verify(bench.fixture_.root_, files::notes::red_blue, files::count::written).has_value());
 
   auto const calls = bench.fixture_.calls();
   REQUIRE(calls.size() == 3);
@@ -308,13 +306,12 @@ TEST_CASE("centurion runs and replays the Colours fixture with owned children", 
     CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
   }
   CHECK(bench.fixture_.calls() == calls);
-  CHECK(read_file(bench.space_.path_ / "NOTES.md") == "red\nblue\n");
-  CHECK(read_file(bench.space_.path_ / "COLOURS.md") == "2\n");
+  CHECK(files::verify(bench.fixture_.root_, files::notes::red_blue, files::count::written).has_value());
 }
 
 TEST_CASE("Colours does not schedule blue when red fails", "[centurion][commands][colours]") {
   auto       bench      = colours_bench{};
-  auto const notes_path = bench.space_.path_ / "NOTES.md";
+  auto const notes_path = bench.fixture_.root_ / "NOTES.md";
   REQUIRE(std::filesystem::create_directory(notes_path));
 
   auto const result = bench.start(3);

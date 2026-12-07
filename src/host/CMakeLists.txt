@@ -12,9 +12,9 @@ endif()
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES host.cppm colours_session.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
+  INTERFACES host.cppm colours_fixture.cppm colours_session.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES host.cpp colours_session.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
+  SOURCES host.cpp colours_fixture.cpp colours_session.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion_engine::async
