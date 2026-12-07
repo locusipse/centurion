@@ -2,8 +2,6 @@
 
 PRESET ?= debug
 BUILD_DIR := build/$(PRESET)
-CODEX_GUEST := centurion-colours-codex
-GUEST_CA := /home/node/codex-ca-bundle.pem
 
 .DEFAULT_GOAL := help
 .PHONY: codex-login help configure build test test-all fmt fmt-check cpp-lint doc-lint clean
@@ -56,7 +54,4 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 codex-login:
-	@docker exec $(CODEX_GUEST) node -e 'require("node:fs").writeFileSync(process.argv[1], require("node:tls").rootCertificates.join("\n") + "\n", {mode: 0o600})' $(GUEST_CA)
-	@docker exec $(CODEX_GUEST) codex login status || \
-	  docker exec -it -e SSL_CERT_FILE=$(GUEST_CA) -e CODEX_CA_CERTIFICATE=$(GUEST_CA) \
-	    $(CODEX_GUEST) codex login --device-auth
+	@scripts/codex-guest-login.sh

@@ -100,8 +100,10 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
 
 For a live Codex session in the running Colours Docker guest, use
 `make codex-login`. It prepares the guest's CA bundle and checks the login.
-If sign-in is needed, keep the command running while approving the device
-code in your browser. The guest's in-memory home loses its login on stop.
+When the guest is signed out, the target tries the local file-backed
+Codex login. It copies only the auth cache into the guest. If there is
+no usable cache, approve the device code in your browser while the
+command runs. The guest's in-memory home loses its login on stop.
 
 ## Build and verify
 
