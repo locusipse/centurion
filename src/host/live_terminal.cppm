@@ -91,6 +91,9 @@ public:
   /// @return True if accepted. Withheld sessions never retain a frame.
   [[nodiscard]] auto publish(screen frame) const -> bool;
 
+  /// Withdraws a previously published frame. A later frame receives a new revision.
+  void withdraw() const noexcept;
+
   /// Removes this registration immediately.
   void reset() noexcept;
 };

@@ -113,6 +113,15 @@ auto registration::publish(screen frame) const -> bool {
   return true;
 }
 
+void registration::withdraw() const noexcept {
+  if (auto state = _state.lock()) {
+    auto const lock = std::lock_guard(state->mutex_);
+    if (auto const item = state->entries_.find(_id); item != state->entries_.end()) {
+      item->second.frame_.reset();
+    }
+  }
+}
+
 void registration::reset() noexcept {
   if (auto state = _state.lock()) {
     auto const lock = std::lock_guard(state->mutex_);

@@ -181,8 +181,17 @@ read-only terminal feed. The host's in-memory registry binds each terminal
 to its activity attempt. It rechecks run access for discovery and every
 screen read, and stores only the latest bounded frame when the profile
 allows screen content. Dropping the worker's registration removes the
-terminal and its frame. Native producer registration and the local service
-will connect the registry to the TUI and Explorer.
+terminal and its frame. The native headless launcher registers the owned
+attempt after spawn and removes it after exit or cancellation. It publishes
+rendered frames only through an explicit native projection and withdraws
+a frame if the projection stops permitting it. The Claude print profile
+supplies metadata only.
+
+The shared feed handlers implement `terminal.list` and `terminal.snapshot`.
+They take the verified principal from the caller, outside the JSON body.
+Discovery can filter by run and attempt. Snapshot reads return a revision
+and omit the screen when it is withheld or unchanged. The local transport
+will bind verified principals and connect both clients to these handlers.
 
 ## Fan-out
 
