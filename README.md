@@ -47,3 +47,19 @@ events, pending approvals, worker waits and the recorded outcome. Ctrl-C leaves
 the workflow running. Redirect output to keep every event in a plain transcript.
 Point [Explorer](https://github.com/locusipse/centurion-explorer#run-locally)
 at the same database socket and scope to open the same run in a browser.
+
+## Watch a live terminal
+
+Pass `--live-terminals` to the experimental `centurion colours claude-print`
+command to create `terminals.sock` in that run's evidence directory. In a
+second terminal, list the active attempts and attach to a session ID from
+the list.
+
+```sh
+centurion terminal list /absolute/evidence/terminals.sock
+centurion terminal attach /absolute/evidence/terminals.sock SESSION_ID
+```
+
+Ctrl-C closes the viewer. The Claude print profile withholds screen content.
+The viewer can show permitted frames for a profile that publishes them.
+The socket serves that one private runtime and closes when the run ends.

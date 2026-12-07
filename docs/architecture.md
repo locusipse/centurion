@@ -188,10 +188,14 @@ a frame if the projection stops permitting it. The Claude print profile
 supplies metadata only.
 
 The shared feed handlers implement `terminal.list` and `terminal.snapshot`.
-They take the verified principal from the caller, outside the JSON body.
 Discovery can filter by run and attempt. Snapshot reads return a revision
-and omit the screen when it is withheld or unchanged. The local transport
-will bind verified principals and connect both clients to these handlers.
+and omit the screen when it is withheld or unchanged. The opt-in local
+service serves one private runtime's registry through a Unix socket inside
+its evidence directory. It checks the peer UID and supplies the runtime's
+fixed principal outside the request body. Each connection carries one
+bounded newline-delimited JSON request and response. The TUI connects to
+that socket. Explorer integration and discovery across runtimes remain
+planned.
 
 ## Fan-out
 

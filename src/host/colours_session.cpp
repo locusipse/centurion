@@ -9,6 +9,7 @@ module centurion.host.colours_session;
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.host.live_terminal_socket;
 import centurion.host.session_profile;
 import centurion.host.session_run;
 
@@ -123,10 +124,19 @@ auto inputs(profile selected) -> std::array<std::string, 3> {
 
 } // namespace
 
-auto run(std::filesystem::path const& directory, profile selected, std::shared_ptr<engine::capability::capability> implementation)
-    -> std::expected<engine::store::workflow_run, std::string> {
+auto run(std::filesystem::path const& directory, profile selected, std::shared_ptr<engine::capability::capability> implementation,
+         std::shared_ptr<live_terminal::registry> terminals) -> std::expected<engine::store::workflow_run, std::string> {
   if (!directory.is_absolute() || ::mkdir(directory.c_str(), 0700) != 0) {
     return std::unexpected("Colours requires a new absolute run directory");
+  }
+  auto endpoint = std::optional<live_terminal_socket::server>{};
+  if (terminals) {
+    auto started =
+        live_terminal_socket::server::start(directory / "terminals.sock", std::move(terminals), session_run::principal_name);
+    if (!started) {
+      return std::unexpected(std::move(started.error()));
+    }
+    endpoint.emplace(std::move(*started));
   }
   auto const bundles          = directory / "bundles";
   auto const worker_directory = bundles / "worker";

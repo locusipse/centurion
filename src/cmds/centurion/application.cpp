@@ -10,9 +10,16 @@ import centurion.engine.version;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.store;
 import centurion.host.colours_live;
+import centurion.host.live_terminal;
+import centurion.host.session_run;
 #endif
 
 namespace centurion::cmd::centurion {
+
+/// @cond implementation
+auto terminal_list(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
+auto terminal_attach(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
+/// @endcond
 
 auto version() -> std::string_view {
   return CENTURION_VERSION;
@@ -26,6 +33,20 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
   if (auto added = engine::commands::add_commands(application, base); !added) {
     return std::unexpected(std::move(added.error()));
   }
+  for (auto command :
+       {engine::cli::command{.path_        = {"terminal", "list"},
+                             .help_        = "list active terminals on the local feed",
+                             .positionals_ = {{.name_ = "socket", .help_ = "path to the local terminal feed socket"}},
+                             .handler_     = terminal_list},
+        engine::cli::command{.path_        = {"terminal", "attach"},
+                             .help_        = "watch the current terminal screen read-only",
+                             .positionals_ = {{.name_ = "socket", .help_ = "path to the local terminal feed socket"},
+                                              {.name_ = "session", .help_ = "session identifier from terminal list"}},
+                             .handler_     = terminal_attach}}) {
+    if (auto added = application.add(std::move(command)); !added) {
+      return std::unexpected(std::move(added.error()));
+    }
+  }
 #ifdef CENTURION_IMPULSOR_SESSION
   if (auto added = application.add(engine::cli::command{
           .path_        = {"colours", "claude-print"},
@@ -33,11 +54,21 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
           .positionals_ = {{.name_ = "socket", .help_ = "absolute Docker Unix socket"},
                            {.name_ = "guest", .help_ = "full ID of the isolated Claude guest"},
                            {.name_ = "evidence", .help_ = "new absolute host evidence directory"}},
+          .options_     = {{.name_ = "live-terminals", .help_ = "serve the local read-only terminal feed", .flag_ = true}},
           .handler_ =
               [](engine::cli::arguments const& args, engine::cli::streams& io) {
+                auto terminals = std::shared_ptr<host::live_terminal::registry>{};
+                if (args.flag("live-terminals")) {
+                  // This runtime owns the guest and all runs that can enter its dedicated registry.
+                  terminals = std::make_shared<host::live_terminal::registry>([](std::string_view principal, std::string_view) {
+                    return principal == host::session_run::principal_name ? host::live_terminal::access::metadata
+                                                                          : host::live_terminal::access::denied;
+                  });
+                }
                 auto result = host::colours_live::run({.socket_    = args.value("socket").value(),
                                                        .guest_     = args.value("guest").value(),
-                                                       .directory_ = args.value("evidence").value()});
+                                                       .directory_ = args.value("evidence").value(),
+                                                       .terminals_ = std::move(terminals)});
                 if (!result) {
                   io.err_ << result.error() << '\n';
                   return 1;

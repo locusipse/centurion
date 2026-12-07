@@ -8,6 +8,9 @@ import std;
 
 namespace centurion::host::session_run {
 
+/// The principal of the private, host-owned session runtime.
+export inline constexpr auto principal_name = "centurion.session";
+
 /// The caller supplies host-controlled source, bundles, grant limits, and capability implementation.
 export struct request {
   std::filesystem::path                           database_; ///< New database path in a private directory.
