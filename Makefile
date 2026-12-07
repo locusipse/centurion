@@ -1,11 +1,12 @@
-# Convenience entry points over the CMake presets. CMake owns the build graph;
-# these targets only choose a preset and sequence the gates.
+# Developer commands for the CMake presets and the local Colours guest.
 
 PRESET ?= debug
 BUILD_DIR := build/$(PRESET)
+CODEX_GUEST := centurion-colours-codex
+GUEST_CA := /home/node/codex-ca-bundle.pem
 
 .DEFAULT_GOAL := help
-.PHONY: help configure build test test-all fmt fmt-check cpp-lint doc-lint clean
+.PHONY: codex-login help configure build test test-all fmt fmt-check cpp-lint doc-lint clean
 
 help:
 	@printf '%s\n' \
@@ -18,6 +19,7 @@ help:
 	  '  fmt-check  Fail if first-party sources are not formatted' \
 	  '  cpp-lint   Advisory clang-tidy over first-party sources' \
 	  '  doc-lint   Doxygen documentation lint (gate)' \
+	  '  codex-login  Sign in to Codex in the running Colours guest' \
 	  '  clean      Remove the preset build directory'
 
 $(BUILD_DIR)/build.ninja:
@@ -52,3 +54,9 @@ doc-lint:
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+codex-login:
+	@docker exec $(CODEX_GUEST) node -e 'require("node:fs").writeFileSync(process.argv[1], require("node:tls").rootCertificates.join("\n") + "\n", {mode: 0o600})' $(GUEST_CA)
+	@docker exec $(CODEX_GUEST) codex login status || \
+	  docker exec -it -e SSL_CERT_FILE=$(GUEST_CA) -e CODEX_CA_CERTIFICATE=$(GUEST_CA) \
+	    $(CODEX_GUEST) codex login --device-auth
