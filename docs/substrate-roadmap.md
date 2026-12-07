@@ -13,6 +13,7 @@ product's roadmap, [roadmap.md](legacy/roadmap.md), is superseded.
 |---|---|---|
 | 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5), per [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | — |
 | 2 | Model calls as Lua activities over the process-execution capability, with replay from recorded calls. The pieces are in [Agent calls, metrics and evals](#agent-calls-metrics-and-evals). | The engine pieces a and b below; [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) and [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (proposed) |
+| 2b | Centurion's Impulsor-backed session capability and four-mode [Colours acceptance](#colours-session-acceptance). | Impulsor's library-only consumer entry and acceptance of the [bounded session contract](adr/0073-bounded-impulsor-session-calls.md) (proposed) |
 | 3 | A tool-call activity, starting from the existing `workspace.read_file.v1` definition. | The tool-call activity's interface, still to design; the file-read capability |
 | 4 | One short Lua loop that uses both. | Steps 2 and 3. A loop without tools needs only step 2 (piece l below). |
 | 4b | `centuriond` on the engine ([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7): `centuriond` composes the engine's socket transport and on-demand lifecycle with Centurion's activities. The CLI runs a loop in-process, in an on-demand daemon with an idle cooldown, or in a long-running one. | The engine's socket transport (engine ADR-0014) and on-demand lifecycle, which land in the engine first |
@@ -87,6 +88,7 @@ test activities. The four vendor cases use the production capability once
 its invocation, grants, and evidence contract are defined under
 [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md) and
 [ADR-0072](adr/0072-whole-prompts-only-through-the-impulsor-capability.md).
+[ADR-0073](adr/0073-bounded-impulsor-session-calls.md) proposes that contract.
 
 ## Notes
 
