@@ -55,7 +55,7 @@ auto summary(value root, std::string const& status) -> std::string {
 }
 } // namespace
 
-auto watch(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
+auto watch(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
   auto fail = [&](std::string_view message) {
     invocation.err_ << "watch: " << display(message) << '\n';
     return exit_code::failure;
