@@ -266,8 +266,12 @@ break old runs. Each provider adapter translates to and from it.
 Provider-specific fields, such as thinking blocks and cache hints, travel in
 the extras field.
 
-No activity hands a whole task to a vendor's agent
-([ADR-0062](adr/0062-no-vendor-agent-activity.md)).
+A whole prompt reaches a vendor's agent only through an activity over the
+impulsor-backed session capability, run as headless Claude Code or Codex or
+as a full session inside impulsor (planned;
+[ADR-0072](adr/0072-whole-prompts-only-through-the-impulsor-capability.md),
+which supersedes ADR-0062). No other activity hands a whole task to a
+vendor's agent.
 
 ## Backends
 

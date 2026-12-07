@@ -1,6 +1,7 @@
 # 0062 — No activity hands a whole task to a vendor's agent
 
-- Status: accepted by the owner on 2026-12-07, recording a decision made on 2026-12-05 (see Decided)
+- Status: superseded by 0072
+- Superseded by: [ADR-0072](0072-whole-prompts-only-through-the-impulsor-capability.md), 2026-12-07
 - Date: 2026-12-07
 - Author: Claude Code agent, documentation conformance of 2026-12-07, from the decision recorded in direction.md
 - Accepted-by: the owner
