@@ -211,6 +211,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0072 — A whole prompt reaches a vendor's agent only through the impulsor-backed capability](0072-whole-prompts-only-through-the-impulsor-capability.md) (accepted; ratified by the owner; products #15 records the decision as Centurion PRD R63; supersedes 0062)
 - [0073 — Bounded Impulsor session calls](0073-bounded-impulsor-session-calls.md) (accepted; ratified by the owner)
 - [0074 — Shared live terminal views](0074-shared-live-terminal-views.md) (accepted; ratified by the owner)
+- [0075 — Qualify one Codex activity in a separate guest](0075-codex-exec-guest.md) (accepted; ratified by the owner)
 
 ### Superseded by centurion-engine
 

@@ -112,6 +112,8 @@ evidence directory. The operator signs in inside the guest before the test.
 The command records the database and sanitized casts in the evidence
 directory. Authenticated completion has yet to be verified.
 
+The [single-task Codex qualification](../README.md#run-one-codex-task-through-impulsor) completed T-001 through Impulsor in a separate authenticated guest. The host checked the red line in NOTES.md and the retained receipt identified the completed Codex exec call. The three-task Codex workflow remains to be verified live.
+
 The [guest image recipe](../src/host/testdata/colours-guest/Dockerfile)
 pins the client versions. The first test harness pins the exact local image
 ID recorded in [the guest verifier](../src/host/session_docker.cpp).

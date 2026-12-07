@@ -34,6 +34,12 @@ TEST_CASE("Docker guest inspection binds to the exact approved image and configu
   CHECK_FALSE(docker::verify_inspection(report, "c588c41", name));
   CHECK_FALSE(docker::verify_inspection(report, id, "arbitrary-container"));
   CHECK_FALSE(docker::verify_inspection(report + report, id, name));
+  auto codex_exec = report;
+  codex_exec.replace(codex_exec.find(name), std::string_view{name}.size(), "centurion-colours-codex-exec");
+  CHECK_FALSE(docker::verify_inspection(codex_exec, id, "centurion-colours-codex-exec"));
+  auto const offset = codex_exec.find("no-new-privileges");
+  codex_exec.replace(offset, std::string_view{"no-new-privileges"}.size(), R"(no-new-privileges","seccomp=unconfined)");
+  CHECK_FALSE(docker::verify_inspection(codex_exec, id, "centurion-colours-codex-exec"));
 
   auto const mutations = std::array{
       std::pair{"sha256:c57a94e", "sha256:e57a94e"},
