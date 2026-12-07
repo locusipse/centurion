@@ -9,12 +9,10 @@ does. That is ADR-0058's recorded exception to the dependency convention, for
 the first-party engine only: the engine has no releases, and features Centurion
 needs land there first.
 
-**Pinned:** `511fb96` (engine `master` on 2026-12-07: the daemon protocol,
-client mode and remote workers (ADR-0014, ADR-0027, ADR-0028), Lua modules
-(ADR-0029), capabilities and grants (ADR-0030), Lua activities (ADR-0031),
-the effect log (ADR-0032) and the engine boundary (ADR-0033) merged, engine
-version 0.1.0). Bump the pin in its own change, and say in the pull request
-what the bump brings.
+**Pinned:** `60f059e` (engine 0.1.0 with
+[read-only embedded transport](https://github.com/locusipse/centurion-engine/blob/60f059e2c9ce4a5d3966f17ebba0fc72966294e9/docs/adr/0034-read-only-embedded-transport.md)).
+Bump the pin in its own change, and say in the pull request what the bump
+brings.
 
 ## Cloning and updating
 
