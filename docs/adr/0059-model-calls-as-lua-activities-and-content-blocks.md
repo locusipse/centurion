@@ -42,7 +42,7 @@ content-block format (§3) and the metrics on each result (§4).
 - **Two activities, `claude_call` and `codex_call`,** each one file in
   Centurion's Lua library folder: `claude_call.lua` and `codex_call.lua`,
   with their evals beside them ([ADR-0061](0061-lua-evals-beside-the-code.md);
-  direction, [Where files live](../direction.md#where-files-live)).
+  [Where files live](../architecture.md#where-files-live)).
 - **Each makes one model call per invocation:** one run of the vendor's CLI
   through the `process.exec` capability
   ([ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md)).
@@ -152,8 +152,8 @@ vendor's format revision changes a Lua parser, never a stored trace.
     notional figure, and `billing` says so. Codex reports none: `null`.
   - `latency_ms`: from the `process.exec` call's own record in the effect
     log, not from clock readings in Lua. A retried activity whose call was
-    memoized reports the original call's latency (direction,
-    [Lua activities and retries](../direction.md#lua-activities-and-retries)).
+    memoized reports the original call's latency (spec,
+    [Lua activities and retries](../spec.md#lua-activities-and-retries)).
   - `backend_version`: the CLI's version, so a number can be traced to what
     produced it.
   - `replayed`: true when a replay substitute answered the call
@@ -170,8 +170,8 @@ vendor's format revision changes a Lua parser, never a stored trace.
 ### 5. Retries: the owner's rule, not an effect class
 
 The earlier draft's "`idempotent`; a repeat costs again" is replaced by the
-retry rule (direction,
-[Lua activities and retries](../direction.md#lua-activities-and-retries)):
+retry rule (spec,
+[Lua activities and retries](../spec.md#lua-activities-and-retries)):
 
 - **The activity is the retry unit,** with its policy (attempts and backoff)
   set where the workflow calls it.
@@ -227,9 +227,10 @@ retry rule (direction,
 
 ## References
 
-- [direction.md](../direction.md): Decisions (Effects, Model-call
-  granularity, First backends), Model-call activity, Backends, Lua activities
-  and retries, The effect log, Metrics and context views, Invariants.
+- [direction.md](../direction.md), as it stood when this ADR was written; its
+  content is now in [spec.md](../spec.md) (Effects, Model-call activity,
+  Backends, Lua activities and retries, The effect log, Metrics and context
+  views, Invariants) and [ADR-0063](0063-effects-reach-the-world-through-granted-capabilities.md).
 - [ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md),
   [ADR-0061](0061-lua-evals-beside-the-code.md).
 - centurion-engine: ADR-0020 (retry policy, failures as values); ADR-0030,

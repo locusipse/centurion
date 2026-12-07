@@ -9,7 +9,7 @@
 
 ## Context
 
-[direction.md](../direction.md#evals) sets the goal: rerun the same evals as
+[direction.md](../direction.md#evals) set the goal: rerun the same evals as
 models change, and measure the difference in efficiency and output. Everything
 but the model is pinned, every call is measured, and blocks stay modular.
 
@@ -193,9 +193,11 @@ them already. A rerun can say exactly what differs.
 
 ## References
 
-- [direction.md](../direction.md): Evals, Where files live, Lua activities
-  and retries, The effect log, Archived runs as benchmarks (pinning), CI for
-  agent loops.
+- [direction.md](../direction.md), as it stood when this ADR was written; its
+  content is now in [spec.md](../spec.md) (Evals, Lua activities and retries,
+  The effect log, Archived runs and re-runs, Running in CI),
+  [architecture.md](../architecture.md#where-files-live) (Where files live)
+  and [ADR-0066](0066-where-lua-files-and-the-authoring-skills-live.md).
 - [ADR-0059](0059-model-calls-as-lua-activities-and-content-blocks.md),
   [ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md).
 - centurion-engine: ADR-0015 (child workflows); ADR-0029
