@@ -33,3 +33,20 @@ the native session activity and checks the retained effect receipt,
 including a failed SQLite settlement. Generic Centurion entry points
 refuse a grant of `session.run`.
 [Colours session acceptance](substrate-roadmap.md#colours-session-acceptance)
+
+## Terminal playback fixture
+
+On an Impulsor-enabled build, generate a local database and finalized v3 casts
+for each capture policy. Use a fresh directory each time.
+
+```sh
+export CENTURION_PLAYBACK_FIXTURE="$(mktemp -d)"
+build/debug/src/host/centurion_host_tests 'Centurion calls a granted Impulsor fixture*'
+```
+
+Both runs execute a fixed local command that exits 1 on its first attempt and
+0 on its second. The full-capture run retains both receipts and casts. The
+metadata run omits recorded output. Each directory contains `centurion.db`.
+Serve that database and point Explorer's `EXPLORER_RECORDINGS_DIR` at its
+directory to inspect the attempts. The automated browser check is documented
+in [Explorer](https://github.com/locusipse/centurion-explorer#play-a-session-recording).
