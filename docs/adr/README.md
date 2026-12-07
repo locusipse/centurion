@@ -207,6 +207,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0068 — The PR triage loop treats pull-request content as untrusted](0068-pr-triage-treats-pull-request-content-as-untrusted.md) (accepted; ratified by the owner; recording the decision of 2026-12-06 recorded in direction.md and the products inbox)
 - [0069 — Spec amendments and steering arrive as a signal at the step boundary](0069-amendments-arrive-at-the-step-boundary.md) (accepted; ratified by the owner; recording the decisions of 2026-12-05 and 2026-12-06 recorded in direction.md and the products inbox)
 - [0070 — One run-event stream, built once, with a TUI and a web run page as its clients](0070-one-run-event-stream-with-two-clients.md) (accepted; ratified by the owner; recording the UI decision of the direction accepted on 2026-12-05)
+- [0071 — The session capability: agent command-line calls run in a virtual terminal through the impulsor library](0071-the-session-capability-links-the-impulsor-library.md) (accepted; ratified by the owner; the owner's decision of 2026-12-07 recorded in the products inbox: Centurion's headless Claude Code and Codex calls, and other agent command-line tools, run through a capability implemented in centurion that links the impulsor library; centurion becomes a consumer of impulsor; pinning, input and approval prompts, and how a recording fits the effect log and replay are open, for the ADR that revises ADR-0060)
 
 ### Superseded by centurion-engine
 

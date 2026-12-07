@@ -78,7 +78,9 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   Tests live next to the code as `*.t.cpp` (Catch2).
 - **Dependencies:** one set, the engine's ([docs/engine.md](docs/engine.md)).
   Never `find_package`, `FetchContent` or git sources for a third-party
-  package.
+  package. The impulsor library is a planned dependency of the session
+  capability ([ADR-0071](docs/adr/0071-the-session-capability-links-the-impulsor-library.md));
+  how it is pinned is not decided, so nothing links it yet.
 - **Docs** change in the same commit as what they describe. One source of
   truth per fact: link, never duplicate.
 - **Docs by layer**
