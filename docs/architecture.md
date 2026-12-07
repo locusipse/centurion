@@ -273,6 +273,9 @@ pure.
   substrate decisions of 2026-12-05 and 2026-12-06.
 - [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):
   the session capability over the impulsor library.
+- [ADR-0072](adr/0072-whole-prompts-only-through-the-impulsor-capability.md):
+  a whole prompt reaches a vendor's agent only through the impulsor-backed
+  capability; supersedes ADR-0062.
 - ADRs from the retired daemon product that still bear on this design:
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md),
   [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md).
