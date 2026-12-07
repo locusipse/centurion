@@ -112,7 +112,7 @@ TEST_CASE("Claude errors and permission denials do not establish completion", "[
       classify(
           "claude",
           R"({"type":"result","subtype":"success","session_id":"session","is_error":false,"result":"done","permission_denials":[{"tool_name":"Write","tool_use_id":"tool-fixture","tool_input":{}}]})") ==
-      outcome::failed);
+      outcome::blocked);
   CHECK(
       classify(
           "claude",

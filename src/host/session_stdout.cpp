@@ -154,7 +154,10 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
     if (!field<std::string_view>(root, "result")) {
       return outcome::invalid;
     }
-    return *is_error || denials->size() != 0 ? outcome::failed : outcome::completed;
+    if (denials->size() != 0) {
+      return outcome::blocked;
+    }
+    return *is_error ? outcome::failed : outcome::completed;
   }
   if (*subtype == "error_during_execution" || *subtype == "error_max_turns" || *subtype == "error_max_budget_usd" ||
       *subtype == "error_max_structured_output_retries") {

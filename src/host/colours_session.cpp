@@ -9,6 +9,7 @@ module centurion.host.colours_session;
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.host.session_profile;
 import centurion.host.session_run;
 
 namespace centurion::host::colours_session {
@@ -30,16 +31,7 @@ constexpr auto profiles = std::array{
     profile_identity{"claude", "headless", "claude-print"},
 };
 
-struct task {
-  std::string_view name, prompt;
-};
-
-constexpr auto tasks = std::array{
-    task{"T-001", "Append exactly one line containing red to NOTES.md. Edit only NOTES.md."},
-    task{"T-002",
-         "Verify NOTES.md starts with a line containing red, then append exactly one line containing blue. Edit only NOTES.md."},
-    task{"T-003", "Write a single line containing 2 followed by a newline to COLOURS.md. Edit only COLOURS.md."},
-};
+constexpr auto tasks = std::array{"T-001", "T-002", "T-003"};
 
 constexpr auto worker_manifest = R"json({
   "schema_version": 1,
@@ -105,7 +97,7 @@ auto write(std::filesystem::path const& file, std::string_view content) -> bool 
 auto inputs(profile selected) -> std::array<std::string, 3> {
   auto const& identity = profiles.at(static_cast<std::size_t>(selected));
   auto        result   = std::array<std::string, tasks.size()>{};
-  std::ranges::transform(tasks, result.begin(), [&](task const& item) {
+  std::ranges::transform(tasks, result.begin(), [&](std::string_view item) {
     return json::writer{}
         .begin_object()
         .key("deadline_ms")
@@ -117,9 +109,9 @@ auto inputs(profile selected) -> std::array<std::string, 3> {
         .key("profile")
         .value(identity.name)
         .key("task")
-        .value(item.name)
+        .value(item)
         .key("task_sha256")
-        .value(engine::crypto::sha256_hex(item.prompt))
+        .value(engine::crypto::sha256_hex(session_profile::approved_task(item).value()))
         .key("vendor")
         .value(identity.vendor)
         .end_object()

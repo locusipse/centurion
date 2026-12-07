@@ -1,0 +1,132 @@
+/// @file
+/// @brief Builds immutable direct-argv launch parameters for the four Colours profiles.
+module centurion.host.session_profile;
+
+import centurion.engine.crypto;
+import std;
+
+namespace centurion::host::session_profile {
+namespace {
+
+constexpr auto fixture    = "/fixture";
+constexpr auto guest_home = "/home/node";
+
+struct task {
+  std::string_view id, prompt, file;
+};
+
+constexpr auto tasks = std::array{
+    task{"T-001", "Append exactly one line containing red to NOTES.md. Edit only NOTES.md.", "NOTES.md"},
+    task{"T-002",
+         "Verify NOTES.md starts with a line containing red, then append exactly one line containing blue. Edit only NOTES.md.",
+         "NOTES.md"},
+    task{"T-003", "Write a single line containing 2 followed by a newline to COLOURS.md. Edit only COLOURS.md.", "COLOURS.md"},
+};
+
+struct profile {
+  std::string_view vendor, mode, id, version;
+};
+
+constexpr auto profiles = std::array{
+    profile{"codex", "interactive", "codex-interactive", "0.174.0"},
+    profile{"claude", "interactive", "claude-interactive", "2.1.337"},
+    profile{"codex", "headless", "codex-exec", "0.174.0"},
+    profile{"claude", "headless", "claude-print", "2.1.337"},
+};
+
+auto codex_arguments(bool interactive, std::string_view prompt) -> std::vector<std::string> {
+  if (interactive) {
+    return {"/usr/local/bin/codex",
+            "--sandbox",
+            "workspace-write",
+            "-c",
+            R"(approval_policy="never")",
+            "-c",
+            R"(history.persistence="none")",
+            "--cd",
+            fixture};
+  }
+  return {"/usr/local/bin/codex",
+          "exec",
+          "--json",
+          "--ephemeral",
+          "--color",
+          "never",
+          "--sandbox",
+          "workspace-write",
+          "-c",
+          R"(approval_policy="never")",
+          "--cd",
+          fixture,
+          "--skip-git-repo-check",
+          "--",
+          std::string{prompt}};
+}
+
+auto claude_arguments(bool interactive, task const& approved) -> std::vector<std::string> {
+  auto const path = std::format("/{}/{}", fixture, approved.file);
+  auto       args = std::vector<std::string>{"/usr/local/bin/claude",
+                                             "--restricted",
+                                             "--strict-mcp-config",
+                                             "--mcp-config",
+                                             R"({"mcpServers":{}})",
+                                             "--tools",
+                                             "Read,Edit,Write",
+                                             "--allowedTools",
+                                             std::format("Read({})", path),
+                                             std::format("Edit({})", path),
+                                             "--permission-mode",
+                                             interactive ? "default" : "dontAsk"};
+  if (!interactive) {
+    args.insert(args.end(), {"-p", "--input-format", "text", "--output-format", "json", "--no-session-persistence",
+                             "--permission-prompts", "none", "--"});
+    args.emplace_back(approved.prompt);
+  }
+  return args;
+}
+
+} // namespace
+
+auto approved_task(std::string_view id) -> std::optional<std::string_view> {
+  auto const selected = std::ranges::find(tasks, id, &task::id);
+  if (selected == tasks.end()) {
+    return std::nullopt;
+  }
+  return selected->prompt;
+}
+
+auto resolve(request const& wanted) -> std::expected<launch, std::string> {
+  auto const selected = std::ranges::find(profiles, wanted.profile_, &profile::id);
+  if (selected == profiles.end() || selected->vendor != wanted.vendor_ || selected->mode != wanted.mode_ ||
+      wanted.fixture_ != "colours-v1") {
+    return std::unexpected("invalid Colours profile or fixture");
+  }
+  auto const approved = std::ranges::find(tasks, wanted.task_, &task::id);
+  if (approved == tasks.end() || engine::crypto::sha256_hex(approved->prompt) != wanted.task_sha256_) {
+    return std::unexpected("invalid Colours task or digest");
+  }
+  if (wanted.deadline_ms_ == 0 || wanted.deadline_ms_ > 60'000) {
+    return std::unexpected("invalid Colours deadline");
+  }
+
+  auto const interactive = selected->mode == "interactive";
+  auto const codex       = selected->vendor == "codex";
+  auto       environment =
+      std::vector<std::pair<std::string, std::string>>{{"HOME", guest_home}, {"PATH", "/usr/local/bin:/usr/bin:/bin"}};
+  if (codex) {
+    environment.emplace_back("CODEX_HOME", "/home/node/codex");
+  } else {
+    environment.emplace_back("CLAUDE_CONFIG_DIR", "/home/node/claude");
+    environment.emplace_back("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1");
+  }
+  return launch{.cwd_         = fixture,
+                .argv_        = codex ? codex_arguments(interactive, approved->prompt) : claude_arguments(interactive, *approved),
+                .environment_ = std::move(environment),
+                .interactive_prompt_  = interactive ? std::optional{approved->prompt} : std::nullopt,
+                .vendor_version_      = selected->version,
+                .deadline_            = std::chrono::milliseconds{static_cast<std::int64_t>(wanted.deadline_ms_)},
+                .terminal_replies_    = interactive,
+                .inherit_environment_ = false};
+}
+
+} // namespace centurion::host::session_profile

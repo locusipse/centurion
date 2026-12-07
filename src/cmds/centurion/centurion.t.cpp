@@ -337,6 +337,19 @@ TEST_CASE("the database defaults to centurion.db", "[centurion]") {
   CHECK(app::defaults.database_file_ == "centurion.db");
 }
 
+#ifdef CENTURION_IMPULSOR_SESSION
+TEST_CASE("Colours refuses an unattested guest before creating evidence", "[centurion][colours]") {
+  auto const directory = scratch{};
+  auto const socket    = directory.path_ / "missing.sock";
+  auto const evidence  = directory.path_ / "evidence";
+  auto const result    = run_app(centurion::host::runtime_options(":memory:", nullptr),
+                                 {"colours", "claude-print", socket.string(), std::string(64, 'a'), evidence.string()});
+  CHECK(result.code_ == 1);
+  CHECK(result.err_.contains("could not be verified"));
+  CHECK_FALSE(std::filesystem::exists(evidence));
+}
+#endif
+
 TEST_CASE("version prints Centurion's version and the engine's", "[centurion][version]") {
   auto const [code, out, err] = run_app(centurion::engine::runtime::runtime_options{}, {"version"});
   CHECK(code == 0);

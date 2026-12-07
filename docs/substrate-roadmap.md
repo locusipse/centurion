@@ -103,6 +103,21 @@ observer against the pinned client before forwarding a task.
 [Codex campaign setup](https://github.com/locusipse/impulsor/blob/main/scenarios/t071/setup.lua) ·
 [Claude Code campaign setup](https://github.com/locusipse/impulsor/blob/main/scenarios/t071-claude/setup.lua)
 
+The experimental `centurion colours claude-print SOCKET GUEST_ID
+EVIDENCE_DIR` command on arm64 macOS runs the frozen workflow in a prepared
+Claude Code guest. The host checks the guest's full ID and isolated
+configuration, reserves the guest once, and checks exact fixture changes
+after each task. Use a fresh guest and an absolute path for a new host
+evidence directory. The operator signs in inside the guest before the test.
+The command records the database and sanitized casts in the evidence
+directory. Authenticated completion has yet to be verified.
+
+The [guest image recipe](../src/host/testdata/colours-guest/Dockerfile)
+pins the client versions. The first test harness pins the exact local image
+ID recorded in [the guest verifier](../src/host/session_docker.cpp).
+Rebuilding the recipe can produce a different image ID. The verifier
+rejects that image until its identity has been reviewed and pinned.
+
 ## Notes
 
 - **Fan-out maps to engine child runs**

@@ -79,6 +79,8 @@ auto wait(session::local::local_host& terminal, std::string_view id, request con
         switch (session_stdout::classify(profile.vendor_, output->bytes_)) {
         case session_stdout::outcome::completed:
           return {outcome::completed, code};
+        case session_stdout::outcome::blocked:
+          return {outcome::blocked, code};
         case session_stdout::outcome::failed:
           return {outcome::vendor_failed, code};
         case session_stdout::outcome::invalid:
