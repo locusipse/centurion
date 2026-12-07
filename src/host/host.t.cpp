@@ -97,3 +97,12 @@ TEST_CASE("the runtime options carry the database, the registry and Centurion's 
   CHECK(options.extensions_ == *extensions);
   CHECK(options.worker_id_ == centurion::host::worker_id);
 }
+
+TEST_CASE("the regular Centurion runtime denies the reserved session grant", "[host]") {
+  auto const options  = centurion::host::runtime_options(":memory:", nullptr);
+  auto const reserved = std::array{engine::store::capability_grant{.capability_ = "session.run", .limits_json_ = "{}"}};
+  auto const ordinary = std::array{engine::store::capability_grant{.capability_ = "test.echo", .limits_json_ = "{}"}};
+  REQUIRE(options.grant_policy_);
+  CHECK_FALSE(options.grant_policy_("local", reserved).has_value());
+  CHECK(options.grant_policy_("local", ordinary).has_value());
+}
