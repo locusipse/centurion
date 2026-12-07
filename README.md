@@ -69,3 +69,26 @@ absolute directory you own. Set `CENTURION_TERMINALS_DIR` to that parent,
 then use `centurion terminal list` and `centurion terminal attach SESSION_ID`.
 You can also pass the parent in place of the socket path. Discovery checks
 only immediate private run directories and skips unavailable sockets.
+
+### Run one Codex task through Impulsor
+
+On the macOS Docker Desktop host with the pinned Colours image already installed,
+prepare a new guest. The setup prints its full ID and leaves the ordinary Codex
+guest available. Use the same local Docker endpoint for setup and execution.
+With the default Docker Desktop context:
+
+```sh
+guest=$(scripts/prepare-codex-exec-guest.sh)
+docker exec -it -e CODEX_HOME=/home/node/codex \
+  -e SSL_CERT_FILE=/home/node/codex-ca-bundle.pem \
+  -e CODEX_CA_CERTIFICATE=/home/node/codex-ca-bundle.pem \
+  "$guest" codex login --device-auth
+endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)")
+build/debug/bin/centurion colours codex-exec "${endpoint#unix://}" "$guest" "$PWD/codex-run-1"
+```
+
+Choose a new evidence directory for each run. The host verifies the guest,
+dispatches the fixed T-001 task and checks that the fixture contains the
+expected red line. The private directory holds the run database and the
+digest-bound metadata recording. After inspecting the result, remove the
+single-use guest with `docker rm -f "$guest"`. [Codex guest decision](docs/adr/0075-codex-exec-guest.md)

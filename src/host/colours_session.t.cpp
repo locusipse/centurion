@@ -108,3 +108,20 @@ TEST_CASE("Colours runs its frozen session workflow against the four approved re
     CHECK(step_field(*receipt, "task") == task);
   }
 }
+
+TEST_CASE("The Codex qualification settles from exactly one approved replay record", "[host][colours_session]") {
+  auto implementation = replay::make({{.input_sha256_ = std::string(codex_exec.request_digests_.front()),
+                                       .task_sha256_  = std::string(task_digests.front()),
+                                       .fixture_      = "colours-v1",
+                                       .profile_      = "codex-exec"}});
+  REQUIRE(implementation);
+  auto const directory = scratch{};
+  auto       result    = colours::run(directory.path(), colours::profile::codex_exec, *implementation, {}, true);
+  REQUIRE(result);
+  REQUIRE(result->status_ == centurion::engine::store::run_status::completed);
+  REQUIRE(result->result_json_);
+  auto receipt = json::document::parse(*result->result_json_);
+  REQUIRE(receipt);
+  CHECK(step_field(receipt->root(), "task") == "T-001");
+  CHECK(step_field(receipt->root(), "implementation") == "replay");
+}

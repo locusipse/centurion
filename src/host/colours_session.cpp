@@ -125,7 +125,8 @@ auto inputs(profile selected) -> std::array<std::string, 3> {
 } // namespace
 
 auto run(std::filesystem::path const& directory, profile selected, std::shared_ptr<engine::capability::capability> implementation,
-         std::shared_ptr<live_terminal::registry> terminals) -> std::expected<engine::store::workflow_run, std::string> {
+         std::shared_ptr<live_terminal::registry> terminals, bool first_task_only)
+    -> std::expected<engine::store::workflow_run, std::string> {
   if (!directory.is_absolute() || ::mkdir(directory.c_str(), 0700) != 0) {
     return std::unexpected("Colours requires a new absolute run directory");
   }
@@ -163,8 +164,11 @@ auto run(std::filesystem::path const& directory, profile selected, std::shared_p
                              .finish()
                              .value();
   auto        input    = std::format(R"({{"T-001":{},"T-002":{},"T-003":{}}})", requests[0], requests[1], requests[2]);
+  if (first_task_only) {
+    input = json::writer{}.begin_object().key("task").value("T-001").key("requests").value(input).end_object().finish().value();
+  }
   return session_run::run({.database_       = directory / "run.db",
-                           .source_         = root,
+                           .source_         = first_task_only ? worker : root,
                            .input_json_     = std::move(input),
                            .limits_json_    = std::move(limits),
                            .implementation_ = std::move(implementation),
