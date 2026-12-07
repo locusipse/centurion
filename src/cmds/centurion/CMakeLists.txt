@@ -4,11 +4,14 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm
-  SOURCES application.cpp
+  SOURCES application.cpp watch.cpp
   DEPS
     centurion::host
     centurion_engine::async
     centurion_engine::cli
+    centurion_engine::client
+    centurion_engine::json
+    centurion_engine::transport
     centurion_engine::commands
     centurion_engine::runtime
     centurion_engine::version
@@ -16,7 +19,6 @@ centurion_add_executable(centurion
     centurion_engine::activity
     centurion_engine::crypto
     centurion_engine::extension
-    centurion_engine::json
     centurion_engine::store)
 
 foreach(target centurion centurion_tests)

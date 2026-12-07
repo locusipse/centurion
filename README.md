@@ -37,3 +37,13 @@ build/debug/bin/centurion version
 build/debug/bin/centurion --help
 make test-all
 ```
+
+## Watch a local run
+
+Start the daemon with `centurion --database ./workflows.db serve`. Open a second
+terminal and run `centurion --database ./workflows.db run watch RUN_ID` with
+the identifier printed when the run started. The view shows the latest twelve
+events, pending approvals, worker waits and the recorded outcome. Ctrl-C leaves
+the workflow running. Redirect output to keep every event in a plain transcript.
+Point [Explorer](https://github.com/locusipse/centurion-explorer#run-locally)
+at the same database socket and scope to open the same run in a browser.

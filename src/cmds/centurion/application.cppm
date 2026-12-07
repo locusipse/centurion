@@ -1,6 +1,6 @@
 /// @file
 /// @brief Assembles the `centurion` command tree: the engine's command families over Centurion's runtime options,
-/// plus `version`.
+/// plus `version` and `run watch`.
 ///
 /// The engine's families (`db`, `bundle`, `script`, `run`, `interaction`, `serve`; engine ADR-0025 and its
 /// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. The
@@ -21,6 +21,12 @@ export inline engine::commands::global_defaults const defaults{
 /// Returns Centurion's release version.
 /// @return `major.minor.patch`, from the top-level `project(VERSION)`.
 export [[nodiscard]] auto version() -> std::string_view;
+
+/// Displays the daemon's run snapshot and ordered events through completion.
+/// @param args The run identifier.
+/// @param invocation The database, principal and output streams.
+/// @return The run outcome or the connection failure.
+auto watch(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// Builds the command tree.
 /// @param base The runtime composition every command starts from: Centurion's activity registry and worker identity

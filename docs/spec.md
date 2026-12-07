@@ -40,7 +40,7 @@ Status (2026-12-07).
 | Capability | Status | Reference |
 |---|---|---|
 | Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
-| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version` | Done (2026-12-05); no Centurion activity is registered yet | [The centurion command](#the-centurion-command) |
+| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version` and `run watch` | Done (2026-12-05); no Centurion activity is registered yet | [The centurion command](#the-centurion-command) |
 | Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md#lua-activities) |
 | Process-execution and clock capabilities (Centurion) | Planned | [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (proposed) |
 | Session capability: agent command-line calls in a virtual terminal, over the impulsor library (Centurion) | Planned; its shape, pinning, input and replay are open | [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
@@ -51,11 +51,11 @@ Status (2026-12-07).
 | Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
 | Lua loop framework | Planned | — |
 | `centuriond` on the engine: in-process, on demand with idle cooldown, long-running | Planned | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7; engine ADR-0014 (transport) and an engine ADR for the on-demand lifecycle; [architecture](architecture.md#centuriond-and-transport) |
-| Run-event stream, TUI, web run page | Planned | [Live view](#live-view), [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md) |
+| Run-event stream, TUI, web run page | Local TUI and Explorer read the daemon history. Pushed activity progress and CI links are planned. | [Live view](#live-view), [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md) |
 | PR triage loop | Planned | [PR triage loop](#pr-triage-loop) |
 | Build loop, attachments, archived-run benchmarks | Planned | [Build loop](#build-loop), [Specs, attachments and submission](#specs-attachments-and-submission), [Archived runs and re-runs](#archived-runs-and-re-runs) |
 | Loop authoring skills and agent | Planned; they live in this repository as a plugin folder (decided 2026-12-06) | [Loop authoring skills and agent](#loop-authoring-skills-and-agent); [construction plan](substrate-roadmap.md) step 9 |
-| Human gates: TUI item, CLI approve, reject and list, watching skill | Planned | [Human gates](#human-gates); engine primitives exist |
+| Human gates: TUI item, CLI approve, reject and list, watching skill | Local TUI item built. Watching skill planned. | [Human gates](#human-gates); engine primitives exist |
 
 The `centurion` binary runs Lua bundles and scripts through the engine's
 commands (`bundle`, `script`, `run`, …), with Centurion's activities
@@ -70,7 +70,7 @@ are in [legacy/](legacy/).
 The `centurion` binary carries the engine's command families
 (`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
 `run`, `interaction`, `serve`) over Centurion's runtime options, so they run
-Centurion's activities. It adds its own `version`.
+Centurion's activities. It adds `version` and [`run watch`](#live-view).
 
 - The database is `--database`, else `$CENTURION_DATABASE`, else
   `centurion.db`.
@@ -355,7 +355,12 @@ Where eval files and their data live is in
 
 ## Live view
 
-**Planned.**
+The local terminal viewer (`centurion run watch RUN_ID`) and Explorer read
+the same daemon under the configured principal. Both show numbered run events,
+pending interactions, worker waits and the final outcome. The terminal command
+exits with zero on completion and three on failure, cancellation or
+nondeterminism. Ctrl-C detaches the viewer. A lost daemon connection ends the
+command with a diagnostic. Run it again to replay the history.
 
 - The viewer is a read-only subscriber to the run's event stream.
 - Long activities such as model calls emit progress while they run; otherwise
@@ -371,7 +376,7 @@ Where eval files and their data live is in
 
 ## Human gates
 
-**Planned.** The engine primitives exist
+The local TUI displays pending approvals. The engine primitives exist
 ([architecture](architecture.md#engine-constraints)); this is how a gate
 appears to a person.
 

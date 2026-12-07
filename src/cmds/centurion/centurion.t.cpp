@@ -350,3 +350,13 @@ TEST_CASE("version prints Centurion's version and the engine's", "[centurion][ve
 TEST_CASE("an unknown command is a usage error", "[centurion]") {
   CHECK(run_app(centurion::engine::runtime::runtime_options{}, {"no-such-command"}).code_ == 2);
 }
+
+TEST_CASE("run watch needs a daemon and never opens the database directly") {
+  scratch    space;
+  auto const path   = space.path_ / "absent.db";
+  auto       result = run_app(engine::runtime::runtime_options{}, {"--database", path.string(), "run", "watch", "missing"});
+  CHECK(result.code_ == 1);
+  CHECK(result.out_.empty());
+  CHECK_FALSE(result.err_.empty());
+  CHECK_FALSE(std::filesystem::exists(path));
+}
