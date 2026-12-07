@@ -83,12 +83,23 @@ sending interactive input. The historical K7 refusal remains a separate
 case: an unsupported execution surface refuses before dispatch and leaves
 the fixture untouched.
 
-The automated baseline exercises the Colours workflow with deterministic
-test activities. The four vendor cases use the production capability once
-its invocation, grants, and evidence contract are defined under
-[ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md) and
-[ADR-0072](adr/0072-whole-prompts-only-through-the-impulsor-capability.md).
-[ADR-0073](adr/0073-bounded-impulsor-session-calls.md) defines that contract.
+The deterministic baseline writes scratch files. The frozen Colours session
+workflow uses the native session activity with approved response fixtures
+for all four profile identities. Those tests check the workflow, grant,
+and durable receipts without launching vendor clients. Synthetic processes
+exercise Impulsor's transport separately. Live acceptance requires the
+four vendor profiles and the filesystem oracle together.
+[ADR-0073](adr/0073-bounded-impulsor-session-calls.md)
+
+The Herdr campaigns bootstrapped trust for the exact disposable fixture
+before launch and restored the previous setting at teardown. Apply that
+pattern in isolated vendor profiles for the live Colours cases. A trust or
+permission prompt during a run stops the activity. Before enabling any
+profile, verify its filesystem and tool scope and where the client writes
+transcripts. For interactive clients, verify the readiness and turn
+observer against the pinned client before forwarding a task.
+[Codex campaign setup](https://github.com/locusipse/impulsor/blob/main/scenarios/t071/setup.lua) ·
+[Claude Code campaign setup](https://github.com/locusipse/impulsor/blob/main/scenarios/t071-claude/setup.lua)
 
 ## Notes
 

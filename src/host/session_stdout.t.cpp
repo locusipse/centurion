@@ -1,0 +1,134 @@
+#include <catch2/catch_test_macros.hpp>
+
+import std;
+import centurion.host.session_stdout;
+
+namespace {
+
+using centurion::host::session_stdout::classify;
+using centurion::host::session_stdout::outcome;
+
+constexpr auto codex_prefix = R"({"type":"thread.started","thread_id":"thread-fixture"}
+{"type":"turn.started"}
+)";
+constexpr auto codex_completed =
+    R"({"type":"turn.completed","usage":{"input_tokens":2,"cached_input_tokens":1,"output_tokens":3}})";
+constexpr auto claude_completed =
+    R"({"type":"result","subtype":"success","session_id":"session-fixture","is_error":false,"result":"done","permission_denials":[]})";
+
+} // namespace
+
+TEST_CASE("Codex stdout establishes completion only for an ordered JSONL turn", "[host][session_stdout]") {
+  auto const prefix = std::string{codex_prefix};
+
+  CHECK(classify("codex", prefix + codex_completed + "\n") == outcome::completed);
+  CHECK(classify("codex", prefix + codex_completed) == outcome::completed);
+  CHECK(
+      classify("codex",
+               prefix +
+                   R"({"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"quoted \"key\": {data}"}})" +
+                   "\r\n" + codex_completed + "\r\n") == outcome::completed);
+  CHECK(classify("codex", prefix + R"({"type":"item.completed","item":{"id":"item_0","type":"error","message":"warning"}})" +
+                              "\n" + codex_completed) == outcome::completed);
+
+  CHECK(classify("codex", codex_completed) == outcome::invalid);
+  CHECK(classify("codex", prefix) == outcome::invalid);
+  CHECK(classify("codex", prefix + "{\"type\":\"turn.completed\"") == outcome::invalid);
+  CHECK(
+      classify("codex",
+               prefix + R"({"type":"turn.completed","usage":{"input_tokens":"2","cached_input_tokens":0,"output_tokens":1}})") ==
+      outcome::invalid);
+  CHECK(classify("codex",
+                 prefix + R"({"type":"turn.completed","usage":{"input_tokens":-1,"cached_input_tokens":0,"output_tokens":1}})") ==
+        outcome::invalid);
+  CHECK(classify("codex", prefix + R"({"type":"turn.started"})" + "\n" + codex_completed) == outcome::invalid);
+  CHECK(classify("codex", prefix + "\n" + codex_completed) == outcome::invalid);
+  CHECK(classify("codex", prefix + R"({"type":"unknown"})" + "\n" + codex_completed) == outcome::invalid);
+  CHECK(classify("codex", prefix + R"({"type":"item.completed","item":"done"})" + "\n" + codex_completed) == outcome::invalid);
+  CHECK(classify("codex", prefix + codex_completed + "\n" + codex_completed) == outcome::invalid);
+  CHECK(classify("codex", prefix + codex_completed + "\ntrailing terminal noise") == outcome::invalid);
+  CHECK(
+      classify(
+          "codex",
+          prefix +
+              R"({"type":"error","message":"fatal","\u0074ype":"turn.completed","usage":{"input_tokens":2,"cached_input_tokens":1,"output_tokens":3}})") ==
+      outcome::invalid);
+}
+
+TEST_CASE("Codex distinguishes stream errors and failed turns from completion", "[host][session_stdout]") {
+  auto const prefix = std::string{codex_prefix};
+  auto const error  = R"({"type":"error","message":"fatal"})";
+  auto const failed = R"({"type":"turn.failed","error":{"message":"failed"}})";
+
+  CHECK(classify("codex", prefix + failed) == outcome::failed);
+  CHECK(classify("codex", prefix + error) == outcome::failed);
+  CHECK(classify("codex", prefix + error + "\n" + failed) == outcome::failed);
+  CHECK(classify("codex", error) == outcome::failed);
+  CHECK(classify("codex", prefix + error + "\n" + codex_completed) == outcome::invalid);
+  CHECK(classify("codex", prefix + codex_completed + "\n" + error) == outcome::invalid);
+  CHECK(classify("codex", prefix + R"({"type":"turn.failed","error":{}})") == outcome::invalid);
+}
+
+TEST_CASE("Claude stdout establishes completion only for one successful result object", "[host][session_stdout]") {
+  CHECK(classify("claude", claude_completed) == outcome::completed);
+  CHECK(classify("claude", std::string{" \r\n"} + claude_completed + "\r\n") == outcome::completed);
+  CHECK(classify("claude", std::string{claude_completed} + "\n" + claude_completed) == outcome::invalid);
+  CHECK(classify("claude", std::string{"["} + claude_completed + "]") == outcome::invalid);
+  CHECK(classify("claude", std::string{claude_completed} + "\nstdout noise") == outcome::invalid);
+  CHECK(classify("claude", R"({"type":"assistant","message":"done"})") == outcome::invalid);
+  CHECK(
+      classify(
+          "claude",
+          R"({"type":"result","subtype":"success","session_id":"session","is_error":"false","result":"done","permission_denials":[]})") ==
+      outcome::invalid);
+  CHECK(
+      classify(
+          "claude",
+          R"({"type":"result","subtype":"success","session_id":"session","is_error":true,"is_error":false,"result":"done","permission_denials":[]})") ==
+      outcome::invalid);
+  CHECK(
+      classify(
+          "claude",
+          R"({"type":"result","subtype":"success","session_id":"session","is_error":false,"result":"done","permission_denials":{}})") ==
+      outcome::invalid);
+  CHECK(classify("claude", R"({"type":"result","subtype":"success","session_id":"session","is_error":false,"result":"done"})") ==
+        outcome::invalid);
+  CHECK(classify("claude", R"({"type":"result","subtype":"success","is_error":false,"result":"done","permission_denials":[]})") ==
+        outcome::invalid);
+  CHECK(
+      classify(
+          "claude",
+          R"({"type":"result","subtype":"success","session_id":"session","is_error":false,"result":{},"permission_denials":[]})") ==
+      outcome::invalid);
+}
+
+TEST_CASE("Claude errors and permission denials do not establish completion", "[host][session_stdout]") {
+  CHECK(
+      classify(
+          "claude",
+          R"({"type":"result","subtype":"success","session_id":"session","is_error":true,"result":"error text","permission_denials":[]})") ==
+      outcome::failed);
+  CHECK(
+      classify(
+          "claude",
+          R"({"type":"result","subtype":"success","session_id":"session","is_error":false,"result":"done","permission_denials":[{"tool_name":"Write","tool_use_id":"tool-fixture","tool_input":{}}]})") ==
+      outcome::failed);
+  CHECK(
+      classify(
+          "claude",
+          R"({"type":"result","subtype":"error_max_turns","session_id":"session","is_error":false,"errors":["lost"],"permission_denials":[]})") ==
+      outcome::failed);
+  CHECK(
+      classify(
+          "claude",
+          R"({"type":"result","subtype":"unrecognized","session_id":"session","is_error":false,"result":"done","permission_denials":[]})") ==
+      outcome::invalid);
+}
+
+TEST_CASE("stdout classification rejects cross-vendor, empty and overlong inputs", "[host][session_stdout]") {
+  CHECK(classify("unknown", claude_completed) == outcome::invalid);
+  CHECK(classify("codex", claude_completed) == outcome::invalid);
+  CHECK(classify("claude", "") == outcome::invalid);
+  auto const overlong = std::string{claude_completed} + std::string(4 * 1024 * 1024, ' ');
+  CHECK(classify("claude", overlong) == outcome::invalid);
+}

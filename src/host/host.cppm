@@ -27,8 +27,7 @@ export [[nodiscard]] auto make_extensions(engine::async::executor& on)
 /// The runtime options a Centurion process opens the engine with.
 /// @param database The SQLite file, or `:memory:`.
 /// @param extensions The registry of activities the runtime serves.
-/// @return The options: the database, the registry and Centurion's worker identity; every other option is the
-///         engine's default.
+/// @return The database, registry, worker identity and policy reserving `session.run` for the controlled workflow.
 export [[nodiscard]] auto runtime_options(std::filesystem::path const&                 database,
                                           std::shared_ptr<engine::extension::registry> extensions)
     -> engine::runtime::runtime_options;

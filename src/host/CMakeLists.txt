@@ -2,6 +2,9 @@
 if(CENTURION_IMPULSOR_SESSION)
   set(_centurion_host_session_test_deps
     centurion_engine::capability centurion_engine::workflow impulsor::session_library)
+  set(_centurion_host_session_interfaces session_process.cppm)
+  set(_centurion_host_session_sources session_process.cpp)
+  set(_centurion_host_session_deps impulsor::session_library)
 endif()
 
 # Centurion's composition of the engine: the extension registry that serves its activities, and the runtime
@@ -9,18 +12,29 @@ endif()
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES host.cppm
-  SOURCES host.cpp
+  INTERFACES host.cppm colours_session.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
+    ${_centurion_host_session_interfaces}
+  SOURCES host.cpp colours_session.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
+    ${_centurion_host_session_sources}
   DEPS
     centurion_engine::async
+    centurion_engine::capability
+    centurion_engine::crypto
     centurion_engine::extension
+    centurion_engine::json
     centurion_engine::runtime
+    centurion_engine::store
+  PRIVATE_DEPS
+    centurion_engine::activity
+    centurion_engine::scheduler
+    centurion_engine::workflow
+    ${_centurion_host_session_deps}
   TEST_DEPS
     centurion_engine::activity
     centurion_engine::crypto
     centurion_engine::json
     centurion_engine::scheduler
-    centurion_engine::store
+    centurion_engine::store_sqlite
     ${_centurion_host_session_test_deps})
 
 # The tests run bundles from the source tree.

@@ -1,0 +1,48 @@
+/// @file
+/// @brief Impulsor transport for a headless vendor launched by a trusted Centurion profile.
+export module centurion.host.session_process;
+
+import std;
+
+namespace centurion::host::session_process {
+
+/// A native profile supplies these values after checking its launch and evidence directories.
+export struct request {
+  std::string                                      vendor_;          ///< The structured-output profile to expect.
+  std::filesystem::path                            fixture_;         ///< Absolute working directory.
+  std::filesystem::path                            recording_;       ///< New cast file in the host-owned evidence directory.
+  std::vector<std::string>                         argv_;            ///< Trusted argv beginning with an absolute executable.
+  std::vector<std::pair<std::string, std::string>> environment_;     ///< Explicit child variables.
+  std::chrono::steady_clock::time_point            deadline_;        ///< Monotonic deadline for accepting the result.
+  std::stop_token                                  stop_;            ///< Cancels the call and stops its terminal.
+  std::size_t                                      stdout_limit_;    ///< Bound for unretained stdout bytes.
+  std::size_t                                      recording_limit_; ///< Bound for the encoded cast.
+};
+
+/// The host reports lifecycle and stdout classification without returning process output.
+export enum class outcome {
+  completed,        ///< Structured stdout and process exit report success.
+  vendor_failed,    ///< The vendor's result reported a failure.
+  invalid_stdout,   ///< The output was malformed or incomplete.
+  output_limit,     ///< The private stdout limit was exceeded.
+  nonzero_exit,     ///< The child exited unsuccessfully or received a signal.
+  timed_out,        ///< The deadline expired and the child was stopped.
+  cancelled,        ///< The invocation was cancelled and any child was stopped.
+  evidence_failure, ///< The cast could not be finalized or verified.
+  launch_failure,   ///< The native request was refused or failed before dispatch.
+  unknown,          ///< The process outcome or stop could not be established.
+};
+
+/// A headless process result with bounded, non-content evidence.
+export struct result {
+  outcome                    outcome_;            ///< The lifecycle and output classification.
+  std::optional<int>         exit_code_{};        ///< The child's exit code when it exited normally.
+  std::optional<std::string> recording_sha256_{}; ///< SHA-256 of a finalized cast when available.
+};
+
+/// Runs a single headless process. The caller owns profile enforcement and the fixture's file oracle.
+/// @param profile The native launch configuration and bounds.
+/// @return The bounded process result without retained stdout or terminal text.
+export [[nodiscard]] auto run(request const& profile) -> result;
+
+} // namespace centurion::host::session_process
