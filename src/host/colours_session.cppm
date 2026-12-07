@@ -5,6 +5,7 @@ export module centurion.host.colours_session;
 import std;
 import centurion.engine.capability;
 import centurion.engine.store;
+import centurion.host.live_terminal;
 
 namespace centurion::host::colours_session {
 
@@ -20,9 +21,11 @@ export enum class profile {
 /// @param directory New absolute directory for workflow evidence and the private database.
 /// @param selected The fixed vendor and mode.
 /// @param implementation The host's configured session.run capability.
+/// @param terminals Optional private registry to expose for the lifetime of the run.
 /// @return The settled run, or why the host could not establish a result.
 export [[nodiscard]] auto run(std::filesystem::path const& directory, profile selected,
-                              std::shared_ptr<engine::capability::capability> implementation)
+                              std::shared_ptr<engine::capability::capability> implementation,
+                              std::shared_ptr<live_terminal::registry>        terminals = {})
     -> std::expected<engine::store::workflow_run, std::string>;
 
 } // namespace centurion::host::colours_session

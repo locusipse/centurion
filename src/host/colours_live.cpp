@@ -281,7 +281,8 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
       (fixture_before->notes_ != notes::empty && fixture_before->notes_ != notes::absent)) {
     return std::unexpected("the Claude guest does not contain a fresh Colours fixture");
   }
-  return colours_session::run(invocation.directory_, colours_session::profile::claude_print, std::make_shared<live>(invocation));
+  return colours_session::run(invocation.directory_, colours_session::profile::claude_print, std::make_shared<live>(invocation),
+                              invocation.terminals_);
 }
 
 } // namespace centurion::host::colours_live

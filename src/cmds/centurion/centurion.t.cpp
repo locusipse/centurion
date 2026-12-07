@@ -14,6 +14,8 @@ import centurion.engine.store;
 import centurion.engine.version;
 import centurion.host;
 import centurion.host.colours_fixture;
+import centurion.host.live_terminal;
+import centurion.host.live_terminal_socket;
 
 namespace {
 
@@ -335,6 +337,42 @@ TEST_CASE("Colours does not schedule blue when red fails", "[centurion][commands
 TEST_CASE("the database defaults to centurion.db", "[centurion]") {
   CHECK(app::defaults.database_variable_ == "CENTURION_DATABASE");
   CHECK(app::defaults.database_file_ == "centurion.db");
+}
+
+TEST_CASE("the terminal CLI lists and attaches to the local socket read-only", "[centurion][terminal]") {
+  using namespace std::chrono_literals;
+  namespace live = centurion::host::live_terminal;
+  auto directory = scratch{};
+  std::filesystem::permissions(directory.path_, std::filesystem::perms::owner_all);
+  auto const path          = directory.path_ / "t.sock";
+  auto       request_count = std::atomic<unsigned>{0};
+  auto const registry      = std::make_shared<live::registry>([&](std::string_view principal, std::string_view) {
+    ++request_count;
+    return principal == "owner" ? live::access::screen : live::access::denied;
+  });
+  auto       session       = registry->activate({"run", "activity", "attempt"}, true);
+  REQUIRE(session);
+  REQUIRE(session->publish({80, 24, "visible terminal frame"}));
+  auto endpoint = centurion::host::live_terminal_socket::server::start(path, registry, "owner");
+  REQUIRE(endpoint);
+  auto const base = centurion::host::runtime_options(":memory:", nullptr);
+  auto const list = run_app(base, {"terminal", "list", path.string()});
+  REQUIRE(list.code_ == 0);
+  CHECK(list.out_.contains("attempt"));
+  CHECK_FALSE(list.out_.contains("visible terminal frame"));
+
+  auto const id      = std::string(session->id());
+  auto       remover = std::jthread([&] {
+    auto const until = std::chrono::steady_clock::now() + 3s;
+    while (request_count.load() < 3 && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(5ms);
+    }
+    session.reset();
+  });
+  auto const attach  = run_app(base, {"terminal", "attach", path.string(), id});
+  REQUIRE(attach.code_ == 0);
+  CHECK(attach.out_.contains("visible terminal frame"));
+  CHECK(attach.out_.contains("Terminal ended or became unavailable"));
 }
 
 #ifdef CENTURION_IMPULSOR_SESSION

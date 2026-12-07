@@ -31,7 +31,6 @@ namespace rt   = engine::runtime;
 namespace st   = engine::store;
 
 constexpr auto capability_name = "session.run";
-constexpr auto principal_name  = "centurion.session";
 
 auto unknown(std::string message) -> act::execution_result {
   return {.status_        = act::execution_status::failed,

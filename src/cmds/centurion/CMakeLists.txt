@@ -4,7 +4,7 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm
-  SOURCES application.cpp watch.cpp
+  SOURCES application.cpp terminal.cpp watch.cpp
   DEPS
     centurion::host
     centurion_engine::async
