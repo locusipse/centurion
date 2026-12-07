@@ -86,6 +86,9 @@ auto refused(std::string code, std::string message) -> std::unexpected<cap::capa
 // The fixture chooses the executable and arguments. The workflow supplies only the grant-checked fixture name.
 class session_fixture final : public cap::capability {
   std::filesystem::path      _scratch;
+  bool                       _retry;
+  bool                       _metadata;
+  unsigned                   _invocations{};
   cap::capability_descriptor _descriptor{.name_                 = capability_name,
                                          .version_              = 1,
                                          .input_schema_digest_  = centurion::engine::crypto::sha256_hex(fixture_schema),
@@ -95,7 +98,10 @@ class session_fixture final : public cap::capability {
                                          .implementation_       = "fixture-impulsor"};
 
 public:
-  explicit session_fixture(std::filesystem::path scratch) : _scratch(std::move(scratch)) {
+  explicit session_fixture(std::filesystem::path scratch, bool retry = false, bool metadata = false)
+      : _scratch(std::move(scratch)), _retry(retry), _metadata(metadata) {
+    if (retry)
+      _descriptor.default_ = cap::call_default::run_again;
   }
 
   auto descriptor() const -> cap::capability_descriptor const& override {
@@ -114,15 +120,26 @@ public:
     if (!group) {
       co_return refused("fixture_group", group.error().message_);
     }
-    auto const cast    = _scratch / receipt_file;
-    auto const spawned = terminal.spawn({.group_id_       = group->group_id_,
-                                         .label_          = "printf",
-                                         .cwd_            = _scratch,
-                                         .command_        = {},
-                                         .env_            = {},
-                                         .size_           = session::size{.cols_ = 60, .rows_ = 12},
-                                         .recording_path_ = cast,
-                                         .argv_           = {"/usr/bin/printf", "%s\n", fixture_text}});
+    auto const name    = _retry ? std::format("{}.{}.{}.cast", context.run_id_, context.attempt_id_, context.position_)
+                                : std::string{receipt_file};
+    auto const cast    = _scratch / name;
+    auto       command = std::vector<std::string>{"/usr/bin/printf", "%s\n", fixture_text};
+    if (_retry) {
+      auto const first = ++_invocations == 1;
+      command          = {"/bin/sh", "-c",
+                          first ? "echo 'Checking build output'; sleep 0.4; echo 'Missing report'; exit 1"
+                                : "echo 'Checking build output'; sleep 0.4; echo 'Report ready'"};
+    }
+    auto const spawned = terminal.spawn(
+        {.group_id_         = group->group_id_,
+         .label_            = "printf",
+         .cwd_              = _scratch,
+         .command_          = {},
+         .env_              = {},
+         .size_             = session::size{.cols_ = 60, .rows_ = 12},
+         .recording_path_   = cast,
+         .argv_             = std::move(command),
+         .recording_policy_ = _metadata ? std::optional{session::recording_policy{.max_bytes_ = 4096}} : std::nullopt});
     if (!spawned) {
       co_return refused("fixture_spawn", spawned.error().error_.message_);
     }
@@ -147,7 +164,7 @@ public:
                              .key("exit_code")
                              .value(*(**exit).code_)
                              .key("recording")
-                             .value(receipt_file)
+                             .value(name)
                              .key("sha256")
                              .value(digest)
                              .end_object()
@@ -187,9 +204,16 @@ public:
     if (!calls || !input) {
       co_return activity_failure("fixture_input", "could not open the capability call");
     }
-    auto result = co_await calls->call(capability_name, input->root());
+    auto result = co_await calls->call(capability_name, input->root(), {.fresh_ = context.claim_.attempt_.ordinal_ > 1});
     if (!result) {
       co_return activity_failure(result.error().code_, result.error().message_);
+    }
+    auto exit = result->value_.at_key("exit_code").and_then([](json::value item) { return item.get<std::int64_t>(); });
+    if (exit && *exit != 0) {
+      auto failure         = activity_failure("process_exit", "the fixture exited nonzero");
+      failure.error_json_  = R"({"code":"process_exit","retryable":true})";
+      failure.retry_after_ = 10ms;
+      co_return failure;
     }
     auto payload = json::minify(result->value_.root());
     if (!payload) {
@@ -212,46 +236,68 @@ TEST_CASE("Centurion calls a granted Impulsor fixture and records its terminal r
   auto       extensions = centurion::host::make_extensions(executor);
   REQUIRE(extensions.has_value());
 
-  auto*      runtime    = static_cast<rt::runtime*>(nullptr);
-  auto const descriptor = ext::activity_descriptor{.namespace_            = "test",
-                                                   .name_                 = "session_capture",
-                                                   .contract_version_     = 1,
-                                                   .input_schema_digest_  = centurion::engine::crypto::sha256_hex(fixture_schema),
-                                                   .result_schema_digest_ = centurion::engine::crypto::sha256_hex(receipt_schema),
-                                                   .result_nullable_      = false,
-                                                   .effect_               = st::activity_effect::at_most_once,
-                                                   .required_capabilities_   = {capability_name},
-                                                   .max_concurrent_attempts_ = 1};
-  REQUIRE((*extensions)
-              ->register_extension(
-                  descriptor, [&runtime] { return std::make_unique<capture_fixture>(runtime); }, executor)
-              .has_value());
-  REQUIRE((*extensions)->authorize(descriptor.qualified_name(), {capability_name}).has_value());
-
-  auto options          = centurion::host::runtime_options(scratch.path() / "centurion.db", *extensions);
-  options.capabilities_ = {std::make_shared<session_fixture>(scratch.path())};
-  auto host             = rt::runtime::open(options);
-  REQUIRE(host.has_value());
-  runtime = &*host;
-  REQUIRE(host->recover().has_value());
-
-  auto limits = std::string{};
+  bool retry    = false;
+  bool metadata = false;
+  auto limits   = std::string{};
   SECTION("a grant names the requested fixture") {
     limits = fixture_input;
   }
   SECTION("a grant names a different fixture") {
     limits = R"({"fixture":"another"})";
   }
+  SECTION("a session fails once then succeeds") {
+    retry  = true;
+    limits = fixture_input;
+  }
+  SECTION("only metadata is retained for a retried session") {
+    retry    = true;
+    metadata = true;
+    limits   = fixture_input;
+  }
+  auto directory = scratch.path();
+  if (auto const* destination = std::getenv("CENTURION_PLAYBACK_FIXTURE"); retry && destination != nullptr) {
+    directory = std::filesystem::path{destination} / (metadata ? "metadata" : "full");
+    REQUIRE(std::filesystem::create_directory(directory));
+  }
+  auto*      runtime = static_cast<rt::runtime*>(nullptr);
+  auto const descriptor =
+      ext::activity_descriptor{.namespace_            = "test",
+                               .name_                 = "session_capture",
+                               .contract_version_     = 1,
+                               .input_schema_digest_  = centurion::engine::crypto::sha256_hex(fixture_schema),
+                               .result_schema_digest_ = centurion::engine::crypto::sha256_hex(receipt_schema),
+                               .result_nullable_      = false,
+                               .effect_ = retry ? st::activity_effect::idempotent : st::activity_effect::at_most_once,
+                               .required_capabilities_   = {capability_name},
+                               .max_concurrent_attempts_ = 1};
+  REQUIRE((*extensions)
+              ->register_extension(
+                  descriptor, [&runtime] { return std::make_unique<capture_fixture>(runtime); }, executor)
+              .has_value());
+  REQUIRE((*extensions)->authorize(descriptor.qualified_name(), {capability_name}).has_value());
+
+  auto options          = centurion::host::runtime_options(directory / "centurion.db", *extensions);
+  options.capabilities_ = {std::make_shared<session_fixture>(directory, retry, metadata)};
+  auto host             = rt::runtime::open(options);
+  REQUIRE(host.has_value());
+  runtime = &*host;
+  REQUIRE(host->recover().has_value());
+
   auto const allowed = limits == fixture_input;
   auto const started = rt::start_script_run(
-      *host, rt::script_start{.source_         = R"lua(
+      *host, rt::script_start{.source_         = retry ? R"lua(
+return workflow.complete(workflow.activity("capture", "test.session_capture@1", '{"fixture":"printf"}',
+  {retry={max_attempts=2,initial_ms=10,jitter=false}}))
+)lua"
+                                                       : R"lua(
 return workflow.complete(workflow.activity("capture", "test.session_capture@1", '{"fixture":"printf"}'))
 )lua",
                               .name_           = "impulsor-fixture",
-                              .engine_version_ = "lua-5.5-v5",
+                              .engine_version_ = retry ? "lua-5.5-v7" : "lua-5.5-v5",
                               .principal_      = "local",
                               .request_key_    = host->new_identifier(),
-                              .grants_         = {{.capability_ = capability_name, .limits_json_ = std::move(limits)}}});
+                              .grants_         = {{.capability_ = capability_name, .limits_json_ = std::move(limits)}},
+                              .effects_ = {.capture_ = metadata ? st::effect_capture::metadata : st::effect_capture::full}});
   REQUIRE(started.has_value());
   auto const settled = host->run_until_settled(started->id_, 15s);
   REQUIRE(settled.has_value());
@@ -262,6 +308,23 @@ return workflow.complete(workflow.activity("capture", "test.session_capture@1", 
   auto const cast  = scratch.path() / receipt_file;
   auto const calls = host->effects().calls(run.id_);
   REQUIRE(calls.has_value());
+  if (retry) {
+    REQUIRE(run.status_ == st::run_status::completed);
+    REQUIRE(calls->size() == 2);
+    CHECK(calls->front().activity_id_ == calls->back().activity_id_);
+    CHECK(calls->front().attempt_id_ != calls->back().attempt_id_);
+    for (auto const& item : *calls) {
+      auto const path   = directory / std::format("{}.{}.{}.cast", run.id_, item.attempt_id_, item.position_);
+      auto       screen = session::recording::replay(path);
+      REQUIRE(screen);
+      if (metadata) {
+        CHECK(screen->text_.empty());
+      } else
+        CHECK(screen->text_.contains(item.id_ == calls->front().id_ ? "Missing report" : "Report ready"));
+      CHECK(item.output_json_.has_value() == !metadata);
+    }
+    return;
+  }
   REQUIRE(calls->size() == 1);
   auto const& call = calls->front();
   if (!allowed) {
