@@ -43,6 +43,7 @@ Status (2026-12-07).
 | The `centurion` command: the engine's command families over Centurion's runtime options, plus `version` | Done (2026-12-05); no Centurion activity is registered yet | [The centurion command](#the-centurion-command) |
 | Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md#lua-activities) |
 | Process-execution and clock capabilities (Centurion) | Planned | [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (proposed) |
+| Session capability: agent command-line calls in a virtual terminal, over the impulsor library (Centurion) | Planned; its shape, pinning, input and replay are open | [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Planned; Claude Code, Codex and replay proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (both proposed) |
 | Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
@@ -130,6 +131,15 @@ Centurion's side is [ADR-0063](adr/0063-effects-reach-the-world-through-granted-
   these activities
   ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
   proposed, has the detail).
+- **Planned: the session capability.** Headless Claude Code and Codex calls,
+  and other agent command-line tools, run through a capability that starts
+  the program in a virtual terminal, supervises it and records the session.
+  It is implemented in centurion and links the impulsor library for the
+  terminal machinery
+  ([ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md)).
+  Its shape, how it relates to `process.exec`, input to a running call, and
+  how a recording fits the effect log and replay are open (ADR-0071, Not
+  decided).
 
 ## Lua activities and retries
 
@@ -569,6 +579,13 @@ private).
   stay a convention?
 - **What gets redacted.** Redaction happens at the capability boundary; the
   rules each capability applies are undesigned.
+- **The session capability**
+  ([ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md)):
+  how centurion pins impulsor; whether a call may be sent input, under which
+  grant, and whether input may answer an approval prompt; how a recorded
+  terminal session fits the effect log, the once default and replay. The ADR
+  that settles these revises
+  [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md).
 - **Who may read a run** is deferred until there is a shared server.
 
 ## Specialized documents
@@ -578,6 +595,8 @@ private).
   (proposed).
 - [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md):
   the `process.exec` and `clock` capabilities and replay (proposed).
+- [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):
+  the session capability over the impulsor library.
 - [ADR-0061](adr/0061-lua-evals-beside-the-code.md): the eval file format and
   `centurion eval` (proposed).
 - [engine.md](engine.md): the engine pin, the build and the one dependency

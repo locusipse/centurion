@@ -39,7 +39,8 @@ flowchart TD
     runtime["engine runtime<br/>workflows, replay, runs"]
     registry["extension registry"]
     activities["activities<br/>native, and Lua from the library folder"]
-    caps["capabilities<br/>process.exec, clock, HTTP, file read"]
+    caps["capabilities<br/>process.exec, clock, HTTP, file read,<br/>session (planned)"]
+    impulsor["impulsor library (planned)<br/>virtual terminal, supervision,<br/>recording, events"]
     world(["the world:<br/>processes, network, files, time"])
     history[("workflow history")]
     effects[("effect log")]
@@ -52,6 +53,8 @@ flowchart TD
     registry --> activities
     activities -->|"only through the run's grants"| caps
     caps --> world
+    caps -.->|"session capability links"| impulsor
+    impulsor -.-> world
     runtime --> history
     caps --> effects
 ```
@@ -67,6 +70,14 @@ flowchart TD
 - **Capabilities** are C++ in `src/`, against the engine's interface. None
   exists yet ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
   proposed).
+- **The impulsor library** is a planned dependency. The session capability,
+  which runs agent command-line calls in a virtual terminal, is implemented
+  here and links impulsor for the terminal machinery: the virtual terminal,
+  supervision, recording and events
+  ([ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md)).
+  centurion then consumes two repositories, the engine and impulsor.
+  How centurion pins impulsor is not decided; until it is, the one dependency
+  set is the engine's ([engine.md](engine.md)).
 
 ## Code layout
 
@@ -260,6 +271,8 @@ pure.
 - [ADR-0062](adr/0062-no-vendor-agent-activity.md) to
   [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md): the
   substrate decisions of 2026-12-05 and 2026-12-06.
+- [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):
+  the session capability over the impulsor library.
 - ADRs from the retired daemon product that still bear on this design:
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md),
   [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md).
