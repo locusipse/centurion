@@ -34,15 +34,17 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
     return std::unexpected(std::move(added.error()));
   }
   for (auto command :
-       {engine::cli::command{.path_        = {"terminal", "list"},
-                             .help_        = "list active terminals on the local feed",
-                             .positionals_ = {{.name_ = "socket", .help_ = "path to the local terminal feed socket"}},
-                             .handler_     = terminal_list},
-        engine::cli::command{.path_        = {"terminal", "attach"},
-                             .help_        = "watch the current terminal screen read-only",
-                             .positionals_ = {{.name_ = "socket", .help_ = "path to the local terminal feed socket"},
-                                              {.name_ = "session", .help_ = "session identifier from terminal list"}},
-                             .handler_     = terminal_attach}}) {
+       {engine::cli::command{
+            .path_        = {"terminal", "list"},
+            .help_        = "list active terminals on the local feed",
+            .positionals_ = {{.name_ = "target", .help_ = "terminal socket or evidence parent directory", .required_ = false}},
+            .handler_     = terminal_list},
+        engine::cli::command{
+            .path_        = {"terminal", "attach"},
+            .help_        = "watch the current terminal screen read-only",
+            .positionals_ = {{.name_ = "target", .help_ = "socket, evidence directory, or session ID"},
+                             {.name_ = "session", .help_ = "session ID when a target is supplied", .required_ = false}},
+            .handler_     = terminal_attach}}) {
     if (auto added = application.add(std::move(command)); !added) {
       return std::unexpected(std::move(added.error()));
     }

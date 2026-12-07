@@ -9,13 +9,15 @@ module centurion.cmd.centurion.application;
 import std;
 import centurion.engine.cli;
 import centurion.engine.json;
+import centurion.host.live_terminal_discovery;
 import centurion.host.live_terminal_socket;
 
 namespace centurion::cmd::centurion {
 namespace {
 
-namespace json   = engine::json;
-namespace socket = host::live_terminal_socket;
+namespace json      = engine::json;
+namespace socket    = host::live_terminal_socket;
+namespace discovery = host::live_terminal_discovery;
 using namespace std::chrono_literals;
 
 auto display_text(std::string_view text) -> std::string {
@@ -45,36 +47,54 @@ auto error(engine::cli::streams& io, std::string_view message) -> int {
   return 1;
 }
 
+auto default_target() -> std::string {
+  auto const* directory = std::getenv("CENTURION_TERMINALS_DIR");
+  return directory ? directory : "";
+}
+
 } // namespace
 
 /// @cond implementation
 auto terminal_list(engine::cli::arguments const& args, engine::cli::streams& io) -> int {
-  auto const response = socket::call(args.value("socket").value(), "terminal.list", "{}");
-  if (!response) {
-    return error(io, response.error());
+  auto const target = args.value("target").value_or(default_target());
+  if (target.empty()) {
+    return error(io, "supply a socket or set CENTURION_TERMINALS_DIR");
+  }
+  auto const terminals = discovery::list(target);
+  if (!terminals) {
+    return error(io, terminals.error());
   }
   if (args.flag("json")) {
-    io.out_ << *response << '\n';
+    auto writer = json::writer{};
+    writer.begin_object().key("terminals").begin_array();
+    for (auto const& item : *terminals) {
+      auto const& row = item.terminal_;
+      writer.begin_object()
+          .key("session_id")
+          .value(row.session_)
+          .key("run_id")
+          .value(row.owner_.run_)
+          .key("activity_id")
+          .value(row.owner_.activity_)
+          .key("attempt_id")
+          .value(row.owner_.attempt_)
+          .end_object();
+    }
+    auto encoded = writer.end_array().end_object().finish();
+    if (!encoded) {
+      return error(io, "could not encode the terminal list");
+    }
+    io.out_ << *encoded << '\n';
     return 0;
   }
-  auto const parsed = json::document::parse(*response);
-  if (!parsed) {
-    return error(io, "invalid terminal list");
-  }
-  auto const terminals = parsed->at_key("terminals").and_then([](json::value value) { return value.get_array(); });
-  if (!terminals) {
-    return error(io, "invalid terminal list");
-  }
-  if (terminals->size() == 0) {
+  if (terminals->empty()) {
     io.out_ << "No active terminals\n";
     return 0;
   }
   io.out_ << "SESSION  RUN  ACTIVITY  ATTEMPT\n";
-  for (auto item : *terminals) {
-    for (auto const key : {"session_id", "run_id", "activity_id", "attempt_id"}) {
-      io.out_ << std::format("{:?}  ", field(item, key));
-    }
-    io.out_ << '\n';
+  for (auto const& item : *terminals) {
+    auto const& row = item.terminal_;
+    io.out_ << std::format("{:?}  {:?}  {:?}  {:?}\n", row.session_, row.owner_.run_, row.owner_.activity_, row.owner_.attempt_);
   }
   return 0;
 }
@@ -83,8 +103,17 @@ auto terminal_attach(engine::cli::arguments const& args, engine::cli::streams& i
   if (args.flag("json")) {
     return error(io, "attach displays a terminal screen");
   }
-  auto const path     = std::filesystem::path(args.value("socket").value());
-  auto const id       = args.value("session").value();
+  auto const first  = args.value("target").value();
+  auto const second = args.value("session");
+  auto const target = second ? first : default_target();
+  auto const id     = second.value_or(first);
+  if (target.empty()) {
+    return error(io, "supply a socket and session or set CENTURION_TERMINALS_DIR");
+  }
+  auto const path = discovery::locate(target, id);
+  if (!path) {
+    return error(io, path.error());
+  }
   auto const repaint  = &io.out_ == &std::cout && ::isatty(STDOUT_FILENO) != 0;
   auto       opened   = false;
   auto       revision = std::uint64_t{};
@@ -95,7 +124,7 @@ auto terminal_attach(engine::cli::arguments const& args, engine::cli::streams& i
     if (!params) {
       return error(io, "invalid session identifier");
     }
-    auto const response = socket::call(path, "terminal.snapshot", *params);
+    auto const response = socket::call(*path, "terminal.snapshot", *params);
     if (!response) {
       return error(io, response.error());
     }
