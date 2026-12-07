@@ -1,11 +1,12 @@
 # 0074 — Shared live terminal views
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-07
 - Author: Codex, workspace work item 28
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: the owner
+- Accepted-on: 2026-12-07
+- Ratification: independent
+- Ratification-evidence: Owner instruction to merge and continue after review of [Centurion pull request #49](https://github.com/locusipse/centurion/pull/49)
 
 ## Context
 
