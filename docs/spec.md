@@ -367,31 +367,7 @@ Where eval files and their data live is in
   ([ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md)).
 - A comparison view over finished runs reads the same history.
 
-### Centurion Explorer web feature specification
-
-**Proposed.** The planned `centurion-explorer` component packages a TypeScript Node.js service and a React UI as one local process. Node serves the app on loopback and connects to one configured engine Unix socket with a server-configured scope. Browser requests select a run, never a socket, upstream address or principal. Validate the HTTP host and origin for local access. Expose only the read operations below. The daemon remains the source of record. See the [engine wire contract](https://github.com/locusipse/centurion-engine/blob/master/docs/protocol.md).
-
-| Surface | Observable behavior |
-|---|---|
-| Runs (`/runs`, EX1) | Newest first. Show run ID, definition ID, status, creation and update times. Offer all, live and exact-status filters. Page using the daemon’s opaque next cursor and reset it when the filter changes. Refresh the first page on demand. Exact-ID lookup opens a detail URL independently of the loaded page. |
-| Overview (`/runs/:id`, EX3) | Show recorded status, timestamps, structured input and result or error. Link to the parent and root when distinct. Explain waits using pending interactions and activity groups from `run.get`. Show worker availability only where the group supplies it. Keep approval prompts read-only. |
-| History (EX2, EX5) | Show sequence, timestamp, event type and activity or command key. Expand a row for its recorded payload and causation reference. Filter loaded history by event type or activity. Link to a specific sequence with a URL fragment. Loading a deep link reads history through its target or reports that the sequence is unavailable. |
-| Logs and attempts (EX4) | Discover `run.effects` from the handshake. Fetch on opening Logs, support refresh and filter by activity ID upstream. Group calls by activity and attempt. Show capability, state, start and finish, failure, and expandable captured input and output. Present capture status even when a payload is absent. Preserve source labels for stdout and stderr only when explicitly supplied. |
-| Connection state (EX1–EX4) | Distinguish an empty result, a daemon that is offline, an incompatible protocol, and a daemon lacking an optional operation. Keep visible history during reconnect and mark it stale. An inaccessible or unknown run gets the same missing-run page. |
-
-**Live delivery.** Node bridges `run.follow` to Server-Sent Events. An initial visit reads from sequence zero. Send each sequence as its SSE ID. Resume after the last delivered sequence and deduplicate by run and sequence. Use follow mode that continues across waits. Refresh the run summary as events arrive and close the subscription on a confirmed final run state or when the browser leaves. A lagging or restarting daemon triggers bounded backoff and cursor-based catch-up. Reading a previous event holds the scroll position while a count offers a return to live updates. Keep filtering and rendering bounded for long histories, including keyboard access to older rows.
-
-**Logs and disclosure.** Render payloads as inert text, escaped and collapsed by default. Honor upstream redaction and retention. Do not reconstruct omitted payloads, persist a second log archive or copy payloads into access logs. A recorded capability failure and a workflow event can refer to the same activity and carry different timestamps. Link them by activity ID and preserve event sequence as the authority for history. A process transcript, artifact download or live progress feed requires a source that explicitly publishes it.
-
-**Acceptance scenarios.**
-
-1. Against the engine daemon, list more runs than a page holds, change status filter, and open an older run by ID. Compare the results with `run.list` for that principal.
-2. Open a live run, inspect an old event while new ones arrive, interrupt the connection and resume. Compare the final sequence list with a fresh follow from zero. Open a copied event link in a fresh browser.
-3. Inspect a run awaiting a person and a run awaiting an unserved activity. After the first resumes, its open page follows it to completion. A failed child exposes its error and a working parent link.
-4. Inspect an activity with a retry and an omitted capture. Keep the attempts distinguishable and show the recorded reason for missing data when available. A daemon lacking the effects operation still serves history.
-5. Exercise empty, offline, unauthorized and unknown-run cases. An HTML-looking payload renders as text. An arbitrary socket or scope in a browser request cannot change what the service reads.
-
-Hosted authentication, upstream progress and transcripts, and completed-run comparisons are subsequent slices. Hosted access must bind each request and stream to an authenticated principal, including reconnects. A deployment URL identifies the Explorer instance that can resolve a run link.
+[Centurion Explorer](https://github.com/locusipse/centurion-explorer/blob/main/docs/spec.md) owns the web client. Centurion owns the TUI and publishes the shared run-event stream.
 
 ## Human gates
 
