@@ -1,11 +1,12 @@
 # 0073 — Bounded Impulsor session calls
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-07
 - Author: Codex, workspace work item 12
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: the owner
+- Accepted-on: 2026-12-07
+- Ratification: independent
+- Ratification-evidence: the owner's instruction to merge and continue after being asked to approve the session contract in Centurion pull request #42
 
 ## Context
 
@@ -23,7 +24,7 @@ boundary between headless stdout and stderr.
 [Impulsor local backend](https://github.com/locusipse/impulsor/pull/66) ·
 [Impulsor session interface](https://github.com/locusipse/impulsor/blob/22bf3cf931b9ce76fde30916772f7a4ba25d70b2/src/session/session.cppm)
 
-## Proposed decision
+## Decision
 
 **Dependency and platform.** Pin Impulsor as a first-party source submodule
 under `extern/impulsor`, at a reviewed commit exposing its library-only entry

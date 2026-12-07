@@ -209,7 +209,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0070 — One run-event stream, built once, with a TUI and a web run page as its clients](0070-one-run-event-stream-with-two-clients.md) (accepted; ratified by the owner; recording the UI decision of the direction accepted on 2026-12-05)
 - [0071 — The session capability: agent command-line calls run in a virtual terminal through the impulsor library](0071-the-session-capability-links-the-impulsor-library.md) (accepted; ratified by the owner; the owner's decision of 2026-12-07 recorded in the products inbox: Centurion's headless Claude Code and Codex calls, and other agent command-line tools, run through a capability implemented in centurion that links the impulsor library; centurion becomes a consumer of impulsor; pinning, input and approval prompts, and how a recording fits the effect log and replay are open, for the ADR that revises ADR-0060)
 - [0072 — A whole prompt reaches a vendor's agent only through the impulsor-backed capability](0072-whole-prompts-only-through-the-impulsor-capability.md) (accepted; ratified by the owner; products #15 records the decision as Centurion PRD R63; supersedes 0062)
-- [0073 — Bounded Impulsor session calls](0073-bounded-impulsor-session-calls.md) (proposed; ratification pending)
+- [0073 — Bounded Impulsor session calls](0073-bounded-impulsor-session-calls.md) (accepted; ratified by the owner)
 
 ### Superseded by centurion-engine
 
