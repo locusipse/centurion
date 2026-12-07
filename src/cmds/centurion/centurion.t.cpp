@@ -375,6 +375,66 @@ TEST_CASE("the terminal CLI lists and attaches to the local socket read-only", "
   CHECK(attach.out_.contains("Terminal ended or became unavailable"));
 }
 
+TEST_CASE("the terminal CLI discovers two private runtimes and attaches by session ID", "[centurion][terminal]") {
+  using namespace std::chrono_literals;
+  namespace live  = centurion::host::live_terminal;
+  auto const root = scratch{};
+  std::filesystem::permissions(root.path_, std::filesystem::perms::owner_all);
+  auto const one = root.path_ / "one";
+  auto const two = root.path_ / "two";
+  for (auto const& path : {one, two}) {
+    REQUIRE(std::filesystem::create_directory(path));
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  }
+  std::filesystem::create_directory_symlink(two, root.path_ / "alias");
+  auto requests = std::atomic<unsigned>{0};
+  auto left     = std::make_shared<live::registry>([&](std::string_view, std::string_view) {
+    ++requests;
+    return live::access::screen;
+  });
+  auto right    = std::make_shared<live::registry>([](std::string_view, std::string_view) { return live::access::screen; });
+  auto first    = left->activate({"run-1", "activity-1", "attempt-1"}, true);
+  auto second   = right->activate({"run-2", "activity-2", "attempt-2"}, true);
+  REQUIRE(first);
+  REQUIRE(second);
+  REQUIRE(first->publish({80, 24, "first screen"}));
+  REQUIRE(second->publish({80, 24, "second screen"}));
+  auto first_host  = centurion::host::live_terminal_socket::server::start(one / "terminals.sock", left, "owner");
+  auto second_host = centurion::host::live_terminal_socket::server::start(two / "terminals.sock", right, "owner");
+  REQUIRE(first_host);
+  REQUIRE(second_host);
+
+  auto const base   = centurion::host::runtime_options(":memory:", nullptr);
+  auto       listed = run_app(base, {"--json", "terminal", "list", root.path_.string()});
+  REQUIRE(listed.code_ == 0);
+  auto parsed = engine::json::document::parse(listed.out_);
+  REQUIRE(parsed);
+  auto rows = parsed->at_key("terminals").and_then([](engine::json::value value) { return value.get_array(); });
+  REQUIRE(rows);
+  CHECK(rows->size() == 2);
+  CHECK(listed.out_.contains("run-1"));
+  CHECK(listed.out_.contains("run-2"));
+  CHECK_FALSE(listed.out_.contains("screen"));
+
+  auto const id       = std::string(first->id());
+  auto       closer   = std::jthread([&] {
+    auto const until = std::chrono::steady_clock::now() + 3s;
+    while (requests.load() < 4 && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(5ms);
+    }
+    first.reset();
+  });
+  auto const attached = run_app(base, {"terminal", "attach", root.path_.string(), id});
+  CHECK(attached.code_ == 0);
+  CHECK(attached.out_.contains("first screen"));
+  CHECK_FALSE(attached.out_.contains("second screen"));
+  closer.join();
+  listed = run_app(base, {"terminal", "list", root.path_.string()});
+  CHECK(listed.code_ == 0);
+  CHECK_FALSE(listed.out_.contains("run-1"));
+  CHECK(listed.out_.contains("run-2"));
+}
+
 #ifdef CENTURION_IMPULSOR_SESSION
 TEST_CASE("Colours refuses an unattested guest before creating evidence", "[centurion][colours]") {
   auto const directory = scratch{};

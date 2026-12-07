@@ -194,8 +194,10 @@ service serves one private runtime's registry through a Unix socket inside
 its evidence directory. It checks the peer UID and supplies the runtime's
 fixed principal outside the request body. Each connection carries one
 bounded newline-delimited JSON request and response. The TUI connects to
-that socket. Explorer integration and discovery across runtimes remain
-planned.
+one socket or discovers private sockets in the immediate children of an
+operator-selected evidence directory. It resolves an attach against that
+list and reuses the selected runtime's access checks. Explorer integration
+remains planned.
 
 ## Fan-out
 

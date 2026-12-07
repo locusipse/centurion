@@ -63,3 +63,9 @@ centurion terminal attach /absolute/evidence/terminals.sock SESSION_ID
 Ctrl-C closes the viewer. The Claude print profile withholds screen content.
 The viewer can show permitted frames for a profile that publishes them.
 The socket serves that one private runtime and closes when the run ends.
+
+To list terminals across runs, place their evidence directories under one
+absolute directory you own. Set `CENTURION_TERMINALS_DIR` to that parent,
+then use `centurion terminal list` and `centurion terminal attach SESSION_ID`.
+You can also pass the parent in place of the socket path. Discovery checks
+only immediate private run directories and skips unavailable sockets.
