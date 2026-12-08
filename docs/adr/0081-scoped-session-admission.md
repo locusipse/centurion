@@ -1,11 +1,12 @@
 # 0081 — Scoped session admission for authored Colours workflows
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
 - Author: Codex, workspace work item 49
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: the owner
+- Accepted-on: 2026-12-08
+- Ratification: independent
+- Ratification-evidence: the owner's instruction to merge and continue after review of the proposal in [Centurion PR #70](https://github.com/locusipse/centurion/pull/70)
 
 ## Context
 
@@ -20,7 +21,7 @@ The next milestone needs a live run of the exact authored workflow with
 narrow authority, plus evidence that Explorer and Workbench can associate
 with that run. [Workbench requirements](https://github.com/locusipse/products/blob/main/product-workbench/prd.md)
 
-## Proposed decision
+## Decision
 
 Add an explicit local submission path for the Colours fixture. Keep the
 generic grant refusal and reuse the private session runtime and its
