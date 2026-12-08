@@ -160,6 +160,12 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
         .value(turn->turn_)
         .key("prompt_sha256")
         .value(turn->prompt_sha256_);
+    if (turn->timing_) {
+      writer.key("turn_started_unix_ms")
+          .value(turn->timing_->started_unix_ms_)
+          .key("turn_finished_unix_ms")
+          .value(turn->timing_->finished_unix_ms_);
+    }
   }
   if (usage.input_tokens_ || usage.output_tokens_ || usage.cache_read_tokens_ || usage.cache_write_tokens_ || usage.cost_usd_) {
     writer.key("model_usage").begin_object();
