@@ -1,0 +1,9 @@
+{
+  "name": "centurion",
+  "version": "0.1.0",
+  "description": "Author Centurion Lua workflows and bundle manifests from an approved feature spec.",
+  "author": {
+    "name": "locusipse"
+  },
+  "repository": "https://github.com/locusipse/centurion"
+}

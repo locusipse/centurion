@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "example-sequence",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v7",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {}
+  },
+  "authorized_principals": [
+    "local"
+  ]
+}

@@ -31,6 +31,7 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | The Impulsor session library pin, platform option and fixture test | [docs/impulsor.md](docs/impulsor.md) |
 | Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/architecture.md`, `docs/cli.md`, `docs/adr/`, `docs/use-cases.md`, `src/examples/`) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
+| Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
@@ -83,6 +84,15 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   Impulsor as a library-only source submodule ([docs/impulsor.md](docs/impulsor.md)).
 - **Docs** change in the same commit as what they describe. One source of
   truth per fact: link, never duplicate.
+- **Keep workflow authoring guidance in sync.** When a change affects the
+  author-facing Lua surface, activity or capability contracts, grants,
+  bundle format, or validation and submission commands, review the
+  [authoring plugin](plugins/centurion/) and its skills, agent instructions,
+  references and examples, along with the relevant agent guides. Apply the
+  same check when an engine pin changes one of these surfaces. Update
+  affected guidance in the same change, rerun affected examples against
+  the target runtime, and summarize the check in the PR's Verification
+  section. See [ADR-0066](docs/adr/0066-where-lua-files-and-the-authoring-skills-live.md).
 - **Docs by layer**
   ([documentation standard](https://github.com/locusipse/project-standards/blob/main/general/documentation.md#layers)):
   product content (why, for whom, in what order) goes only to the products

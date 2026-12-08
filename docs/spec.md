@@ -451,21 +451,18 @@ PR triage loop as its grader.
 
 ## Loop authoring skills and agent
 
-**Planned.** Centurion ships its own skills and an agent that author a loop on
-demand from a spec bundle, then submit the loop and the bundle together. The
-skills run in the engineer's local harness (Claude Code, Codex). A loop is
-authored live, for the bundle at hand; loops are not prepared in advance for
-each spec methodology. They live in this repository as a plugin folder
+The [author-workflow skill](../plugins/centurion/skills/author-workflow/SKILL.md)
+and [workflow-author role](../plugins/centurion/agents/workflow-author.md)
+take a supplied spec and write a Lua workflow, bundle manifests, and a
+preflight handoff. Codex and Claude Code can use the shared skill. Claude Code
+can also dispatch the named role. The spec can come from Forma or another
+authoring process. The skill ships in this repository
 ([ADR-0066](adr/0066-where-lua-files-and-the-authoring-skills-live.md)).
 
-The flow:
-
-1. The engineer produces the spec artifacts, the bundle, with a spec tool
-   (Planar today).
-2. The engineer invokes Centurion's skills, and the agent builds a loop for
-   that bundle.
-3. The loop and the bundle are submitted together and run durably in
-   Centurion.
+The workflow and its frozen spec are intended to go through the same live
+submission. The full admission gate and attachment path are planned. See
+[local validation](../plugins/centurion/skills/author-workflow/references/validation.md)
+for checks available to workflow authors.
 
 **Every run records the exact code it ran:** hashes of the loop, of every Lua
 activity file it used, and of the Centurion build, recorded when it runs

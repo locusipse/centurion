@@ -1,0 +1,14 @@
+{
+  "name": "centurion",
+  "owner": {
+    "name": "locusipse"
+  },
+  "plugins": [
+    {
+      "name": "centurion",
+      "source": "./plugins/centurion",
+      "description": "Author Centurion Lua workflows and bundle manifests from an approved feature spec."
+    }
+  ],
+  "description": "Centurion workflow authoring for Codex and Claude Code."
+}
