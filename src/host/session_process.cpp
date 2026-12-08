@@ -1,5 +1,5 @@
 /// @file
-/// @brief The headless transport keeps stdout private and records only non-content terminal events.
+/// @brief Runs bounded vendor processes through Impulsor and finalizes their evidence.
 module;
 
 #include <fcntl.h>
@@ -12,6 +12,9 @@ module centurion.host.session_process;
 import std;
 import centurion.engine.crypto;
 import centurion.host.session_stdout;
+import centurion.host.session_turn;
+import centurion.host.session_codex_observer;
+import centurion.host.session_codex_rollout;
 import impulsor.session;
 import impulsor.session.local;
 
@@ -129,6 +132,83 @@ auto stop_and_confirm(session::local::local_host& terminal, std::string_view id)
   return false;
 }
 
+auto observe_codex(session::local::local_host& terminal, std::string const& id, codex_request const& profile,
+                   std::optional<live_terminal::registration>& registration, session_codex_rollout::evidence& final_proof)
+    -> result {
+  namespace codex   = session_codex_observer;
+  namespace turn    = session_turn;
+  auto const digest = engine::crypto::sha256_hex(profile.prompt_);
+  auto       gate   = turn::gate{id, "", digest};
+  gate.observe({.kind_ = turn::kind::session_start, .session_ = id});
+  auto readiness        = codex::readiness{};
+  auto vendor_session   = std::string{};
+  auto next_observation = std::chrono::steady_clock::time_point::min();
+
+  while (!profile.launch_.stop_.stop_requested()) {
+    auto const now = std::chrono::steady_clock::now();
+    if (now >= profile.launch_.deadline_) {
+      return {outcome::timed_out};
+    }
+    auto const exit  = terminal.exit_status_of(id);
+    auto const frame = terminal.take_snapshot(id);
+    if (!exit || exit->has_value() || !frame || !frame->size_) {
+      return {outcome::unknown};
+    }
+    auto const visible = frame->cursor_ && frame->cursor_->visible_;
+    auto const column  = visible ? std::optional<std::size_t>{frame->cursor_->x_} : std::nullopt;
+    auto const row     = visible ? std::optional<std::size_t>{frame->cursor_->y_} : std::nullopt;
+    auto const screen  = codex::classify(frame->text_, column, row, gate.status() == turn::state::waiting_for_return);
+    auto const ready   = readiness.observe(screen, true, now);
+    if (readiness.blocked()) {
+      return {outcome::blocked};
+    }
+    if (registration) {
+      auto projected = codex::project(frame->text_, profile.prompt_);
+      if (!projected || !registration->publish({frame->size_->cols_, frame->size_->rows_, std::move(*projected)})) {
+        registration->withdraw();
+      }
+    }
+
+    if (ready && gate.status() == turn::state::waiting_for_composer) {
+      gate.observe({.kind_ = turn::kind::composer_ready, .session_ = id});
+      if (!gate.submit(profile.prompt_, [&](std::string_view prompt) { return terminal.prompt(id, prompt).has_value(); })) {
+        return {outcome::unknown};
+      }
+      readiness = {};
+    }
+    if ((gate.status() == turn::state::waiting_for_submit || gate.status() == turn::state::waiting_for_stop) &&
+        now >= next_observation) {
+      auto const proof =
+          session_codex_rollout::collect(profile.socket_, profile.guest_, std::min(profile.launch_.deadline_, now + 2s));
+      if (!proof || (!vendor_session.empty() && proof->session_ != vendor_session) ||
+          (!proof->prompt_sha256_.empty() && proof->prompt_sha256_ != digest)) {
+        return {outcome::unknown};
+      }
+      vendor_session = proof->session_;
+      if (gate.status() == turn::state::waiting_for_submit && !proof->prompt_sha256_.empty()) {
+        gate.observe({.kind_          = turn::kind::prompt_submitted,
+                      .session_       = id,
+                      .turn_          = proof->turn_,
+                      .prompt_sha256_ = proof->prompt_sha256_});
+      }
+      if (gate.status() == turn::state::waiting_for_stop && proof->completed_) {
+        gate.observe({.kind_ = turn::kind::stop, .session_ = id, .turn_ = proof->turn_});
+        final_proof = *proof;
+        readiness   = {};
+      }
+      if (gate.status() >= turn::state::trust_blocked) {
+        return {outcome::unknown};
+      }
+      next_observation = now + 150ms;
+    } else if (ready && gate.status() == turn::state::waiting_for_return) {
+      gate.observe({.kind_ = turn::kind::composer_ready, .session_ = id});
+      return {outcome::completed};
+    }
+    std::this_thread::sleep_for(40ms);
+  }
+  return {outcome::cancelled};
+}
+
 } // namespace
 
 auto run(request const& profile) -> result {
@@ -185,6 +265,71 @@ auto run(request const& profile) -> result {
   result.recording_sha256_ = cast_digest(profile.recording_, profile.recording_limit_);
   if (!result.recording_sha256_ && result.outcome_ != outcome::unknown) {
     result.outcome_ = outcome::evidence_failure;
+  }
+  return result;
+}
+
+auto run_codex(codex_request const& profile) -> result {
+  auto const& launch = profile.launch_;
+  auto const  before = session_codex_rollout::collect(profile.socket_, profile.guest_,
+                                                      std::min(launch.deadline_, std::chrono::steady_clock::now() + 3s));
+  if (!before || before->present_ || profile.prompt_.empty()) {
+    return {outcome::launch_failure};
+  }
+  if (launch.stop_.stop_requested() || std::chrono::steady_clock::now() >= launch.deadline_) {
+    return {launch.stop_.stop_requested() ? outcome::cancelled : outcome::timed_out};
+  }
+  auto terminal = session::local::local_host{};
+  auto group    = terminal.open_empty_group("Centurion interactive Codex");
+  if (!group) {
+    return {outcome::launch_failure};
+  }
+  auto launched = terminal.spawn({.group_id_            = group->group_id_,
+                                  .label_               = "Centurion interactive Codex",
+                                  .cwd_                 = launch.fixture_,
+                                  .command_             = {},
+                                  .env_                 = launch.environment_,
+                                  .size_                = session::size{.cols_ = 100, .rows_ = 30},
+                                  .recording_path_      = launch.recording_,
+                                  .argv_                = launch.argv_,
+                                  .recording_policy_    = session::recording_policy{.max_bytes_ = launch.recording_limit_},
+                                  .terminal_replies_    = true,
+                                  .inherit_environment_ = false});
+  if (!launched) {
+    auto closed = terminal.close_group(group->group_id_);
+    return {closed && !launched.error().opened_ ? outcome::launch_failure : outcome::unknown};
+  }
+  auto registration = std::optional<live_terminal::registration>{};
+  if (launch.live_ && launch.live_->feed_) {
+    registration = launch.live_->feed_->activate(launch.live_->owner_, true);
+  }
+  auto final_proof = session_codex_rollout::evidence{};
+  auto result      = observe_codex(terminal, launched->session_id_, profile, registration, final_proof);
+  registration.reset();
+  auto const deadline = std::chrono::steady_clock::now() + 3s;
+  auto const stopped  = session_codex_rollout::stop(profile.socket_, profile.guest_, profile.attempt_, deadline);
+  auto       exit     = terminal.exit_status_of(launched->session_id_);
+  while (exit && !exit->has_value() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(25ms);
+    exit = terminal.exit_status_of(launched->session_id_);
+  }
+  auto const closed = terminal.close_group(group->group_id_);
+  if (!stopped || !exit || !exit->has_value() || !closed) {
+    return {outcome::unknown};
+  }
+  result.recording_sha256_ = cast_digest(launch.recording_, launch.recording_limit_);
+  if (result.outcome_ == outcome::completed) {
+    auto const verified = session_codex_rollout::collect(profile.socket_, profile.guest_, std::chrono::steady_clock::now() + 2s);
+    if (!verified || !verified->completed_ || *verified != final_proof) {
+      return {outcome::unknown};
+    }
+    if (!result.recording_sha256_ || !session_codex_rollout::archive(profile.socket_, profile.guest_, profile.attempt_,
+                                                                     std::chrono::steady_clock::now() + 2s)) {
+      result.outcome_ = outcome::evidence_failure;
+    } else {
+      result.turn_ =
+          turn_evidence{std::move(final_proof.session_), std::move(final_proof.turn_), std::move(final_proof.prompt_sha256_)};
+    }
   }
   return result;
 }

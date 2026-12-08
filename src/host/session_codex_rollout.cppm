@@ -1,0 +1,49 @@
+/// @file
+/// @brief Observes one pinned Codex turn without exporting its transcript.
+export module centurion.host.session_codex_rollout;
+
+import std;
+
+namespace centurion::host::session_codex_rollout {
+
+/// The append-only evidence from the one rollout owned by a launch.
+export struct evidence {
+  std::string session_;       ///< Pinned client's session ID, empty until its rollout exists.
+  std::string turn_;          ///< Vendor turn ID.
+  std::string prompt_sha256_; ///< Hash of the exact submitted text, empty until observed.
+  bool        completed_{};   ///< The matching turn finished.
+  bool        present_{};     ///< A rollout file exists, even if its first row is incomplete.
+
+  /// Compares metadata observed before and after stopping the terminal.
+  /// @param other The other observation.
+  /// @return True when every recorded field agrees.
+  auto operator==(evidence const& other) const -> bool = default;
+};
+
+/// Reads bounded, projected metadata from the disposable guest.
+/// @param socket Local Docker socket.
+/// @param guest Already attested full guest ID.
+/// @param deadline Time bound for the observer.
+/// @return The observed evidence, or a refusal for an ambiguous or unavailable source.
+export auto collect(std::filesystem::path const& socket, std::string_view guest, std::chrono::steady_clock::time_point deadline)
+    -> std::expected<evidence, std::string>;
+
+/// Preserves a completed rollout in the guest and frees its active slot for the next task.
+/// @param socket Local Docker socket.
+/// @param guest Already attested full guest ID.
+/// @param attempt Engine attempt UUID used for the archive name.
+/// @param deadline Time bound for the archive.
+/// @return Success, or a fixed refusal.
+export auto archive(std::filesystem::path const& socket, std::string_view guest, std::string_view attempt,
+                    std::chrono::steady_clock::time_point deadline) -> std::expected<void, std::string>;
+
+/// Signals the owned guest-side timer, if it is still running.
+/// @param socket Local Docker socket.
+/// @param guest Already attested full guest ID.
+/// @param attempt Engine attempt UUID set in the native launch environment.
+/// @param deadline Time bound for the signal request.
+/// @return Success, or a fixed refusal if the target is ambiguous.
+export auto stop(std::filesystem::path const& socket, std::string_view guest, std::string_view attempt,
+                 std::chrono::steady_clock::time_point deadline) -> std::expected<void, std::string>;
+
+} // namespace centurion::host::session_codex_rollout
