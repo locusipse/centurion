@@ -6,13 +6,25 @@ import std;
 
 namespace centurion::host::session_codex_rollout {
 
+/// UTC interval from the matched Codex rollout events.
+export struct turn_interval {
+  std::uint64_t started_unix_ms_;  ///< Epoch milliseconds from the task-start event.
+  std::uint64_t finished_unix_ms_; ///< Epoch milliseconds from the task-complete event.
+
+  /// Compares two intervals.
+  /// @param other The interval to compare.
+  /// @return True when both timestamps match.
+  auto operator==(turn_interval const& other) const -> bool = default;
+};
+
 /// The append-only evidence from the one rollout owned by a launch.
 export struct evidence {
-  std::string session_;       ///< Pinned client's session ID, empty until its rollout exists.
-  std::string turn_;          ///< Vendor turn ID.
-  std::string prompt_sha256_; ///< Hash of the exact submitted text, empty until observed.
-  bool        completed_{};   ///< The matching turn finished.
-  bool        present_{};     ///< A rollout file exists, even if its first row is incomplete.
+  std::string                  session_;       ///< Pinned client's session ID, empty until its rollout exists.
+  std::string                  turn_;          ///< Vendor turn ID.
+  std::string                  prompt_sha256_; ///< Hash of the exact submitted text, empty until observed.
+  bool                         completed_{};   ///< The matching turn finished.
+  bool                         present_{};     ///< A rollout file exists, even if its first row is incomplete.
+  std::optional<turn_interval> timing_{};      ///< Positive interval, available only on the completed turn.
 
   /// Compares metadata observed before and after stopping the terminal.
   /// @param other The other observation.

@@ -4,6 +4,7 @@ export module centurion.host.session_process;
 
 import std;
 import centurion.host.live_terminal;
+import centurion.host.session_codex_rollout;
 import centurion.host.session_stdout;
 
 namespace centurion::host::session_process {
@@ -47,9 +48,10 @@ export enum class outcome {
 
 /// Metadata corroborating one completed interactive turn.
 export struct turn_evidence {
-  std::string session_;       ///< Vendor session ID.
-  std::string turn_;          ///< Vendor turn ID.
-  std::string prompt_sha256_; ///< Digest of the one approved prompt.
+  std::string                                         session_;       ///< Vendor session ID.
+  std::string                                         turn_;          ///< Vendor turn ID.
+  std::string                                         prompt_sha256_; ///< Digest of the one approved prompt.
+  std::optional<session_codex_rollout::turn_interval> timing_{};      ///< Timing from the corroborated rollout.
 };
 
 /// A process result with bounded evidence.

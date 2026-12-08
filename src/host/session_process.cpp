@@ -327,8 +327,8 @@ auto run_codex(codex_request const& profile) -> result {
                                                                      std::chrono::steady_clock::now() + 2s)) {
       result.outcome_ = outcome::evidence_failure;
     } else {
-      result.turn_ =
-          turn_evidence{std::move(final_proof.session_), std::move(final_proof.turn_), std::move(final_proof.prompt_sha256_)};
+      result.turn_ = turn_evidence{std::move(final_proof.session_), std::move(final_proof.turn_),
+                                   std::move(final_proof.prompt_sha256_), final_proof.timing_};
     }
   }
   return result;

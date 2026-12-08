@@ -47,14 +47,20 @@ function read(path) {
     return end < 0 ? [] : new TextDecoder('utf-8', {fatal:true}).decode(buf.subarray(0,end)).split('\n');
   } finally { fs.closeSync(fd); }
 }
+function utcMillis(timestamp) {
+  if (typeof timestamp !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(timestamp)) return 0;
+  const parsed = Date.parse(timestamp);
+  return Number.isSafeInteger(parsed) && parsed > 0 && new Date(parsed).toISOString() === timestamp ? parsed : 0;
+}
 try {
   let exists = true;
   try { fs.lstatSync(root); } catch (error) { if(error.code !== 'ENOENT') throw error; exists = false; }
   if (exists) walk(root,0);
   if (files.length > 1) throw 1;
-  const evidence = {session:'', turn:'', digest:'', completed:false, present:files.length === 1};
+  const evidence = {session:'', turn:'', digest:'', completed:false, present:files.length === 1, started_ms:0, finished_ms:0};
+  let started = 0;
   for (const [i, line] of (files.length ? read(files[0]) : []).entries()) {
-    const {type,payload:p} = JSON.parse(line);
+    const {type,payload:p,timestamp} = JSON.parse(line);
     if (i === 0) {
       if(type!=='session_meta' || p.cwd!=='/fixture' || p.source!=='cli' || p.cli_version!=='0.174.0' || !uuid.test(p.id)) throw 1;
       evidence.session = p.id;
@@ -63,6 +69,7 @@ try {
     if (p.type === 'task_started') {
       if (evidence.turn || !uuid.test(p.turn_id)) throw 1;
       evidence.turn = p.turn_id;
+      started = utcMillis(timestamp);
     } else if (p.type === 'item_completed' && p.item?.type === 'UserMessage') {
       if (!evidence.turn || p.turn_id !== evidence.turn || evidence.digest || evidence.completed ||
           p.item.content?.length !== 1 || p.item.content[0]?.type !== 'text' || typeof p.item.content[0].text !== 'string') throw 1;
@@ -70,6 +77,11 @@ try {
     } else if (p.type === 'task_complete') {
       if (!evidence.turn || p.turn_id !== evidence.turn || !evidence.digest || evidence.completed) throw 1;
       evidence.completed = true;
+      const finished = utcMillis(timestamp);
+      if (started && finished > started) {
+        evidence.started_ms = started;
+        evidence.finished_ms = finished;
+      }
     } else if (p.type === 'turn_aborted') throw 1;
   }
   process.stdout.write(JSON.stringify(evidence));
@@ -128,7 +140,7 @@ auto collect(std::filesystem::path const& socket, std::string_view guest, std::c
     return std::unexpected("Codex turn evidence could not be read");
   }
   auto const value = engine::json::document::parse(*bytes);
-  if (!value || value->root().get_object().transform([](auto object) { return object.size(); }).value_or(0) != 5) {
+  if (!value || value->root().get_object().transform([](auto object) { return object.size(); }).value_or(0) != 7) {
     return std::unexpected("Codex turn evidence did not match its projection");
   }
   auto session   = field(value->root(), "session");
@@ -136,10 +148,15 @@ auto collect(std::filesystem::path const& socket, std::string_view guest, std::c
   auto digest    = field(value->root(), "digest");
   auto completed = value->root().at_key("completed").and_then([](auto item) { return item.template get<bool>(); });
   auto present   = value->root().at_key("present").and_then([](auto item) { return item.template get<bool>(); });
-  if (!session || !turn || !digest || !completed || !present) {
+  auto started   = value->root().at_key("started_ms").and_then([](auto item) { return item.template get<std::uint64_t>(); });
+  auto finished  = value->root().at_key("finished_ms").and_then([](auto item) { return item.template get<std::uint64_t>(); });
+  if (!session || !turn || !digest || !completed || !present || !started || !finished ||
+      ((*started != 0 || *finished != 0) && (!*completed || !*present || turn->empty() || *started == 0 ||
+                                             *finished <= *started || *finished > 8'640'000'000'000'000ULL))) {
     return std::unexpected("Codex turn evidence did not match its projection");
   }
-  return evidence{std::move(*session), std::move(*turn), std::move(*digest), *completed, *present};
+  auto timing = *started == 0 ? std::nullopt : std::optional{turn_interval{*started, *finished}};
+  return evidence{std::move(*session), std::move(*turn), std::move(*digest), *completed, *present, timing};
 }
 
 auto archive(std::filesystem::path const& socket, std::string_view guest, std::string_view attempt,

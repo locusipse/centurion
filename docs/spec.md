@@ -200,6 +200,12 @@ factory. The live database installs the same frozen candidate. Failure in
 either replay stops before dispatcher setup. The Workbench replay command
 continues to run without any vendor sessions.
 
+Completed interactive Codex receipts can include `turn_started_unix_ms`
+and `turn_finished_unix_ms` from the matched vendor rollout. These fields
+travel together and are absent when no corroborated interval is available.
+Use them to grade overlap on the shared Docker host.
+[Turn timing decision](adr/0082-interactive-codex-turn-intervals.md)
+
 ### Run reviewed Colours live
 
 On a build with Impulsor support, use the same reviewed submission file
