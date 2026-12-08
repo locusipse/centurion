@@ -4,6 +4,7 @@ export module centurion.host.session_run;
 
 import centurion.engine.capability;
 import centurion.engine.store;
+import centurion.host.session_replay;
 import std;
 
 namespace centurion::host::session_run {
@@ -36,5 +37,44 @@ export struct request {
 /// @param invocation A new database and the source, bundle and grant configuration from the native entry point.
 /// @return The settled workflow, or a reason completion could not be established. The database is retained for inspection.
 export auto run(request const& invocation) -> std::expected<engine::store::workflow_run, std::string>;
+
+/// The two files that make up one module-free workflow bundle.
+export struct bundle_source {
+  std::string manifest_; ///< Exact bundle.json bytes.
+  std::string entry_;    ///< Exact main.lua bytes.
+};
+
+/// Candidate bytes handed to the private replay validation path.
+export struct submission {
+  std::string                root_name_;        ///< Explicit installed root name.
+  std::uint64_t              root_version_;     ///< Explicit installed root version.
+  std::vector<bundle_source> bundles_;          ///< The root and all approved child bundles.
+  std::string                spec_;             ///< Exact spec attachment.
+  std::string                acceptance_;       ///< Exact acceptance-check attachment.
+  std::string                input_json_{"{}"}; ///< Frozen root input.
+};
+
+/// The host's approval and replay configuration for one preflight execution.
+export struct preflight_request {
+  std::filesystem::path               database_;         ///< New database path for replay evidence.
+  std::string                         approved_sha256_;  ///< Digest of the candidate checked by the approving caller.
+  std::string                         limits_json_;      ///< Host-owned session limits.
+  std::vector<dispatch_slot>          slots_;            ///< Host-owned session dispatch slots.
+  std::vector<session_replay::record> records_;          ///< Approved, effect-free replay responses.
+  std::chrono::milliseconds           timeout_{120'000}; ///< Bound of this preflight wait.
+  unsigned                            concurrency_{3};   ///< Host's available replay slots.
+};
+
+/// Hashes the root selection, bundle bytes, attachments and input of a bounded submission.
+/// @param candidate Exact candidate bytes in the supplied bundle order.
+/// @return The digest to review, or a validation error.
+export auto submission_digest(submission const& candidate) -> std::expected<std::string, std::string>;
+
+/// Runs frozen bundles against replay responses only.
+/// @param candidate Exact candidate bytes to validate and run.
+/// @param invocation Host-approved digest, slots, limits and responses.
+/// @return The settled replay result or a refusal. The caller grades the result against acceptance checks.
+export auto preflight(submission const& candidate, preflight_request invocation)
+    -> std::expected<engine::store::workflow_run, std::string>;
 
 } // namespace centurion::host::session_run

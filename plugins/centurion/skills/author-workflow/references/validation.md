@@ -42,6 +42,8 @@ Carry the artifact paths, scope and budget in the handoff to the submitter.
 The [live admission requirements](https://github.com/locusipse/centurion/blob/main/docs/adr/0067-agent-written-loops-are-checked-and-pinned.md)
 include sandbox validation, a fake dry run, a cost estimate, policy ceilings,
 and a done check. Report unavailable gates as blockers for live submission.
-`session.run` is reserved for Centurion's trusted session workflow. An
-external bundle requiring it needs a supported admission route before it can
-execute Impulsor work.
+`session.run` is reserved for Centurion's trusted session workflow.
+Centurion now has a host-only replay preflight for approved v6 or v7 bundles.
+Author bundle manifests without `session.run` grants and keep the root input,
+spec and acceptance checks in the handoff. The live submission route remains
+tracked in [ADR-0081](https://github.com/locusipse/centurion/blob/main/docs/adr/0081-scoped-session-admission.md).

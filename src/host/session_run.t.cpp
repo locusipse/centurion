@@ -7,6 +7,7 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
 import centurion.engine.store.sqlite;
+import centurion.host.session_replay;
 import centurion.host.session_run;
 import std;
 
@@ -431,4 +432,154 @@ return workflow.complete(workflow.child("owned", "scoped-child@1", "{}"))
   REQUIRE(result.has_value());
   CHECK(result->root().at_key("succeeded")->get<std::int64_t>().value() == 1);
   CHECK(result->root().at_key("failed")->get<std::int64_t>().value() == 1);
+}
+
+TEST_CASE("frozen submission preflights a named three-child bundle against approved replay receipts", "[host][session_run]") {
+  namespace replay    = centurion::host::session_replay;
+  auto const scratch  = scratch_directory{};
+  auto const path     = scratch.database();
+  auto       manifest = [](std::string_view name, std::string_view fields) {
+    return std::format(R"({{
+      "schema_version": 1, "name": "{}", "version": 1, "entry": "main.lua",
+      "lua_version": "5.5", "engine_version": "lua-5.5-v7",
+      "input_contract": {{"schema_version": 1, "additional_properties": false, "required": {}}}
+    }})",
+                       name, fields);
+  };
+  auto candidate = session_run::submission{
+      .root_name_    = "submitted-colours",
+      .root_version_ = 1,
+      .bundles_ =
+          {
+              {.manifest_ = manifest("submitted-colours", R"({"red":"string","count":"string","green":"string"})"),
+               .entry_    = R"lua(
+local plans = json.decode(workflow.input())
+local lanes = { "red", "count", "green" }
+local items = {}
+for i, lane in ipairs(lanes) do
+  items[i] = { key = lane, input = json.encode({ request = plans[lane] }) }
+end
+workflow.children("colours", {
+  workflow = "submitted-branch@1", concurrency = 3, items = items, on_failure = "collect_all",
+})
+local receipts = {}
+for _, lane in ipairs(lanes) do
+  local status, body = workflow.child_result("colours", lane)
+  if status ~= "completed" then
+    return workflow.fail(json.encode({ code = "branch_failed", lane = lane }))
+  end
+  local receipt = json.decode(body)
+  if receipt.outcome ~= "completed" then
+    return workflow.fail(json.encode({ code = "branch_failed", lane = lane }))
+  end
+  receipts[lane] = receipt.task
+end
+return workflow.complete(json.encode(receipts))
+)lua"},
+              {.manifest_ = manifest("submitted-branch", R"({"request":"string"})"), .entry_ = R"lua(
+local plan = json.decode(workflow.input())
+return workflow.complete(workflow.activity("task", "centurion.session_run@1", plan.request))
+)lua"},
+          },
+      .spec_       = "# Colours\nCreate three independent tasks.\n",
+      .acceptance_ = "Return three distinct receipts after the join.\n",
+  };
+  auto preflight = session_run::preflight_request{
+      .database_        = path,
+      .approved_sha256_ = {},
+      .limits_json_ = R"({"deadline_ms":60000,"fixture":"colours-v1","mode":"headless","profile":"codex-exec","vendor":"codex"})",
+      .slots_       = {},
+      .records_     = {},
+      .timeout_     = 4s,
+  };
+  auto input = json::writer{};
+  input.begin_object();
+  for (auto const& [lane, task] :
+       std::array{std::pair{"red", "T-001"}, std::pair{"count", "T-003"}, std::pair{"green", "T-004"}}) {
+    auto const task_digest = centurion::engine::crypto::sha256_hex(task);
+    // The keys use a different order from the profile's canonical digest.
+    auto const session_input = std::format(
+        R"({{"vendor":"codex","task_sha256":"{}","task":"{}","mode":"headless","fixture":"colours-v1","profile":"codex-exec","deadline_ms":60000}})",
+        task_digest, task);
+    input.key(lane).value(session_input);
+    auto const digest = replay::input_digest(session_input);
+    REQUIRE(digest.has_value());
+    preflight.slots_.push_back({
+        .source_sha256_ = centurion::engine::crypto::sha256_hex(candidate.bundles_.back().entry_),
+        .input_sha256_  = *digest,
+    });
+    preflight.records_.push_back({
+        .input_sha256_ = *digest,
+        .task_sha256_  = task_digest,
+        .fixture_      = "colours-v1",
+        .profile_      = "codex-exec",
+    });
+  }
+  candidate.input_json_ = input.end_object().finish().value();
+  auto const approved   = session_run::submission_digest(candidate);
+  REQUIRE(approved.has_value());
+  preflight.approved_sha256_ = *approved;
+  auto negative              = false;
+  auto refused               = std::string_view{};
+  SECTION("all three replay receipts reach the join") {
+  }
+  SECTION("the workflow fails the acceptance check when the count receipt fails") {
+    negative                      = true;
+    preflight.records_[1].result_ = replay::outcome::failed;
+  }
+  SECTION("changed Lua is refused before creating a runtime") {
+    candidate.bundles_.back().entry_ += "\n-- changed";
+    refused = "approved digest";
+  }
+  SECTION("changed acceptance checks are refused before creating a runtime") {
+    candidate.acceptance_ += "\nAdditional requirement.";
+    refused = "approved digest";
+  }
+  SECTION("an authored manifest cannot request a session grant") {
+    auto& manifest_text = candidate.bundles_.front().manifest_;
+    manifest_text.insert(manifest_text.rfind('}'), R"(, "grants": [{"capability":"session.run"}])");
+    refused = "no authored grants";
+  }
+  SECTION("a slot for a definition outside the frozen inventory is refused") {
+    preflight.slots_[0].source_sha256_ = centurion::engine::crypto::sha256_hex("another definition");
+    refused                            = "frozen definitions and replay records";
+  }
+  auto const result   = session_run::preflight(candidate, std::move(preflight));
+  auto       evidence = path;
+  evidence += ".submission";
+  if (!refused.empty()) {
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().contains(refused));
+    CHECK_FALSE(std::filesystem::exists(path));
+    CHECK_FALSE(std::filesystem::exists(evidence));
+    return;
+  }
+  INFO((result ? result->error_json_.value_or("") : result.error()));
+  REQUIRE(result.has_value());
+  auto const snapshot_file = [&](std::string_view name) {
+    auto stream = std::ifstream{evidence / name, std::ios::binary};
+    REQUIRE(stream.good());
+    return std::string(std::istreambuf_iterator<char>{stream}, {});
+  };
+  CHECK(snapshot_file("submission.sha256") == *approved + "\n");
+  CHECK(snapshot_file("spec.md") == candidate.spec_);
+  CHECK(snapshot_file("acceptance.md") == candidate.acceptance_);
+  CHECK(snapshot_file("bundle-1.lua") == candidate.bundles_.back().entry_);
+  auto database = st::sqlite::database::open({.path_ = path.string(), .create_ = false});
+  REQUIRE(database.has_value());
+  auto const workflows  = st::workflow_repository{*database};
+  auto const definition = workflows.definition(result->definition_id_);
+  REQUIRE((definition && *definition));
+  CHECK((**definition).name_ == candidate.root_name_);
+  CHECK((**definition).engine_version_ == "lua-5.5-v7");
+  auto const attempts = workflows.settled_children(result->id_, "colours");
+  REQUIRE(attempts.has_value());
+  REQUIRE(attempts->size() == 3);
+  if (negative) {
+    CHECK(result->status_ == st::run_status::failed);
+    CHECK(result->error_json_.value_or("").contains(R"("lane":"count")"));
+  } else {
+    CHECK(result->status_ == st::run_status::completed);
+    CHECK(result->result_json_ == R"({"count":"T-003","green":"T-004","red":"T-001"})");
+  }
 }
