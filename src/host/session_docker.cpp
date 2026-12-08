@@ -43,9 +43,14 @@ constexpr auto expected_isolation =
     R"("/home/node":"rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700,size=128m",)"
     R"("/tmp":"rw,nosuid,nodev,noexec,mode=1777,size=64m"} false {} "" "private" [] null "no")";
 
+auto qualified_codex(std::string_view name) -> bool {
+  return name == "centurion-colours-codex-exec" || name == "centurion-colours-codex-red" ||
+         name == "centurion-colours-codex-count" || name == "centurion-colours-codex-green";
+}
+
 auto valid_identity(std::string_view id, std::string_view name) -> bool {
-  return (name == "centurion-colours-codex" || name == "centurion-colours-claude" || name == "centurion-colours-codex-exec") &&
-         id.size() == 64 && std::ranges::all_of(id, [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); });
+  return (name == "centurion-colours-codex" || name == "centurion-colours-claude" || qualified_codex(name)) && id.size() == 64 &&
+         std::ranges::all_of(id, [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); });
 }
 
 auto valid_socket(std::filesystem::path const& socket) -> bool {
@@ -147,7 +152,7 @@ auto verify_inspection(std::string_view report, std::string_view id, std::string
     return std::unexpected("the Docker guest identity was refused");
   }
   auto expected = std::format(R"("{}" "/{}" {})", id, expected_name, expected_isolation) + "\n";
-  if (expected_name == "centurion-colours-codex-exec") {
+  if (qualified_codex(expected_name)) {
     constexpr auto marker = std::string_view{R"(["no-new-privileges"])"};
     auto const     at     = expected.find(marker);
     auto const     prefix = std::string_view{expected}.substr(0, at);

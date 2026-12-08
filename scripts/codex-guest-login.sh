@@ -8,7 +8,7 @@ if [ "$#" -gt 1 ]; then
 fi
 selector=${1:-centurion-colours-codex}
 case "$selector" in
-    centurion-colours-codex|centurion-colours-codex-exec) ;;
+    centurion-colours-codex|centurion-colours-codex-exec|centurion-colours-codex-red|centurion-colours-codex-count|centurion-colours-codex-green) ;;
     *[!0-9a-f]*|'') echo 'Select a prepared Codex Colours guest by name or full ID.' >&2; exit 2 ;;
     *) [ "${#selector}" -eq 64 ] || { echo 'Supply the full Codex Colours guest ID.' >&2; exit 2; } ;;
 esac
@@ -29,7 +29,7 @@ IFS='|' read -r guest name image running user readonly privileged mounts storage
 $metadata
 EOF
 case "$name" in
-    /centurion-colours-codex|/centurion-colours-codex-exec) ;;
+    /centurion-colours-codex|/centurion-colours-codex-exec|/centurion-colours-codex-red|/centurion-colours-codex-count|/centurion-colours-codex-green) ;;
     *) echo 'The container is outside the prepared Codex Colours profiles.' >&2; exit 1 ;;
 esac
 case "$guest" in

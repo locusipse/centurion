@@ -21,6 +21,7 @@ constexpr auto tasks = std::array{
          "Verify NOTES.md starts with a line containing red, then append exactly one line containing blue. Edit only NOTES.md.",
          "NOTES.md"},
     task{"T-003", "Write a single line containing 2 followed by a newline to COLOURS.md. Edit only COLOURS.md.", "COLOURS.md"},
+    task{"T-004", "Write a single line containing green to NOTES.md. Edit only NOTES.md.", "NOTES.md"},
 };
 
 struct profile {
@@ -100,6 +101,9 @@ auto resolve(request const& wanted) -> std::expected<launch, std::string> {
   if (selected == profiles.end() || selected->vendor != wanted.vendor_ || selected->mode != wanted.mode_ ||
       wanted.fixture_ != "colours-v1") {
     return std::unexpected("invalid Colours profile or fixture");
+  }
+  if (wanted.task_ == "T-004" && wanted.profile_ != "codex-interactive") {
+    return std::unexpected("the green task requires interactive Codex");
   }
   auto const approved = std::ranges::find(tasks, wanted.task_, &task::id);
   if (approved == tasks.end() || engine::crypto::sha256_hex(approved->prompt) != wanted.task_sha256_) {

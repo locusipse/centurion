@@ -22,7 +22,7 @@ export [[nodiscard]] auto inspect_fixture(std::filesystem::path const& socket, s
                                           std::chrono::steady_clock::time_point deadline)
     -> std::expected<checkpoint, std::string>;
 
-/// Decodes only the eight permitted checkpoints, keeping all other guest output out of receipts.
+/// Decodes only the ten permitted checkpoints, keeping all other guest output out of receipts.
 /// @param code The exact stdout from the bounded checker.
 /// @return The checkpoint if the output is an exact response.
 export [[nodiscard]] auto decode_checkpoint(std::string_view code) -> std::optional<checkpoint>;

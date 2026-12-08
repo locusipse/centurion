@@ -107,6 +107,23 @@ turn IDs and prompt digest. The live viewers can show the approved Codex
 screen rows. Use `--all-tasks --live-terminals` for all three tasks with both
 viewer sockets enabled. [Interactive turn decision](docs/adr/0077-codex-interactive-evidence.md)
 
+For three concurrent interactive children, prepare and authenticate the
+`red`, `count`, and `green` guests. Give the red ID as the primary guest and
+the other full IDs as `--parallel-count-guest` and `--parallel-green-guest`.
+The joined result has `red`, `count`, and `green` receipts. The regular
+red-before-blue workflow still uses one guest.
+[Three-way Colours decision](docs/adr/0080-three-way-colours.md)
+
+```sh
+red=$(scripts/prepare-codex-exec-guest.sh red)
+count=$(scripts/prepare-codex-exec-guest.sh count)
+green=$(scripts/prepare-codex-exec-guest.sh green)
+for guest in "$red" "$count" "$green"; do make codex-login CODEX_GUEST="$guest"; done
+endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)")
+build/debug/bin/centurion colours codex-interactive "${endpoint#unix://}" "$red" "$PWD/parallel-colours-1" \
+  --parallel-count-guest "$count" --parallel-green-guest "$green" --live-terminals
+```
+
 Choose a new evidence directory for each run. With the default single-task
 command, the host verifies the guest, dispatches the fixed T-001 task and
 checks for the expected red line. The private directory holds the run database

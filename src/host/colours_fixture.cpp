@@ -53,6 +53,8 @@ auto notes_content(notes expected) -> std::optional<std::string_view> {
     return "red\n";
   case notes::red_blue:
     return "red\nblue\n";
+  case notes::green:
+    return "green\n";
   }
   std::unreachable();
 }
