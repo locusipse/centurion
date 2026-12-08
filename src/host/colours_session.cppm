@@ -6,6 +6,7 @@ import std;
 import centurion.engine.capability;
 import centurion.engine.store;
 import centurion.host.live_terminal;
+import centurion.host.session_run;
 
 namespace centurion::host::colours_session {
 
@@ -29,5 +30,24 @@ export [[nodiscard]] auto run(std::filesystem::path const& directory, profile se
                               std::shared_ptr<engine::capability::capability> implementation,
                               std::shared_ptr<live_terminal::registry> terminals = {}, bool first_task_only = false,
                               bool three_way = false) -> std::expected<engine::store::workflow_run, std::string>;
+
+/// The independent fixture lanes or the ordered red and blue lane.
+export enum class scenario { ordered, parallel };
+
+/// Evidence from the positive and negative replay cases.
+export struct preflight_report {
+  std::string candidate_sha256_; ///< Digest of the installed bundle inventory and fixture input.
+  std::string positive_run_id_;  ///< The successful replay run.
+  std::string negative_run_id_;  ///< The run that rejected a failed session receipt.
+};
+
+/// Run and grade the two Colours preflight cases with host-owned replay records.
+/// @param directory New absolute directory for both replay databases.
+/// @param candidate Reviewed workflow bundles, root and attachments.
+/// @param worker The named bundle approved to call the session activity.
+/// @param variant Which fixed Colours task set to use.
+/// @return The two replay run IDs, or why the bundle did not pass.
+export auto preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker,
+                      scenario variant) -> std::expected<preflight_report, std::string>;
 
 } // namespace centurion::host::colours_session

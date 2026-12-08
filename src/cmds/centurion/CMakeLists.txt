@@ -4,12 +4,13 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm
-  SOURCES application.cpp colours_inspect.cpp terminal.cpp watch.cpp
+  SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp terminal.cpp watch.cpp
   DEPS
     centurion::host
     centurion_engine::async
     centurion_engine::cli
     centurion_engine::client
+    centurion_engine::crypto
     centurion_engine::json
     centurion_engine::transport
     centurion_engine::commands
@@ -17,7 +18,6 @@ centurion_add_executable(centurion
     centurion_engine::version
   TEST_DEPS
     centurion_engine::activity
-    centurion_engine::crypto
     centurion_engine::extension
     centurion_engine::store)
 

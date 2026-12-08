@@ -478,3 +478,142 @@ TEST_CASE("Colours inspection requires retained history before opening a socket"
   CHECK_FALSE(std::filesystem::exists(directory.path_ / "run.db"));
   CHECK_FALSE(std::filesystem::exists(directory.path_ / "run.sock"));
 }
+
+TEST_CASE("Colours preflight grades approved submissions and preserves their replay evidence", "[centurion][colours]") {
+  auto const directory      = scratch{};
+  auto const candidate_path = directory.path_ / "candidate.json";
+  auto const evidence       = directory.path_ / "preflight";
+  auto const manifest       = [](std::string_view name, std::string_view required) {
+    return std::format(R"({{
+      "schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",
+      "input_contract":{{"schema_version":1,"additional_properties":false,"required":{}}}
+    }})",
+                       name, required);
+  };
+  constexpr std::string_view worker       = R"lua(
+return workflow.complete(workflow.activity("task", "centurion.session_run@1", workflow.input()))
+)lua";
+  auto                       source       = std::string{R"lua(
+local plan = json.decode(workflow.input())
+workflow.children("lanes", {
+  workflow = "colours-branch@1", concurrency = 3, on_failure = "collect_all",
+  items = {
+    { key = "red", input = json.encode(plan["T-001"]) },
+    { key = "count", input = json.encode(plan["T-003"]) },
+    { key = "green", input = json.encode(plan["T-004"]) },
+  },
+})
+local tasks = {}
+for _, lane in ipairs({ "red", "count", "green" }) do
+  local _, body = workflow.child_result("lanes", lane)
+  local receipt = json.decode(body)
+  if receipt.outcome ~= "completed" then
+    return workflow.fail(json.encode({ code = "failed_receipt", lane = lane }))
+  end
+  tasks[lane] = receipt.task
+end
+return workflow.complete(json.encode(tasks))
+)lua"};
+  auto                       variant      = std::string_view{"parallel"};
+  auto                       failed_check = std::string_view{};
+  auto                       corrupt      = false;
+  SECTION("parallel replay proves the positive join and the failed count control") {
+  }
+  SECTION("ordered replay proves red finishes before blue and rejects the failed blue receipt") {
+    variant = "ordered";
+    source  = R"lua(
+local plan = json.decode(workflow.input())
+local tasks = {}
+for _, entry in ipairs({ { "red", "T-001" }, { "blue", "T-002" } }) do
+  local receipt = json.decode(workflow.child(entry[1], "colours-branch@1", json.encode(plan[entry[2]])))
+  if receipt.outcome ~= "completed" then
+    return workflow.fail(json.encode({ code = "failed_receipt", lane = entry[1] }))
+  end
+  tasks[entry[1]] = receipt.task
+end
+return workflow.complete(json.encode(tasks))
+)lua";
+  }
+  SECTION("changed content cannot use the reviewed digest") {
+    corrupt = true;
+  }
+  SECTION("a narrower group cannot stand in for the three-way join") {
+    auto const width = source.find("concurrency = 3");
+    REQUIRE(width != std::string::npos);
+    source.replace(width, std::string_view{"concurrency = 3"}.size(), "concurrency = 2");
+    failed_check = "did not join";
+  }
+  SECTION("successful workflow status cannot mask a failed receipt") {
+    auto const check = source.find(R"(receipt.outcome ~= "completed")");
+    REQUIRE(check != std::string::npos);
+    source.replace(check, std::string_view{R"(receipt.outcome ~= "completed")"}.size(), "false");
+    failed_check = "did not fail";
+  }
+  auto const root_contract = variant == "parallel" ? R"({"T-001":"object","T-003":"object","T-004":"object"})"
+                                                   : R"({"T-001":"object","T-002":"object"})";
+  auto const approved =
+      engine::json::writer{}
+          .begin_object()
+          .key("scenario")
+          .value(variant)
+          .key("root")
+          .value("colours-entry")
+          .key("root_version")
+          .value(1)
+          .key("worker")
+          .value("colours-branch")
+          .key("spec")
+          .value("Colours spec")
+          .key("acceptance")
+          .value("Colours checks")
+          .key("bundles")
+          .begin_array()
+          .begin_object()
+          .key("manifest")
+          .value(manifest("colours-entry", root_contract))
+          .key("lua")
+          .value(source)
+          .end_object()
+          .begin_object()
+          .key("manifest")
+          .value(manifest(
+              "colours-branch",
+              R"({"vendor":"string","mode":"string","fixture":"string","profile":"string","task":"string","task_sha256":"string","deadline_ms":"number"})"))
+          .key("lua")
+          .value(worker)
+          .end_object()
+          .end_array()
+          .end_object()
+          .finish();
+  REQUIRE(approved.has_value());
+  {
+    auto file = std::ofstream{candidate_path};
+    file << *approved;
+    if (corrupt) {
+      file << '\n';
+    }
+    REQUIRE(file.good());
+  }
+  auto const result = run_app(
+      centurion::host::runtime_options(":memory:", nullptr),
+      {"colours", "preflight", candidate_path.string(), evidence.string(), "--sha256", engine::crypto::sha256_hex(*approved)});
+  INFO(result.err_);
+  if (corrupt) {
+    CHECK(result.code_ == 2);
+    CHECK(result.err_.contains("approved SHA-256"));
+    CHECK_FALSE(std::filesystem::exists(evidence));
+  } else if (!failed_check.empty()) {
+    CHECK(result.code_ == 1);
+    CHECK(result.err_.contains(failed_check));
+  } else {
+    REQUIRE(result.code_ == 0);
+    auto const report = engine::json::document::parse(result.out_);
+    REQUIRE(report.has_value());
+    CHECK(report->at_key("mode")->get<std::string>().value() == "replay");
+    CHECK(report->at_key("status")->get<std::string>().value() == "passed");
+    CHECK(report->at_key("positive_run_id")->get<std::string>().value() !=
+          report->at_key("negative_run_id")->get<std::string>().value());
+    CHECK(std::filesystem::is_regular_file(evidence / "positive.db"));
+    CHECK(std::filesystem::is_regular_file(evidence / "negative.db"));
+  }
+}

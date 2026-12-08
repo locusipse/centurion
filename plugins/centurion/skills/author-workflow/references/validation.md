@@ -43,7 +43,8 @@ The [live admission requirements](https://github.com/locusipse/centurion/blob/ma
 include sandbox validation, a fake dry run, a cost estimate, policy ceilings,
 and a done check. Report unavailable gates as blockers for live submission.
 `session.run` is reserved for Centurion's trusted session workflow.
-Centurion now has a host-only replay preflight for approved v6 or v7 bundles.
+Use the [Colours replay preflight](https://github.com/locusipse/centurion/blob/main/docs/spec.md#colours-replay-preflight)
+when authoring the ordered or parallel Colours fixture.
 Author bundle manifests without `session.run` grants and keep the root input,
 spec and acceptance checks in the handoff. The live submission route remains
 tracked in [ADR-0081](https://github.com/locusipse/centurion/blob/main/docs/adr/0081-scoped-session-admission.md).

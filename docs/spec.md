@@ -158,6 +158,40 @@ The retained database and sibling submission directory preserve the result,
 bundle bytes and attachments. The caller checks the result against the
 acceptance criteria.
 
+### Colours replay preflight
+
+```sh
+centurion colours preflight SUBMISSION.json NEW_ABSOLUTE_EVIDENCE_DIR --sha256 REVIEWED_SHA256
+```
+
+Supply the reviewed SHA-256 of the exact JSON file. The closed submission
+object has these fields.
+
+| Field | Value |
+|---|---|
+| `scenario` | `ordered` or `parallel` |
+| `root`, `root_version` | Root bundle name and integer version |
+| `worker` | Bundle name permitted to call `centurion.session_run@1` |
+| `bundles` | Array of objects with `manifest` and `lua` strings containing the exact `bundle.json` and `main.lua` bytes |
+| `spec`, `acceptance` | Exact spec and acceptance-check text |
+
+Centurion supplies the root input, a JSON object keyed by the task IDs
+below. Pass each value through as the session activity request. The host
+supplies the Codex exec replay profile and the grants. Author manifests
+without grants and use the returned receipt to check each task's outcome.
+
+| Scenario | Tasks and expected positive result | Negative control |
+|---|---|---|
+| `ordered` | Start red (T-001) before blue (T-002), then return `{"red":"T-001","blue":"T-002"}`. | The blue receipt fails. The workflow must fail. |
+| `parallel` | Join one three-child group keyed by `red`, `count` and `green`, with concurrency three. Return `{"red":"T-001","count":"T-003","green":"T-004"}`. | The count receipt fails. The workflow must collect all three results and fail. |
+
+A passing preflight emits one JSON report with replay mode, digests and
+both run IDs. Evidence stays in `positive.db`, `negative.db` and their
+submission snapshots. Exit 1 indicates a failed replay check or execution
+error. Exit 2 indicates an unreadable, malformed or unapproved submission
+file. Replay verifies orchestration and receipt handling. Live terminal
+overlap and resulting files are measured by the separate live eval.
+
 ## Lua activities and retries
 
 The engine surface is engine ADR-0031
