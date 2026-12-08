@@ -141,9 +141,14 @@ The retry rules are in [spec.md](spec.md#lua-activities-and-retries) and
 - **Loops follow the same rule.**
 - **A bundle uses the same layout** inside the bundle.
 - **The loop authoring skills live in this repository, as a plugin folder.**
+
+| Plugin role | Job | Boundary |
+|---|---|---|
+| [workflow-author](../plugins/centurion/agents/workflow-author.md) | Maps a spec to Lua, writes bundle manifests and records preflight results. | The caller owns submission and live execution. |
   They version with the Lua framework and the capability list.
 
-None of these folders exists yet.
+The flat Lua library is planned. The authoring plugin lives under
+`plugins/centurion/`.
 
 ## centuriond and transport
 
