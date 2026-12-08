@@ -105,7 +105,7 @@ Codex login. It copies only the auth cache into the guest. If there is
 no usable cache, approve the device code in your browser while the
 command runs. The guest's in-memory home loses its login on stop.
 
-For the separate authenticated Codex exec qualification, use the [single-task guest procedure](README.md#run-one-codex-task-through-impulsor).
+For the separate authenticated Codex exec qualification, use the [Codex exec guest procedure](README.md#run-codex-exec-through-impulsor).
 
 ## Build and verify
 
