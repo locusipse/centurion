@@ -1,11 +1,12 @@
 # 0084 — Centurion keeps its own store
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
 - Author: Claude, at the owner's request
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: the owner
+- Accepted-on: 2026-12-08
+- Ratification: independent
+- Ratification-evidence: the owner's instruction of 2026-12-08 to accept it, after [Centurion PR #78](https://github.com/locusipse/centurion/pull/78) proposed it
 
 ## Context
 
