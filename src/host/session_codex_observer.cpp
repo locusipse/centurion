@@ -38,18 +38,22 @@ auto rule_row(std::string_view row) -> bool {
   return row.empty();
 }
 
-auto fixture_footer(std::string_view row) -> bool {
-  constexpr auto prefix = std::string_view{"  "};
-  constexpr auto suffix = std::string_view{" · /fixture"};
-  if (!row.starts_with(prefix) || !row.ends_with(suffix) || row.size() <= prefix.size() + suffix.size()) {
+auto fixture_footer(std::string_view row, bool allow_title) -> bool {
+  constexpr auto prefix  = std::string_view{"  "};
+  constexpr auto fixture = std::string_view{" · /fixture"};
+  auto const     at      = row.find(fixture);
+  if (!row.starts_with(prefix) || at == row.npos || at <= prefix.size() || at - prefix.size() > 64) {
     return false;
   }
-  row.remove_prefix(prefix.size());
-  row.remove_suffix(suffix.size());
-  return row.size() <= 64 && std::ranges::all_of(row, [](char ch) {
-           return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' ||
-                  ch == ' ';
-         });
+  auto const title = row.substr(at + fixture.size());
+  if (!title.empty() && (!allow_title || !title.starts_with(" · ") || title.size() > 160)) {
+    return false;
+  }
+  auto const model = row.substr(prefix.size(), at - prefix.size());
+  return std::ranges::all_of(model, [](char ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' ||
+           ch == ' ';
+  });
 }
 
 auto shortcut_footer(std::string_view row) -> bool {
@@ -75,7 +79,8 @@ auto shortcut_footer(std::string_view row) -> bool {
 
 } // namespace
 
-auto classify(std::string_view text, std::optional<std::size_t> column, std::optional<std::size_t> row) -> screen_state {
+auto classify(std::string_view text, std::optional<std::size_t> column, std::optional<std::size_t> row, bool allow_title)
+    -> screen_state {
   if (text.size() > 16 * 1024) {
     return screen_state::unverified;
   }
@@ -96,11 +101,36 @@ auto classify(std::string_view text, std::optional<std::size_t> column, std::opt
     return screen_state::unverified;
   }
   auto const top = lines[*row - 1];
-  if (lines[*row] == composer && top == lines[*row + 1] && rule_row(top) && fixture_footer(lines[*row + 2]) &&
+  if (lines[*row] == composer && top == lines[*row + 1] && rule_row(top) && fixture_footer(lines[*row + 2], allow_title) &&
       shortcut_footer(lines.back())) {
     return screen_state::composer;
   }
   return screen_state::unverified;
+}
+
+auto project(std::string_view text, std::string_view prompt) -> std::optional<std::string> {
+  if (text.size() > 16 * 1024) {
+    return std::nullopt;
+  }
+  auto       safe       = std::string{};
+  auto       visible    = false;
+  auto const prompt_row = std::string("› ") + std::string(prompt);
+  for (auto const view : text | std::views::split('\n')) {
+    auto const row = trim_end(std::string_view{view.begin(), view.end()});
+    if (row == "  >_ OpenAI Codex (v0.174.0)" || row == "     /fixture" || row == composer || row == prompt_row ||
+        row == "  ? for shortcuts" || rule_row(row)) {
+      safe.append(row);
+      visible = true;
+    } else if (fixture_footer(row, true)) {
+      safe.append("  /fixture");
+      visible = true;
+    } else if (shortcut_footer(row)) {
+      safe.append("  ← for agents · ? for shortcuts");
+      visible = true;
+    }
+    safe.push_back('\n');
+  }
+  return visible ? std::optional{std::move(safe)} : std::nullopt;
 }
 
 auto readiness::observe(screen_state screen, bool authenticated, std::chrono::steady_clock::time_point now) -> bool {

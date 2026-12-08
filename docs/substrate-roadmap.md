@@ -126,8 +126,13 @@ sign-in overlay, so readiness requires the fixture footer, the cursor at the
 empty input, and consecutive samples. Run `centurion_host_tests '[.codex-startup]'`
 with `CENTURION_CODEX_PROBE_NAME`, `CENTURION_CODEX_PROBE_GUEST` (full ID), and
 `CENTURION_CODEX_PROBE_SOCKET` (absolute Docker socket path) set for the prepared
-Codex guest. The probe uses a guest-side deadline. Interactive prompt delivery
-and turn verification remain open.
+Codex guest. The probe uses a guest-side deadline. The corresponding
+`centurion colours codex-interactive` command uses the same readiness check
+and verifies one submitted and completed vendor turn per task. The authenticated
+three-task run passed the exact fixture oracle and produced three different
+vendor turns. The TUI and Explorer opened all three projected screens, and
+the workflow finished after detaching the TUI.
+[Interactive turn decision](adr/0076-codex-interactive-evidence.md)
 
 The [guest image recipe](../src/host/testdata/colours-guest/Dockerfile)
 pins the client versions. The first test harness pins the exact local image

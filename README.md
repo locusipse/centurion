@@ -100,6 +100,13 @@ the active attempts visible in both viewers. The fixture oracle checks the
 red-then-blue notes and the separate count file. Codex exec publishes attempt
 metadata and withholds terminal contents.
 
+For the interactive profile, use `centurion colours codex-interactive` with
+the same arguments, on a fresh prepared guest. It waits for a verified
+composer, submits one frozen task per terminal, and records the matching
+turn IDs and prompt digest. The live viewers can show the approved Codex
+screen rows. Use `--all-tasks --live-terminals` for all three tasks with both
+viewer sockets enabled. [Interactive turn decision](docs/adr/0076-codex-interactive-evidence.md)
+
 Choose a new evidence directory for each run. With the default single-task
 command, the host verifies the guest, dispatches the fixed T-001 task and
 checks for the expected red line. The private directory holds the run database
