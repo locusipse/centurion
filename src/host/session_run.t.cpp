@@ -294,3 +294,141 @@ TEST_CASE("Centurion refuses to reissue a prior failed effect that the pinned en
   CHECK(reissued->back().state_ == st::call_state::finished);
   CHECK(reissued->back().rule_ == st::call_rule::once);
 }
+
+TEST_CASE("scoped session dispatch binds the request and frozen workflow", "[host][session_run]") {
+  auto const scratch        = scratch_directory{};
+  auto const path           = scratch.database();
+  auto const implementation = std::make_shared<fixture_capability>(path, behavior::complete);
+  auto       request        = requests(path, implementation);
+  auto       slot           = session_run::dispatch_slot{
+      .source_sha256_ = centurion::engine::crypto::sha256_hex(request.source_),
+      .input_sha256_  = centurion::engine::crypto::sha256_hex(R"({"task":"fixture"})"),
+  };
+  auto allowed = true;
+  SECTION("the approved workflow and request dispatch once") {
+  }
+  SECTION("a different workflow cannot use the request") {
+    slot.source_sha256_ = centurion::engine::crypto::sha256_hex("other workflow");
+    allowed             = false;
+  }
+  SECTION("an unapproved request cannot use the workflow") {
+    slot.input_sha256_ = centurion::engine::crypto::sha256_hex(R"({"task":"other"})");
+    allowed            = false;
+  }
+  request.dispatch_slots_ = std::vector{slot};
+  auto const run          = session_run::run(request);
+  INFO((run ? run->error_json_.value_or("") : run.error()));
+  REQUIRE(run.has_value());
+  if (allowed) {
+    CHECK(run->status_ == st::run_status::completed);
+    CHECK(run->result_json_ == receipt);
+    CHECK(implementation->calls_.load() == 1);
+  } else {
+    CHECK(run->status_ == st::run_status::failed);
+    CHECK(run->error_json_.value_or("").contains("session_dispatch_refused"));
+    CHECK(implementation->calls_.load() == 0);
+  }
+}
+
+TEST_CASE("scoped session slots are validated before a database is created", "[host][session_run]") {
+  auto const scratch        = scratch_directory{};
+  auto const path           = scratch.database();
+  auto const implementation = std::make_shared<fixture_capability>(path, behavior::complete);
+  auto       request        = requests(path, implementation);
+  auto const slot           = session_run::dispatch_slot{
+      .source_sha256_ = centurion::engine::crypto::sha256_hex(request.source_),
+      .input_sha256_  = centurion::engine::crypto::sha256_hex(R"({"task":"fixture"})"),
+  };
+  SECTION("an explicitly empty approval cannot select the built-in path") {
+    request.dispatch_slots_.emplace();
+  }
+  SECTION("a malformed digest cannot create an admission") {
+    request.dispatch_slots_ = std::vector{session_run::dispatch_slot{
+        .source_sha256_ = "not a digest",
+        .input_sha256_  = slot.input_sha256_,
+    }};
+  }
+  SECTION("duplicate approval cannot increase the budget") {
+    request.dispatch_slots_ = std::vector{slot, slot};
+  }
+  auto const run = session_run::run(request);
+  REQUIRE_FALSE(run.has_value());
+  CHECK(run.error().contains("unique, valid slot digests"));
+  CHECK_FALSE(std::filesystem::exists(path));
+  CHECK(implementation->calls_.load() == 0);
+}
+
+TEST_CASE("scoped session children share a single-use dispatch budget", "[host][session_run]") {
+  auto const scratch        = scratch_directory{};
+  auto const path           = scratch.database();
+  auto const implementation = std::make_shared<fixture_capability>(path, behavior::complete);
+  auto       request        = requests(path, implementation);
+  auto const bundle         = path.parent_path() / "child";
+  REQUIRE(std::filesystem::create_directory(bundle));
+  {
+    auto file = std::ofstream{bundle / "bundle.json"};
+    file << R"({
+      "schema_version": 1,
+      "name": "scoped-child",
+      "version": 1,
+      "entry": "main.lua",
+      "lua_version": "5.5",
+      "engine_version": "lua-5.5-v6",
+      "input_contract": {"schema_version": 1, "additional_properties": false, "required": {}},
+      "authorized_principals": ["centurion.session"]
+    })";
+    REQUIRE(file.good());
+  }
+  {
+    auto file = std::ofstream{bundle / "main.lua"};
+    file << source;
+    REQUIRE(file.good());
+  }
+  request.bundles_ = bundle;
+  auto detached    = false;
+  SECTION("two owned children request the same dispatch") {
+    request.source_ = R"lua(
+local group = workflow.children("parallel", {
+  workflow = "scoped-child@1",
+  items = { { key = "one", input = "{}" }, { key = "two", input = "{}" } },
+  concurrency = 2,
+  on_failure = "collect_all",
+})
+return workflow.complete(json.encode({ succeeded = group.succeeded, failed = group.failed }))
+)lua";
+  }
+  SECTION("the same definition and input arrive from a detached run") {
+    detached        = true;
+    request.source_ = R"lua(
+workflow.start("detached", "scoped-child@1", "{}")
+return workflow.complete(workflow.child("owned", "scoped-child@1", "{}"))
+)lua";
+  }
+  request.dispatch_slots_ = std::vector{session_run::dispatch_slot{
+      .source_sha256_ = centurion::engine::crypto::sha256_hex(source),
+      .input_sha256_  = centurion::engine::crypto::sha256_hex(R"({"task":"fixture"})"),
+  }};
+  auto const run          = session_run::run(request);
+  INFO((run ? run->error_json_.value_or("") : run.error()));
+  REQUIRE(run.has_value());
+  CHECK(run->status_ == st::run_status::completed);
+  CHECK(implementation->calls_.load() == 1);
+  if (detached) {
+    CHECK(run->result_json_ == receipt);
+    auto database = st::sqlite::database::open({.path_ = path.string(), .create_ = false});
+    REQUIRE(database.has_value());
+    auto const runs = st::workflow_repository{*database}.runs_page(std::nullopt, 10);
+    REQUIRE(runs.has_value());
+    auto const outside =
+        std::ranges::find_if(*runs, [&](st::workflow_run const& candidate) { return candidate.root_run_id_ != run->id_; });
+    REQUIRE(outside != runs->end());
+    CHECK(outside->status_ == st::run_status::failed);
+    CHECK(outside->error_json_.value_or("").contains("session_dispatch_refused"));
+    return;
+  }
+  REQUIRE(run->result_json_.has_value());
+  auto const result = json::document::parse(*run->result_json_);
+  REQUIRE(result.has_value());
+  CHECK(result->root().at_key("succeeded")->get<std::int64_t>().value() == 1);
+  CHECK(result->root().at_key("failed")->get<std::int64_t>().value() == 1);
+}

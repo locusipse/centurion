@@ -98,12 +98,79 @@ auto confirmed(std::span<st::capability_call const> rows, identity const& wanted
          wanted.matches(*source) && has_receipt(*source) && source->output_json_ == observed;
 }
 
+auto sha256_digest(std::string_view digest) -> bool {
+  return digest.size() == 64 && std::ranges::all_of(digest, [](char character) {
+           return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+         });
+}
+
+class dispatch_scope {
+  struct slot {
+    std::string                source_sha256_;
+    std::optional<std::string> activity_id_{};
+  };
+
+  std::map<std::string, slot, std::less<>> _slots;
+  std::mutex                               _mutex;
+  std::string                              _root;
+
+public:
+  explicit dispatch_scope(std::span<dispatch_slot const> slots) {
+    for (auto const& approved : slots) {
+      _slots.emplace(approved.input_sha256_, slot{.source_sha256_ = approved.source_sha256_});
+    }
+  }
+
+  auto bind_root(std::string_view root) -> void {
+    auto const lock = std::scoped_lock{_mutex};
+    _root           = root;
+  }
+
+  auto permits(st::workflow_repository& workflows, identity const& wanted, bool has_original_receipt) -> bool {
+    auto const projection = workflows.run(wanted.claim.activity_.run_id_);
+    if (!projection || !*projection) {
+      return false;
+    }
+    auto const definition = workflows.definition((**projection).definition_id_);
+    if (!definition || !*definition || !(**definition).modules_.empty()) {
+      return false;
+    }
+
+    auto const lock     = std::scoped_lock{_mutex};
+    auto       approved = _slots.find(wanted.digest);
+    if (_root.empty() || (**projection).root_run_id_ != _root || approved == _slots.end() ||
+        (**definition).source_sha256_ != approved->second.source_sha256_) {
+      return false;
+    }
+    auto& used_by = approved->second.activity_id_;
+    if (used_by) {
+      return has_original_receipt && *used_by == wanted.claim.activity_.id_;
+    }
+    if (has_original_receipt) {
+      return false;
+    }
+    used_by = wanted.claim.activity_.id_;
+    return true;
+  }
+};
+
+auto dispatch_refused() -> act::execution_result {
+  return {.status_        = act::execution_status::failed,
+          .result_json_   = std::nullopt,
+          .error_class_   = "session_dispatch_refused",
+          .error_message_ = "the activity did not match an available approved session slot",
+          .error_json_    = R"({"code":"session_dispatch_refused","retryable":false})",
+          .retry_after_   = std::nullopt};
+}
+
 class session_activity final : public ext::activity_handler {
   rt::runtime*&              _host;
   cap::capability_descriptor _descriptor;
+  dispatch_scope*            _scope;
 
 public:
-  session_activity(rt::runtime*& host, cap::capability_descriptor descriptor) : _host(host), _descriptor(std::move(descriptor)) {
+  session_activity(rt::runtime*& host, cap::capability_descriptor descriptor, dispatch_scope* scope)
+      : _host(host), _descriptor(std::move(descriptor)), _scope(scope) {
   }
 
   auto execute(engine::async::task_scope& /*owned_work*/, act::activity_context context)
@@ -122,17 +189,22 @@ public:
     if (store != nullptr) {
       co_await engine::async::resume_on(*store);
     }
-    auto rows  = lookup();
-    auto calls = _host->attempt_calls_for(context.claim_, context.cancellation_);
+    auto       rows  = lookup();
+    auto       calls = _host->attempt_calls_for(context.claim_, context.cancellation_);
+    auto const earlier =
+        rows ? earlier_receipt(*rows, wanted) : std::unexpected(std::string{"the session effect history could not be read"});
+    auto const permitted = !_scope || (earlier && calls && _scope->permits(_host->workflows(), wanted, earlier->has_value()));
     if (store != nullptr) {
       co_await engine::async::reschedule();
     }
-    if (!rows || !calls) {
+    if (!calls) {
       co_return unknown("the session effect history could not be read");
     }
-    auto const earlier = earlier_receipt(*rows, wanted);
     if (!earlier) {
       co_return unknown(earlier.error());
+    }
+    if (!permitted) {
+      co_return dispatch_refused();
     }
     auto outcome = co_await calls->call(capability_name, input->root(),
                                         {.rule_ = cap::call_default::once, .unclear_ = st::unclear_call::fail});
@@ -197,6 +269,18 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
   if (!canonical) {
     return std::unexpected("the session grant limits could not be encoded");
   }
+  auto scope = std::optional<dispatch_scope>{};
+  if (invocation.dispatch_slots_) {
+    auto const& slots = *invocation.dispatch_slots_;
+    auto        seen  = std::set<std::string_view>{};
+    if (slots.empty() || std::ranges::any_of(slots, [&](dispatch_slot const& approved) {
+          return !sha256_digest(approved.source_sha256_) || !sha256_digest(approved.input_sha256_) ||
+                 !seen.insert(approved.input_sha256_).second;
+        })) {
+      return std::unexpected("scoped session dispatch requires unique, valid slot digests");
+    }
+    scope.emplace(slots);
+  }
   if (auto reserved = reserve_database(invocation.database_); !reserved) {
     return std::unexpected(std::move(reserved.error()));
   }
@@ -206,20 +290,23 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
   if (!extensions) {
     return std::unexpected(std::string{extensions.error().message()});
   }
-  auto*      runtime  = static_cast<rt::runtime*>(nullptr);
-  auto const activity = ext::activity_descriptor{.namespace_               = "centurion",
-                                                 .name_                    = "session_run",
-                                                 .contract_version_        = 1,
-                                                 .input_schema_digest_     = descriptor.input_schema_digest_,
-                                                 .result_schema_digest_    = descriptor.output_schema_digest_,
-                                                 .result_nullable_         = false,
-                                                 .effect_                  = st::activity_effect::at_most_once,
-                                                 .required_capabilities_   = {capability_name},
-                                                 .max_concurrent_attempts_ = invocation.concurrency_};
-  auto       registered =
-      (*extensions)
-          ->register_extension(
-              activity, [&runtime, descriptor] { return std::make_unique<session_activity>(runtime, descriptor); }, executor);
+  auto*      runtime    = static_cast<rt::runtime*>(nullptr);
+  auto const activity   = ext::activity_descriptor{.namespace_               = "centurion",
+                                                   .name_                    = "session_run",
+                                                   .contract_version_        = 1,
+                                                   .input_schema_digest_     = descriptor.input_schema_digest_,
+                                                   .result_schema_digest_    = descriptor.output_schema_digest_,
+                                                   .result_nullable_         = false,
+                                                   .effect_                  = st::activity_effect::at_most_once,
+                                                   .required_capabilities_   = {capability_name},
+                                                   .max_concurrent_attempts_ = invocation.concurrency_};
+  auto       registered = (*extensions)
+                              ->register_extension(
+                                  activity,
+                                  [&runtime, descriptor, &scope] {
+                              return std::make_unique<session_activity>(runtime, descriptor, scope ? &*scope : nullptr);
+                                  },
+                                  executor);
   if (!registered) {
     return std::unexpected(std::string{registered.error().message()});
   }
@@ -274,6 +361,9 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
                               .effects_        = {.capture_ = st::effect_capture::full, .unclear_ = st::unclear_call::fail}});
   if (!started) {
     return std::unexpected(std::string{started.error().message()});
+  }
+  if (scope) {
+    scope->bind_root(started->id_);
   }
   auto settled = host->run_until_settled(started->id_, invocation.timeout_);
   if (!settled) {

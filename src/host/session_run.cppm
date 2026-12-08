@@ -11,6 +11,12 @@ namespace centurion::host::session_run {
 /// The principal of the private, host-owned session runtime.
 export inline constexpr auto principal_name = "centurion.session";
 
+/// An approved one-use session dispatch, matched against the frozen definition and canonical request.
+export struct dispatch_slot {
+  std::string source_sha256_; ///< Digest of the workflow entry performing this dispatch.
+  std::string input_sha256_;  ///< Digest of the canonical host-approved activity request.
+};
+
 /// The caller supplies host-controlled source, bundles, grant limits, and capability implementation.
 export struct request {
   std::filesystem::path                           database_; ///< New database path in a private directory.
@@ -22,6 +28,8 @@ export struct request {
   std::optional<std::filesystem::path>            bundles_{};        ///< Directory of trusted child bundles, when needed.
   unsigned                                        concurrency_{2};   ///< Native activity slots for this fixture.
   std::optional<std::filesystem::path>            query_socket_{};   ///< Optional read-only endpoint for the lifetime of the run.
+  std::optional<std::vector<dispatch_slot>>
+      dispatch_slots_{}; ///< Approved slots for a scoped run. Empty option selects the built-in path.
 };
 
 /// Runs a host-controlled workflow on a new private runtime serving centurion.session_run@1.
