@@ -37,6 +37,7 @@ test: build
 # Integration suites are labelled "integration"; add their run here once the
 # first suite exists so the full gate covers them.
 test-all: test fmt-check doc-lint
+	scripts/test-codex-guest-login.sh
 
 fmt: $(BUILD_DIR)/build.ninja
 	cmake --build --preset $(PRESET) --target format
@@ -54,4 +55,4 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 codex-login:
-	@scripts/codex-guest-login.sh
+	@scripts/codex-guest-login.sh "$${CODEX_GUEST:-centurion-colours-codex}"
