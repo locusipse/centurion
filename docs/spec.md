@@ -192,6 +192,14 @@ error. Exit 2 indicates an unreadable, malformed or unapproved submission
 file. Replay verifies orchestration and receipt handling. Live terminal
 overlap and resulting files are measured by the separate live eval.
 
+The private authored Colours launch path repeats both replay cases with
+the selected native profile and the same frozen input it will use for
+dispatch. It saves both run IDs, the candidate digest, the profile, task
+count, concurrency and deadlines before calling the native dispatcher
+factory. The live database installs the same frozen candidate. Failure in
+either replay stops before dispatcher setup. The Workbench replay command
+continues to run without any vendor sessions.
+
 ## Lua activities and retries
 
 The engine surface is engine ADR-0031

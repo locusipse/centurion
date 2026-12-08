@@ -11,6 +11,7 @@ import centurion.engine.store;
 import centurion.host.colours_session;
 import centurion.host.live_terminal;
 import centurion.host.session_replay;
+import centurion.host.session_run;
 
 namespace {
 
@@ -252,5 +253,116 @@ TEST_CASE("three-way Colours joins exactly one receipt from every independent ta
     REQUIRE(receipt);
     CHECK(step_field(*receipt, "task") == task);
     CHECK(step_field(*receipt, "outcome") == "completed");
+  }
+}
+
+TEST_CASE("authored Colours dispatch setup follows both checked replays", "[host][colours][replay]") {
+  auto const directory = scratch{};
+  auto       manifest  = [](std::string_view name, std::string_view fields) {
+    return std::format(R"({{
+      "schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",
+      "input_contract":{{"schema_version":1,"additional_properties":false,"required":{}}}
+    }})",
+                       name, fields);
+  };
+  auto candidate = centurion::host::session_run::submission{
+      .root_name_    = "reviewed-colours",
+      .root_version_ = 1,
+      .bundles_ =
+          {
+              {.manifest_ = manifest("reviewed-colours", R"({"T-001":"object","T-002":"object"})"), .entry_ = R"lua(
+local plan = json.decode(workflow.input())
+local result = {}
+for _, lane in ipairs({ { "red", "T-001" }, { "blue", "T-002" } }) do
+  local receipt = json.decode(workflow.child(lane[1], "reviewed-worker@1", json.encode(plan[lane[2]])))
+  if receipt.outcome ~= "completed" then
+    return workflow.fail(json.encode({ code = "bad_receipt", lane = lane[1] }))
+  end
+  result[lane[1]] = receipt.task
+end
+return workflow.complete(json.encode(result))
+)lua"},
+              {.manifest_ = manifest(
+                   "reviewed-worker",
+                   R"({"vendor":"string","mode":"string","fixture":"string","profile":"string","task":"string","task_sha256":"string","deadline_ms":"number"})"),
+               .entry_ = R"lua(
+return workflow.complete(workflow.activity("task", "centurion.session_run@1", workflow.input()))
+)lua"},
+          },
+      .spec_       = "Write the red note and then the blue note.",
+      .acceptance_ = "Return the ordered task receipts and fail on a failed receipt.",
+  };
+  auto ignored_negative = false;
+  auto denied_launch    = false;
+  SECTION("the unchanged candidate reaches the configured dispatcher only after its two replay runs") {
+  }
+  SECTION("a misleading success on a failed receipt cannot configure a dispatcher") {
+    ignored_negative     = true;
+    auto&      source    = candidate.bundles_.front().entry_;
+    auto const assertion = source.find(R"(receipt.outcome ~= "completed")");
+    REQUIRE(assertion != std::string::npos);
+    source.replace(assertion, std::string_view{R"(receipt.outcome ~= "completed")"}.size(), "false");
+  }
+  SECTION("a host that declines dispatch retains the preflight without opening a live database") {
+    denied_launch = true;
+  }
+
+  auto dispatch_setups = 0U;
+  auto approved        = std::string{};
+  auto launch = [&](colours::preflight_report const& checked) -> std::expected<std::shared_ptr<cap::capability>, std::string> {
+    ++dispatch_setups;
+    REQUIRE(std::filesystem::is_regular_file(directory.path() / "positive.db"));
+    REQUIRE(std::filesystem::is_regular_file(directory.path() / "negative.db"));
+    REQUIRE_FALSE(std::filesystem::exists(directory.path() / "run.db"));
+    auto evidence_file = std::ifstream{directory.path() / "preflight.json"};
+    REQUIRE(evidence_file.good());
+    auto const evidence = json::document::parse(std::string{std::istreambuf_iterator<char>{evidence_file}, {}});
+    REQUIRE(evidence.has_value());
+    CHECK(step_field(evidence->root(), "profile") == "codex-interactive");
+    CHECK(step_field(evidence->root(), "positive_run_id") == checked.positive_run_id_);
+    CHECK(step_field(evidence->root(), "negative_run_id") == checked.negative_run_id_);
+    CHECK(checked.positive_run_id_ != checked.negative_run_id_);
+    CHECK(evidence->at_key("max_tasks")->get<std::uint64_t>().value() == 2);
+    approved = checked.candidate_sha256_;
+    if (denied_launch) {
+      return std::unexpected("native dispatch declined by test");
+    }
+    return replay::make({
+        {.input_sha256_ = std::string{codex_interactive.request_digests_[0]},
+         .task_sha256_  = std::string{task_digests[0]},
+         .fixture_      = "colours-v1",
+         .profile_      = "codex-interactive"},
+        {.input_sha256_ = std::string{codex_interactive.request_digests_[1]},
+         .task_sha256_  = std::string{task_digests[1]},
+         .fixture_      = "colours-v1",
+         .profile_      = "codex-interactive"},
+    });
+  };
+
+  auto const result = colours::run_after_preflight(directory.path(), std::move(candidate), "reviewed-worker",
+                                                   colours::scenario::ordered, colours::profile::codex_interactive, launch);
+  if (ignored_negative) {
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().contains("negative preflight"));
+    CHECK(dispatch_setups == 0);
+    CHECK_FALSE(std::filesystem::exists(directory.path() / "run.db"));
+    CHECK_FALSE(std::filesystem::exists(directory.path() / "preflight.json"));
+  } else if (denied_launch) {
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error() == "native dispatch declined by test");
+    CHECK(dispatch_setups == 1);
+    CHECK_FALSE(std::filesystem::exists(directory.path() / "run.db"));
+  } else {
+    INFO((result ? result->error_json_.value_or("") : result.error()));
+    REQUIRE(result.has_value());
+    CHECK(result->status_ == centurion::engine::store::run_status::completed);
+    CHECK(dispatch_setups == 1);
+    for (auto const* filename : {"positive.db.submission", "negative.db.submission", "run.db.submission"}) {
+      auto digest_file = std::ifstream{directory.path() / filename / "submission.sha256"};
+      REQUIRE(digest_file.good());
+      auto digest = std::string{};
+      REQUIRE(static_cast<bool>(std::getline(digest_file, digest)));
+      CHECK(digest == approved);
+    }
   }
 }

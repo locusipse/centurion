@@ -50,4 +50,20 @@ export struct preflight_report {
 export auto preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker,
                       scenario variant) -> std::expected<preflight_report, std::string>;
 
+/// The fixture's native dispatch setup. Called only after the reviewed replay evidence is retained.
+export using launch_factory =
+    std::function<std::expected<std::shared_ptr<engine::capability::capability>, std::string>(preflight_report const&)>;
+
+/// Run approved authored Colours bundles after the positive and negative cases pass on the selected profile.
+/// @param directory New absolute directory for replay and live evidence.
+/// @param candidate Reviewed bundles and attachments.
+/// @param worker The frozen worker allowed to use session slots.
+/// @param variant Ordered or parallel Colours.
+/// @param selected The host-selected profile used for both replay and live sessions.
+/// @param launch Factory for the native dispatcher. The caller handles the operator's live approval and guest scope.
+/// @return The settled private run, or a refusal without launching sessions when preflight fails.
+export auto run_after_preflight(std::filesystem::path const& directory, session_run::submission candidate,
+                                std::string_view worker, scenario variant, profile selected, launch_factory const& launch)
+    -> std::expected<engine::store::workflow_run, std::string>;
+
 } // namespace centurion::host::colours_session

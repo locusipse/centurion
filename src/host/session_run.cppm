@@ -77,4 +77,12 @@ export auto submission_digest(submission const& candidate) -> std::expected<std:
 export auto preflight(submission const& candidate, preflight_request invocation)
     -> std::expected<engine::store::workflow_run, std::string>;
 
+/// Run the exact approved bundle bytes through a native dispatcher after the owning fixture's gate.
+/// @param candidate Frozen candidate, including its host-supplied input.
+/// @param approved_sha256 Candidate digest established by the fixture's checked replays.
+/// @param invocation Host-owned database, dispatcher, limits and one-use slots.
+/// @return The settled run on the private session runtime, or a refusal.
+export auto run_admitted(submission const& candidate, std::string_view approved_sha256, request const& invocation)
+    -> std::expected<engine::store::workflow_run, std::string>;
+
 } // namespace centurion::host::session_run
