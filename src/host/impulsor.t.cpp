@@ -11,6 +11,7 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
+import centurion.engine.transport;
 import centurion.engine.workflow;
 import centurion.host;
 import centurion.host.session_turn;
@@ -127,8 +128,17 @@ public:
     if (_retry) {
       auto const first = ++_invocations == 1;
       command          = {"/bin/sh", "-c",
-                          first ? "echo 'Checking build output'; sleep 0.4; echo 'Missing report'; exit 1"
+                          first ? "echo 'Checking build output'; sleep 0.4; echo 'Missing report' >&2; exit 1"
                                 : "echo 'Checking build output'; sleep 0.4; echo 'Report ready'"};
+    }
+    if (_retry && !_metadata && std::getenv("CENTURION_OUTPUT_LIVE_FIXTURE")) {
+      command.back().replace(command.back().find("sleep 0.4"), 9, "sleep 2.5");
+    }
+    if (_retry && !_metadata) {
+      command.insert(command.begin(), {"/usr/bin/python3", CENTURION_OUTPUT_PUBLISHER, "--directory", _scratch.string(), "--run",
+                                       context.run_id_, "--activity", context.activity_id_, "--attempt", context.attempt_id_,
+                                       "--position", std::to_string(context.position_), "--allow-line", "Checking build output",
+                                       "--allow-line", "Missing report", "--allow-line", "Report ready", "--"});
     }
     auto const spawned = terminal.spawn(
         {.group_id_         = group->group_id_,
@@ -283,6 +293,17 @@ TEST_CASE("Centurion calls a granted Impulsor fixture and records its terminal r
   runtime = &*host;
   REQUIRE(host->recover().has_value());
 
+  namespace transport = centurion::engine::transport;
+  std::optional<transport::daemon_lock> lock;
+  std::optional<transport::server>      viewer;
+  if (retry && !metadata && std::getenv("CENTURION_OUTPUT_LIVE_FIXTURE")) {
+    auto acquired = transport::daemon_lock::acquire(directory / "centurion.db");
+    REQUIRE(acquired);
+    lock.emplace(std::move(*acquired));
+    auto serving = transport::server::start(*host, *lock, {.socket_ = directory / "output.sock", .read_only_ = true});
+    REQUIRE(serving);
+    viewer.emplace(std::move(*serving));
+  }
   auto const allowed = limits == fixture_input;
   auto const started = rt::start_script_run(
       *host, rt::script_start{.source_         = retry ? R"lua(

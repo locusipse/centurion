@@ -1,7 +1,7 @@
 # The session integration test uses the real Impulsor library without extending the production registry.
 if(CENTURION_IMPULSOR_SESSION)
   set(_centurion_host_session_test_deps
-    centurion_engine::capability centurion_engine::workflow impulsor::session_library)
+    centurion_engine::capability centurion_engine::workflow centurion_engine::transport impulsor::session_library)
   set(_centurion_host_session_interfaces colours_live.cppm session_codex_rollout.cppm session_claude_hooks.cppm session_docker.cppm session_guest.cppm session_process.cppm)
   set(_centurion_host_session_sources colours_live.cpp session_codex_rollout.cpp session_claude_hooks.cpp session_docker.cpp session_guest.cpp session_process.cpp)
   set(_centurion_host_session_deps impulsor::session_library)
@@ -42,6 +42,7 @@ centurion_add_module(host
 # The tests run bundles from the source tree.
 if(TARGET centurion_host_tests)
   target_compile_definitions(centurion_host_tests PRIVATE
+    CENTURION_OUTPUT_PUBLISHER="${PROJECT_SOURCE_DIR}/scripts/publish-attempt-output.py"
     CENTURION_HOST_TEST_BUNDLES="${CMAKE_CURRENT_SOURCE_DIR}/testdata/bundles")
   if(CENTURION_IMPULSOR_SESSION)
     target_compile_definitions(centurion_host_tests PRIVATE CENTURION_IMPULSOR_SESSION)
