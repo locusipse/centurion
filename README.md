@@ -127,3 +127,7 @@ After CI submits the workflow to the tenant runtime, pass its returned run ID an
 ```
 
 The configured deployment must retain the run after the job ends. The reviewer signs in through the deployment gateway when opening the link. Generating the link requires no Explorer credential.
+
+## Publish approved process output
+
+A trusted activity worker can wrap a fixed, noninteractive command with `scripts/publish-attempt-output.py`. Supply its private evidence directory, the run, activity, attempt and position from the capability context, and one `--allow-line` per complete line released for viewers. Pass the worker-selected argv after `--`. Enable publication only on profiles that allow full capture. The wrapper preserves the child's exit status. Its bounded feed labels each line by the descriptor on which it arrived and marks withheld lines. Delete the snapshot to expire it. The recorded retry fixture exercises this path for both attempts. [Publication contract](docs/adr/0079-publish-approved-attempt-output.md)

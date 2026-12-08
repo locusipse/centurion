@@ -215,6 +215,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0076 — Publish vendor measurements in the session receipt](0076-publish-vendor-usage-in-session-receipts.md) (accepted; self-accepted)
 - [0077 — Verify one interactive Codex turn per activity](0077-codex-interactive-evidence.md) (accepted; self-accepted)
 - [0078 — Bind retained artifact downloads to attempt receipts](0078-retained-attempt-artifacts.md) (accepted; self-accepted)
+- [0079 — Publish approved process output per capability call](0079-publish-approved-attempt-output.md) (accepted; self-accepted)
 
 ### Superseded by centurion-engine
 

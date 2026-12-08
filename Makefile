@@ -38,6 +38,7 @@ test: build
 # first suite exists so the full gate covers them.
 test-all: test fmt-check doc-lint
 	scripts/test-codex-guest-login.sh
+	python3 scripts/test-attempt-output.py
 
 fmt: $(BUILD_DIR)/build.ninja
 	cmake --build --preset $(PRESET) --target format
