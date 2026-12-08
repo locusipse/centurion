@@ -32,13 +32,27 @@ export struct evidence {
   auto operator==(evidence const& other) const -> bool = default;
 };
 
+/// Pinned Codex source for the selected native launch.
+export enum class launch_source {
+  interactive, ///< The pinned TUI writes a `cli` rollout.
+  exec,        ///< The pinned non-ephemeral exec writes an `exec` rollout.
+};
+
+/// Tests whether the completed exec rollout corroborates the stdout thread and frozen prompt.
+/// @param observed Bounded guest projection.
+/// @param thread Codex thread identifier from a successful stdout envelope.
+/// @param digest SHA-256 of the exact approved prompt.
+/// @return True only for a matching completed turn with a positive interval.
+export auto corroborates_exec(evidence const& observed, std::string_view thread, std::string_view digest) -> bool;
+
 /// Reads bounded, projected metadata from the disposable guest.
 /// @param socket Local Docker socket.
 /// @param guest Already attested full guest ID.
 /// @param deadline Time bound for the observer.
+/// @param source The exact pinned Codex launch source the observer must read.
 /// @return The observed evidence, or a refusal for an ambiguous or unavailable source.
-export auto collect(std::filesystem::path const& socket, std::string_view guest, std::chrono::steady_clock::time_point deadline)
-    -> std::expected<evidence, std::string>;
+export auto collect(std::filesystem::path const& socket, std::string_view guest, std::chrono::steady_clock::time_point deadline,
+                    launch_source source = launch_source::interactive) -> std::expected<evidence, std::string>;
 
 /// Preserves a completed rollout in the guest and frees its active slot for the next task.
 /// @param socket Local Docker socket.

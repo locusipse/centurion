@@ -13,7 +13,7 @@ constexpr auto root   = "/home/node/codex/sessions";
 constexpr auto reader = R"js(
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const root = process.argv[1];
+const [root, expectedSource] = process.argv.slice(1);
 const uid = process.getuid();
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const shape = [/^\d{4}$/, /^\d{2}$/, /^\d{2}$/];
@@ -62,7 +62,7 @@ try {
   for (const [i, line] of (files.length ? read(files[0]) : []).entries()) {
     const {type,payload:p,timestamp} = JSON.parse(line);
     if (i === 0) {
-      if(type!=='session_meta' || p.cwd!=='/fixture' || p.source!=='cli' || p.cli_version!=='0.174.0' || !uuid.test(p.id)) throw 1;
+      if(type!=='session_meta' || p.cwd!=='/fixture' || p.source!==expectedSource || p.cli_version!=='0.174.0' || !uuid.test(p.id)) throw 1;
       evidence.session = p.id;
     } else if (type === 'session_meta') throw 1;
     if (type !== 'event_msg') continue;
@@ -133,9 +133,17 @@ auto field(engine::json::value object, std::string_view key) {
 
 } // namespace
 
-auto collect(std::filesystem::path const& socket, std::string_view guest, std::chrono::steady_clock::time_point deadline)
-    -> std::expected<evidence, std::string> {
-  auto const bytes = session_docker::command(socket, node(guest, reader), deadline, 512);
+auto corroborates_exec(evidence const& observed, std::string_view thread, std::string_view digest) -> bool {
+  return observed.present_ && observed.completed_ && !thread.empty() && observed.session_ == thread && !observed.turn_.empty() &&
+         !digest.empty() && observed.prompt_sha256_ == digest && observed.timing_ && observed.timing_->started_unix_ms_ > 0 &&
+         observed.timing_->finished_unix_ms_ > observed.timing_->started_unix_ms_;
+}
+
+auto collect(std::filesystem::path const& socket, std::string_view guest, std::chrono::steady_clock::time_point deadline,
+             launch_source source) -> std::expected<evidence, std::string> {
+  auto args = node(guest, reader);
+  args.emplace_back(source == launch_source::exec ? "exec" : "cli");
+  auto const bytes = session_docker::command(socket, args, deadline, 512);
   if (!bytes) {
     return std::unexpected("Codex turn evidence could not be read");
   }

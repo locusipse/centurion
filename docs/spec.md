@@ -177,7 +177,8 @@ object has these fields.
 
 Centurion supplies the root input, a JSON object keyed by the task IDs
 below. Pass each value through as the session activity request. The host
-supplies the interactive Codex replay profile and the grants. Author manifests
+supplies the Codex profile and grants. Use `--profile codex-exec` to check
+the headless profile. The default is `codex-interactive`. Author manifests
 without grants and use the returned receipt to check each task's outcome.
 
 | Scenario | Tasks and expected positive result | Negative control |
@@ -216,16 +217,24 @@ cents. Centurion checks them before replay or guest contact and prints them
 with the fixed number of session slots. The runtime enforces one-use task
 slots and deadlines. Billing remains with the provider.
 
-Ordered Colours uses one prepared interactive Codex guest. Parallel Colours
+Use `--profile codex-exec` for the reviewed headless path. The default
+is `codex-interactive`. Ordered Colours uses one prepared guest. Parallel Colours
 uses the prepared red guest as the primary guest and requires the count and
 green IDs in `--parallel-count-guest` and `--parallel-green-guest`.
 The authored fixture uses `notes.txt` and `count.txt`, as specified by
 Workbench. The built-in regression keeps its existing filenames and prompt
-digests. Centurion repeats both replay cases with the interactive profile
+digests. Centurion repeats both replay cases with the selected profile
 and exact frozen input used for dispatch. It records the replay verdicts
 and budget in `preflight.json` and the reviewed package digest and monetary
 approval in `launch-approval.json` before contacting the guests. It also
 retains the exact reviewed `submission.json`.
+
+A completed reviewed headless receipt carries the same turn identity and
+interval fields as interactive Codex. The host validates structured stdout
+and corroborates the thread, prompt digest, and timestamps against the
+single exec rollout in guest-local temporary storage. The retained output
+excludes raw stdout and rollout text.
+[Reviewed headless decision](adr/0083-reviewed-headless-colours.md)
 
 Use `--live-terminals` to open the private read-only workflow and terminal
 feeds. After the run, `colours inspect EVIDENCE` reopens the retained

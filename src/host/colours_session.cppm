@@ -47,9 +47,11 @@ export struct preflight_report {
 /// @param candidate Reviewed workflow bundles, root and attachments.
 /// @param worker The named bundle approved to call the session activity.
 /// @param variant Which fixed Colours task set to use.
+/// @param selected The reviewed Codex profile to exercise without vendor contact.
 /// @return The two replay run IDs, or why the bundle did not pass.
 export auto preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker,
-                      scenario variant) -> std::expected<preflight_report, std::string>;
+                      scenario variant, profile selected = profile::codex_interactive)
+    -> std::expected<preflight_report, std::string>;
 
 /// The fixture's native dispatch setup. Called only after the reviewed replay evidence is retained.
 export using launch_factory =

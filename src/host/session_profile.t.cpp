@@ -147,6 +147,18 @@ TEST_CASE("the authored Workbench fixture binds its filenames and prompt digests
     CHECK_FALSE(profile::resolve({"codex", "interactive", fixture, "codex-interactive", id, legacy, 60'000}));
     CHECK_FALSE(profile::resolve({"codex", "interactive", "colours-v1", "codex-interactive", id, digest, 60'000}));
   }
+  auto const prompt = profile::approved_task("T-004", revision);
+  REQUIRE(prompt);
+  auto const digest = centurion::engine::crypto::sha256_hex(*prompt);
+  auto const exec   = profile::resolve({"codex", "headless", fixture, "codex-exec", "T-004", digest, 60'000});
+  REQUIRE(exec);
+  CHECK_FALSE(exec->interactive_prompt_);
+  CHECK(std::ranges::find(exec->argv_, "--ephemeral") == exec->argv_.end());
+  CHECK(std::ranges::find(exec->argv_, "daybreak=false") != exec->argv_.end());
+  CHECK(exec->argv_.back() == *prompt);
+  auto const legacy = centurion::engine::crypto::sha256_hex(profile::approved_task("T-004").value());
+  CHECK_FALSE(profile::resolve({"codex", "headless", "colours-v1", "codex-exec", "T-004", legacy, 60'000}));
+  CHECK_FALSE(profile::resolve({"claude", "headless", fixture, "claude-print", "T-004", digest, 60'000}));
   CHECK(profile::output_name("T-001", profile::fixture_revision::legacy) == "NOTES.md");
   CHECK(profile::output_name("T-003", profile::fixture_revision::legacy) == "COLOURS.md");
 }

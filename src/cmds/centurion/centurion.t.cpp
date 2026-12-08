@@ -517,11 +517,15 @@ return workflow.complete(json.encode(tasks))
   auto                       variant      = std::string_view{"parallel"};
   auto                       failed_check = std::string_view{};
   auto                       corrupt      = false;
+  auto                       profile      = std::string_view{"codex-interactive"};
 #ifdef CENTURION_IMPULSOR_SESSION
   enum class launch_case { replay, reject_budget, reject_sha, reject_replay, reject_guest };
   auto launch = launch_case::replay;
 #endif
   SECTION("parallel replay proves the positive join and the failed count control") {
+  }
+  SECTION("headless parallel replay exercises the same positive and negative controls") {
+    profile = "codex-exec";
   }
   SECTION("ordered replay proves red finishes before blue and rejects the failed blue receipt") {
     variant = "ordered";
@@ -569,6 +573,10 @@ return workflow.complete(json.encode(tasks))
   }
   SECTION("a passing replay retains the approval before refusing an unavailable live guest") {
     launch = launch_case::reject_guest;
+  }
+  SECTION("headless parallel launch retains its selected profile before contacting a guest") {
+    launch  = launch_case::reject_guest;
+    profile = "codex-exec";
   }
 #endif
   auto const root_contract = variant == "parallel" ? R"({"T-001":"object","T-003":"object","T-004":"object"})"
@@ -618,12 +626,12 @@ return workflow.complete(json.encode(tasks))
   }
 #ifdef CENTURION_IMPULSOR_SESSION
   if (launch != launch_case::replay) {
-    auto const result =
-        run_app(centurion::host::runtime_options(":memory:", nullptr),
-                {"colours", "run-reviewed", candidate_path.string(), (directory.path_ / "absent.sock").string(),
-                 std::string(64, 'a'), evidence.string(), "--parallel-count-guest", std::string(64, 'b'),
-                 "--parallel-green-guest", std::string(64, 'c'), "--sha256", engine::crypto::sha256_hex(*approved),
-                 "--estimated-cost-cents", launch == launch_case::reject_budget ? "30" : "10", "--approved-cost-cents", "20"});
+    auto const result = run_app(
+        centurion::host::runtime_options(":memory:", nullptr),
+        {"colours", "run-reviewed", candidate_path.string(), (directory.path_ / "absent.sock").string(), std::string(64, 'a'),
+         evidence.string(), "--parallel-count-guest", std::string(64, 'b'), "--parallel-green-guest", std::string(64, 'c'),
+         "--sha256", engine::crypto::sha256_hex(*approved), "--estimated-cost-cents",
+         launch == launch_case::reject_budget ? "30" : "10", "--approved-cost-cents", "20", "--profile", std::string{profile}});
     INFO(result.err_);
     CHECK_FALSE(std::filesystem::exists(evidence / "run.db"));
     if (launch == launch_case::reject_budget || launch == launch_case::reject_sha) {
@@ -640,7 +648,12 @@ return workflow.complete(json.encode(tasks))
         CHECK_FALSE(std::filesystem::exists(evidence / "launch-approval.json"));
       } else {
         CHECK(result.err_.contains("could not be verified as idle"));
-        CHECK(std::filesystem::is_regular_file(evidence / "preflight.json"));
+        auto preflight_file = std::ifstream{evidence / "preflight.json"};
+        REQUIRE(preflight_file.good());
+        auto const preflight_record =
+            engine::json::document::parse(std::string{std::istreambuf_iterator<char>{preflight_file}, {}});
+        REQUIRE(preflight_record);
+        CHECK(preflight_record->at_key("profile")->get<std::string>().value() == profile);
         auto retained_submission = std::ifstream{evidence / "submission.json", std::ios::binary};
         REQUIRE(retained_submission.good());
         CHECK(std::string(std::istreambuf_iterator<char>{retained_submission}, {}) == *approved);
@@ -655,9 +668,9 @@ return workflow.complete(json.encode(tasks))
     return;
   }
 #endif
-  auto const result = run_app(
-      centurion::host::runtime_options(":memory:", nullptr),
-      {"colours", "preflight", candidate_path.string(), evidence.string(), "--sha256", engine::crypto::sha256_hex(*approved)});
+  auto const result = run_app(centurion::host::runtime_options(":memory:", nullptr),
+                              {"colours", "preflight", candidate_path.string(), evidence.string(), "--sha256",
+                               engine::crypto::sha256_hex(*approved), "--profile", std::string{profile}});
   INFO(result.err_);
   if (corrupt) {
     CHECK(result.code_ == 2);

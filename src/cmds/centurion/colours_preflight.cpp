@@ -141,6 +141,17 @@ auto cents(engine::cli::arguments const& args, std::string_view name) -> std::op
 }
 #endif
 
+auto reviewed_profile(engine::cli::arguments const& args) -> std::optional<colours::profile> {
+  auto const name = args.value("profile").value_or("codex-interactive");
+  if (name == "codex-interactive") {
+    return colours::profile::codex_interactive;
+  }
+  if (name == "codex-exec") {
+    return colours::profile::codex_exec;
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 /// @cond implementation
@@ -150,8 +161,14 @@ auto colours_preflight(engine::cli::arguments const& args, engine::cli::streams&
     io.err_ << parsed.error() << '\n';
     return 2;
   }
+  auto const profile = reviewed_profile(args);
+  if (!profile) {
+    io.err_ << "Choose codex-interactive or codex-exec for reviewed Colours\n";
+    return 2;
+  }
   auto approval = args.value("sha256").value();
-  auto result = colours::preflight(args.value("evidence").value(), std::move(parsed->candidate), parsed->worker, parsed->variant);
+  auto result =
+      colours::preflight(args.value("evidence").value(), std::move(parsed->candidate), parsed->worker, parsed->variant, *profile);
   if (!result) {
     io.err_ << result.error() << '\n';
     return 1;
@@ -192,6 +209,13 @@ auto colours_run_reviewed(engine::cli::arguments const& args, engine::cli::strea
     io.err_ << parsed.error() << '\n';
     return 2;
   }
+  auto const profile = reviewed_profile(args);
+  if (!profile) {
+    io.err_ << "Choose codex-interactive or codex-exec for reviewed Colours\n";
+    return 2;
+  }
+  using client        = host::colours_live::client;
+  auto const selected = *profile == colours::profile::codex_exec ? client::codex_exec : client::codex_interactive;
   auto const parallel = parsed->variant == colours::scenario::parallel;
   auto       count    = args.value("parallel-count-guest");
   auto       green    = args.value("parallel-green-guest");
@@ -219,7 +243,7 @@ auto colours_run_reviewed(engine::cli::arguments const& args, engine::cli::strea
                                                   .guest_           = args.value("guest").value(),
                                                   .directory_       = args.value("evidence").value(),
                                                   .terminals_       = std::move(terminals),
-                                                  .client_          = host::colours_live::client::codex_interactive,
+                                                  .client_          = selected,
                                                   .parallel_guests_ = std::move(guest_ids)},
                                                  {.candidate_            = std::move(parsed->candidate),
                                                   .worker_               = std::move(parsed->worker),
