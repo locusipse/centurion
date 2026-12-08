@@ -76,7 +76,11 @@ To open that same run in Explorer while it is active, start Explorer with
 `EXPLORER_TERMINAL_SOCKET=/absolute/evidence/terminals.sock`. Use a short
 absolute evidence path to fit both Unix socket paths. The query socket is
 read-only and closes at the end of the invocation. The database remains
-in the evidence directory for later inspection.
+in the evidence directory. After the invocation ends, run
+`centurion colours inspect /absolute/evidence` to serve its retained history
+on the same `run.sock` without resuming workflows. Keep Explorer on that
+socket and scope, and set `EXPLORER_RECORDINGS_DIR=/absolute/evidence` to
+inspect the attempt's recording or artifact.
 
 ### Run Codex exec through Impulsor
 
