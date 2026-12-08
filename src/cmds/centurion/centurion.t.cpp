@@ -468,3 +468,13 @@ TEST_CASE("run watch needs a daemon and never opens the database directly") {
   CHECK_FALSE(result.err_.empty());
   CHECK_FALSE(std::filesystem::exists(path));
 }
+
+TEST_CASE("Colours inspection requires retained history before opening a socket", "[centurion][colours]") {
+  auto const directory = scratch{};
+  auto const result =
+      run_app(centurion::host::runtime_options(":memory:", nullptr), {"colours", "inspect", directory.path_.string()});
+  CHECK(result.code_ == 1);
+  CHECK(result.err_.contains("existing run.db"));
+  CHECK_FALSE(std::filesystem::exists(directory.path_ / "run.db"));
+  CHECK_FALSE(std::filesystem::exists(directory.path_ / "run.sock"));
+}

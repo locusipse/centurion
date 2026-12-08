@@ -200,7 +200,9 @@ list and reuses the selected runtime's access checks. The Colours runner
 also serves read-only engine queries from that same runtime when live
 terminals are enabled. Explorer uses its normal scoped run lookup on this
 query socket before contacting the terminal feed. Both sockets close
-when the invocation ends.
+when the invocation ends. `centurion colours inspect` reopens the private
+evidence database on the same read-only query socket for retained history.
+It does not recover or schedule attempts.
 
 ## Fan-out
 

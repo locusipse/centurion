@@ -19,6 +19,7 @@ namespace centurion::cmd::centurion {
 /// @cond implementation
 auto terminal_list(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
 auto terminal_attach(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
+auto colours_inspect(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
 /// @endcond
 
 auto version() -> std::string_view {
@@ -48,6 +49,14 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
     if (auto added = application.add(std::move(command)); !added) {
       return std::unexpected(std::move(added.error()));
     }
+  }
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"colours", "inspect"},
+          .help_        = "serve retained Colours history without executing workflows",
+          .positionals_ = {{.name_ = "evidence", .help_ = "absolute path of the private Colours evidence directory"}},
+          .handler_     = colours_inspect});
+      !added) {
+    return std::unexpected(std::move(added.error()));
   }
 #ifdef CENTURION_IMPULSOR_SESSION
   using colours_client = host::colours_live::client;
