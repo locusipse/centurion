@@ -1,0 +1,29 @@
+name: Link to a Centurion Explorer run
+description: Publish a stable hosted run or event link in the job summary.
+inputs:
+  origin:
+    description: Public HTTPS origin of the configured Explorer deployment
+    required: true
+  run-id:
+    description: Durable run ID returned by the submitting job
+    required: true
+  event-sequence:
+    description: Optional positive workflow event sequence
+    required: false
+outputs:
+  url:
+    description: Authenticated Explorer destination
+    value: ${{ steps.link.outputs.url }}
+  markdown:
+    description: Link for the caller's pull-request comment
+    value: ${{ steps.link.outputs.markdown }}
+runs:
+  using: composite
+  steps:
+    - id: link
+      shell: bash
+      env:
+        EXPLORER_ORIGIN: ${{ inputs.origin }}
+        CENTURION_RUN_ID: ${{ inputs.run-id }}
+        CENTURION_EVENT_SEQUENCE: ${{ inputs.event-sequence }}
+      run: python3 "$GITHUB_ACTION_PATH/link.py"

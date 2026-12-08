@@ -1,0 +1,30 @@
+name: Verify Explorer link action
+on:
+  pull_request:
+    paths:
+      - ".github/actions/explorer-link/**"
+      - ".github/workflows/verify-explorer-link.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check event and run URL validation
+        run: python3 -m unittest discover -s .github/actions/explorer-link
+      - name: Label the example destination
+        run: echo 'Action contract test using a reserved example origin.' >> "$GITHUB_STEP_SUMMARY"
+      - id: evidence
+        uses: ./.github/actions/explorer-link
+        with:
+          origin: https://review.example.org
+          run-id: 01a2531f-5959-7f8c-984b-affe8325fcd0
+          event-sequence: "7"
+      - name: Verify the action output
+        env:
+          URL: ${{ steps.evidence.outputs.url }}
+        run: test "$URL" = 'https://review.example.org/runs/01a2531f-5959-7f8c-984b-affe8325fcd0#event-7'
