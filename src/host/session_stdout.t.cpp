@@ -132,3 +132,25 @@ TEST_CASE("stdout classification rejects cross-vendor, empty and overlong inputs
   auto const overlong = std::string{claude_completed} + std::string(4 * 1024 * 1024, ' ');
   CHECK(classify("claude", overlong) == outcome::invalid);
 }
+
+TEST_CASE("Only validated completion publishes numeric vendor measurements", "[host][session_stdout]") {
+  centurion::host::session_stdout::measurements values;
+  CHECK(classify("codex", std::string{codex_prefix} + codex_completed, &values) == outcome::completed);
+  CHECK(values.input_tokens_ == 2);
+  CHECK(values.cache_read_tokens_ == 1);
+  CHECK(values.output_tokens_ == 3);
+  CHECK_FALSE(values.cost_usd_);
+  CHECK(classify("codex", std::string{codex_prefix} + codex_completed + "\nmalformed", &values) == outcome::invalid);
+  CHECK_FALSE(values.input_tokens_);
+  auto const measured =
+      R"({"type":"result","subtype":"success","session_id":"fixture","is_error":false,"result":"done","permission_denials":[],"usage":{"input_tokens":0,"output_tokens":3,"cache_creation_input_tokens":4,"cache_read_input_tokens":5},"total_cost_usd":0})";
+  CHECK(classify("claude", measured, &values) == outcome::completed);
+  CHECK(values.input_tokens_ == 0);
+  CHECK(values.output_tokens_ == 3);
+  CHECK(values.cache_write_tokens_ == 4);
+  CHECK(values.cache_read_tokens_ == 5);
+  CHECK(values.cost_usd_ == 0);
+  CHECK(classify("claude", claude_completed, &values) == outcome::completed);
+  CHECK_FALSE(values.cost_usd_);
+  CHECK_FALSE(values.input_tokens_);
+}

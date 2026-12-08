@@ -14,10 +14,20 @@ export enum class outcome {
   invalid,   ///< The vendor or its output was unsupported, malformed or incomplete.
 };
 
+/// Numeric measurements copied from the final, validated vendor result.
+export struct measurements {
+  std::optional<std::uint64_t> input_tokens_{};       ///< Vendor input tokens, including cache hits for Codex.
+  std::optional<std::uint64_t> output_tokens_{};      ///< Generated tokens.
+  std::optional<std::uint64_t> cache_read_tokens_{};  ///< Input tokens served from cache.
+  std::optional<std::uint64_t> cache_write_tokens_{}; ///< Claude input tokens written to cache.
+  std::optional<double>        cost_usd_{};           ///< Total cost reported by the vendor in US dollars.
+};
+
 /// Classifies one bounded Codex JSONL turn or one Claude JSON result.
 /// @param vendor The host-selected profile vendor, `codex` or `claude`.
 /// @param bytes The entire captured stdout after the transport has reached EOF.
+/// @param usage Optional output for measurements when completion is established.
 /// @return A fixed outcome. The caller must independently verify exit status and the requested effect.
-export [[nodiscard]] auto classify(std::string_view vendor, std::string_view bytes) -> outcome;
+export [[nodiscard]] auto classify(std::string_view vendor, std::string_view bytes, measurements* usage = nullptr) -> outcome;
 
 } // namespace centurion::host::session_stdout
