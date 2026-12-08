@@ -12,10 +12,7 @@ activities belong to their test host.
 
 A bundle starts with `bundle.json` and a Lua entry file. Use a new version
 when any installed bundle input changes. Child bundle definitions must be
-available to the target runtime. Use a distinct stable key for each child,
-bound concurrency to the available slots, and check and collect every
-required result. A configured concurrency limit permits overlap. Live
-activity timestamps are needed to demonstrate it.
+available to the target runtime. For child calls and runnable examples, see the [Lua authoring reference](lua.md).
 
 ## Check in a disposable database
 

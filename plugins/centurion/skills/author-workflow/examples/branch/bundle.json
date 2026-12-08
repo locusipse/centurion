@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "name": "example-branch",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v7",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {
+      "key": "string",
+      "fail": "boolean"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ]
+}

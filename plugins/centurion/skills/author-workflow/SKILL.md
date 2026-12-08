@@ -14,8 +14,8 @@ needed to qualify the workflow.
    evidence that proves it passed. Use a sequential child for dependent work
    and a bounded child group for independent work. Define branch inputs,
    stable keys, failure behavior, and which child results the parent returns.
-2. Author fresh Lua for this spec. Read the target build's Lua surface and
-   the activity contracts registered by that host. Keep decisions
+2. Author fresh Lua for this spec. Use the [Lua authoring reference](references/lua.md)
+   and the activity contracts registered by the target host. Keep decisions
    deterministic and route effects through supported activities. Make the
    workflow succeed only after its required checks pass.
 3. Write the bundle directory or directories. Keep a snapshot of the spec
