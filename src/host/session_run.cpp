@@ -215,7 +215,7 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
                                                  .result_nullable_         = false,
                                                  .effect_                  = st::activity_effect::at_most_once,
                                                  .required_capabilities_   = {capability_name},
-                                                 .max_concurrent_attempts_ = 2};
+                                                 .max_concurrent_attempts_ = invocation.concurrency_};
   auto       registered =
       (*extensions)
           ->register_extension(

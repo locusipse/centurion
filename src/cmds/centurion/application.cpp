@@ -59,6 +59,10 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
     if (codex) {
       options.push_back({.name_ = "all-tasks", .help_ = "run the full frozen three-task Colours workflow", .flag_ = true});
     }
+    if (interactive) {
+      options.push_back({.name_ = "parallel-count-guest", .help_ = "full ID of the prepared count guest"});
+      options.push_back({.name_ = "parallel-green-guest", .help_ = "full ID of the prepared green guest"});
+    }
     if (auto added =
             application.add(
                 engine::cli::command{
@@ -85,12 +89,25 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                               return interactive ? host::live_terminal::access::screen : host::live_terminal::access::metadata;
                             });
                           }
-                          auto result = host::colours_live::run({.socket_    = args.value("socket").value(),
-                                                                 .guest_     = args.value("guest").value(),
-                                                                 .directory_ = args.value("evidence").value(),
-                                                                 .terminals_ = std::move(terminals),
-                                                                 .client_    = selected,
-                                                                 .all_tasks_ = codex && args.flag("all-tasks")});
+                          auto parallel = std::optional<std::array<std::string, 2>>{};
+                          if (interactive) {
+                            auto count = args.value("parallel-count-guest");
+                            auto green = args.value("parallel-green-guest");
+                            if (count.has_value() != green.has_value()) {
+                              io.err_ << "Supply both the count and green guest IDs for the three-way fan-out\n";
+                              return 2;
+                            }
+                            if (count) {
+                              parallel = std::array{std::string{*count}, std::string{*green}};
+                            }
+                          }
+                          auto result = host::colours_live::run({.socket_          = args.value("socket").value(),
+                                                                 .guest_           = args.value("guest").value(),
+                                                                 .directory_       = args.value("evidence").value(),
+                                                                 .terminals_       = std::move(terminals),
+                                                                 .client_          = selected,
+                                                                 .parallel_guests_ = std::move(parallel),
+                                                                 .all_tasks_       = codex && args.flag("all-tasks")});
                           if (!result) {
                             io.err_ << result.error() << '\n';
                             return 1;

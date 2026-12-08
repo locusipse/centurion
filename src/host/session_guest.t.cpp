@@ -18,7 +18,11 @@ TEST_CASE("guest fixture evidence admits only a recognized bounded checkpoint", 
   CHECK(count_first->count_ == fixture::count::written);
   CHECK_FALSE(decode_checkpoint("31\nprivate"));
   CHECK_FALSE(decode_checkpoint("32\n"));
-  CHECK_FALSE(decode_checkpoint("41\n"));
+  auto const green = decode_checkpoint("40\n");
+  REQUIRE(green);
+  CHECK(green->notes_ == fixture::notes::green);
+  CHECK(green->count_ == fixture::count::absent);
+  CHECK_FALSE(decode_checkpoint("51\n"));
   CHECK_FALSE(decode_checkpoint("31"));
 }
 #endif

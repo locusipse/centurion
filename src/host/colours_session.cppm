@@ -22,11 +22,12 @@ export enum class profile {
 /// @param selected The fixed vendor and mode.
 /// @param implementation The host's configured session.run capability.
 /// @param terminals Optional private registry to expose for the lifetime of the run.
+/// @param three_way Use the independent red, count and green fan-out.
 /// @param first_task_only Run only the first fixed worker for live qualification.
 /// @return The settled run, or why the host could not establish a result.
 export [[nodiscard]] auto run(std::filesystem::path const& directory, profile selected,
                               std::shared_ptr<engine::capability::capability> implementation,
-                              std::shared_ptr<live_terminal::registry> terminals = {}, bool first_task_only = false)
-    -> std::expected<engine::store::workflow_run, std::string>;
+                              std::shared_ptr<live_terminal::registry> terminals = {}, bool first_task_only = false,
+                              bool three_way = false) -> std::expected<engine::store::workflow_run, std::string>;
 
 } // namespace centurion::host::colours_session

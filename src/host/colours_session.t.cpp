@@ -209,3 +209,48 @@ TEST_CASE("Colours exposes scoped read-only queries while a task is active", "[h
   REQUIRE(result);
   CHECK(result->status_ == centurion::engine::store::run_status::completed);
 }
+
+TEST_CASE("three-way Colours joins exactly one receipt from every independent task", "[host][colours][replay]") {
+  auto records = std::vector<replay::record>{{.input_sha256_ = std::string(codex_interactive.request_digests_[0]),
+                                              .task_sha256_  = std::string(task_digests[0]),
+                                              .fixture_      = "colours-v1",
+                                              .profile_      = "codex-interactive"},
+                                             {.input_sha256_ = std::string(codex_interactive.request_digests_[2]),
+                                              .task_sha256_  = std::string(task_digests[2]),
+                                              .fixture_      = "colours-v1",
+                                              .profile_      = "codex-interactive"},
+                                             {.input_sha256_ = "1c015b97dc52f707c9ffe4db64a051f51ef8b2d924ecd00587de2060e9e14a63",
+                                              .task_sha256_  = "2431705297b72316b36228ba559bce4ccfc3d01d3df35cb85239a26e1f2eeace",
+                                              .fixture_      = "colours-v1",
+                                              .profile_      = "codex-interactive"}};
+  auto missing = false;
+  SECTION("all three children join") {
+  }
+  SECTION("a missing receipt fails the parent") {
+    missing = true;
+    records.pop_back();
+  }
+  auto implementation = replay::make(std::move(records));
+  REQUIRE(implementation);
+  auto const directory = scratch{};
+  auto       result    = colours::run(directory.path(), colours::profile::codex_interactive, *implementation, {}, false, true);
+  REQUIRE(result);
+  if (missing) {
+    CHECK(result->status_ == centurion::engine::store::run_status::failed);
+    return;
+  }
+  REQUIRE(result->status_ == centurion::engine::store::run_status::completed);
+  REQUIRE(result->result_json_);
+  auto joined = json::document::parse(*result->result_json_);
+  REQUIRE(joined);
+  auto object = joined->root().get_object();
+  REQUIRE(object);
+  CHECK(object->size() == 3);
+  for (auto const& [lane, task] :
+       std::array{std::pair{"red", "T-001"}, std::pair{"count", "T-003"}, std::pair{"green", "T-004"}}) {
+    auto receipt = joined->at_key(lane);
+    REQUIRE(receipt);
+    CHECK(step_field(*receipt, "task") == task);
+    CHECK(step_field(*receipt, "outcome") == "completed");
+  }
+}

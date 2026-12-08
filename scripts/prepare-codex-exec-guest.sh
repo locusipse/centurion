@@ -2,6 +2,10 @@
 # Prepare the single-use Docker guest for the fixed Codex exec qualification.
 set -eu
 umask 077
+case "${1:-exec}" in
+    exec|red|count|green) guest_name="centurion-colours-codex-${1:-exec}" ;;
+    *) echo 'Usage: prepare-codex-exec-guest.sh [exec|red|count|green]' >&2; exit 2 ;;
+esac
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 curl -fsSL 'https://raw.githubusercontent.com/moby/profiles/a0fa70805f742f7da15b367770d802ea2a86c68b/seccomp/default.json' -o "$dir/base.json"
@@ -29,7 +33,7 @@ if [ -z "${DOCKER_CONTEXT:-}" ]; then endpoint=${DOCKER_HOST:-$endpoint}; fi
 case "$endpoint" in unix:///*) ;; *) echo 'Select a local Docker Unix socket.' >&2; exit 1 ;; esac
 unset DOCKER_CONTEXT
 export DOCKER_HOST="$endpoint"
-id=$(docker run -d --pull=never --name centurion-colours-codex-exec --user 1000:1000 --init \
+id=$(docker run -d --pull=never --name "$guest_name" --user 1000:1000 --init \
     --read-only --log-driver none --memory 1g --network bridge --cap-drop ALL \
     --security-opt no-new-privileges --security-opt "seccomp=$dir/codex.json" \
     --tmpfs /fixture:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700,size=16m \

@@ -20,6 +20,7 @@ export struct request {
   std::shared_ptr<engine::capability::capability> implementation_; ///< The already configured session.run v1 profile dispatcher.
   std::chrono::milliseconds                       timeout_{120'000}; ///< Bound of the root workflow wait.
   std::optional<std::filesystem::path>            bundles_{};        ///< Directory of trusted child bundles, when needed.
+  unsigned                                        concurrency_{2};   ///< Native activity slots for this fixture.
   std::optional<std::filesystem::path>            query_socket_{};   ///< Optional read-only endpoint for the lifetime of the run.
 };
 

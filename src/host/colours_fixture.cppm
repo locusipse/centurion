@@ -12,6 +12,7 @@ export enum class notes {
   empty,    ///< The provisioned Git fixture has an empty NOTES.md.
   red,      ///< T-001 wrote exactly one red line.
   red_blue, ///< T-002 appended exactly one blue line.
+  green,    ///< T-004 wrote exactly one green line.
 };
 
 /// The independent state of the count from T-003.

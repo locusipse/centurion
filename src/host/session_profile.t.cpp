@@ -127,5 +127,5 @@ TEST_CASE("Native profile resolution rejects unrecognized, mismatched and unboun
     wanted.deadline_ms_ = 60'001;
   }
   CHECK_FALSE(profile::resolve(wanted));
-  CHECK_FALSE(profile::approved_task("T-004"));
+  CHECK_FALSE(profile::approved_task("T-005"));
 }

@@ -27,6 +27,9 @@ using colours_fixture::count;
 using colours_fixture::notes;
 using session_guest::checkpoint;
 using time = std::chrono::steady_clock;
+constexpr auto parallel_names =
+    std::array{"centurion-colours-codex-red", "centurion-colours-codex-count", "centurion-colours-codex-green"};
+constexpr auto parallel_tasks = std::array{"T-001", "T-003", "T-004"};
 
 auto codex(request const& guest) -> bool {
   return guest.client_ != client::claude_print;
@@ -90,9 +93,9 @@ auto stop_guest(request const& guest) -> bool {
 }
 
 auto valid_change(std::string_view task, checkpoint before, checkpoint after) -> bool {
-  if (task == "T-001") {
-    return (before.notes_ == notes::empty || before.notes_ == notes::absent) && after.notes_ == notes::red &&
-           before.count_ == after.count_;
+  if (task == "T-001" || task == "T-004") {
+    return (before.notes_ == notes::empty || before.notes_ == notes::absent) &&
+           after.notes_ == (task == "T-004" ? notes::green : notes::red) && before.count_ == after.count_;
   }
   if (task == "T-002") {
     return before.notes_ == notes::red && after.notes_ == notes::red_blue && before.count_ == after.count_;
@@ -176,7 +179,7 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
   if (outcome == "completed") {
     // The trusted census matched these bytes exactly before reporting completion.
     auto const file    = task == "T-003" ? "COLOURS.md" : "NOTES.md";
-    auto const content = task == "T-003" ? "2\n" : task == "T-002" ? "red\nblue\n" : "red\n";
+    auto const content = task == "T-003" ? "2\n" : task == "T-002" ? "red\nblue\n" : task == "T-004" ? "green\n" : "red\n";
     if (auto artifact = retained_artifact::publish(guest.directory_, file, content)) {
       writer.key("artifacts_v1")
           .begin_array()
@@ -205,11 +208,13 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
 }
 
 class live final : public cap::capability {
-  request                    _guest;
-  std::mutex                 _mutex;
-  bool                       _halted{};
-  bool                       _reserved{};
-  cap::capability_descriptor _descriptor{
+  request                                 _guest;
+  std::string_view                        _name;
+  std::unique_ptr<async::thread_executor> _executor;
+  std::mutex                              _mutex;
+  bool                                    _halted{};
+  bool                                    _reserved{};
+  cap::capability_descriptor              _descriptor{
       .name_    = "session.run",
       .version_ = 1,
       .input_schema_digest_ =
@@ -220,7 +225,8 @@ class live final : public cap::capability {
       .implementation_       = "docker-claude-print"};
 
 public:
-  explicit live(request guest) : _guest(std::move(guest)) {
+  explicit live(request guest, std::string_view name, bool dedicated = false)
+      : _guest(std::move(guest)), _name(name), _executor(dedicated ? std::make_unique<async::thread_executor>() : nullptr) {
     _descriptor.implementation_ = implementation(_guest);
   }
 
@@ -249,10 +255,13 @@ public:
     if (!launch) {
       co_return std::unexpected(cap::capability_failure{.code_ = "profile_denied", .message_ = "unknown session request"});
     }
+    if (_executor) {
+      co_await async::resume_on(*_executor);
+    }
     auto const guard    = std::lock_guard{_mutex};
     auto const deadline = std::min(time::now() + launch->deadline_, context.deadline_.value_or(time::time_point::max()));
     if (_halted || context.cancellation_.stop_requested() ||
-        !session_docker::verify_guest(_guest.socket_, _guest.guest_, guest_name(_guest), deadline) || !idle(_guest, deadline)) {
+        !session_docker::verify_guest(_guest.socket_, _guest.guest_, _name, deadline) || !idle(_guest, deadline)) {
       co_return receipt(_guest, request.task_, "preflight_refused", {});
     }
     if (!_reserved) {
@@ -271,7 +280,9 @@ public:
       _reserved = true;
     }
     auto const before = session_guest::inspect_fixture(_guest.socket_, _guest.guest_, deadline);
-    if (!before || (request.task_ == "T-001" && before->notes_ != notes::empty && before->notes_ != notes::absent) ||
+    if (!before ||
+        ((request.task_ == "T-001" || request.task_ == "T-004") && before->notes_ != notes::empty &&
+         before->notes_ != notes::absent) ||
         (request.task_ == "T-002" && before->notes_ != notes::red) ||
         (request.task_ == "T-003" && before->count_ != count::absent)) {
       _halted = true;
@@ -333,12 +344,33 @@ public:
   }
 };
 
-} // namespace
+class parallel_live final : public cap::capability {
+  std::array<std::unique_ptr<live>, 3> _workers;
 
-auto run(request const& invocation) -> std::expected<engine::store::workflow_run, std::string> {
+public:
+  explicit parallel_live(std::array<request, 3> guests) {
+    for (std::size_t index = 0; index < _workers.size(); ++index) {
+      _workers[index] = std::make_unique<live>(std::move(guests[index]), parallel_names[index], true);
+    }
+  }
+
+  auto descriptor() const -> cap::capability_descriptor const& override {
+    return _workers.front()->descriptor();
+  }
+
+  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
+    auto const selected = std::ranges::find(parallel_tasks, read_text(input, "task"));
+    if (selected == parallel_tasks.end()) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "profile_denied", .message_ = "task has no parallel Colours guest"});
+    }
+    co_return co_await _workers[static_cast<std::size_t>(selected - parallel_tasks.begin())]->call(context, input, limits);
+  }
+};
+
+auto preflight(request const& invocation, std::string_view name) -> std::expected<void, std::string> {
   auto const deadline = time::now() + 8s;
-  if (!session_docker::verify_guest(invocation.socket_, invocation.guest_, guest_name(invocation), deadline) ||
-      !idle(invocation, deadline)) {
+  if (!session_docker::verify_guest(invocation.socket_, invocation.guest_, name, deadline) || !idle(invocation, deadline)) {
     return std::unexpected("the prepared Colours guest could not be verified as idle");
   }
   auto const authentication = std::vector<std::string>{
@@ -362,11 +394,39 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
       (fixture_before->notes_ != notes::empty && fixture_before->notes_ != notes::absent)) {
     return std::unexpected("the Colours guest does not contain a fresh Colours fixture");
   }
+  return {};
+}
+
+} // namespace
+
+auto run(request const& invocation) -> std::expected<engine::store::workflow_run, std::string> {
+  if (invocation.parallel_guests_) {
+    if (!interactive(invocation)) {
+      return std::unexpected("parallel Colours requires interactive Codex");
+    }
+    auto guests      = std::array{invocation, invocation, invocation};
+    guests[1].guest_ = (*invocation.parallel_guests_)[0];
+    guests[2].guest_ = (*invocation.parallel_guests_)[1];
+    if (guests[0].guest_ == guests[1].guest_ || guests[0].guest_ == guests[2].guest_ || guests[1].guest_ == guests[2].guest_) {
+      return std::unexpected("parallel Colours requires three distinct full guest IDs");
+    }
+    for (std::size_t index = 0; index < guests.size(); ++index) {
+      auto checked = preflight(guests[index], parallel_names[index]);
+      if (!checked) {
+        return std::unexpected(std::format("{}: {}", parallel_names[index], checked.error()));
+      }
+    }
+    return colours_session::run(invocation.directory_, colours_session::profile::codex_interactive,
+                                std::make_shared<parallel_live>(std::move(guests)), invocation.terminals_, false, true);
+  }
+  if (auto checked = preflight(invocation, guest_name(invocation)); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
   return colours_session::run(invocation.directory_,
                               interactive(invocation) ? colours_session::profile::codex_interactive
                               : codex(invocation)     ? colours_session::profile::codex_exec
                                                       : colours_session::profile::claude_print,
-                              std::make_shared<live>(invocation), invocation.terminals_,
+                              std::make_shared<live>(invocation, guest_name(invocation)), invocation.terminals_,
                               codex(invocation) && !invocation.all_tasks_);
 }
 

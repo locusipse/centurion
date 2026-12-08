@@ -39,7 +39,7 @@ try {
   if (!fs.lstatSync(path).isDirectory()) throw 1;
   const names = fs.readdirSync(path);
   if (!names.every(name => name === 'NOTES.md' || name === 'COLOURS.md')) throw 1;
-  const notes = names.includes('NOTES.md') ? match('NOTES.md', ['', 'red\n', 'red\nblue\n']) : 0;
+  const notes = names.includes('NOTES.md') ? match('NOTES.md', ['', 'red\n', 'red\nblue\n', 'green\n']) : 0;
   const count = names.includes('COLOURS.md') ? match('COLOURS.md', ['2\n']) : 0;
   process.stdout.write(String(notes) + String(count) + '\n');
 } catch {
@@ -50,8 +50,8 @@ try {
 } // namespace
 
 auto decode_checkpoint(std::string_view code) -> std::optional<checkpoint> {
-  constexpr auto states = std::array{notes::absent, notes::empty, notes::red, notes::red_blue};
-  if (code.size() != 3 || code[0] < '0' || code[0] > '3' || (code[1] != '0' && code[1] != '1') || code[2] != '\n') {
+  constexpr auto states = std::array{notes::absent, notes::empty, notes::red, notes::red_blue, notes::green};
+  if (code.size() != 3 || code[0] < '0' || code[0] > '4' || (code[1] != '0' && code[1] != '1') || code[2] != '\n') {
     return std::nullopt;
   }
   return checkpoint{.notes_ = states[static_cast<std::size_t>(code[0] - '0')],
