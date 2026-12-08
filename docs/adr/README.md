@@ -218,6 +218,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0079 — Publish approved process output per capability call](0079-publish-approved-attempt-output.md) (accepted; self-accepted)
 - [0080 — Fan out three independent Colours tasks](0080-three-way-colours.md) (accepted; self-accepted)
 - [0081 — Scoped session admission for authored Colours workflows](0081-scoped-session-admission.md) (accepted; ratified by the owner)
+- [0082 — Corroborated interactive Codex turn intervals](0082-interactive-codex-turn-intervals.md) (accepted; self-accepted)
 
 
 ### Superseded by centurion-engine
