@@ -117,7 +117,17 @@ completed the frozen three-task workflow through Impulsor in an authenticated
 guest. The fixture held the exact red and blue notes and the count of two.
 Each task retained a digest-bound metadata recording. The TUI and Explorer
 observed the same three live attempt identifiers, and Explorer cleared
-each pane after its session ended. Codex interactive acceptance remains open.
+each pane after its session ended.
+
+The interactive Codex startup probe runs the pinned client in an Impulsor
+terminal without a prompt. It checks the guest login separately from the
+rendered composer. The initial composer-shaped frame can appear before a
+sign-in overlay, so readiness requires the fixture footer, the cursor at the
+empty input, and consecutive samples. Run `centurion_host_tests '[.codex-startup]'`
+with `CENTURION_CODEX_PROBE_NAME`, `CENTURION_CODEX_PROBE_GUEST` (full ID), and
+`CENTURION_CODEX_PROBE_SOCKET` (absolute Docker socket path) set for the prepared
+Codex guest. The probe uses a guest-side deadline. Interactive prompt delivery
+and turn verification remain open.
 
 The [guest image recipe](../src/host/testdata/colours-guest/Dockerfile)
 pins the client versions. The first test harness pins the exact local image
