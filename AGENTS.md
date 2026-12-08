@@ -84,6 +84,15 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   Impulsor as a library-only source submodule ([docs/impulsor.md](docs/impulsor.md)).
 - **Docs** change in the same commit as what they describe. One source of
   truth per fact: link, never duplicate.
+- **Keep workflow authoring guidance in sync.** When a change affects the
+  author-facing Lua surface, activity or capability contracts, grants,
+  bundle format, or validation and submission commands, review the
+  [authoring plugin](plugins/centurion/) and its skills, agent instructions,
+  references and examples, along with the relevant agent guides. Apply the
+  same check when an engine pin changes one of these surfaces. Update
+  affected guidance in the same change, rerun affected examples against
+  the target runtime, and summarize the check in the PR's Verification
+  section. See [ADR-0066](docs/adr/0066-where-lua-files-and-the-authoring-skills-live.md).
 - **Docs by layer**
   ([documentation standard](https://github.com/locusipse/project-standards/blob/main/general/documentation.md#layers)):
   product content (why, for whom, in what order) goes only to the products
