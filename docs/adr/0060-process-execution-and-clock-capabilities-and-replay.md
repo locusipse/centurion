@@ -1,172 +1,161 @@
-# 0060 — The process-execution and clock capabilities, and replay from recorded calls
+# 0060 — The process-execution capability for commands in a run's worktree, and the clock
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-06
-- Author: Claude Code agent, scoping the slice after engine ADR-0014 phase 3
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Author: Claude Code agent, scoping the slice after engine ADR-0014 phase 3; revised 2026-12-08 by Claude at the owner's request
+- Accepted-by: the owner
+- Accepted-on: 2026-12-08
+- Ratification: independent
+- Ratification-evidence: the owner's instruction of 2026-12-08 to accept the revision proposed in [Centurion PR #81](https://github.com/locusipse/centurion/pull/81), after its changes were set out to him
+
+**Revised before acceptance, 2026-12-08.** As first written, this ADR made
+`process.exec` the way Claude and Codex were launched, and defined replay
+from recordings of those launches. Those calls now run through the session
+capability ([ADR-0071](0071-the-session-capability-links-the-impulsor-library.md),
+[ADR-0073](0073-bounded-impulsor-session-calls.md)), and ADR-0071 lists
+replay as not decided. This revision keeps what still holds: process
+execution for ordinary commands, and the clock. Sections keep their numbers
+so that references to them still land; §3 and §4 are withdrawn.
 
 ## Context
 
-[direction.md](../direction.md) settles the first capabilities. For the
-Claude and Codex slice they are process execution, to launch the CLIs, and
-clock, to measure latency. Credentials stay inside process execution, and
-nothing else stays in C++ (Capabilities and grants, decided 2026-12-06).
-Every Centurion capability is implemented in Centurion, against the engine's
-interface (engine ADR-0030,
-[accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+A run of the delivery chain works in a git worktree created for it, and
+each build step must run its checks there: the build and the tests
+([PRD R67, R70](https://github.com/locusipse/products/blob/main/centurion/prd.md#delivery-chain)).
+Those are ordinary commands, such as `make` or a test runner. They are not
+agent sessions and need no terminal, no model credentials and no recording
+of a screen.
 
-It also settles:
+What is already decided:
 
-- **The retry defaults.** Process execution defaults to once, and the Claude
-  and Codex activities mark their calls as fine to run again (Lua activities
-  and retries).
+- **Effects go through granted capabilities,** implemented in Centurion
+  against the engine's interface
+  ([ADR-0063](0063-effects-reach-the-world-through-granted-capabilities.md),
+  engine ADR-0030).
+- **Retries and memoization.** A finished capability call is memoized, and a
+  call that could change the world defaults to running once
+  ([ADR-0064](0064-capability-call-retries-and-memoization.md)).
 - **Secrets.** Credentials never enter Lua, and redaction happens at the
-  capability boundary, before anything is written (Secrets and retention).
-- **Where evals get their responses.** They run against recorded responses by
-  default, and live only on request; the recordings are files committed
-  beside the eval (Evals).
-- **The effect log.** Every capability call is recorded with its input and
-  output (The effect log).
+  capability boundary ([ADR-0065](0065-secrets-stay-out-of-lua-and-off-disk.md)).
+- **The effect log** records every capability call with its input and
+  output (engine ADR-0032).
+- **Agent sessions have their own capability.** `session.run` is separate
+  from `process.exec` (ADR-0073), and a whole prompt reaches a vendor's
+  agent only through it
+  ([ADR-0072](0072-whole-prompts-only-through-the-impulsor-capability.md)).
 
-Pull request #21 left a process supervisor, credential references and
-redaction, a version probe and a fixture vendor
+Pull request #21 left a process supervisor
 ([assessment](../assessments/2026-12-05-pr-21-process-supervision.md)).
-An earlier draft of this ADR, in the same pull request, used the supervisor
-inside a native model-call activity. It also had a `replay` backend that
-read committed recordings keyed by the model request. Under the owner's
-design the supervisor becomes the `process.exec` capability, and the
-backends become Lua ([ADR-0059](0059-model-calls-as-lua-activities-and-content-blocks.md)).
-So replay has to be reconciled with the effect log, which already records
-every capability call.
+It becomes this capability.
 
 ## Decision
 
 ### 1. `process.exec`
 
 The process supervisor from pull request #21, re-landed as Centurion's
-implementation of the engine's capability interface.
+implementation of the engine's capability interface. It runs one command
+and waits for it.
 
-- **Input:** `argv`; `stdin`; `files`, named inputs written into the working
-  directory before the run (for example Codex's `--output-schema` file);
-  `env`, names and values from the allowlist below; and a deadline. The
-  working directory is not an input. The capability creates a fresh, empty
-  one per call, with its own HOME and TMPDIR, and removes it afterwards, so
-  the CLI sees no repository, settings, skills, MCP servers or hooks.
-- **Output:** exit status, stdout, stderr (bounded and encoded), whether the
-  deadline hit, and the program's version from a probe cached per process.
+- **Where it runs.** In the run's worktree. The input may name a directory
+  inside the worktree; a path that resolves outside it is refused. There is
+  no fresh, empty directory: a check has to see the code it checks.
+- **Input:** `argv`; `stdin`; `cwd`, relative to the worktree; `env`, names
+  and values from the grant's allowlist; and a deadline.
+- **Output:** exit status, stdout and stderr (bounded and encoded), and
+  whether the deadline hit.
 - **Containment,** from the supervisor: its own process group, the deadline
-  (SIGTERM, then SIGKILL until the group is gone), a closed environment, and
-  signals reset before `exec`.
-- **Grant limits:** `programs`, the executables a run may start (`["claude",
-  "codex"]` for this slice); and ceilings on the deadline and output bytes.
-  The capability refuses anything outside the run's grant.
-- **Credentials are injected by the capability,** never passed in its input.
-  A credential reference in Centurion's configuration names, for each
-  program, the secret and the environment variable to set. Lua never sees the
-  value. `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are never passed unless the
-  configuration opts into API billing, so a subscription call can't quietly
-  bill at API rates. *To verify while building:* how each CLI accepts a
-  subscription login without its usual HOME, for example Claude Code's
-  long-lived token from `claude setup-token`.
-- **The record form is redacted at the boundary.** The capability returns the
-  real output to Lua and, for the effect log, a copy with every injected
-  credential value scrubbed from stdout and stderr. Injected variables appear
-  by name only.
-- **Default: once.** It could run any command. The Claude and Codex
-  activities pass `again = true`.
+  (SIGTERM, then SIGKILL until the group is gone), a closed environment
+  holding only the allowlisted variables, and signals reset before `exec`.
+- **Grant limits:** `programs`, the executables a run may start; the
+  worktree it is confined to; the environment allowlist; and ceilings on
+  the deadline and on output bytes. The capability refuses anything outside
+  the run's grant.
+- **No vendor agents.** A grant never names a vendor agent's executable,
+  such as `claude` or `codex`, and Centurion rejects a grant that does.
+  Those run through `session.run` only (ADR-0072).
+- **No credentials.** This capability injects none. If a later version
+  does, ADR-0065 governs it.
+- **The record form is bounded and redacted at the boundary.** The effect
+  log gets the input and the bounded output. A variable the configuration
+  marks secret appears by name only.
+- **Default: once.** It could run any granted command. An activity whose
+  command is safe to repeat, as a build or a test run normally is, passes
+  `again = true`.
+
+**This is not a sandbox.** The grant decides which program starts and
+where. It does not limit what that program then does: a granted `make` runs
+whatever the Makefile says, with the host's toolchains, network and file
+system. Contained execution is ADR-0040's, and comes later. Until then the
+protection is that the bundle and its grants are reviewed before the run is
+admitted.
+
+*To verify while building:* which variables a build needs in a closed
+environment (`PATH`, `HOME`, compiler and cache locations), and whether a
+shared `HOME` is acceptable or each run needs its own.
 
 ### 2. `clock`
 
 - **Output:** wall time (UTC, milliseconds) and a monotonic reading.
 - **Default: run again.** No grant limits.
-- Model-call latency is not measured with it: it comes from the
-  `process.exec` call's own record ([ADR-0059](0059-model-calls-as-lua-activities-and-content-blocks.md)
-  §4). The clock serves activities that need the time itself.
+- How long a capability call took comes from that call's own record, not
+  from the clock. The clock serves activities that need the time itself.
 
-### 3. Replay is a substitute capability, fed from recorded calls
+### 3. Replay (withdrawn)
 
-- **Replay happens at the capability, not at the model call.** For an eval
-  run, Centurion registers a replay `process.exec` in place of the real one
-  (engine ADR-0030 §3). It answers each call from a recording, and runs
-  nothing. The activity's Lua still runs in full, so argument building,
-  parsing and usage extraction are exercised on every eval, at no cost.
-- **A recording is a recorded capability call,** in the shape of an
-  effect-log row: the capability, its input digest and recorded input, and
-  its recorded output and timing. It is matched by capability and input
-  digest. Two identical calls in one activity are matched in order.
-- **A miss fails the call** as `not_recorded`, naming the input digest.
-  Replay never falls back to a live call, so a changed prompt shows up as a
-  failure and not as a silent bill.
-- **The effect log says so.** A replay substitute has its own implementation
-  label, so every replayed call is marked in the record, and in the
-  activity's metrics as `replayed`.
-- **The clock is not replayed.** It runs for real in an eval.
+Not decided by this ADR. Replay as a substitute capability fed from
+recorded calls was written for Claude and Codex calls made through
+`process.exec`. How a recorded session fits the effect log, and what the
+replay substitute is, are open in ADR-0071 and belong to the ADR that
+settles them.
 
-### 4. Recordings are files beside the eval, refreshed from the effect log
+### 4. Recordings (withdrawn)
 
-Decided by the owner on 2026-12-06.
-
-- **An eval's recorded responses are files committed beside the eval,** in
-  its data folder `testdata/<name>_eval/`
-  ([ADR-0061](0061-lua-evals-beside-the-code.md) §1). Replay reads only
-  those files.
-- **A live run refreshes them.** `centurion eval --live` runs the cases, then
-  exports each case's `process.exec` calls from the effect log, already
-  redacted at the capability boundary, into the files.
-- **An eval never reads an earlier run in the database,** so CI needs no
-  database and no login, and a changed recording shows in the pull request's
-  diff.
-- **The earlier draft's recordings, keyed by the model request, are
-  dropped.** A recording is a capability call now.
-- Recorded prompts and outputs land in the repository. A case that would
-  record something private uses inputs that are safe to commit.
+Not decided by this ADR, for the same reason. Where an eval's recordings
+live is [ADR-0061](0061-lua-evals-beside-the-code.md)'s question, and that
+ADR needs revising against §3's withdrawal before it is accepted.
 
 ### 5. Tests
 
-Pull request #21's fixture vendor, a stand-in `claude` and `codex` with
-scripted behaviours, tests `process.exec` itself and the activities' parsers
-in CI, with no login. A manual `make live-smoke` runs one real call per CLI to
-catch flag drift when a CLI updates.
+A small scripted program, built with the tests, stands in for a command: it
+exits with a chosen status, writes chosen output, sleeps past a deadline,
+ignores SIGTERM, or starts a child that outlives it. It tests the
+supervisor and the grant checks with no toolchain and no login. The grant
+tests cover a program outside `programs`, a `cwd` outside the worktree, a
+variable outside the allowlist, and a grant naming a vendor agent.
 
 ## Alternatives rejected
 
-- **The supervisor inside a native model-call activity** (the earlier draft).
-  The owner moved the backends into Lua, and process execution into a
-  capability that any activity can use.
-- **Replay at the model-call level,** keyed by the model request. It would
-  skip the Lua that builds arguments and parses output, so the code most
-  likely to break when a CLI changes would never be evaluated.
-- **The CLIs in their full agent mode,** with tools and a workspace. That is a
-  whole-task vendor agent, which direction.md rules out of Centurion; it
-  belongs to impulsor.
-- **Replay that falls back to live on a miss.** A prompt change would cost
-  money with no signal.
+- **One capability for commands and agent sessions.** ADR-0073 made
+  `session.run` its own capability, with its own grant. A session needs a
+  terminal, a recording and vendor credentials; a check needs none of them.
+- **A fresh, empty directory per call.** Right for a model call that must
+  not see a repository; wrong for a check, which exists to run against one.
+- **Waiting for a sandbox.** The delivery chain's build step needs checks
+  now, and ADR-0040's contained execution has no code. Reviewed bundles and
+  narrow grants are the control until it does.
+- **A shell string instead of `argv`.** It would put quoting and expansion
+  between the grant and what actually runs.
 
 ## Consequences
 
-- `process.exec` is the one native piece the Claude and Codex slice needs,
-  and the sandboxed exec tool (ADR-0040) can grow from it later.
-- An eval exercises the whole activity, Lua included, against recorded
-  output, for free.
-- Changing a prompt or a model invalidates its recordings, by design.
-  Re-recording is `centurion eval --live`.
-- The CLI backends are temporary. Their lossy edges are recorded per call in
-  `extras.ignored`, and the Anthropic API adapter replaces them over an HTTP
-  capability.
+- The checks activity of the delivery chain can be built on this
+  ([Centurion roadmap, delivery chain piece b](https://github.com/locusipse/products/blob/main/centurion/roadmap.md#delivery-chain)).
+- A check's result is recorded like any capability call, so a failed build
+  shows its output in the run.
+- A granted command is trusted with the host. That is stated in the spec
+  where grants are described, and it bounds what an unreviewed bundle may
+  be given.
+- [ADR-0059](0059-model-calls-as-lua-activities-and-content-blocks.md) and
+  ADR-0061 still describe Claude and Codex calls over `process.exec` and
+  replay from §3 and §4. Both need revising before they are accepted.
+- The sandboxed exec tool (ADR-0040) can grow from this supervisor later.
 
 ## References
 
-- [direction.md](../direction.md), as it stood when this ADR was written; its
-  content is now in [spec.md](../spec.md) (Capabilities and grants, Lua
-  activities and retries, The effect log, Secrets and retention, Evals,
-  Backends), [ADR-0063](0063-effects-reach-the-world-through-granted-capabilities.md),
-  [ADR-0064](0064-capability-call-retries-and-memoization.md) and
-  [ADR-0065](0065-secrets-stay-out-of-lua-and-off-disk.md).
+- [spec.md](../spec.md) (Capabilities and grants, The effect log, Secrets
+  and retention), ADR-0063, ADR-0064, ADR-0065.
 - [Assessment of pull request #21](../assessments/2026-12-05-pr-21-process-supervision.md).
-- [ADR-0059](0059-model-calls-as-lua-activities-and-content-blocks.md),
-  [ADR-0061](0061-lua-evals-beside-the-code.md), ADR-0040 (contained
-  execution).
+- ADR-0071, ADR-0072 and ADR-0073 (the session capability); ADR-0040
+  (contained execution).
 - centurion-engine: ADR-0030, ADR-0031 and ADR-0032
   ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).

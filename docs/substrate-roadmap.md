@@ -41,10 +41,10 @@ and Centurion builds on them after its pin moves.
 | b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/master/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names, on `lua-5.5-v11`. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | the same |
 | c | Accept Centurion's decisions | here | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md), [ADR-0061](adr/0061-lua-evals-beside-the-code.md) |
 | d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | — |
-| e | The `process.exec` capability, the supervisor from pull request #21 re-landed, with credential injection and redaction, its grant limits, and the fixture vendor | `src/` | ADR-0060 §1, §5 |
+| e | The `process.exec` capability, the supervisor from pull request #21 re-landed: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` | `src/` | ADR-0060 §1, §5 (revised 2026-12-08) |
 | f | The `clock` capability | `src/` | ADR-0060 §2 |
 | g | `claude_call.lua`: arguments, parsing, content blocks, `model_calls` metrics | the Lua library folder | ADR-0059 |
-| h | Replay: the substitute `process.exec`, and recordings | `src/`, the library folder | ADR-0060 §3–4 |
+| h | Replay and recordings | `src/`, the library folder | Not decided: ADR-0060 §3–4 are withdrawn, and ADR-0071 lists replay as open |
 | i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json`; then `claude_call_eval.lua` and its recordings | `src/`, the library folder | ADR-0061 |
 | j | `codex_call.lua` and `codex_call_eval.lua` | the library folder | ADR-0059, ADR-0061 |
 | k | `centurion run metrics <run>` | `src/cmds/centurion/` | ADR-0059 §4 |
