@@ -219,6 +219,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0080 — Fan out three independent Colours tasks](0080-three-way-colours.md) (accepted; self-accepted)
 - [0081 — Scoped session admission for authored Colours workflows](0081-scoped-session-admission.md) (accepted; ratified by the owner)
 - [0082 — Corroborated interactive Codex turn intervals](0082-interactive-codex-turn-intervals.md) (accepted; self-accepted)
+- [0084 — Centurion keeps its own store](0084-centurion-keeps-its-own-store.md) (proposed; ratification pending)
 - [0083 — Reviewed headless Colours](0083-reviewed-headless-colours.md) (accepted; self-accepted)
 
 
