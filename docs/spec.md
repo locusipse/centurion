@@ -51,7 +51,7 @@ Status (2026-12-07).
 | Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
 | Lua loop framework | Planned | — |
 | `centuriond` on the engine: in-process, on demand with idle cooldown, long-running | Planned | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7; engine ADR-0014 (transport) and an engine ADR for the on-demand lifecycle; [architecture](architecture.md#centuriond-and-transport) |
-| Run-event stream, TUI, web run page | Local TUI and Explorer read the daemon history. Pushed activity progress and CI links are planned. | [Live view](#live-view), [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md) |
+| Run-event stream, TUI, web run page | Local TUI and Explorer read the daemon history. Workers can publish captured stdout and stderr for an attempt. The Explorer link action adds run or event evidence to the CI job summary. General pushed activity progress remains planned. | [Live view](#live-view), [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md) |
 | PR triage loop | Planned | [PR triage loop](#pr-triage-loop) |
 | Build loop, attachments, archived-run benchmarks | Planned | [Build loop](#build-loop), [Specs, attachments and submission](#specs-attachments-and-submission), [Archived runs and re-runs](#archived-runs-and-re-runs) |
 | Loop authoring skills and agent | Planned; they live in this repository as a plugin folder (decided 2026-12-06) | [Loop authoring skills and agent](#loop-authoring-skills-and-agent); [construction plan](substrate-roadmap.md) step 9 |
