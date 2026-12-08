@@ -112,7 +112,12 @@ evidence directory. The operator signs in inside the guest before the test.
 The command records the database and sanitized casts in the evidence
 directory. Authenticated completion has yet to be verified.
 
-The [single-task Codex qualification](../README.md#run-one-codex-task-through-impulsor) completed T-001 through Impulsor in a separate authenticated guest. The host checked the red line in NOTES.md and the retained receipt identified the completed Codex exec call. The three-task Codex workflow remains to be verified live.
+The [Codex exec qualification](../README.md#run-codex-exec-through-impulsor)
+completed the frozen three-task workflow through Impulsor in an authenticated
+guest. The fixture held the exact red and blue notes and the count of two.
+Each task retained a digest-bound metadata recording. The TUI and Explorer
+observed the same three live attempt identifiers, and Explorer cleared
+each pane after its session ended. Codex interactive acceptance remains open.
 
 The [guest image recipe](../src/host/testdata/colours-guest/Dockerfile)
 pins the client versions. The first test harness pins the exact local image
