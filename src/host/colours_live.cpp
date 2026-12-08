@@ -300,10 +300,10 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
       (fixture_before->notes_ != notes::empty && fixture_before->notes_ != notes::absent)) {
     return std::unexpected("the Colours guest does not contain a fresh Colours fixture");
   }
-  return colours_session::run(invocation.directory_,
-                              invocation.codex_exec_ ? colours_session::profile::codex_exec
-                                                     : colours_session::profile::claude_print,
-                              std::make_shared<live>(invocation), invocation.terminals_, invocation.codex_exec_);
+  return colours_session::run(
+      invocation.directory_,
+      invocation.codex_exec_ ? colours_session::profile::codex_exec : colours_session::profile::claude_print,
+      std::make_shared<live>(invocation), invocation.terminals_, invocation.codex_exec_ && !invocation.codex_all_tasks_);
 }
 
 } // namespace centurion::host::colours_live

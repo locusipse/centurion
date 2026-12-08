@@ -10,11 +10,12 @@ namespace centurion::host::colours_live {
 
 /// The operator selects only a local socket, the intact guest's full ID and a new evidence directory.
 export struct request {
-  std::filesystem::path                    socket_;       ///< Unix socket of the local Docker service.
-  std::string                              guest_;        ///< Complete ID of the prepared guest.
-  std::filesystem::path                    directory_;    ///< New host-owned evidence directory.
-  std::shared_ptr<live_terminal::registry> terminals_{};  ///< Optional authorized host live registry.
-  bool                                     codex_exec_{}; ///< Run the single Codex exec qualification task.
+  std::filesystem::path                    socket_;            ///< Unix socket of the local Docker service.
+  std::string                              guest_;             ///< Complete ID of the prepared guest.
+  std::filesystem::path                    directory_;         ///< New host-owned evidence directory.
+  std::shared_ptr<live_terminal::registry> terminals_{};       ///< Optional authorized host live registry.
+  bool                                     codex_exec_{};      ///< Select the Codex exec guest and profile.
+  bool                                     codex_all_tasks_{}; ///< Run all three frozen tasks in the Codex exec profile.
 };
 
 /// Runs the selected headless Colours acceptance in its dedicated guest.

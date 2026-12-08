@@ -78,7 +78,7 @@ absolute evidence path to fit both Unix socket paths. The query socket is
 read-only and closes at the end of the invocation. The database remains
 in the evidence directory for later inspection.
 
-### Run one Codex task through Impulsor
+### Run Codex exec through Impulsor
 
 On the macOS Docker Desktop host with the pinned Colours image already installed,
 prepare a new guest. The setup prints its full ID and leaves the ordinary Codex
@@ -95,8 +95,13 @@ endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docke
 build/debug/bin/centurion colours codex-exec "${endpoint#unix://}" "$guest" "$PWD/codex-run-1"
 ```
 
-Choose a new evidence directory for each run. The host verifies the guest,
-dispatches the fixed T-001 task and checks that the fixture contains the
-expected red line. The private directory holds the run database and the
-digest-bound metadata recording. After inspecting the result, remove the
+Add `--all-tasks --live-terminals` to run the full frozen workflow and make
+the active attempts visible in both viewers. The fixture oracle checks the
+red-then-blue notes and the separate count file. Codex exec publishes attempt
+metadata and withholds terminal contents.
+
+Choose a new evidence directory for each run. With the default single-task
+command, the host verifies the guest, dispatches the fixed T-001 task and
+checks for the expected red line. The private directory holds the run database
+and the digest-bound metadata recordings. After inspecting the result, remove the
 single-use guest with `docker rm -f "$guest"`. [Codex guest decision](docs/adr/0075-codex-exec-guest.md)

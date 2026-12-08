@@ -51,6 +51,11 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
   }
 #ifdef CENTURION_IMPULSOR_SESSION
   for (bool codex : {false, true}) {
+    auto options = std::vector<engine::cli::option_spec>{
+        {.name_ = "live-terminals", .help_ = "serve the local read-only terminal feed", .flag_ = true}};
+    if (codex) {
+      options.push_back({.name_ = "all-tasks", .help_ = "run the full frozen three-task Colours workflow", .flag_ = true});
+    }
     if (auto added = application.add(engine::cli::command{
             .path_        = {"colours", codex ? "codex-exec" : "claude-print"},
             .help_        = codex ? "run one Colours task in a qualified Codex guest"
@@ -58,7 +63,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
             .positionals_ = {{.name_ = "socket", .help_ = "absolute Docker Unix socket"},
                              {.name_ = "guest", .help_ = "full ID of the isolated Colours guest"},
                              {.name_ = "evidence", .help_ = "new absolute host evidence directory"}},
-            .options_     = {{.name_ = "live-terminals", .help_ = "serve the local read-only terminal feed", .flag_ = true}},
+            .options_     = std::move(options),
             .handler_ =
                 [codex](engine::cli::arguments const& args, engine::cli::streams& io) {
                   auto terminals = std::shared_ptr<host::live_terminal::registry>{};
@@ -69,11 +74,12 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                                                                             : host::live_terminal::access::denied;
                     });
                   }
-                  auto result = host::colours_live::run({.socket_     = args.value("socket").value(),
-                                                         .guest_      = args.value("guest").value(),
-                                                         .directory_  = args.value("evidence").value(),
-                                                         .terminals_  = std::move(terminals),
-                                                         .codex_exec_ = codex});
+                  auto result = host::colours_live::run({.socket_          = args.value("socket").value(),
+                                                         .guest_           = args.value("guest").value(),
+                                                         .directory_       = args.value("evidence").value(),
+                                                         .terminals_       = std::move(terminals),
+                                                         .codex_exec_      = codex,
+                                                         .codex_all_tasks_ = codex && args.flag("all-tasks")});
                   if (!result) {
                     io.err_ << result.error() << '\n';
                     return 1;

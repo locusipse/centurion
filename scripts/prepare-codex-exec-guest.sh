@@ -36,5 +36,6 @@ id=$(docker run -d --pull=never --name centurion-colours-codex-exec --user 1000:
     --tmpfs /home/node:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700,size=128m \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m \
     sha256:c57a94e963b6a97d7e1d5f17bd8e84103d3b13b88cb68bb80fd95aa303a2b151 /bin/sleep infinity)
+docker exec "$id" mkdir -m 700 /home/node/codex
 docker exec "$id" node -e 'require("fs").writeFileSync("/home/node/codex-ca-bundle.pem", require("tls").rootCertificates.join("\n")+"\n", {mode:0o600})'
 printf '%s\n' "$id"
