@@ -20,6 +20,7 @@ namespace centurion::cmd::centurion {
 auto terminal_list(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
 auto terminal_attach(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
 auto colours_inspect(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
+auto colours_preflight(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
 /// @endcond
 
 auto version() -> std::string_view {
@@ -55,6 +56,16 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
           .help_        = "serve retained Colours history without executing workflows",
           .positionals_ = {{.name_ = "evidence", .help_ = "absolute path of the private Colours evidence directory"}},
           .handler_     = colours_inspect});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  if (auto added = application.add(
+          engine::cli::command{.path_        = {"colours", "preflight"},
+                               .help_        = "grade a reviewed Colours submission against positive and negative replay cases",
+                               .positionals_ = {{.name_ = "submission", .help_ = "reviewed submission JSON file"},
+                                                {.name_ = "evidence", .help_ = "new absolute evidence directory"}},
+                               .options_     = {{.name_ = "sha256", .help_ = "approved SHA-256 of the exact submission file"}},
+                               .handler_     = colours_preflight});
       !added) {
     return std::unexpected(std::move(added.error()));
   }

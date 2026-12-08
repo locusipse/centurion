@@ -9,8 +9,11 @@ module centurion.host.colours_session;
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.host;
 import centurion.host.live_terminal_socket;
 import centurion.host.session_profile;
+import centurion.host.session_replay;
 import centurion.host.session_run;
 
 namespace centurion::host::colours_session {
@@ -142,6 +145,117 @@ auto task_input(profile selected, std::string_view item) -> std::string {
       .value();
 }
 
+auto limits_for(profile selected) -> std::string {
+  auto const& identity = profiles.at(static_cast<std::size_t>(selected));
+  return json::writer{}
+      .begin_object()
+      .key("deadline_ms")
+      .value(deadline_ms)
+      .key("fixture")
+      .value(fixture)
+      .key("mode")
+      .value(identity.mode)
+      .key("profile")
+      .value(identity.name)
+      .key("vendor")
+      .value(identity.vendor)
+      .end_object()
+      .finish()
+      .value();
+}
+
+struct task_case {
+  std::string_view label;
+  std::string_view task;
+};
+constexpr auto ordered_tasks  = std::array{task_case{"red", "T-001"}, task_case{"blue", "T-002"}};
+constexpr auto parallel_tasks = std::array{task_case{"red", "T-001"}, task_case{"count", "T-003"}, task_case{"green", "T-004"}};
+
+auto string_field(json::value object, std::string_view key) -> std::string_view {
+  return object.at_key(key).and_then([](json::value member) { return member.get<std::string_view>(); }).value_or("");
+}
+
+auto grade_replay(std::filesystem::path const& database, engine::store::workflow_run const& root_run,
+                  std::span<task_case const> expected_tasks, std::string_view failed_task, bool ordered)
+    -> std::expected<void, std::string> {
+  namespace st = engine::store;
+  auto host    = engine::runtime::runtime::open(runtime_options(database, nullptr));
+  if (!host) {
+    return std::unexpected(std::string{host.error().message()});
+  }
+  auto runs = host->workflows().runs_page(std::nullopt, 100);
+  if (!runs) {
+    return std::unexpected(std::string{runs.error().message()});
+  }
+  auto receipts = std::map<std::string, st::capability_call, std::less<>>{};
+  for (auto const& run : *runs) {
+    if (run.root_run_id_ != root_run.id_) {
+      continue;
+    }
+    auto calls = host->effects().calls(run.id_);
+    if (!calls) {
+      return std::unexpected(std::string{calls.error().message()});
+    }
+    for (auto& call : *calls) {
+      auto receipt = json::document::parse(call.output_json_.value_or(""));
+      if (!receipt || call.implementation_ != "replay" || call.state_ != st::call_state::finished || !call.finished_at_) {
+        return std::unexpected("a session call has no settled replay receipt");
+      }
+      auto task     = string_field(receipt->root(), "task");
+      auto expected = task == failed_task ? "failed" : "completed";
+      if (!std::ranges::contains(expected_tasks, task, &task_case::task) ||
+          string_field(receipt->root(), "outcome") != expected || !receipts.emplace(std::string{task}, std::move(call)).second) {
+        return std::unexpected("replay returned a duplicate or unexpected session receipt");
+      }
+    }
+  }
+  if (receipts.size() != expected_tasks.size()) {
+    return std::unexpected("the workflow did not collect the full replay task set");
+  }
+  if (ordered && receipts.at("T-002").started_at_ < *receipts.at("T-001").finished_at_) {
+    return std::unexpected("blue started before the red session finished");
+  }
+  if (!ordered) {
+    auto events = host->workflows().events(root_run.id_);
+    if (!events) {
+      return std::unexpected(std::string{events.error().message()});
+    }
+    auto const joined = std::ranges::any_of(*events, [&](st::workflow_event const& event) {
+      if (event.event_type_ != "children.resolved" || !event.command_key_) {
+        return false;
+      }
+      auto group = host->workflows().child_group(root_run.id_, *event.command_key_);
+      auto items = host->workflows().child_items(root_run.id_, *event.command_key_);
+      return group && *group && (**group).concurrency_ == expected_tasks.size() && items &&
+             items->size() == expected_tasks.size() && std::ranges::all_of(expected_tasks, [&](task_case const& task) {
+               return std::ranges::any_of(*items, [&](st::child_item const& item) {
+                 return item.item_key_ == task.label && item.child_run_id_ == receipts.find(task.task)->second.run_id_;
+               });
+             });
+    });
+    if (!joined) {
+      return std::unexpected("the parent did not join the three independent replay attempts");
+    }
+  }
+  if (!failed_task.empty()) {
+    if (root_run.status_ != st::run_status::failed) {
+      return std::unexpected("the workflow did not fail for the negative replay receipt");
+    }
+    return {};
+  }
+  auto result = json::document::parse(root_run.result_json_.value_or(""));
+  if (root_run.status_ != st::run_status::completed || !result) {
+    return std::unexpected("the positive replay did not complete");
+  }
+  auto object = result->root().get_object();
+  if (!object || object->size() != expected_tasks.size() || std::ranges::any_of(expected_tasks, [&](task_case const& task) {
+        return string_field(result->root(), task.label) != task.task;
+      })) {
+    return std::unexpected("the positive workflow returned unexpected task results");
+  }
+  return {};
+}
+
 auto inputs(profile selected) -> std::array<std::string, 3> {
   auto result = std::array<std::string, tasks.size()>{};
   std::ranges::transform(tasks, result.begin(), [&](std::string_view item) { return task_input(selected, item); });
@@ -172,24 +286,9 @@ auto run(std::filesystem::path const& directory, profile selected, std::shared_p
       !write(worker_directory / "bundle.json", worker_manifest) || !write(worker_directory / "main.lua", worker)) {
     return std::unexpected("could not install the frozen Colours worker");
   }
-  auto const  requests = inputs(selected);
-  auto const& identity = profiles.at(static_cast<std::size_t>(selected));
-  auto        limits   = json::writer{}
-                             .begin_object()
-                             .key("deadline_ms")
-                             .value(deadline_ms)
-                             .key("fixture")
-                             .value(fixture)
-                             .key("mode")
-                             .value(identity.mode)
-                             .key("profile")
-                             .value(identity.name)
-                             .key("vendor")
-                             .value(identity.vendor)
-                             .end_object()
-                             .finish()
-                             .value();
-  auto        input    = std::format(R"({{"T-001":{},"T-002":{},"T-003":{}}})", requests[0], requests[1], requests[2]);
+  auto const requests = inputs(selected);
+  auto       limits   = limits_for(selected);
+  auto       input    = std::format(R"({{"T-001":{},"T-002":{},"T-003":{}}})", requests[0], requests[1], requests[2]);
   if (three_way) {
     input = std::format(R"({{"T-001":{},"T-003":{},"T-004":{}}})", requests[0], requests[2], task_input(selected, "T-004"));
   } else if (first_task_only) {
@@ -206,6 +305,81 @@ auto run(std::filesystem::path const& directory, profile selected, std::shared_p
                            .bundles_        = bundles,
                            .concurrency_    = three_way ? 3U : 2U,
                            .query_socket_   = endpoint ? std::optional{directory / "run.sock"} : std::nullopt});
+}
+
+auto preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker_name,
+               scenario variant) -> std::expected<preflight_report, std::string> {
+  auto source = std::optional<std::string>{};
+  for (auto const& bundle : candidate.bundles_) {
+    auto manifest = engine::runtime::parse_bundle_manifest(bundle.manifest_);
+    if (!manifest) {
+      return std::unexpected(std::string{manifest.error().message()});
+    }
+    if (manifest->name_ == worker_name) {
+      source = engine::crypto::sha256_hex(bundle.entry_);
+    }
+  }
+  if (!source) {
+    return std::unexpected("the approved worker is absent from the bundle inventory");
+  }
+
+  auto const ordered        = variant == scenario::ordered;
+  auto const selected_tasks = ordered ? std::span<task_case const>{ordered_tasks} : std::span<task_case const>{parallel_tasks};
+  auto       input          = json::writer{};
+  input.begin_object();
+  auto config         = session_run::preflight_request{};
+  config.limits_json_ = limits_for(profile::codex_exec);
+  config.concurrency_ = ordered ? 1U : 3U;
+  for (auto const& task : selected_tasks) {
+    auto request = task_input(profile::codex_exec, task.task);
+    auto digest  = session_replay::input_digest(request);
+    auto object  = json::document::parse(request);
+    if (!digest || !object) {
+      return std::unexpected("could not encode an approved Colours task");
+    }
+    input.key(task.task).value(object->root());
+    config.slots_.push_back({.source_sha256_ = *source, .input_sha256_ = *digest});
+    config.records_.push_back({.input_sha256_ = *digest,
+                               .task_sha256_  = engine::crypto::sha256_hex(session_profile::approved_task(task.task).value()),
+                               .fixture_      = fixture,
+                               .profile_      = "codex-exec"});
+  }
+  auto root_input = input.end_object().finish();
+  if (!root_input) {
+    return std::unexpected("could not encode the Colours fixture input");
+  }
+  candidate.input_json_ = std::move(*root_input);
+  auto approved         = session_run::submission_digest(candidate);
+  if (!approved) {
+    return std::unexpected(approved.error());
+  }
+  config.approved_sha256_ = *approved;
+  if (!directory.is_absolute() || ::mkdir(directory.c_str(), 0700) != 0) {
+    return std::unexpected("Colours preflight requires a new absolute evidence directory");
+  }
+
+  auto const run_case = [&](std::filesystem::path const& database,
+                            std::string_view             failed_task) -> std::expected<std::string, std::string> {
+    config.database_ = database;
+    auto result      = session_run::preflight(candidate, config);
+    if (!result) {
+      return std::unexpected(result.error());
+    }
+    if (auto verdict = grade_replay(database, *result, selected_tasks, failed_task, ordered); !verdict) {
+      return std::unexpected(verdict.error());
+    }
+    return result->id_;
+  };
+  auto positive = run_case(directory / "positive.db", "");
+  if (!positive) {
+    return std::unexpected("positive preflight: " + positive.error());
+  }
+  config.records_[1].result_ = session_replay::outcome::failed;
+  auto negative              = run_case(directory / "negative.db", selected_tasks[1].task);
+  if (!negative) {
+    return std::unexpected("negative preflight: " + negative.error());
+  }
+  return preflight_report{std::move(*approved), std::move(*positive), std::move(*negative)};
 }
 
 } // namespace centurion::host::colours_session
