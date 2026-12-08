@@ -5,6 +5,9 @@ export module centurion.host.colours_live;
 import std;
 import centurion.engine.store;
 import centurion.host.live_terminal;
+import centurion.host.colours_session;
+import centurion.host.session_run;
+import centurion.host.session_profile;
 
 namespace centurion::host::colours_live {
 
@@ -24,11 +27,31 @@ export struct request {
   client                                    client_{};          ///< Select the fixed vendor and mode.
   std::optional<std::array<std::string, 2>> parallel_guests_{}; ///< Count and green guest IDs after the red guest.
   bool                                      all_tasks_{};       ///< Run all three frozen tasks in a Codex profile.
+  session_profile::fixture_revision         fixture_revision_{
+      session_profile::fixture_revision::legacy}; ///< Fixed host-selected file contract.
 };
 
 /// Runs the selected Colours acceptance in its dedicated guest.
 /// @param invocation The local guest and evidence binding.
 /// @return The settled run, or a fixed message if the host could not establish it.
 export auto run(request const& invocation) -> std::expected<engine::store::workflow_run, std::string>;
+
+/// Operator-reviewed input and monetary estimate for one authored live invocation.
+export struct reviewed_launch {
+  session_run::submission   candidate_;            ///< Reviewed candidate bytes.
+  std::string               worker_;               ///< Bundle permitted to request session work.
+  colours_session::scenario variant_;              ///< Ordered or parallel fixture.
+  std::string               submission_sha256_;    ///< SHA-256 of the reviewed package.
+  std::string               submission_json_;      ///< Exact reviewed package bytes to retain.
+  std::uint64_t             estimated_cost_cents_; ///< Operator-provided estimate in USD cents.
+  std::uint64_t             approved_cost_cents_;  ///< Operator's approved estimate ceiling in USD cents.
+};
+
+/// Runs a reviewed authored Colours workflow in attested interactive Codex guests.
+/// @param invocation Local socket, guest IDs, evidence directory and optional terminal feed.
+/// @param review Reviewed submission and operator budget.
+/// @return The settled run, or the reason it could not be admitted or completed.
+export auto run_reviewed(request const& invocation, reviewed_launch review)
+    -> std::expected<engine::store::workflow_run, std::string>;
 
 } // namespace centurion::host::colours_live

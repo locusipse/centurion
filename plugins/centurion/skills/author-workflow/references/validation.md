@@ -46,5 +46,6 @@ and a done check. Report unavailable gates as blockers for live submission.
 Use the [Colours replay preflight](https://github.com/locusipse/centurion/blob/main/docs/spec.md#colours-replay-preflight)
 when authoring the ordered or parallel Colours fixture.
 Author bundle manifests without `session.run` grants and keep the root input,
-spec and acceptance checks in the handoff. The live submission route remains
-tracked in [ADR-0081](https://github.com/locusipse/centurion/blob/main/docs/adr/0081-scoped-session-admission.md).
+spec and acceptance checks in the handoff. The operator can then use
+[the reviewed Colours command](https://github.com/locusipse/centurion/blob/main/docs/spec.md#run-reviewed-colours-live)
+with the approved package digest, cost estimate, budget and prepared guests.

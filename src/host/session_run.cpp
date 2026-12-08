@@ -580,4 +580,23 @@ auto preflight(submission const& candidate, preflight_request invocation)
                      &*snapshot);
 }
 
+auto run_admitted(submission const& candidate, std::string_view approved_sha256, request const& invocation)
+    -> std::expected<engine::store::workflow_run, std::string> {
+  auto snapshot = freeze(candidate);
+  if (!snapshot) {
+    return std::unexpected(snapshot.error());
+  }
+  if (snapshot->digest != approved_sha256) {
+    return std::unexpected("live submission differs from the checked candidate digest");
+  }
+  if (!invocation.dispatch_slots_ || invocation.concurrency_ == 0 ||
+      invocation.concurrency_ > invocation.dispatch_slots_->size() || invocation.bundles_ || !invocation.source_.empty() ||
+      std::ranges::any_of(*invocation.dispatch_slots_, [&](dispatch_slot const& slot) {
+        return !std::ranges::contains(snapshot->definitions, slot.source_sha256_, &rt::bundle_manifest::source_sha256_);
+      })) {
+    return std::unexpected("live submission requires bounded slots from its frozen inventory");
+  }
+  return run_private(invocation, &*snapshot);
+}
+
 } // namespace centurion::host::session_run

@@ -21,8 +21,7 @@ namespace {
 
 namespace json = engine::json;
 
-constexpr auto fixture     = "colours-v1";
-constexpr int  deadline_ms = 60'000;
+constexpr int deadline_ms = 60'000;
 
 struct profile_identity {
   std::string_view vendor, mode, name;
@@ -122,14 +121,15 @@ auto write(std::filesystem::path const& file, std::string_view content) -> bool 
   return out.good();
 }
 
-auto task_input(profile selected, std::string_view item) -> std::string {
+auto task_input(profile selected, std::string_view item,
+                session_profile::fixture_revision revision = session_profile::fixture_revision::legacy) -> std::string {
   auto const& identity = profiles.at(static_cast<std::size_t>(selected));
   return json::writer{}
       .begin_object()
       .key("deadline_ms")
       .value(deadline_ms)
       .key("fixture")
-      .value(fixture)
+      .value(session_profile::fixture_id(revision))
       .key("mode")
       .value(identity.mode)
       .key("profile")
@@ -137,7 +137,7 @@ auto task_input(profile selected, std::string_view item) -> std::string {
       .key("task")
       .value(item)
       .key("task_sha256")
-      .value(engine::crypto::sha256_hex(session_profile::approved_task(item).value()))
+      .value(engine::crypto::sha256_hex(session_profile::approved_task(item, revision).value()))
       .key("vendor")
       .value(identity.vendor)
       .end_object()
@@ -145,14 +145,15 @@ auto task_input(profile selected, std::string_view item) -> std::string {
       .value();
 }
 
-auto limits_for(profile selected) -> std::string {
+auto limits_for(profile selected, session_profile::fixture_revision revision = session_profile::fixture_revision::legacy)
+    -> std::string {
   auto const& identity = profiles.at(static_cast<std::size_t>(selected));
   return json::writer{}
       .begin_object()
       .key("deadline_ms")
       .value(deadline_ms)
       .key("fixture")
-      .value(fixture)
+      .value(session_profile::fixture_id(revision))
       .key("mode")
       .value(identity.mode)
       .key("profile")
@@ -307,8 +308,15 @@ auto run(std::filesystem::path const& directory, profile selected, std::shared_p
                            .query_socket_   = endpoint ? std::optional{directory / "run.sock"} : std::nullopt});
 }
 
-auto preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker_name,
-               scenario variant) -> std::expected<preflight_report, std::string> {
+namespace {
+struct qualified_replay {
+  preflight_report               report;
+  session_run::preflight_request config;
+};
+
+auto qualify(std::filesystem::path const& directory, session_run::submission& candidate, std::string_view worker_name,
+             scenario variant, profile selected, session_profile::fixture_revision revision)
+    -> std::expected<qualified_replay, std::string> {
   auto source = std::optional<std::string>{};
   for (auto const& bundle : candidate.bundles_) {
     auto manifest = engine::runtime::parse_bundle_manifest(bundle.manifest_);
@@ -328,10 +336,10 @@ auto preflight(std::filesystem::path const& directory, session_run::submission c
   auto       input          = json::writer{};
   input.begin_object();
   auto config         = session_run::preflight_request{};
-  config.limits_json_ = limits_for(profile::codex_exec);
+  config.limits_json_ = limits_for(selected, revision);
   config.concurrency_ = ordered ? 1U : 3U;
   for (auto const& task : selected_tasks) {
-    auto request = task_input(profile::codex_exec, task.task);
+    auto request = task_input(selected, task.task, revision);
     auto digest  = session_replay::input_digest(request);
     auto object  = json::document::parse(request);
     if (!digest || !object) {
@@ -339,10 +347,11 @@ auto preflight(std::filesystem::path const& directory, session_run::submission c
     }
     input.key(task.task).value(object->root());
     config.slots_.push_back({.source_sha256_ = *source, .input_sha256_ = *digest});
-    config.records_.push_back({.input_sha256_ = *digest,
-                               .task_sha256_  = engine::crypto::sha256_hex(session_profile::approved_task(task.task).value()),
-                               .fixture_      = fixture,
-                               .profile_      = "codex-exec"});
+    config.records_.push_back(
+        {.input_sha256_ = *digest,
+         .task_sha256_  = engine::crypto::sha256_hex(session_profile::approved_task(task.task, revision).value()),
+         .fixture_      = std::string{session_profile::fixture_id(revision)},
+         .profile_      = std::string{profiles.at(static_cast<std::size_t>(selected)).name}});
   }
   auto root_input = input.end_object().finish();
   if (!root_input) {
@@ -379,7 +388,78 @@ auto preflight(std::filesystem::path const& directory, session_run::submission c
   if (!negative) {
     return std::unexpected("negative preflight: " + negative.error());
   }
-  return preflight_report{std::move(*approved), std::move(*positive), std::move(*negative)};
+  return qualified_replay{.report = {std::move(*approved), std::move(*positive), std::move(*negative)},
+                          .config = std::move(config)};
+}
+
+} // namespace
+
+auto preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker_name,
+               scenario variant) -> std::expected<preflight_report, std::string> {
+  return qualify(directory, candidate, worker_name, variant, profile::codex_interactive,
+                 session_profile::fixture_revision::workbench)
+      .transform([](qualified_replay&& result) { return std::move(result.report); });
+}
+
+auto run_after_preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker_name,
+                         scenario variant, profile selected, launch_factory const& launch,
+                         std::shared_ptr<live_terminal::registry> terminals, session_profile::fixture_revision revision)
+    -> std::expected<engine::store::workflow_run, std::string> {
+  if (!launch) {
+    return std::unexpected("an approved native Colours dispatcher is required");
+  }
+  auto gate = qualify(directory, candidate, worker_name, variant, selected, revision);
+  if (!gate) {
+    return std::unexpected(gate.error());
+  }
+  auto& [checked, config] = *gate;
+  auto evidence           = json::writer{}
+                                .begin_object()
+                                .key("candidate_sha256")
+                                .value(checked.candidate_sha256_)
+                                .key("positive_run_id")
+                                .value(checked.positive_run_id_)
+                                .key("negative_run_id")
+                                .value(checked.negative_run_id_)
+                                .key("profile")
+                                .value(profiles.at(static_cast<std::size_t>(selected)).name)
+                                .key("max_tasks")
+                                .value(config.slots_.size())
+                                .key("concurrency")
+                                .value(config.concurrency_)
+                                .key("session_deadline_ms")
+                                .value(deadline_ms)
+                                .key("workflow_deadline_ms")
+                                .value(config.timeout_.count())
+                                .end_object()
+                                .finish();
+  if (!evidence || !write(directory / "preflight.json", *evidence + "\n")) {
+    return std::unexpected("could not retain the checked preflight and dispatch budget");
+  }
+  auto capability = launch(checked);
+  if (!capability) {
+    return std::unexpected(capability.error());
+  }
+  auto endpoint = std::optional<live_terminal_socket::server>{};
+  if (terminals) {
+    auto listening =
+        live_terminal_socket::server::start(directory / "terminals.sock", std::move(terminals), session_run::principal_name);
+    if (!listening) {
+      return std::unexpected(listening.error());
+    }
+    endpoint.emplace(std::move(*listening));
+  }
+  return session_run::run_admitted(candidate, checked.candidate_sha256_,
+                                   {
+                                       .database_       = directory / "run.db",
+                                       .source_         = {},
+                                       .limits_json_    = std::move(config.limits_json_),
+                                       .implementation_ = std::move(*capability),
+                                       .timeout_        = config.timeout_,
+                                       .concurrency_    = config.concurrency_,
+                                       .query_socket_   = endpoint ? std::optional{directory / "run.sock"} : std::nullopt,
+                                       .dispatch_slots_ = std::move(config.slots_),
+                                   });
 }
 
 } // namespace centurion::host::colours_session

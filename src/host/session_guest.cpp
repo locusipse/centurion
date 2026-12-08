@@ -4,6 +4,7 @@ module centurion.host.session_guest;
 
 import std;
 import centurion.host.session_docker;
+import centurion.host.session_profile;
 
 namespace centurion::host::session_guest {
 namespace {
@@ -38,9 +39,10 @@ function match(name, values) {
 try {
   if (!fs.lstatSync(path).isDirectory()) throw 1;
   const names = fs.readdirSync(path);
-  if (!names.every(name => name === 'NOTES.md' || name === 'COLOURS.md')) throw 1;
-  const notes = names.includes('NOTES.md') ? match('NOTES.md', ['', 'red\n', 'red\nblue\n', 'green\n']) : 0;
-  const count = names.includes('COLOURS.md') ? match('COLOURS.md', ['2\n']) : 0;
+  const [notesFile, countFile] = process.argv.slice(1);
+  if (!names.every(name => name === notesFile || name === countFile)) throw 1;
+  const notes = names.includes(notesFile) ? match(notesFile, ['', 'red\n', 'red\nblue\n', 'green\n']) : 0;
+  const count = names.includes(countFile) ? match(countFile, ['2\n']) : 0;
   process.stdout.write(String(notes) + String(count) + '\n');
 } catch {
   process.exitCode = 1;
@@ -58,10 +60,17 @@ auto decode_checkpoint(std::string_view code) -> std::optional<checkpoint> {
                     .count_ = code[1] == '0' ? count::absent : count::written};
 }
 
-auto inspect_fixture(std::filesystem::path const& socket, std::string_view guest, std::chrono::steady_clock::time_point deadline)
-    -> std::expected<checkpoint, std::string> {
-  auto args =
-      std::vector<std::string>{"exec", std::string(guest), "/usr/bin/env", "-i", "/usr/local/bin/node", "-e", fixture_census};
+auto inspect_fixture(std::filesystem::path const& socket, std::string_view guest, std::chrono::steady_clock::time_point deadline,
+                     session_profile::fixture_revision revision) -> std::expected<checkpoint, std::string> {
+  auto args = std::vector<std::string>{"exec",
+                                       std::string(guest),
+                                       "/usr/bin/env",
+                                       "-i",
+                                       "/usr/local/bin/node",
+                                       "-e",
+                                       fixture_census,
+                                       std::string{session_profile::output_name("T-001", revision).value()},
+                                       std::string{session_profile::output_name("T-003", revision).value()}};
   auto seen = session_docker::command(socket, args, deadline, 32);
   if (auto valid = seen ? decode_checkpoint(*seen) : std::nullopt) {
     return *valid;

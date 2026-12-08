@@ -29,10 +29,29 @@ export struct launch {
   bool                                             inherit_environment_; ///< Whether the producer may inherit child variables.
 };
 
+/// File and prompt identities for the built-in regression and authored Workbench fixture.
+export enum class fixture_revision {
+  legacy,    ///< The original NOTES.md and COLOURS.md regression fixture.
+  workbench, ///< The authored notes.txt and count.txt fixture.
+};
+
+/// Return the name carried in scope and receipt records for this revision.
+/// @param revision The host-selected fixture revision.
+/// @return The fixed identity used by its grant and receipts.
+export auto fixture_id(fixture_revision revision) -> std::string_view;
+
+/// Return the fixed output file for an approved task.
+/// @param id The frozen Colours task reference.
+/// @param revision The fixture version that owns the file.
+/// @return The approved basename, or no value for an unknown task.
+export auto output_name(std::string_view id, fixture_revision revision) -> std::optional<std::string_view>;
+
 /// Looks up the canonical task prompt used by the workflow and native profile.
 /// @param id The frozen Colours task reference.
+/// @param revision The fixture version that owns the prompt.
 /// @return The static prompt, or no value for an unknown task.
-export [[nodiscard]] auto approved_task(std::string_view id) -> std::optional<std::string_view>;
+export [[nodiscard]] auto approved_task(std::string_view id, fixture_revision revision = fixture_revision::legacy)
+    -> std::optional<std::string_view>;
 
 /// Resolves the exact profile and prompt digest. The returned arguments are for the pinned guest only.
 /// @param wanted The native request identity and duration.

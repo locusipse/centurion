@@ -42,8 +42,7 @@ auto interactive(request const& guest) -> bool {
 auto guest_name(request const& guest) -> std::string_view {
   return codex(guest) ? "centurion-colours-codex-exec" : "centurion-colours-claude";
 }
-constexpr auto fixture = "colours-v1";
-auto           profile(request const& guest) -> std::string_view {
+auto profile(request const& guest) -> std::string_view {
   return interactive(guest) ? "codex-interactive" : codex(guest) ? "codex-exec" : "claude-print";
 }
 auto vendor(request const& guest) -> std::string_view {
@@ -146,7 +145,7 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
       .key("profile")
       .value(profile(guest))
       .key("fixture")
-      .value(fixture)
+      .value(session_profile::fixture_id(guest.fixture_revision_))
       .key("task")
       .value(task)
       .key("implementation")
@@ -178,7 +177,7 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
   }
   if (outcome == "completed") {
     // The trusted census matched these bytes exactly before reporting completion.
-    auto const file    = task == "T-003" ? "COLOURS.md" : "NOTES.md";
+    auto const file    = session_profile::output_name(task, guest.fixture_revision_).value();
     auto const content = task == "T-003" ? "2\n" : task == "T-002" ? "red\nblue\n" : task == "T-004" ? "green\n" : "red\n";
     if (auto artifact = retained_artifact::publish(guest.directory_, file, content)) {
       writer.key("artifacts_v1")
@@ -246,7 +245,8 @@ public:
     auto const input_object = input.get_object();
     auto const limit_object = limits.get_object();
     if (!input_object || input_object->size() != 7 || !limit_object || limit_object->size() != 5 ||
-        request.profile_ != profile(_guest) || request.deadline_ms_ > read_deadline(limits) ||
+        request.profile_ != profile(_guest) || request.fixture_ != session_profile::fixture_id(_guest.fixture_revision_) ||
+        request.deadline_ms_ > read_deadline(limits) ||
         !std::ranges::all_of(keys, [&](std::string_view key) { return read_text(input, key) == read_text(limits, key); })) {
       co_return std::unexpected(
           cap::capability_failure{.code_ = "profile_denied", .message_ = "the grant did not allow the profile"});
@@ -279,7 +279,7 @@ public:
       }
       _reserved = true;
     }
-    auto const before = session_guest::inspect_fixture(_guest.socket_, _guest.guest_, deadline);
+    auto const before = session_guest::inspect_fixture(_guest.socket_, _guest.guest_, deadline, _guest.fixture_revision_);
     if (!before ||
         ((request.task_ == "T-001" || request.task_ == "T-004") && before->notes_ != notes::empty &&
          before->notes_ != notes::absent) ||
@@ -335,7 +335,7 @@ public:
       auto const name = result.outcome_ == session_process::outcome::completed ? "guest_stopped" : outcome_name(result.outcome_);
       co_return receipt(_guest, request.task_, stopped ? name : "unknown", result.recording_sha256_, result.usage_);
     }
-    auto const after = session_guest::inspect_fixture(_guest.socket_, _guest.guest_, deadline);
+    auto const after = session_guest::inspect_fixture(_guest.socket_, _guest.guest_, deadline, _guest.fixture_revision_);
     if (!after || !valid_change(request.task_, *before, *after)) {
       _halted = true;
       co_return receipt(_guest, request.task_, "fixture_mismatch", result.recording_sha256_, result.usage_);
@@ -389,12 +389,28 @@ auto preflight(request const& invocation, std::string_view name) -> std::expecte
   if (!session_docker::command(invocation.socket_, authentication, deadline, 32)) {
     return std::unexpected("authenticate the isolated guest profile before running Colours");
   }
-  auto const fixture_before = session_guest::inspect_fixture(invocation.socket_, invocation.guest_, deadline);
+  auto const fixture_before =
+      session_guest::inspect_fixture(invocation.socket_, invocation.guest_, deadline, invocation.fixture_revision_);
   if (!fixture_before || fixture_before->count_ != count::absent ||
       (fixture_before->notes_ != notes::empty && fixture_before->notes_ != notes::absent)) {
     return std::unexpected("the Colours guest does not contain a fresh Colours fixture");
   }
   return {};
+}
+
+auto checked_parallel_guests(request const& invocation) -> std::expected<std::array<request, 3>, std::string> {
+  auto guests      = std::array{invocation, invocation, invocation};
+  guests[1].guest_ = (*invocation.parallel_guests_)[0];
+  guests[2].guest_ = (*invocation.parallel_guests_)[1];
+  if (guests[0].guest_ == guests[1].guest_ || guests[0].guest_ == guests[2].guest_ || guests[1].guest_ == guests[2].guest_) {
+    return std::unexpected("parallel Colours requires three distinct full guest IDs");
+  }
+  for (std::size_t index = 0; index < guests.size(); ++index) {
+    if (auto checked = preflight(guests[index], parallel_names[index]); !checked) {
+      return std::unexpected(std::format("{}: {}", parallel_names[index], checked.error()));
+    }
+  }
+  return guests;
 }
 
 } // namespace
@@ -404,20 +420,12 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
     if (!interactive(invocation)) {
       return std::unexpected("parallel Colours requires interactive Codex");
     }
-    auto guests      = std::array{invocation, invocation, invocation};
-    guests[1].guest_ = (*invocation.parallel_guests_)[0];
-    guests[2].guest_ = (*invocation.parallel_guests_)[1];
-    if (guests[0].guest_ == guests[1].guest_ || guests[0].guest_ == guests[2].guest_ || guests[1].guest_ == guests[2].guest_) {
-      return std::unexpected("parallel Colours requires three distinct full guest IDs");
-    }
-    for (std::size_t index = 0; index < guests.size(); ++index) {
-      auto checked = preflight(guests[index], parallel_names[index]);
-      if (!checked) {
-        return std::unexpected(std::format("{}: {}", parallel_names[index], checked.error()));
-      }
+    auto guests = checked_parallel_guests(invocation);
+    if (!guests) {
+      return std::unexpected(guests.error());
     }
     return colours_session::run(invocation.directory_, colours_session::profile::codex_interactive,
-                                std::make_shared<parallel_live>(std::move(guests)), invocation.terminals_, false, true);
+                                std::make_shared<parallel_live>(std::move(*guests)), invocation.terminals_, false, true);
   }
   if (auto checked = preflight(invocation, guest_name(invocation)); !checked) {
     return std::unexpected(std::move(checked.error()));
@@ -428,6 +436,67 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
                                                       : colours_session::profile::claude_print,
                               std::make_shared<live>(invocation, guest_name(invocation)), invocation.terminals_,
                               codex(invocation) && !invocation.all_tasks_);
+}
+
+auto run_reviewed(request const& invocation, reviewed_launch review) -> std::expected<engine::store::workflow_run, std::string> {
+  auto const parallel = review.variant_ == colours_session::scenario::parallel;
+  if (!interactive(invocation) || parallel != invocation.parallel_guests_.has_value()) {
+    return std::unexpected("authored Colours requires interactive Codex and the guest count for its scenario");
+  }
+  if (review.estimated_cost_cents_ > review.approved_cost_cents_) {
+    return std::unexpected("the estimated cost exceeds the approved budget");
+  }
+  if (review.submission_json_.empty() || engine::crypto::sha256_hex(review.submission_json_) != review.submission_sha256_) {
+    return std::unexpected("submission differs from the approved SHA-256");
+  }
+  auto prepared              = invocation;
+  prepared.fixture_revision_ = session_profile::fixture_revision::workbench;
+  auto const factory =
+      [&](colours_session::preflight_report const& checked) -> std::expected<std::shared_ptr<cap::capability>, std::string> {
+    auto approval = json::writer{}
+                        .begin_object()
+                        .key("submission_sha256")
+                        .value(review.submission_sha256_)
+                        .key("candidate_sha256")
+                        .value(checked.candidate_sha256_)
+                        .key("estimated_cost_usd_cents")
+                        .value(review.estimated_cost_cents_)
+                        .key("approved_cost_usd_cents")
+                        .value(review.approved_cost_cents_)
+                        .end_object()
+                        .finish();
+    auto output   = std::ofstream{invocation.directory_ / "launch-approval.json", std::ios::binary};
+    if (!approval) {
+      return std::unexpected("could not encode the launch approval");
+    }
+    output << *approval << '\n';
+    output.close();
+    if (!output) {
+      return std::unexpected("could not retain the launch approval");
+    }
+    auto package = std::ofstream{invocation.directory_ / "submission.json", std::ios::binary};
+    package << review.submission_json_;
+    package.close();
+    if (!package) {
+      return std::unexpected("could not retain the reviewed submission");
+    }
+    if (!parallel) {
+      auto name = guest_name(prepared);
+      if (auto checked_guest = preflight(prepared, name); !checked_guest) {
+        return std::unexpected(checked_guest.error());
+      }
+      return std::make_shared<live>(prepared, name);
+    }
+
+    auto guests = checked_parallel_guests(prepared);
+    if (!guests) {
+      return std::unexpected(guests.error());
+    }
+    return std::make_shared<parallel_live>(std::move(*guests));
+  };
+  return colours_session::run_after_preflight(invocation.directory_, std::move(review.candidate_), review.worker_,
+                                              review.variant_, colours_session::profile::codex_interactive, factory,
+                                              invocation.terminals_, prepared.fixture_revision_);
 }
 
 } // namespace centurion::host::colours_live

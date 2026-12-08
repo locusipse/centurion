@@ -517,6 +517,10 @@ return workflow.complete(json.encode(tasks))
   auto                       variant      = std::string_view{"parallel"};
   auto                       failed_check = std::string_view{};
   auto                       corrupt      = false;
+#ifdef CENTURION_IMPULSOR_SESSION
+  enum class launch_case { replay, reject_budget, reject_sha, reject_replay, reject_guest };
+  auto launch = launch_case::replay;
+#endif
   SECTION("parallel replay proves the positive join and the failed count control") {
   }
   SECTION("ordered replay proves red finishes before blue and rejects the failed blue receipt") {
@@ -549,6 +553,24 @@ return workflow.complete(json.encode(tasks))
     source.replace(check, std::string_view{R"(receipt.outcome ~= "completed")"}.size(), "false");
     failed_check = "did not fail";
   }
+#ifdef CENTURION_IMPULSOR_SESSION
+  SECTION("live launch refuses an estimate above the approved budget before replay") {
+    launch = launch_case::reject_budget;
+  }
+  SECTION("live launch refuses changed bytes before replay") {
+    launch  = launch_case::reject_sha;
+    corrupt = true;
+  }
+  SECTION("a failed replay check stops the live launch before guest contact") {
+    launch           = launch_case::reject_replay;
+    auto const check = source.find(R"(receipt.outcome ~= "completed")");
+    REQUIRE(check != std::string::npos);
+    source.replace(check, std::string_view{R"(receipt.outcome ~= "completed")"}.size(), "false");
+  }
+  SECTION("a passing replay retains the approval before refusing an unavailable live guest") {
+    launch = launch_case::reject_guest;
+  }
+#endif
   auto const root_contract = variant == "parallel" ? R"({"T-001":"object","T-003":"object","T-004":"object"})"
                                                    : R"({"T-001":"object","T-002":"object"})";
   auto const approved =
@@ -594,6 +616,45 @@ return workflow.complete(json.encode(tasks))
     }
     REQUIRE(file.good());
   }
+#ifdef CENTURION_IMPULSOR_SESSION
+  if (launch != launch_case::replay) {
+    auto const result =
+        run_app(centurion::host::runtime_options(":memory:", nullptr),
+                {"colours", "run-reviewed", candidate_path.string(), (directory.path_ / "absent.sock").string(),
+                 std::string(64, 'a'), evidence.string(), "--parallel-count-guest", std::string(64, 'b'),
+                 "--parallel-green-guest", std::string(64, 'c'), "--sha256", engine::crypto::sha256_hex(*approved),
+                 "--estimated-cost-cents", launch == launch_case::reject_budget ? "30" : "10", "--approved-cost-cents", "20"});
+    INFO(result.err_);
+    CHECK_FALSE(std::filesystem::exists(evidence / "run.db"));
+    if (launch == launch_case::reject_budget || launch == launch_case::reject_sha) {
+      CHECK(result.code_ == 2);
+      CHECK(result.err_.contains(launch == launch_case::reject_budget ? "approved USD-cent budget" : "approved SHA-256"));
+      CHECK_FALSE(std::filesystem::exists(evidence));
+    } else {
+      CHECK(result.code_ == 1);
+      CHECK(result.err_.contains("operator estimate 10 USD cents, approved ceiling 20 USD cents"));
+      CHECK(std::filesystem::is_regular_file(evidence / "positive.db"));
+      CHECK(std::filesystem::is_regular_file(evidence / "negative.db"));
+      if (launch == launch_case::reject_replay) {
+        CHECK(result.err_.contains("negative preflight"));
+        CHECK_FALSE(std::filesystem::exists(evidence / "launch-approval.json"));
+      } else {
+        CHECK(result.err_.contains("could not be verified as idle"));
+        CHECK(std::filesystem::is_regular_file(evidence / "preflight.json"));
+        auto retained_submission = std::ifstream{evidence / "submission.json", std::ios::binary};
+        REQUIRE(retained_submission.good());
+        CHECK(std::string(std::istreambuf_iterator<char>{retained_submission}, {}) == *approved);
+        auto approval_file = std::ifstream{evidence / "launch-approval.json"};
+        REQUIRE(approval_file.good());
+        auto const launch_record = engine::json::document::parse(std::string{std::istreambuf_iterator<char>{approval_file}, {}});
+        REQUIRE(launch_record.has_value());
+        CHECK(launch_record->at_key("approved_cost_usd_cents")->get<std::uint64_t>().value() == 20);
+        CHECK(launch_record->at_key("submission_sha256")->get<std::string>().value() == engine::crypto::sha256_hex(*approved));
+      }
+    }
+    return;
+  }
+#endif
   auto const result = run_app(
       centurion::host::runtime_options(":memory:", nullptr),
       {"colours", "preflight", candidate_path.string(), evidence.string(), "--sha256", engine::crypto::sha256_hex(*approved)});

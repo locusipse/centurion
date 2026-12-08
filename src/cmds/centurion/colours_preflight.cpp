@@ -15,6 +15,11 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.host.colours_session;
 import centurion.host.session_run;
+#ifdef CENTURION_IMPULSOR_SESSION
+import centurion.engine.store;
+import centurion.host.colours_live;
+import centurion.host.live_terminal;
+#endif
 
 namespace centurion::cmd::centurion {
 namespace {
@@ -65,6 +70,7 @@ struct submitted_case {
   host::session_run::submission candidate;
   std::string                   worker;
   colours::scenario             variant;
+  std::string                   reviewed_bytes{};
 };
 
 auto parse(std::string_view source) -> std::expected<submitted_case, std::string> {
@@ -101,29 +107,50 @@ auto parse(std::string_view source) -> std::expected<submitted_case, std::string
   return result;
 }
 
+auto read_approved(engine::cli::arguments const& args) -> std::expected<submitted_case, std::string> {
+  auto approval = args.value("sha256");
+  if (!approval || approval->size() != 64) {
+    return std::unexpected("Colours requires --sha256 with the reviewed submission digest");
+  }
+  auto submission = read_submission(args.value("submission").value());
+  if (!submission) {
+    return std::unexpected(submission.error());
+  }
+  if (engine::crypto::sha256_hex(*submission) != *approval) {
+    return std::unexpected("submission file differs from the approved SHA-256");
+  }
+  auto parsed = parse(*submission);
+  if (parsed) {
+    parsed->reviewed_bytes = std::move(*submission);
+  }
+  return parsed;
+}
+
+#ifdef CENTURION_IMPULSOR_SESSION
+auto cents(engine::cli::arguments const& args, std::string_view name) -> std::optional<std::uint64_t> {
+  auto input = args.value(name);
+  if (!input || input->empty()) {
+    return std::nullopt;
+  }
+  auto       amount = std::uint64_t{};
+  auto const parsed = std::from_chars(input->data(), input->data() + input->size(), amount);
+  if (parsed.ec != std::errc{} || parsed.ptr != input->data() + input->size()) {
+    return std::nullopt;
+  }
+  return amount;
+}
+#endif
+
 } // namespace
 
 /// @cond implementation
 auto colours_preflight(engine::cli::arguments const& args, engine::cli::streams& io) -> int {
-  auto approval = args.value("sha256");
-  if (!approval || approval->size() != 64) {
-    io.err_ << "Colours preflight requires --sha256 with the reviewed submission digest\n";
-    return 2;
-  }
-  auto submission = read_submission(args.value("submission").value());
-  if (!submission) {
-    io.err_ << submission.error() << '\n';
-    return 2;
-  }
-  if (engine::crypto::sha256_hex(*submission) != *approval) {
-    io.err_ << "submission file differs from the approved SHA-256\n";
-    return 2;
-  }
-  auto parsed = parse(*submission);
+  auto parsed = read_approved(args);
   if (!parsed) {
     io.err_ << parsed.error() << '\n';
     return 2;
   }
+  auto approval = args.value("sha256").value();
   auto result = colours::preflight(args.value("evidence").value(), std::move(parsed->candidate), parsed->worker, parsed->variant);
   if (!result) {
     io.err_ << result.error() << '\n';
@@ -136,7 +163,7 @@ auto colours_preflight(engine::cli::arguments const& args, engine::cli::streams&
                     .key("status")
                     .value("passed")
                     .key("submission_sha256")
-                    .value(*approval)
+                    .value(approval)
                     .key("candidate_sha256")
                     .value(result->candidate_sha256_)
                     .key("positive_run_id")
@@ -152,6 +179,78 @@ auto colours_preflight(engine::cli::arguments const& args, engine::cli::streams&
   io.out_ << *report << '\n';
   return 0;
 }
+#ifdef CENTURION_IMPULSOR_SESSION
+auto colours_run_reviewed(engine::cli::arguments const& args, engine::cli::streams& io) -> int {
+  auto estimate = cents(args, "estimated-cost-cents");
+  auto ceiling  = cents(args, "approved-cost-cents");
+  if (!estimate || !ceiling || *estimate > *ceiling) {
+    io.err_ << "Supply an approved USD-cent budget that covers the operator's estimate\n";
+    return 2;
+  }
+  auto parsed = read_approved(args);
+  if (!parsed) {
+    io.err_ << parsed.error() << '\n';
+    return 2;
+  }
+  auto const parallel = parsed->variant == colours::scenario::parallel;
+  auto       count    = args.value("parallel-count-guest");
+  auto       green    = args.value("parallel-green-guest");
+  if (count.has_value() != parallel || green.has_value() != parallel) {
+    io.err_ << "Parallel Colours requires both the count and green guest IDs; ordered Colours takes one guest\n";
+    return 2;
+  }
+  auto guest_ids = std::optional<std::array<std::string, 2>>{};
+  if (parallel) {
+    guest_ids = std::array{std::string{*count}, std::string{*green}};
+  }
+
+  io.err_ << std::format(
+                 "Colours live budget: at most {} sessions, operator estimate {} USD cents, approved ceiling {} USD cents\n",
+                 parallel ? 3 : 2, *estimate, *ceiling)
+          << std::flush;
+  auto terminals = std::shared_ptr<host::live_terminal::registry>{};
+  if (args.flag("live-terminals")) {
+    terminals = std::make_shared<host::live_terminal::registry>([](std::string_view principal, std::string_view) {
+      return principal == host::session_run::principal_name ? host::live_terminal::access::screen
+                                                            : host::live_terminal::access::denied;
+    });
+  }
+  auto result = host::colours_live::run_reviewed({.socket_          = args.value("socket").value(),
+                                                  .guest_           = args.value("guest").value(),
+                                                  .directory_       = args.value("evidence").value(),
+                                                  .terminals_       = std::move(terminals),
+                                                  .client_          = host::colours_live::client::codex_interactive,
+                                                  .parallel_guests_ = std::move(guest_ids)},
+                                                 {.candidate_            = std::move(parsed->candidate),
+                                                  .worker_               = std::move(parsed->worker),
+                                                  .variant_              = parsed->variant,
+                                                  .submission_sha256_    = std::string{args.value("sha256").value()},
+                                                  .submission_json_      = std::move(parsed->reviewed_bytes),
+                                                  .estimated_cost_cents_ = *estimate,
+                                                  .approved_cost_cents_  = *ceiling});
+  if (!result) {
+    io.err_ << result.error() << '\n';
+    return 1;
+  }
+  auto const completed = result->status_ == engine::store::run_status::completed;
+  auto       report    = json::writer{}
+                             .begin_object()
+                             .key("mode")
+                             .value("live")
+                             .key("status")
+                             .value(completed ? "completed" : "failed")
+                             .key("run_id")
+                             .value(result->id_)
+                             .end_object()
+                             .finish();
+  if (!report) {
+    io.err_ << "could not encode the live result\n";
+    return 1;
+  }
+  io.out_ << *report << '\n';
+  return completed ? 0 : 1;
+}
+#endif
 /// @endcond
 
 } // namespace centurion::cmd::centurion

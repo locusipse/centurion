@@ -1,6 +1,7 @@
 // Exercises fixed profile resolution without launching a vendor or constructing a container.
 #include <catch2/catch_test_macros.hpp>
 
+import centurion.engine.crypto;
 import centurion.host.session_profile;
 import std;
 
@@ -128,4 +129,24 @@ TEST_CASE("Native profile resolution rejects unrecognized, mismatched and unboun
   }
   CHECK_FALSE(profile::resolve(wanted));
   CHECK_FALSE(profile::approved_task("T-005"));
+}
+
+TEST_CASE("the authored Workbench fixture binds its filenames and prompt digests", "[host][session-profile]") {
+  auto const revision = profile::fixture_revision::workbench;
+  auto const fixture  = profile::fixture_id(revision);
+  CHECK(fixture == "colours-workbench-v1");
+  for (auto const id : {"T-001", "T-002", "T-003", "T-004"}) {
+    auto const expected = std::string_view{id} == "T-003" ? "count.txt" : "notes.txt";
+    CHECK(profile::output_name(id, revision) == expected);
+    auto const prompt = profile::approved_task(id, revision);
+    REQUIRE(prompt.has_value());
+    CHECK(prompt->contains(expected));
+    auto const digest = centurion::engine::crypto::sha256_hex(*prompt);
+    auto const legacy = centurion::engine::crypto::sha256_hex(profile::approved_task(id).value());
+    REQUIRE(profile::resolve({"codex", "interactive", fixture, "codex-interactive", id, digest, 60'000}));
+    CHECK_FALSE(profile::resolve({"codex", "interactive", fixture, "codex-interactive", id, legacy, 60'000}));
+    CHECK_FALSE(profile::resolve({"codex", "interactive", "colours-v1", "codex-interactive", id, digest, 60'000}));
+  }
+  CHECK(profile::output_name("T-001", profile::fixture_revision::legacy) == "NOTES.md");
+  CHECK(profile::output_name("T-003", profile::fixture_revision::legacy) == "COLOURS.md");
 }
