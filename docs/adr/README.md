@@ -221,6 +221,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0082 — Corroborated interactive Codex turn intervals](0082-interactive-codex-turn-intervals.md) (accepted; self-accepted)
 - [0083 — Reviewed headless Colours](0083-reviewed-headless-colours.md) (accepted; self-accepted)
 - [0084 — Centurion keeps its own store](0084-centurion-keeps-its-own-store.md) (accepted; ratified by the owner)
+- [0085 — The agent activity: headless Claude Code on any prompt in a run's worktree](0085-the-agent-activity.md) (proposed; ratification pending)
 - [0087 — The check activity and the process.exec and clock contracts](0087-check-activity-and-process-exec-contract.md) (accepted; ratified by the owner)
 
 

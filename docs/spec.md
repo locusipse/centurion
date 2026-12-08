@@ -773,6 +773,8 @@ private).
   [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)
   withdrew.
 - **Who may read a run** is deferred until there is a shared server.
+- **The agent activity** (headless Claude Code on any prompt in a run's
+  worktree): proposed: [ADR-0085](adr/0085-the-agent-activity.md).
 
 ## Specialized documents
 
