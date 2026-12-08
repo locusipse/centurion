@@ -2,6 +2,7 @@
 
 import std;
 import centurion.host.session_stdout;
+import centurion.host.session_codex_rollout;
 
 namespace {
 
@@ -153,4 +154,29 @@ TEST_CASE("Only validated completion publishes numeric vendor measurements", "[h
   CHECK(classify("claude", claude_completed, &values) == outcome::completed);
   CHECK_FALSE(values.cost_usd_);
   CHECK_FALSE(values.input_tokens_);
+}
+
+TEST_CASE("reviewed exec corroborates the completed stdout thread and its time interval", "[host][session_stdout]") {
+  using namespace centurion::host::session_codex_rollout;
+  auto const prefix = std::string{R"({"type":"thread.started","thread_id":"01a25626-45b0-7275-b205-3080af797985"}
+{"type":"turn.started"}
+)"};
+  auto       thread = std::string{};
+  REQUIRE(classify("codex", prefix + codex_completed, nullptr, &thread) == outcome::completed);
+  CHECK(thread == "01a25626-45b0-7275-b205-3080af797985");
+  auto observed = evidence{.session_       = thread,
+                           .turn_          = "01a25626-45b1-7cfe-8abc-b9d8e14442f5",
+                           .prompt_sha256_ = std::string(64, 'a'),
+                           .completed_     = true,
+                           .present_       = true,
+                           .timing_        = turn_interval{1796733000000, 1796733000100}};
+  CHECK(corroborates_exec(observed, thread, std::string(64, 'a')));
+  CHECK_FALSE(corroborates_exec(observed, "01a25626-45b0-7275-b205-3080af797986", std::string(64, 'a')));
+  CHECK_FALSE(corroborates_exec(observed, thread, std::string(64, 'b')));
+  observed.timing_ = turn_interval{1796733000100, 1796733000100};
+  CHECK_FALSE(corroborates_exec(observed, thread, std::string(64, 'a')));
+  observed.timing_.reset();
+  CHECK_FALSE(corroborates_exec(observed, thread, std::string(64, 'a')));
+  CHECK(classify("codex", prefix, nullptr, &thread) == outcome::invalid);
+  CHECK(thread.empty());
 }

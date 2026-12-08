@@ -80,9 +80,10 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
          field<std::uint64_t>(*usage, "output_tokens");
 }
 
-[[nodiscard]] auto codex(std::string_view bytes, measurements& usage) -> outcome {
-  auto phase = codex_phase::awaiting_thread;
-  bool fatal = false;
+[[nodiscard]] auto codex(std::string_view bytes, measurements& usage, std::string* thread) -> outcome {
+  auto phase    = codex_phase::awaiting_thread;
+  auto identity = std::string{};
+  bool fatal    = false;
 
   for (std::size_t events = 0; !bytes.empty(); ++events) {
     if (events == max_events || phase == codex_phase::completed || phase == codex_phase::failed) {
@@ -104,6 +105,14 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
     if (*type == "error" && has_text(root, "message")) {
       fatal = true;
     } else if (*type == "thread.started" && phase == codex_phase::awaiting_thread && !fatal && has_text(root, "thread_id")) {
+      if (thread) {
+        auto const value = *field<std::string_view>(root, "thread_id");
+        if (value.size() == 36U && std::ranges::all_of(value, [](char ch) {
+              return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || ch == '-';
+            })) {
+          identity = value;
+        }
+      }
       phase = codex_phase::awaiting_turn;
     } else if (*type == "turn.started" && phase == codex_phase::awaiting_turn && !fatal) {
       phase = codex_phase::active;
@@ -135,6 +144,9 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
   }
 
   if (phase == codex_phase::completed) {
+    if (thread) {
+      *thread = std::move(identity);
+    }
     return outcome::completed;
   }
   return fatal || phase == codex_phase::failed ? outcome::failed : outcome::invalid;
@@ -189,15 +201,20 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
 } // namespace
 
 /// @cond implementation
-auto classify(std::string_view vendor, std::string_view bytes, measurements* usage) -> outcome {
+auto classify(std::string_view vendor, std::string_view bytes, measurements* usage, std::string* codex_thread) -> outcome {
   if (usage) {
     *usage = {};
+  }
+  if (codex_thread) {
+    codex_thread->clear();
   }
   if (bytes.empty() || bytes.size() > max_bytes) {
     return outcome::invalid;
   }
   measurements values;
-  auto const   result = vendor == "codex" ? codex(bytes, values) : vendor == "claude" ? claude(bytes, values) : outcome::invalid;
+  auto const   result = vendor == "codex"    ? codex(bytes, values, codex_thread)
+                        : vendor == "claude" ? claude(bytes, values)
+                                             : outcome::invalid;
   if (usage && result == outcome::completed) {
     *usage = values;
   }

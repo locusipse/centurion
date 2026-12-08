@@ -67,7 +67,8 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                                .help_        = "grade a reviewed Colours submission against positive and negative replay cases",
                                .positionals_ = {{.name_ = "submission", .help_ = "reviewed submission JSON file"},
                                                 {.name_ = "evidence", .help_ = "new absolute evidence directory"}},
-                               .options_     = {{.name_ = "sha256", .help_ = "approved SHA-256 of the exact submission file"}},
+                               .options_     = {{.name_ = "sha256", .help_ = "approved SHA-256 of the exact submission file"},
+                                                {.name_ = "profile", .help_ = "codex-interactive (default) or codex-exec"}},
                                .handler_     = colours_preflight});
       !added) {
     return std::unexpected(std::move(added.error()));
@@ -75,12 +76,13 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
 #ifdef CENTURION_IMPULSOR_SESSION
   if (auto added = application.add(engine::cli::command{
           .path_        = {"colours", "run-reviewed"},
-          .help_        = "run approved authored Colours in prepared interactive Codex guests",
+          .help_        = "run approved authored Colours in prepared Codex guests",
           .positionals_ = {{.name_ = "submission", .help_ = "reviewed submission JSON file"},
                            {.name_ = "socket", .help_ = "absolute Docker Unix socket"},
                            {.name_ = "guest", .help_ = "full ID of the prepared red or ordered guest"},
                            {.name_ = "evidence", .help_ = "new absolute evidence directory"}},
           .options_     = {{.name_ = "sha256", .help_ = "approved SHA-256 of the exact submission file"},
+                           {.name_ = "profile", .help_ = "codex-interactive (default) or codex-exec"},
                            {.name_ = "estimated-cost-cents", .help_ = "operator-provided estimate in USD cents"},
                            {.name_ = "approved-cost-cents", .help_ = "approved estimate ceiling in USD cents"},
                            {.name_ = "parallel-count-guest", .help_ = "full ID of the prepared count guest"},

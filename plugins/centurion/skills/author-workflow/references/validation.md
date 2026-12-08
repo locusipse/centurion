@@ -49,3 +49,8 @@ Author bundle manifests without `session.run` grants and keep the root input,
 spec and acceptance checks in the handoff. The operator can then use
 [the reviewed Colours command](https://github.com/locusipse/centurion/blob/main/docs/spec.md#run-reviewed-colours-live)
 with the approved package digest, cost estimate, budget and prepared guests.
+
+Use the same selected Codex profile for preflight and reviewed execution.
+The host defaults to `codex-interactive`. Select `codex-exec` for headless
+Workbench runs. The approved request is supplied by the host and the
+workflow passes it through unchanged.

@@ -27,7 +27,9 @@ export struct measurements {
 /// @param vendor The host-selected profile vendor, `codex` or `claude`.
 /// @param bytes The entire captured stdout after the transport has reached EOF.
 /// @param usage Optional output for measurements when completion is established.
+/// @param codex_thread Optional output for the bounded Codex thread identity from a completed invocation.
 /// @return A fixed outcome. The caller must independently verify exit status and the requested effect.
-export [[nodiscard]] auto classify(std::string_view vendor, std::string_view bytes, measurements* usage = nullptr) -> outcome;
+export [[nodiscard]] auto classify(std::string_view vendor, std::string_view bytes, measurements* usage = nullptr,
+                                   std::string* codex_thread = nullptr) -> outcome;
 
 } // namespace centurion::host::session_stdout

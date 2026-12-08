@@ -309,7 +309,9 @@ public:
       argv.emplace_back("SSL_CERT_FILE=/home/node/codex-ca-bundle.pem");
       argv.emplace_back("CODEX_CA_CERTIFICATE=/home/node/codex-ca-bundle.pem");
     }
-    if (interactive(_guest)) {
+    auto const reviewed_exec =
+        _guest.client_ == client::codex_exec && _guest.fixture_revision_ == session_profile::fixture_revision::workbench;
+    if (interactive(_guest) || reviewed_exec) {
       argv.insert(argv.end(), {"TERM=xterm-256color", "CENTURION_CODEX_ATTEMPT=" + context.attempt_id_, "/usr/bin/timeout",
                                "--foreground", "--kill-after=1s", "60s"});
     }
@@ -329,12 +331,18 @@ public:
         .recording_limit_ = 32 * 1024,
         .live_            = session_process::observation{.feed_  = _guest.terminals_,
                                                          .owner_ = {context.run_id_, context.activity_id_, context.attempt_id_}}};
-    auto const result = interactive(_guest) ? session_process::run_codex({.launch_  = std::move(process),
-                                                                          .socket_  = _guest.socket_,
-                                                                          .guest_   = _guest.guest_,
-                                                                          .attempt_ = context.attempt_id_,
-                                                                          .prompt_  = launch->interactive_prompt_.value()})
-                                            : session_process::run(process);
+    auto const result = [&] {
+      if (!interactive(_guest) && !reviewed_exec) {
+        return session_process::run(process);
+      }
+      auto owned = session_process::codex_request{
+          .launch_  = std::move(process),
+          .socket_  = _guest.socket_,
+          .guest_   = _guest.guest_,
+          .attempt_ = context.attempt_id_,
+          .prompt_  = session_profile::approved_task(request.task_, _guest.fixture_revision_).value()};
+      return interactive(_guest) ? session_process::run_codex(owned) : session_process::run_reviewed_exec(owned);
+    }();
     if (result.outcome_ != session_process::outcome::completed || !idle(_guest, time::now() + 3s)) {
       _halted            = true;
       auto const stopped = stop_guest(_guest);
@@ -446,8 +454,8 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
 
 auto run_reviewed(request const& invocation, reviewed_launch review) -> std::expected<engine::store::workflow_run, std::string> {
   auto const parallel = review.variant_ == colours_session::scenario::parallel;
-  if (!interactive(invocation) || parallel != invocation.parallel_guests_.has_value()) {
-    return std::unexpected("authored Colours requires interactive Codex and the guest count for its scenario");
+  if (!codex(invocation) || parallel != invocation.parallel_guests_.has_value()) {
+    return std::unexpected("authored Colours requires a reviewed Codex profile and the guest count for its scenario");
   }
   if (review.estimated_cost_cents_ > review.approved_cost_cents_) {
     return std::unexpected("the estimated cost exceeds the approved budget");
@@ -500,9 +508,11 @@ auto run_reviewed(request const& invocation, reviewed_launch review) -> std::exp
     }
     return std::make_shared<parallel_live>(std::move(*guests));
   };
+  auto const selected =
+      interactive(invocation) ? colours_session::profile::codex_interactive : colours_session::profile::codex_exec;
   return colours_session::run_after_preflight(invocation.directory_, std::move(review.candidate_), review.worker_,
-                                              review.variant_, colours_session::profile::codex_interactive, factory,
-                                              invocation.terminals_, prepared.fixture_revision_);
+                                              review.variant_, selected, factory, invocation.terminals_,
+                                              prepared.fixture_revision_);
 }
 
 } // namespace centurion::host::colours_live

@@ -46,7 +46,7 @@ export enum class outcome {
   unknown,          ///< The process outcome or stop could not be established.
 };
 
-/// Metadata corroborating one completed interactive turn.
+/// Metadata corroborating one completed Codex turn.
 export struct turn_evidence {
   std::string                                         session_;       ///< Vendor session ID.
   std::string                                         turn_;          ///< Vendor turn ID.
@@ -60,7 +60,8 @@ export struct result {
   std::optional<int>           exit_code_{};        ///< The child's exit code when it exited normally.
   std::optional<std::string>   recording_sha256_{}; ///< SHA-256 of a finalized cast when available.
   session_stdout::measurements usage_{};            ///< Validated numeric vendor measurements.
-  std::optional<turn_evidence> turn_{};             ///< Verified interactive turn when available.
+  std::optional<turn_evidence> turn_{};             ///< Verified Codex turn when available.
+  std::string                  codex_thread_{};     ///< Bounded identity from validated headless stdout.
 };
 
 /// Runs a single headless process. The caller owns profile enforcement and the fixture's file oracle.
@@ -68,7 +69,7 @@ export struct result {
 /// @return The bounded process result without retained stdout or terminal text.
 export [[nodiscard]] auto run(request const& profile) -> result;
 
-/// The interactive Codex launcher runs a fixed task in one fresh, attested guest rollout slot.
+/// A Codex launcher runs a fixed task in one fresh, attested guest rollout slot.
 export struct codex_request {
   request               launch_;  ///< Native argv, deadlines and evidence policy.
   std::filesystem::path socket_;  ///< Local Docker socket.
@@ -81,5 +82,10 @@ export struct codex_request {
 /// @param profile The fixed launch and guest binding, after the host's authentication preflight.
 /// @return A bounded receipt without raw terminal or rollout contents.
 export [[nodiscard]] auto run_codex(codex_request const& profile) -> result;
+
+/// Runs one reviewed headless Codex prompt and corroborates its completed stdout thread against its rollout.
+/// @param profile The fixed launch and guest binding, after the host's authentication preflight.
+/// @return A bounded receipt without raw stdout, terminal or rollout contents.
+export [[nodiscard]] auto run_reviewed_exec(codex_request const& profile) -> result;
 
 } // namespace centurion::host::session_process

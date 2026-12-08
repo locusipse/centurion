@@ -100,9 +100,10 @@ auto wait(session::local::local_host& terminal, std::string_view id, request con
       }
       if (output->state_ == session::stdout_state::complete) {
         session_stdout::measurements usage;
-        switch (session_stdout::classify(profile.vendor_, output->bytes_, &usage)) {
+        auto                         thread = std::string{};
+        switch (session_stdout::classify(profile.vendor_, output->bytes_, &usage, &thread)) {
         case session_stdout::outcome::completed:
-          return {outcome::completed, code, {}, usage};
+          return {outcome::completed, code, {}, usage, {}, std::move(thread)};
         case session_stdout::outcome::blocked:
           return {outcome::blocked, code};
         case session_stdout::outcome::failed:
@@ -266,6 +267,33 @@ auto run(request const& profile) -> result {
   if (!result.recording_sha256_ && result.outcome_ != outcome::unknown) {
     result.outcome_ = outcome::evidence_failure;
   }
+  return result;
+}
+
+auto run_reviewed_exec(codex_request const& profile) -> result {
+  using session_codex_rollout::launch_source;
+  auto const& launch            = profile.launch_;
+  auto const  evidence_deadline = [&] { return std::min(launch.deadline_, std::chrono::steady_clock::now() + 2s); };
+  if (launch.stop_.stop_requested() || std::chrono::steady_clock::now() >= launch.deadline_) {
+    return {launch.stop_.stop_requested() ? outcome::cancelled : outcome::timed_out};
+  }
+  auto const before = session_codex_rollout::collect(profile.socket_, profile.guest_, evidence_deadline(), launch_source::exec);
+  if (!before || before->present_ || profile.prompt_.empty()) {
+    return {outcome::launch_failure};
+  }
+  auto result = run(launch);
+  if (result.outcome_ == outcome::completed) {
+    auto const observed =
+        session_codex_rollout::collect(profile.socket_, profile.guest_, evidence_deadline(), launch_source::exec);
+    if (!observed ||
+        !session_codex_rollout::corroborates_exec(*observed, result.codex_thread_, engine::crypto::sha256_hex(profile.prompt_)) ||
+        !session_codex_rollout::archive(profile.socket_, profile.guest_, profile.attempt_, evidence_deadline())) {
+      result.outcome_ = outcome::evidence_failure;
+    } else {
+      result.turn_ = turn_evidence{observed->session_, observed->turn_, observed->prompt_sha256_, observed->timing_};
+    }
+  }
+  result.codex_thread_.clear();
   return result;
 }
 

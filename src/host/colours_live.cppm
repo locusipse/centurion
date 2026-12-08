@@ -47,7 +47,7 @@ export struct reviewed_launch {
   std::uint64_t             approved_cost_cents_;  ///< Operator's approved estimate ceiling in USD cents.
 };
 
-/// Runs a reviewed authored Colours workflow in attested interactive Codex guests.
+/// Runs a reviewed authored Colours workflow in attested Codex guests.
 /// @param invocation Local socket, guest IDs, evidence directory and optional terminal feed.
 /// @param review Reviewed submission and operator budget.
 /// @return The settled run, or the reason it could not be admitted or completed.

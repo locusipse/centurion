@@ -395,9 +395,11 @@ auto qualify(std::filesystem::path const& directory, session_run::submission& ca
 } // namespace
 
 auto preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker_name,
-               scenario variant) -> std::expected<preflight_report, std::string> {
-  return qualify(directory, candidate, worker_name, variant, profile::codex_interactive,
-                 session_profile::fixture_revision::workbench)
+               scenario variant, profile selected) -> std::expected<preflight_report, std::string> {
+  if (selected != profile::codex_interactive && selected != profile::codex_exec) {
+    return std::unexpected("authored Colours requires a reviewed Codex profile");
+  }
+  return qualify(directory, candidate, worker_name, variant, selected, session_profile::fixture_revision::workbench)
       .transform([](qualified_replay&& result) { return std::move(result.report); });
 }
 
