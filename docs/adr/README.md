@@ -212,6 +212,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0073 — Bounded Impulsor session calls](0073-bounded-impulsor-session-calls.md) (accepted; ratified by the owner)
 - [0074 — Shared live terminal views](0074-shared-live-terminal-views.md) (accepted; ratified by the owner)
 - [0075 — Qualify one Codex activity in a separate guest](0075-codex-exec-guest.md) (accepted; ratified by the owner)
+- [0076 — Publish vendor measurements in the session receipt](0076-publish-vendor-usage-in-session-receipts.md) (accepted; self-accepted)
 
 ### Superseded by centurion-engine
 
