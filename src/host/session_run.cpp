@@ -17,6 +17,7 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
+import centurion.engine.transport;
 import centurion.host;
 import std;
 
@@ -247,6 +248,20 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
     if (!installed) {
       return std::unexpected(std::string{installed.error().message()});
     }
+  }
+  auto lock    = std::optional<engine::transport::daemon_lock>{};
+  auto queries = std::optional<engine::transport::server>{};
+  if (invocation.query_socket_) {
+    auto acquired = engine::transport::daemon_lock::acquire(invocation.database_);
+    if (!acquired) {
+      return std::unexpected(std::string{acquired.error().message()});
+    }
+    lock.emplace(std::move(*acquired));
+    auto serving = engine::transport::server::start(*host, *lock, {.socket_ = *invocation.query_socket_, .read_only_ = true});
+    if (!serving) {
+      return std::unexpected(std::string{serving.error().message()});
+    }
+    queries.emplace(std::move(*serving));
   }
   auto started = rt::start_script_run(
       *host, rt::script_start{.source_         = invocation.source_,

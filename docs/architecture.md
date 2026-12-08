@@ -196,8 +196,11 @@ fixed principal outside the request body. Each connection carries one
 bounded newline-delimited JSON request and response. The TUI connects to
 one socket or discovers private sockets in the immediate children of an
 operator-selected evidence directory. It resolves an attach against that
-list and reuses the selected runtime's access checks. Explorer integration
-remains planned.
+list and reuses the selected runtime's access checks. The Colours runner
+also serves read-only engine queries from that same runtime when live
+terminals are enabled. Explorer uses its normal scoped run lookup on this
+query socket before contacting the terminal feed. Both sockets close
+when the invocation ends.
 
 ## Fan-out
 
