@@ -9,6 +9,7 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.host.colours_fixture;
 import centurion.host.colours_session;
+import centurion.host.retained_artifact;
 import centurion.host.session_docker;
 import centurion.host.session_guest;
 import centurion.host.session_process;
@@ -154,6 +155,26 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
     add("cache_write_tokens", usage.cache_write_tokens_);
     add("cost_usd", usage.cost_usd_);
     writer.end_object();
+  }
+  if (outcome == "completed") {
+    // The trusted census matched these bytes exactly before reporting completion.
+    auto const file    = task == "T-003" ? "COLOURS.md" : "NOTES.md";
+    auto const content = task == "T-003" ? "2\n" : task == "T-002" ? "red\nblue\n" : "red\n";
+    if (auto artifact = retained_artifact::publish(guest.directory_, file, content)) {
+      writer.key("artifacts_v1")
+          .begin_array()
+          .begin_object()
+          .key("name")
+          .value(artifact->name_)
+          .key("sha256")
+          .value(artifact->sha256_)
+          .key("size_bytes")
+          .value(artifact->size_)
+          .end_object()
+          .end_array();
+    } else {
+      writer.key("artifact_status").value("unavailable");
+    }
   }
   auto bytes = writer.end_object().finish();
   if (bytes) {

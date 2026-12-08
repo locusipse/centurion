@@ -1,4 +1,4 @@
-# 0077 — Bind retained artifact downloads to attempt receipts
+# 0078 — Bind retained artifact downloads to attempt receipts
 
 - Status: accepted
 - Date: 2026-12-07

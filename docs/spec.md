@@ -619,3 +619,5 @@ private).
   a dated assessment of the process-supervision branch (history).
 
 A completed headless vendor response can contribute measured tokens and cost to the session receipt. Readers find the numeric fields in `model_usage` on the recorded capability output. Missing fields are unmeasured. See [ADR-0076](adr/0076-publish-vendor-usage-in-session-receipts.md) for vendor-specific accounting.
+
+A successful Colours worker can publish its verified NOTES.md or COLOURS.md checkpoint as a retained artifact in the evidence directory. The scoped capability receipt identifies its bytes. [ADR-0078](adr/0078-retained-attempt-artifacts.md)
