@@ -113,6 +113,21 @@ checks for the expected red line. The private directory holds the run database
 and the digest-bound metadata recordings. After inspecting the result, remove the
 single-use guest with `docker rm -f "$guest"`. [Codex guest decision](docs/adr/0075-codex-exec-guest.md)
 
+## Link a pull-request check to Explorer
+
+After CI submits the workflow to the tenant runtime, pass its returned run ID and the public HTTPS origin of that runtime's Explorer deployment to the composite action. The job summary links to the run. Supply `event-sequence` to open a specific event. The action also returns `markdown` for an existing PR comment and `url` for other integrations.
+
+```yaml
+- name: Link workflow evidence
+  id: evidence
+  uses: locusipse/centurion/.github/actions/explorer-link@main
+  with:
+    origin: ${{ vars.CENTURION_EXPLORER_ORIGIN }}
+    run-id: ${{ steps.submit.outputs.run_id }}
+```
+
+The configured deployment must retain the run after the job ends. The reviewer signs in through the deployment gateway when opening the link. Generating the link requires no Explorer credential.
+
 ## Publish approved process output
 
 A trusted activity worker can wrap a fixed, noninteractive command with `scripts/publish-attempt-output.py`. Supply its private evidence directory, the run, activity, attempt and position from the capability context, and one `--allow-line` per complete line released for viewers. Pass the worker-selected argv after `--`. Enable publication only on profiles that allow full capture. The wrapper preserves the child's exit status. Its bounded feed labels each line by the descriptor on which it arrived and marks withheld lines. Delete the snapshot to expire it. The recorded retry fixture exercises this path for both attempts. [Publication contract](docs/adr/0079-publish-approved-attempt-output.md)
