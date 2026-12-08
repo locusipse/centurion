@@ -1,11 +1,12 @@
 # 0060 — The process-execution capability for commands in a run's worktree, and the clock
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-06
 - Author: Claude Code agent, scoping the slice after engine ADR-0014 phase 3; revised 2026-12-08 by Claude at the owner's request
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: the owner
+- Accepted-on: 2026-12-08
+- Ratification: independent
+- Ratification-evidence: the owner's instruction of 2026-12-08 to accept the revision proposed in [Centurion PR #81](https://github.com/locusipse/centurion/pull/81), after its changes were set out to him
 
 **Revised before acceptance, 2026-12-08.** As first written, this ADR made
 `process.exec` the way Claude and Codex were launched, and defined replay
