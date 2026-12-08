@@ -23,10 +23,10 @@ storage='rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700,size=128m'
 case "$1" in
     inspect)
         # The older helper only inspects the ordinary guest.
-        if [ "$4" = '{{.Id}}' ]; then
+        if [ "$5" = '{{.Id}}' ]; then
             printf '%s\n' "$ordinary"
         else
-            case "$5" in
+            case "$6" in
                 centurion-colours-codex-exec|"$disposable")
                     printf '%s|/centurion-colours-codex-exec|%s|true|1000:1000|true|false|%s|%s\n' \
                         "$disposable" "$image" "${LOGIN_TEST_MOUNTS:-[]}" "$storage" ;;
