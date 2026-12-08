@@ -17,9 +17,16 @@ export enum class screen_state {
 /// @param text Plain rendered terminal text with line feeds between rows.
 /// @param column Zero-based cursor column, when the cursor is visible.
 /// @param row Zero-based cursor row, when the cursor is visible.
+/// @param allow_title Whether the matching turn completed and Codex may have set a title.
 /// @return The visible input state. This check alone says nothing about authentication.
-export [[nodiscard]] auto classify(std::string_view text, std::optional<std::size_t> column, std::optional<std::size_t> row)
-    -> screen_state;
+export [[nodiscard]] auto classify(std::string_view text, std::optional<std::size_t> column, std::optional<std::size_t> row,
+                                   bool allow_title = false) -> screen_state;
+
+/// Keeps only recognized fixed UI rows and the approved prompt in a viewer frame.
+/// @param text Plain rendered terminal text.
+/// @param prompt Exact host-approved prompt.
+/// @return Projected rows, or empty when nothing safe can be shown.
+export [[nodiscard]] auto project(std::string_view text, std::string_view prompt) -> std::optional<std::string>;
 
 /// Requires the empty composer to stay visible after the host's authentication check.
 /// A decision overlay latches a refusal for this terminal.

@@ -2,8 +2,8 @@
 if(CENTURION_IMPULSOR_SESSION)
   set(_centurion_host_session_test_deps
     centurion_engine::capability centurion_engine::workflow impulsor::session_library)
-  set(_centurion_host_session_interfaces colours_live.cppm session_claude_hooks.cppm session_docker.cppm session_guest.cppm session_process.cppm)
-  set(_centurion_host_session_sources colours_live.cpp session_claude_hooks.cpp session_docker.cpp session_guest.cpp session_process.cpp)
+  set(_centurion_host_session_interfaces colours_live.cppm session_codex_rollout.cppm session_claude_hooks.cppm session_docker.cppm session_guest.cppm session_process.cppm)
+  set(_centurion_host_session_sources colours_live.cpp session_codex_rollout.cpp session_claude_hooks.cpp session_docker.cpp session_guest.cpp session_process.cpp)
   set(_centurion_host_session_deps impulsor::session_library)
 endif()
 

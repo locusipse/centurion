@@ -28,18 +28,26 @@ using colours_fixture::notes;
 using session_guest::checkpoint;
 using time = std::chrono::steady_clock;
 
+auto codex(request const& guest) -> bool {
+  return guest.client_ != client::claude_print;
+}
+
+auto interactive(request const& guest) -> bool {
+  return guest.client_ == client::codex_interactive;
+}
+
 auto guest_name(request const& guest) -> std::string_view {
-  return guest.codex_exec_ ? "centurion-colours-codex-exec" : "centurion-colours-claude";
+  return codex(guest) ? "centurion-colours-codex-exec" : "centurion-colours-claude";
 }
 constexpr auto fixture = "colours-v1";
 auto           profile(request const& guest) -> std::string_view {
-  return guest.codex_exec_ ? "codex-exec" : "claude-print";
+  return interactive(guest) ? "codex-interactive" : codex(guest) ? "codex-exec" : "claude-print";
 }
 auto vendor(request const& guest) -> std::string_view {
-  return guest.codex_exec_ ? "codex" : "claude";
+  return codex(guest) ? "codex" : "claude";
 }
 auto implementation(request const& guest) -> std::string_view {
-  return guest.codex_exec_ ? "docker-codex-exec" : "docker-claude-print";
+  return interactive(guest) ? "docker-codex-interactive" : codex(guest) ? "docker-codex-exec" : "docker-claude-print";
 }
 
 auto read_text(json::value input, std::string_view key) -> std::string_view {
@@ -122,7 +130,8 @@ auto outcome_name(session_process::outcome result) -> std::string_view {
 }
 
 auto receipt(request const& guest, std::string_view task, std::string_view outcome, std::optional<std::string> const& digest,
-             session_stdout::measurements const& usage = {}) -> cap::call_outcome {
+             session_stdout::measurements const& usage = {}, std::optional<session_process::turn_evidence> const& turn = {})
+    -> cap::call_outcome {
   auto writer = json::writer{};
   writer.begin_object()
       .key("outcome")
@@ -130,7 +139,7 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
       .key("vendor")
       .value(vendor(guest))
       .key("mode")
-      .value("headless")
+      .value(interactive(guest) ? "interactive" : "headless")
       .key("profile")
       .value(profile(guest))
       .key("fixture")
@@ -141,6 +150,14 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
       .value(implementation(guest));
   if (digest) {
     writer.key("recording").value(std::string(task) + ".cast").key("recording_sha256").value(*digest);
+  }
+  if (turn) {
+    writer.key("vendor_session_id")
+        .value(turn->session_)
+        .key("vendor_turn_id")
+        .value(turn->turn_)
+        .key("prompt_sha256")
+        .value(turn->prompt_sha256_);
   }
   if (usage.input_tokens_ || usage.output_tokens_ || usage.cache_read_tokens_ || usage.cache_write_tokens_ || usage.cost_usd_) {
     writer.key("model_usage").begin_object();
@@ -261,37 +278,46 @@ public:
       co_return receipt(_guest, request.task_, "fixture_refused", {});
     }
 
-    auto argv = std::vector<std::string>{"/opt/homebrew/bin/docker",
-                                         "--config",
-                                         "/var/empty",
-                                         "--host",
-                                         "unix://" + _guest.socket_.string(),
-                                         "exec",
-                                         "--workdir",
-                                         launch->cwd_.string(),
-                                         _guest.guest_,
-                                         "/usr/bin/env",
-                                         "-i"};
+    auto argv = std::vector<std::string>{
+        "/opt/homebrew/bin/docker", "--config", "/var/empty", "--host", "unix://" + _guest.socket_.string(), "exec",
+    };
+    if (interactive(_guest)) {
+      argv.emplace_back("-it");
+    }
+    argv.insert(argv.end(), {"--workdir", launch->cwd_.string(), _guest.guest_, "/usr/bin/env", "-i"});
     for (auto const& [name, value] : launch->environment_) {
       argv.push_back(name + "=" + value);
     }
-    if (_guest.codex_exec_) {
+    if (codex(_guest)) {
       argv.emplace_back("SSL_CERT_FILE=/home/node/codex-ca-bundle.pem");
       argv.emplace_back("CODEX_CA_CERTIFICATE=/home/node/codex-ca-bundle.pem");
     }
+    if (interactive(_guest)) {
+      argv.insert(argv.end(), {"TERM=xterm-256color", "CENTURION_CODEX_ATTEMPT=" + context.attempt_id_, "/usr/bin/timeout",
+                               "--foreground", "--kill-after=1s", "60s"});
+    }
     argv.insert(argv.end(), launch->argv_.begin(), launch->argv_.end());
-    auto const result = session_process::run(
-        {.vendor_          = std::string{vendor(_guest)},
-         .fixture_         = _guest.directory_,
-         .recording_       = _guest.directory_ / (std::string(request.task_) + ".cast"),
-         .argv_            = std::move(argv),
-         .environment_     = {},
-         .deadline_        = deadline,
-         .stop_            = context.cancellation_,
-         .stdout_limit_    = 1024 * 1024,
-         .recording_limit_ = 32 * 1024,
-         .live_ = session_process::observation{.feed_  = _guest.terminals_,
-                                               .owner_ = {context.run_id_, context.activity_id_, context.attempt_id_}}});
+    if (interactive(_guest)) {
+      argv.emplace_back("--no-alt-screen");
+    }
+    auto process = session_process::request{
+        .vendor_          = std::string{vendor(_guest)},
+        .fixture_         = _guest.directory_,
+        .recording_       = _guest.directory_ / (std::string(request.task_) + ".cast"),
+        .argv_            = std::move(argv),
+        .environment_     = {},
+        .deadline_        = deadline,
+        .stop_            = context.cancellation_,
+        .stdout_limit_    = 1024 * 1024,
+        .recording_limit_ = 32 * 1024,
+        .live_            = session_process::observation{.feed_  = _guest.terminals_,
+                                                         .owner_ = {context.run_id_, context.activity_id_, context.attempt_id_}}};
+    auto const result = interactive(_guest) ? session_process::run_codex({.launch_  = std::move(process),
+                                                                          .socket_  = _guest.socket_,
+                                                                          .guest_   = _guest.guest_,
+                                                                          .attempt_ = context.attempt_id_,
+                                                                          .prompt_  = launch->interactive_prompt_.value()})
+                                            : session_process::run(process);
     if (result.outcome_ != session_process::outcome::completed || !idle(_guest, time::now() + 3s)) {
       _halted            = true;
       auto const stopped = stop_guest(_guest);
@@ -303,7 +329,7 @@ public:
       _halted = true;
       co_return receipt(_guest, request.task_, "fixture_mismatch", result.recording_sha256_, result.usage_);
     }
-    co_return receipt(_guest, request.task_, "completed", result.recording_sha256_, result.usage_);
+    co_return receipt(_guest, request.task_, "completed", result.recording_sha256_, result.usage_, result.turn_);
   }
 };
 
@@ -322,10 +348,10 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
       "-i",
       "PATH=/usr/local/bin:/usr/bin:/bin",
       "HOME=/home/node",
-      invocation.codex_exec_ ? "CODEX_HOME=/home/node/codex" : "CLAUDE_CONFIG_DIR=/home/node/claude",
+      codex(invocation) ? "CODEX_HOME=/home/node/codex" : "CLAUDE_CONFIG_DIR=/home/node/claude",
       "/usr/local/bin/node",
       "-e",
-      invocation.codex_exec_
+      codex(invocation)
           ? "require('node:child_process').execFileSync('/usr/local/bin/codex',['login','status'],{stdio:'ignore'})"
           : "require('node:child_process').execFileSync('/usr/local/bin/claude',['auth','status'],{stdio:'ignore'})"};
   if (!session_docker::command(invocation.socket_, authentication, deadline, 32)) {
@@ -336,10 +362,12 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
       (fixture_before->notes_ != notes::empty && fixture_before->notes_ != notes::absent)) {
     return std::unexpected("the Colours guest does not contain a fresh Colours fixture");
   }
-  return colours_session::run(
-      invocation.directory_,
-      invocation.codex_exec_ ? colours_session::profile::codex_exec : colours_session::profile::claude_print,
-      std::make_shared<live>(invocation), invocation.terminals_, invocation.codex_exec_ && !invocation.codex_all_tasks_);
+  return colours_session::run(invocation.directory_,
+                              interactive(invocation) ? colours_session::profile::codex_interactive
+                              : codex(invocation)     ? colours_session::profile::codex_exec
+                                                      : colours_session::profile::claude_print,
+                              std::make_shared<live>(invocation), invocation.terminals_,
+                              codex(invocation) && !invocation.all_tasks_);
 }
 
 } // namespace centurion::host::colours_live

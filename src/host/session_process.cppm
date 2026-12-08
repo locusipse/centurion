@@ -1,5 +1,5 @@
 /// @file
-/// @brief Impulsor transport for a headless vendor launched by a trusted Centurion profile.
+/// @brief Runs bounded vendor processes through Impulsor and finalizes their evidence.
 export module centurion.host.session_process;
 
 import std;
@@ -45,17 +45,39 @@ export enum class outcome {
   unknown,          ///< The process outcome or stop could not be established.
 };
 
-/// A headless process result with bounded, non-content evidence.
+/// Metadata corroborating one completed interactive turn.
+export struct turn_evidence {
+  std::string session_;       ///< Vendor session ID.
+  std::string turn_;          ///< Vendor turn ID.
+  std::string prompt_sha256_; ///< Digest of the one approved prompt.
+};
+
+/// A process result with bounded evidence.
 export struct result {
   outcome                      outcome_;            ///< The lifecycle and output classification.
   std::optional<int>           exit_code_{};        ///< The child's exit code when it exited normally.
   std::optional<std::string>   recording_sha256_{}; ///< SHA-256 of a finalized cast when available.
   session_stdout::measurements usage_{};            ///< Validated numeric vendor measurements.
+  std::optional<turn_evidence> turn_{};             ///< Verified interactive turn when available.
 };
 
 /// Runs a single headless process. The caller owns profile enforcement and the fixture's file oracle.
 /// @param profile The native launch configuration and bounds.
 /// @return The bounded process result without retained stdout or terminal text.
 export [[nodiscard]] auto run(request const& profile) -> result;
+
+/// The interactive Codex launcher runs a fixed task in one fresh, attested guest rollout slot.
+export struct codex_request {
+  request               launch_;  ///< Native argv, deadlines and evidence policy.
+  std::filesystem::path socket_;  ///< Local Docker socket.
+  std::string           guest_;   ///< Full attested guest ID.
+  std::string           attempt_; ///< Engine attempt UUID, also bound to the guest timer.
+  std::string_view      prompt_;  ///< Exact, host-approved prompt.
+};
+
+/// Runs one prompt through the owned Codex terminal and corroborates its completed vendor turn.
+/// @param profile The fixed launch and guest binding, after the host's authentication preflight.
+/// @return A bounded receipt without raw terminal or rollout contents.
+export [[nodiscard]] auto run_codex(codex_request const& profile) -> result;
 
 } // namespace centurion::host::session_process

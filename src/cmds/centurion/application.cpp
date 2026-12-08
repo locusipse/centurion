@@ -50,44 +50,56 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
     }
   }
 #ifdef CENTURION_IMPULSOR_SESSION
-  for (bool codex : {false, true}) {
-    auto options = std::vector<engine::cli::option_spec>{
+  using colours_client = host::colours_live::client;
+  for (auto selected : {colours_client::claude_print, colours_client::codex_exec, colours_client::codex_interactive}) {
+    auto const interactive = selected == colours_client::codex_interactive;
+    auto const codex       = selected != colours_client::claude_print;
+    auto       options     = std::vector<engine::cli::option_spec>{
         {.name_ = "live-terminals", .help_ = "serve the local read-only terminal feed", .flag_ = true}};
     if (codex) {
       options.push_back({.name_ = "all-tasks", .help_ = "run the full frozen three-task Colours workflow", .flag_ = true});
     }
-    if (auto added = application.add(engine::cli::command{
-            .path_        = {"colours", codex ? "codex-exec" : "claude-print"},
-            .help_        = codex ? "run one Colours task in a qualified Codex guest"
-                                  : "run Colours in a prepared disposable Claude print guest",
-            .positionals_ = {{.name_ = "socket", .help_ = "absolute Docker Unix socket"},
-                             {.name_ = "guest", .help_ = "full ID of the isolated Colours guest"},
-                             {.name_ = "evidence", .help_ = "new absolute host evidence directory"}},
-            .options_     = std::move(options),
-            .handler_ =
-                [codex](engine::cli::arguments const& args, engine::cli::streams& io) {
-                  auto terminals = std::shared_ptr<host::live_terminal::registry>{};
-                  if (args.flag("live-terminals")) {
-                    // This runtime owns the guest and all runs that can enter its dedicated registry.
-                    terminals = std::make_shared<host::live_terminal::registry>([](std::string_view principal, std::string_view) {
-                      return principal == host::session_run::principal_name ? host::live_terminal::access::metadata
-                                                                            : host::live_terminal::access::denied;
-                    });
-                  }
-                  auto result = host::colours_live::run({.socket_          = args.value("socket").value(),
-                                                         .guest_           = args.value("guest").value(),
-                                                         .directory_       = args.value("evidence").value(),
-                                                         .terminals_       = std::move(terminals),
-                                                         .codex_exec_      = codex,
-                                                         .codex_all_tasks_ = codex && args.flag("all-tasks")});
-                  if (!result) {
-                    io.err_ << result.error() << '\n';
-                    return 1;
-                  }
-                  auto const completed = result->status_ == engine::store::run_status::completed;
-                  io.out_ << std::format("Colours run {} {}\n", result->id_, completed ? "completed" : "did not complete");
-                  return completed ? 0 : 1;
-                }});
+    if (auto added =
+            application.add(
+                engine::cli::command{
+                    .path_        = {"colours", interactive ? "codex-interactive"
+                                                : codex     ? "codex-exec"
+                                                            : "claude-print"},
+                    .help_        = interactive ? "run Colours in an interactive Codex terminal"
+                                    : codex     ? "run one Colours task in a qualified Codex guest"
+                                                : "run Colours in a prepared disposable Claude print guest",
+                    .positionals_ = {{.name_ = "socket", .help_ = "absolute Docker Unix socket"},
+                                     {.name_ = "guest", .help_ = "full ID of the isolated Colours guest"},
+                                     {.name_ = "evidence", .help_ = "new absolute host evidence directory"}},
+                    .options_     = std::move(options),
+                    .handler_ =
+                        [selected, codex, interactive](engine::cli::arguments const& args, engine::cli::streams& io) {
+                          auto terminals = std::shared_ptr<host::live_terminal::registry>{};
+                          if (args.flag("live-terminals")) {
+                            // This runtime owns the guest and all runs that can enter its dedicated registry.
+                            terminals = std::make_shared<host::live_terminal::registry>([interactive](std::string_view principal,
+                                                                                                      std::string_view) {
+                              if (principal != host::session_run::principal_name) {
+                                return host::live_terminal::access::denied;
+                              }
+                              return interactive ? host::live_terminal::access::screen : host::live_terminal::access::metadata;
+                            });
+                          }
+                          auto result = host::colours_live::run({.socket_    = args.value("socket").value(),
+                                                                 .guest_     = args.value("guest").value(),
+                                                                 .directory_ = args.value("evidence").value(),
+                                                                 .terminals_ = std::move(terminals),
+                                                                 .client_    = selected,
+                                                                 .all_tasks_ = codex && args.flag("all-tasks")});
+                          if (!result) {
+                            io.err_ << result.error() << '\n';
+                            return 1;
+                          }
+                          auto const completed = result->status_ == engine::store::run_status::completed;
+                          io.out_ << std::format("Colours run {} {}\n", result->id_,
+                                                 completed ? "completed" : "did not complete");
+                          return completed ? 0 : 1;
+                        }});
         !added) {
       return std::unexpected(std::move(added.error()));
     }
