@@ -13,6 +13,7 @@ import centurion.host.session_docker;
 import centurion.host.session_guest;
 import centurion.host.session_process;
 import centurion.host.session_profile;
+import centurion.host.session_stdout;
 
 namespace centurion::host::colours_live {
 namespace {
@@ -119,8 +120,8 @@ auto outcome_name(session_process::outcome result) -> std::string_view {
   return "unknown";
 }
 
-auto receipt(request const& guest, std::string_view task, std::string_view outcome, std::optional<std::string> const& digest)
-    -> cap::call_outcome {
+auto receipt(request const& guest, std::string_view task, std::string_view outcome, std::optional<std::string> const& digest,
+             session_stdout::measurements const& usage = {}) -> cap::call_outcome {
   auto writer = json::writer{};
   writer.begin_object()
       .key("outcome")
@@ -139,6 +140,20 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
       .value(implementation(guest));
   if (digest) {
     writer.key("recording").value(std::string(task) + ".cast").key("recording_sha256").value(*digest);
+  }
+  if (usage.input_tokens_ || usage.output_tokens_ || usage.cache_read_tokens_ || usage.cache_write_tokens_ || usage.cost_usd_) {
+    writer.key("model_usage").begin_object();
+    auto add = [&](std::string_view key, auto value) {
+      if (value) {
+        writer.key(key).value(*value);
+      }
+    };
+    add("input_tokens", usage.input_tokens_);
+    add("output_tokens", usage.output_tokens_);
+    add("cache_read_tokens", usage.cache_read_tokens_);
+    add("cache_write_tokens", usage.cache_write_tokens_);
+    add("cost_usd", usage.cost_usd_);
+    writer.end_object();
   }
   auto bytes = writer.end_object().finish();
   if (bytes) {
@@ -260,14 +275,14 @@ public:
       _halted            = true;
       auto const stopped = stop_guest(_guest);
       auto const name = result.outcome_ == session_process::outcome::completed ? "guest_stopped" : outcome_name(result.outcome_);
-      co_return receipt(_guest, request.task_, stopped ? name : "unknown", result.recording_sha256_);
+      co_return receipt(_guest, request.task_, stopped ? name : "unknown", result.recording_sha256_, result.usage_);
     }
     auto const after = session_guest::inspect_fixture(_guest.socket_, _guest.guest_, deadline);
     if (!after || !valid_change(request.task_, *before, *after)) {
       _halted = true;
-      co_return receipt(_guest, request.task_, "fixture_mismatch", result.recording_sha256_);
+      co_return receipt(_guest, request.task_, "fixture_mismatch", result.recording_sha256_, result.usage_);
     }
-    co_return receipt(_guest, request.task_, "completed", result.recording_sha256_);
+    co_return receipt(_guest, request.task_, "completed", result.recording_sha256_, result.usage_);
   }
 };
 

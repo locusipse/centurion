@@ -4,6 +4,7 @@ export module centurion.host.session_process;
 
 import std;
 import centurion.host.live_terminal;
+import centurion.host.session_stdout;
 
 namespace centurion::host::session_process {
 
@@ -46,9 +47,10 @@ export enum class outcome {
 
 /// A headless process result with bounded, non-content evidence.
 export struct result {
-  outcome                    outcome_;            ///< The lifecycle and output classification.
-  std::optional<int>         exit_code_{};        ///< The child's exit code when it exited normally.
-  std::optional<std::string> recording_sha256_{}; ///< SHA-256 of a finalized cast when available.
+  outcome                      outcome_;            ///< The lifecycle and output classification.
+  std::optional<int>           exit_code_{};        ///< The child's exit code when it exited normally.
+  std::optional<std::string>   recording_sha256_{}; ///< SHA-256 of a finalized cast when available.
+  session_stdout::measurements usage_{};            ///< Validated numeric vendor measurements.
 };
 
 /// Runs a single headless process. The caller owns profile enforcement and the fixture's file oracle.

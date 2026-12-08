@@ -617,3 +617,5 @@ private).
   and [data-model.md](https://github.com/locusipse/centurion-engine/blob/master/docs/data-model.md).
 - [The assessment of pull request #21](assessments/2026-12-05-pr-21-process-supervision.md):
   a dated assessment of the process-supervision branch (history).
+
+A completed headless vendor response can contribute measured tokens and cost to the session receipt. Readers find the numeric fields in `model_usage` on the recorded capability output. Missing fields are unmeasured. See [ADR-0076](adr/0076-publish-vendor-usage-in-session-receipts.md) for vendor-specific accounting.
