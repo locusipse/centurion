@@ -141,6 +141,23 @@ Centurion's side is [ADR-0063](adr/0063-effects-reach-the-world-through-granted-
   how a recording fits the effect log and replay are open (ADR-0071, Not
   decided).
 
+The private session runtime can bind a run to approved dispatch slots.
+Each slot matches the workflow entry source digest and the approved activity
+request digest. Only the admitted root and its owned children can use the
+slots. A slot permits one dispatch across the run tree. A retry of the
+same activity may reuse its confirmed receipt. The normal CLI still refuses
+session grants. The submission and preflight path is defined in
+[ADR-0081](adr/0081-scoped-session-admission.md).
+
+A host-only replay preflight accepts a bounded inventory of module-free v6
+or v7 bundles, an explicit root and input, and snapshots of the spec and
+acceptance checks. It compares an independently supplied approval digest
+before opening the database. The private runtime installs the verified
+bytes, supplies its own grant, and runs only the approved replay records.
+The retained database and sibling submission directory preserve the result,
+bundle bytes and attachments. The caller checks the result against the
+acceptance criteria.
+
 ## Lua activities and retries
 
 The engine surface is engine ADR-0031
