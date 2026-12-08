@@ -87,13 +87,13 @@ With the default Docker Desktop context:
 
 ```sh
 guest=$(scripts/prepare-codex-exec-guest.sh)
-docker exec -it -e CODEX_HOME=/home/node/codex \
-  -e SSL_CERT_FILE=/home/node/codex-ca-bundle.pem \
-  -e CODEX_CA_CERTIFICATE=/home/node/codex-ca-bundle.pem \
-  "$guest" codex login --device-auth
+make codex-login CODEX_GUEST="$guest"
 endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)")
 build/debug/bin/centurion colours codex-exec "${endpoint#unix://}" "$guest" "$PWD/codex-run-1"
 ```
+
+The login target reuses a usable local file-backed Codex login. It starts
+device sign-in when no usable local login is available.
 
 Add `--all-tasks --live-terminals` to run the full frozen workflow and make
 the active attempts visible in both viewers. The fixture oracle checks the

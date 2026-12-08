@@ -40,10 +40,11 @@ case "$1" in
         elif [ "$2" = '-it' ]; then
             touch "$LOGIN_TEST_DIR/device-login"
             exit 99
-        elif [ "$2" = "$ordinary" ]; then
-            exit 0
         else
-            [ "$2" = "$disposable" ]
+            shift
+            if [ "$1" = '-e' ]; then shift 2; fi
+            if [ "$1" = "$ordinary" ]; then exit 0; fi
+            [ "$1" = "$disposable" ]
             case "$*" in
                 *'login status'*) [ -f "$LOGIN_TEST_DIR/copied" ] ;;
                 *) ;;
