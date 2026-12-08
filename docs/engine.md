@@ -9,8 +9,7 @@ does. That is ADR-0058's recorded exception to the dependency convention, for
 the first-party engine only: the engine has no releases, and features Centurion
 needs land there first.
 
-**Pinned:** `60f059e` (engine 0.1.0 with
-[read-only embedded transport](https://github.com/locusipse/centurion-engine/blob/60f059e2c9ce4a5d3966f17ebba0fc72966294e9/docs/adr/0034-read-only-embedded-transport.md)).
+**Pinned:** `a145a4e` (engine 0.1.0 with [authorized bundle inspection](https://github.com/locusipse/centurion-engine/blob/a145a4e46391c020d93ad232b94dcfaf9cc12bb2/docs/protocol.md#bundleget)). Centurion’s read-only socket serves the frozen Lua entry and named modules to Explorer under the bundle’s existing scope.
 Bump the pin in its own change, and say in the pull request what the bump
 brings.
 
