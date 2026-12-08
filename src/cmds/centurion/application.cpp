@@ -21,6 +21,9 @@ auto terminal_list(engine::cli::arguments const& args, engine::cli::streams& io)
 auto terminal_attach(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
 auto colours_inspect(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
 auto colours_preflight(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
+#ifdef CENTURION_IMPULSOR_SESSION
+auto colours_run_reviewed(engine::cli::arguments const& args, engine::cli::streams& io) -> int;
+#endif
 /// @endcond
 
 auto version() -> std::string_view {
@@ -70,6 +73,23 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
     return std::unexpected(std::move(added.error()));
   }
 #ifdef CENTURION_IMPULSOR_SESSION
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"colours", "run-reviewed"},
+          .help_        = "run approved authored Colours in prepared interactive Codex guests",
+          .positionals_ = {{.name_ = "submission", .help_ = "reviewed submission JSON file"},
+                           {.name_ = "socket", .help_ = "absolute Docker Unix socket"},
+                           {.name_ = "guest", .help_ = "full ID of the prepared red or ordered guest"},
+                           {.name_ = "evidence", .help_ = "new absolute evidence directory"}},
+          .options_     = {{.name_ = "sha256", .help_ = "approved SHA-256 of the exact submission file"},
+                           {.name_ = "estimated-cost-cents", .help_ = "operator-provided estimate in USD cents"},
+                           {.name_ = "approved-cost-cents", .help_ = "approved estimate ceiling in USD cents"},
+                           {.name_ = "parallel-count-guest", .help_ = "full ID of the prepared count guest"},
+                           {.name_ = "parallel-green-guest", .help_ = "full ID of the prepared green guest"},
+                           {.name_ = "live-terminals", .help_ = "serve authorized terminal screens and history", .flag_ = true}},
+          .handler_     = colours_run_reviewed});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   using colours_client = host::colours_live::client;
   for (auto selected : {colours_client::claude_print, colours_client::codex_exec, colours_client::codex_interactive}) {
     auto const interactive = selected == colours_client::codex_interactive;

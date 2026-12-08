@@ -29,10 +29,21 @@ export struct launch {
   bool                                             inherit_environment_; ///< Whether the producer may inherit child variables.
 };
 
+/// File and prompt identities for the built-in regression and authored Workbench fixture.
+export enum class fixture_revision { legacy, workbench };
+
+/// Return the name carried in scope and receipt records for this revision.
+export auto fixture_id(fixture_revision revision) -> std::string_view;
+
+/// Return the fixed output file for an approved task.
+export auto output_name(std::string_view id, fixture_revision revision) -> std::optional<std::string_view>;
+
 /// Looks up the canonical task prompt used by the workflow and native profile.
 /// @param id The frozen Colours task reference.
+/// @param revision The fixture version that owns the prompt.
 /// @return The static prompt, or no value for an unknown task.
-export [[nodiscard]] auto approved_task(std::string_view id) -> std::optional<std::string_view>;
+export [[nodiscard]] auto approved_task(std::string_view id, fixture_revision revision = fixture_revision::legacy)
+    -> std::optional<std::string_view>;
 
 /// Resolves the exact profile and prompt digest. The returned arguments are for the pinned guest only.
 /// @param wanted The native request identity and duration.

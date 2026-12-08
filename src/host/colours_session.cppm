@@ -7,6 +7,7 @@ import centurion.engine.capability;
 import centurion.engine.store;
 import centurion.host.live_terminal;
 import centurion.host.session_run;
+import centurion.host.session_profile;
 
 namespace centurion::host::colours_session {
 
@@ -61,9 +62,13 @@ export using launch_factory =
 /// @param variant Ordered or parallel Colours.
 /// @param selected The host-selected profile used for both replay and live sessions.
 /// @param launch Factory for the native dispatcher. The caller handles the operator's live approval and guest scope.
+/// @param terminals Optional authorized read-only terminal registry.
+/// @param revision Host-owned file and prompt contract for preflight and dispatch.
 /// @return The settled private run, or a refusal without launching sessions when preflight fails.
 export auto run_after_preflight(std::filesystem::path const& directory, session_run::submission candidate,
-                                std::string_view worker, scenario variant, profile selected, launch_factory const& launch)
+                                std::string_view worker, scenario variant, profile selected, launch_factory const& launch,
+                                std::shared_ptr<live_terminal::registry> terminals = {},
+                                session_profile::fixture_revision        revision  = session_profile::fixture_revision::legacy)
     -> std::expected<engine::store::workflow_run, std::string>;
 
 } // namespace centurion::host::colours_session

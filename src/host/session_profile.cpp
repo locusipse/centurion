@@ -15,7 +15,7 @@ struct task {
   std::string_view id, prompt, file;
 };
 
-constexpr auto tasks = std::array{
+constexpr auto legacy_tasks = std::array{
     task{"T-001", "Append exactly one line containing red to NOTES.md. Edit only NOTES.md.", "NOTES.md"},
     task{"T-002",
          "Verify NOTES.md starts with a line containing red, then append exactly one line containing blue. Edit only NOTES.md.",
@@ -23,6 +23,19 @@ constexpr auto tasks = std::array{
     task{"T-003", "Write a single line containing 2 followed by a newline to COLOURS.md. Edit only COLOURS.md.", "COLOURS.md"},
     task{"T-004", "Write a single line containing green to NOTES.md. Edit only NOTES.md.", "NOTES.md"},
 };
+
+constexpr auto workbench_tasks = std::array{
+    task{"T-001", "Append exactly one line containing red to notes.txt. Edit only notes.txt.", "notes.txt"},
+    task{"T-002",
+         "Verify notes.txt starts with a line containing red, then append exactly one line containing blue. Edit only notes.txt.",
+         "notes.txt"},
+    task{"T-003", "Write a single line containing 2 followed by a newline to count.txt. Edit only count.txt.", "count.txt"},
+    task{"T-004", "Write a single line containing green to notes.txt. Edit only notes.txt.", "notes.txt"},
+};
+
+auto tasks_for(fixture_revision revision) -> std::array<task, 4> const& {
+  return revision == fixture_revision::workbench ? workbench_tasks : legacy_tasks;
+}
 
 struct profile {
   std::string_view vendor, mode, id, version;
@@ -88,8 +101,19 @@ auto claude_arguments(bool interactive, task const& approved) -> std::vector<std
 
 } // namespace
 
-auto approved_task(std::string_view id) -> std::optional<std::string_view> {
-  auto const selected = std::ranges::find(tasks, id, &task::id);
+auto fixture_id(fixture_revision revision) -> std::string_view {
+  return revision == fixture_revision::workbench ? "colours-workbench-v1" : "colours-v1";
+}
+
+auto output_name(std::string_view id, fixture_revision revision) -> std::optional<std::string_view> {
+  auto const& tasks    = tasks_for(revision);
+  auto const  selected = std::ranges::find(tasks, id, &task::id);
+  return selected == tasks.end() ? std::nullopt : std::optional{selected->file};
+}
+
+auto approved_task(std::string_view id, fixture_revision revision) -> std::optional<std::string_view> {
+  auto const& tasks    = tasks_for(revision);
+  auto const  selected = std::ranges::find(tasks, id, &task::id);
   if (selected == tasks.end()) {
     return std::nullopt;
   }
@@ -98,14 +122,18 @@ auto approved_task(std::string_view id) -> std::optional<std::string_view> {
 
 auto resolve(request const& wanted) -> std::expected<launch, std::string> {
   auto const selected = std::ranges::find(profiles, wanted.profile_, &profile::id);
+  auto const revision =
+      wanted.fixture_ == fixture_id(fixture_revision::workbench) ? fixture_revision::workbench : fixture_revision::legacy;
   if (selected == profiles.end() || selected->vendor != wanted.vendor_ || selected->mode != wanted.mode_ ||
-      wanted.fixture_ != "colours-v1") {
+      wanted.fixture_ != fixture_id(revision) ||
+      (revision == fixture_revision::workbench && wanted.profile_ != "codex-interactive")) {
     return std::unexpected("invalid Colours profile or fixture");
   }
   if (wanted.task_ == "T-004" && wanted.profile_ != "codex-interactive") {
     return std::unexpected("the green task requires interactive Codex");
   }
-  auto const approved = std::ranges::find(tasks, wanted.task_, &task::id);
+  auto const& tasks    = tasks_for(revision);
+  auto const  approved = std::ranges::find(tasks, wanted.task_, &task::id);
   if (approved == tasks.end() || engine::crypto::sha256_hex(approved->prompt) != wanted.task_sha256_) {
     return std::unexpected("invalid Colours task or digest");
   }

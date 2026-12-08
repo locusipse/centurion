@@ -177,7 +177,7 @@ object has these fields.
 
 Centurion supplies the root input, a JSON object keyed by the task IDs
 below. Pass each value through as the session activity request. The host
-supplies the Codex exec replay profile and the grants. Author manifests
+supplies the interactive Codex replay profile and the grants. Author manifests
 without grants and use the returned receipt to check each task's outcome.
 
 | Scenario | Tasks and expected positive result | Negative control |
@@ -199,6 +199,32 @@ count, concurrency and deadlines before calling the native dispatcher
 factory. The live database installs the same frozen candidate. Failure in
 either replay stops before dispatcher setup. The Workbench replay command
 continues to run without any vendor sessions.
+
+### Run reviewed Colours live
+
+On a build with Impulsor support, use the same reviewed submission file
+with `centurion colours run-reviewed SUBMISSION.json SOCKET GUEST EVIDENCE`.
+Supply `--sha256`, `--estimated-cost-cents`, and `--approved-cost-cents`.
+The cost values are an operator estimate and its approved ceiling in USD
+cents. Centurion checks them before replay or guest contact and prints them
+with the fixed number of session slots. The runtime enforces one-use task
+slots and deadlines. Billing remains with the provider.
+
+Ordered Colours uses one prepared interactive Codex guest. Parallel Colours
+uses the prepared red guest as the primary guest and requires the count and
+green IDs in `--parallel-count-guest` and `--parallel-green-guest`.
+The authored fixture uses `notes.txt` and `count.txt`, as specified by
+Workbench. The built-in regression keeps its existing filenames and prompt
+digests. Centurion repeats both replay cases with the interactive profile
+and exact frozen input used for dispatch. It records the replay verdicts
+and budget in `preflight.json` and the reviewed package digest and monetary
+approval in `launch-approval.json` before contacting the guests. It also
+retains the exact reviewed `submission.json`.
+
+Use `--live-terminals` to open the private read-only workflow and terminal
+feeds. After the run, `colours inspect EVIDENCE` reopens the retained
+workflow history. A successful command returns the live run ID. Workbench's
+final eval still checks the retained feature output and overlap.
 
 ## Lua activities and retries
 
