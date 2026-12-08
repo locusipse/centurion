@@ -132,7 +132,7 @@ and verifies one submitted and completed vendor turn per task. The authenticated
 three-task run passed the exact fixture oracle and produced three different
 vendor turns. The TUI and Explorer opened all three projected screens, and
 the workflow finished after detaching the TUI.
-[Interactive turn decision](adr/0076-codex-interactive-evidence.md)
+[Interactive turn decision](adr/0077-codex-interactive-evidence.md)
 
 The [guest image recipe](../src/host/testdata/colours-guest/Dockerfile)
 pins the client versions. The first test harness pins the exact local image

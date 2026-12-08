@@ -1,4 +1,4 @@
-# 0076 — Verify one interactive Codex turn per activity
+# 0077 — Verify one interactive Codex turn per activity
 
 - Status: accepted
 - Date: 2026-12-07

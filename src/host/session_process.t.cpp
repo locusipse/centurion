@@ -13,7 +13,7 @@ namespace process = centurion::host::session_process;
 using namespace std::chrono_literals;
 
 constexpr auto fixture_process = R"(printf '%s\n' 'raw transcript marker' >&2
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"fixture","result":"raw stdout marker","permission_denials":[]}')";
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"fixture","result":"raw stdout marker","permission_denials":[],"total_cost_usd":0.004}')";
 
 class scratch {
   std::filesystem::path _path =
@@ -69,6 +69,11 @@ TEST_CASE("the headless transport separates stdout and suppresses raw cast conte
   }
   auto const result = process::run(request);
   CHECK(result.outcome_ == expected);
+  if (expected == process::outcome::completed) {
+    CHECK(result.usage_.cost_usd_ == 0.004);
+  } else {
+    CHECK_FALSE(result.usage_.cost_usd_);
+  }
   auto const cast = read(request.recording_);
   REQUIRE_FALSE(cast.empty());
   CHECK_FALSE(cast.contains("raw stdout marker"));

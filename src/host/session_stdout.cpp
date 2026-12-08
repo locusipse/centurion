@@ -80,7 +80,7 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
          field<std::uint64_t>(*usage, "output_tokens");
 }
 
-[[nodiscard]] auto codex(std::string_view bytes) -> outcome {
+[[nodiscard]] auto codex(std::string_view bytes, measurements& usage) -> outcome {
   auto phase = codex_phase::awaiting_thread;
   bool fatal = false;
 
@@ -108,7 +108,11 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
     } else if (*type == "turn.started" && phase == codex_phase::awaiting_turn && !fatal) {
       phase = codex_phase::active;
     } else if (*type == "turn.completed" && phase == codex_phase::active && !fatal && usage_valid(root)) {
-      phase = codex_phase::completed;
+      auto const values        = *root.at_key("usage");
+      usage.input_tokens_      = *field<std::uint64_t>(values, "input_tokens");
+      usage.output_tokens_     = *field<std::uint64_t>(values, "output_tokens");
+      usage.cache_read_tokens_ = *field<std::uint64_t>(values, "cached_input_tokens");
+      phase                    = codex_phase::completed;
     } else if (*type == "turn.failed" && phase == codex_phase::active) {
       auto const error = root.at_key("error");
       if (!error || !has_text(*error, "message")) {
@@ -136,7 +140,7 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
   return fatal || phase == codex_phase::failed ? outcome::failed : outcome::invalid;
 }
 
-[[nodiscard]] auto claude(std::string_view bytes) -> outcome {
+[[nodiscard]] auto claude(std::string_view bytes, measurements& usage) -> outcome {
   auto const result = envelope(bytes);
   if (!result) {
     return outcome::invalid;
@@ -157,7 +161,23 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
     if (denials->size() != 0) {
       return outcome::blocked;
     }
-    return *is_error ? outcome::failed : outcome::completed;
+    if (*is_error) {
+      return outcome::failed;
+    }
+    if (auto const values = root.at_key("usage")) {
+      auto tokens = [&](std::string_view key) -> std::optional<std::uint64_t> {
+        auto const number = field<std::uint64_t>(*values, key);
+        return number ? std::optional{*number} : std::nullopt;
+      };
+      usage.input_tokens_       = tokens("input_tokens");
+      usage.output_tokens_      = tokens("output_tokens");
+      usage.cache_read_tokens_  = tokens("cache_read_input_tokens");
+      usage.cache_write_tokens_ = tokens("cache_creation_input_tokens");
+    }
+    if (auto const cost = field<double>(root, "total_cost_usd"); cost && std::isfinite(*cost) && *cost >= 0) {
+      usage.cost_usd_ = *cost;
+    }
+    return outcome::completed;
   }
   if (*subtype == "error_during_execution" || *subtype == "error_max_turns" || *subtype == "error_max_budget_usd" ||
       *subtype == "error_max_structured_output_retries") {
@@ -169,17 +189,19 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
 } // namespace
 
 /// @cond implementation
-auto classify(std::string_view vendor, std::string_view bytes) -> outcome {
+auto classify(std::string_view vendor, std::string_view bytes, measurements* usage) -> outcome {
+  if (usage) {
+    *usage = {};
+  }
   if (bytes.empty() || bytes.size() > max_bytes) {
     return outcome::invalid;
   }
-  if (vendor == "codex") {
-    return codex(bytes);
+  measurements values;
+  auto const   result = vendor == "codex" ? codex(bytes, values) : vendor == "claude" ? claude(bytes, values) : outcome::invalid;
+  if (usage && result == outcome::completed) {
+    *usage = values;
   }
-  if (vendor == "claude") {
-    return claude(bytes);
-  }
-  return outcome::invalid;
+  return result;
 }
 /// @endcond
 

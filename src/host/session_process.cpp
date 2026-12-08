@@ -99,9 +99,10 @@ auto wait(session::local::local_host& terminal, std::string_view id, request con
         return {outcome::invalid_stdout, code};
       }
       if (output->state_ == session::stdout_state::complete) {
-        switch (session_stdout::classify(profile.vendor_, output->bytes_)) {
+        session_stdout::measurements usage;
+        switch (session_stdout::classify(profile.vendor_, output->bytes_, &usage)) {
         case session_stdout::outcome::completed:
-          return {outcome::completed, code};
+          return {outcome::completed, code, {}, usage};
         case session_stdout::outcome::blocked:
           return {outcome::blocked, code};
         case session_stdout::outcome::failed:

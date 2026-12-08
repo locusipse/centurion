@@ -4,6 +4,7 @@ export module centurion.host.session_process;
 
 import std;
 import centurion.host.live_terminal;
+import centurion.host.session_stdout;
 
 namespace centurion::host::session_process {
 
@@ -56,6 +57,7 @@ export struct result {
   outcome                      outcome_;            ///< The lifecycle and output classification.
   std::optional<int>           exit_code_{};        ///< The child's exit code when it exited normally.
   std::optional<std::string>   recording_sha256_{}; ///< SHA-256 of a finalized cast when available.
+  session_stdout::measurements usage_{};            ///< Validated numeric vendor measurements.
   std::optional<turn_evidence> turn_{};             ///< Verified interactive turn when available.
 };
 
