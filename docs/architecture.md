@@ -64,6 +64,15 @@ flowchart TD
   process opens the engine with. A registry is always passed to the runtime,
   even an empty one, because a registry turns on the engine's
   contract-resolving host surfaces.
+  - `centurion.host.agent_contract` (`src/host/agent_contract.cppm`) is the
+    pure contract of the agent activity
+    ([ADR-0085](adr/0085-the-agent-activity.md), proposed): the canonical
+    input, result and grant-limits schemas and their digests, the validation
+    of limits and of each call against its grant, the exact `claude -p` argv,
+    and the parse of Claude Code's JSON stdout into a bounded outcome and
+    answer. It runs no process and builds with or without the Impulsor
+    session library. The runner and the capability that apply it come in
+    later steps.
 - **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
   families over those runtime options, plus `version`
   ([spec](spec.md#the-centurion-command)).

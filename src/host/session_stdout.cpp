@@ -201,6 +201,10 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
 } // namespace
 
 /// @cond implementation
+auto strict_object(std::string_view text) -> std::optional<json::document> {
+  return envelope(text);
+}
+
 auto classify(std::string_view vendor, std::string_view bytes, measurements* usage, std::string* codex_thread) -> outcome {
   if (usage) {
     *usage = {};

@@ -3,6 +3,7 @@
 export module centurion.host.session_stdout;
 
 import std;
+import centurion.engine.json;
 
 namespace centurion::host::session_stdout {
 
@@ -31,5 +32,11 @@ export struct measurements {
 /// @return A fixed outcome. The caller must independently verify exit status and the requested effect.
 export [[nodiscard]] auto classify(std::string_view vendor, std::string_view bytes, measurements* usage = nullptr,
                                    std::string* codex_thread = nullptr) -> outcome;
+
+/// Parses one JSON object and rejects a repeated top-level key, which the JSON reader would otherwise resolve to the
+/// last occurrence. Shared by every host reader of vendor stdout and of untrusted object inputs.
+/// @param text The complete JSON text.
+/// @return The document whose root is an object with each top-level key once, or no value.
+export [[nodiscard]] auto strict_object(std::string_view text) -> std::optional<engine::json::document>;
 
 } // namespace centurion::host::session_stdout
