@@ -1013,6 +1013,44 @@ TEST_CASE("the review example fans out child reviewers and verifies through the 
 #endif
 }
 
+// Red test: a thunk that raises leaves the parallel guard set (ADR-0088). The bundle catches the raise with pcall and then
+// makes an ordinary agent call; the library must have reset its guard, so the call runs and the run completes. Today the
+// guard stays set and the call raises agent_in_thunk, so the run fails with lua_runtime_error.
+TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+
+  auto const source = std::filesystem::path{CENTURION_WORKFLOW_LIBRARY};
+  auto const test   = bench.bundles_ / "workflow-library";
+  std::filesystem::create_directories(test);
+  std::filesystem::copy_file(source / "main.lua", test / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  write_file(test / "bundle.json", manifest);
+
+  auto const child = bench.bundles_ / "agent-call";
+  std::filesystem::create_directories(child);
+  for (auto const* file : {"bundle.json", "main.lua"}) {
+    std::filesystem::copy_file(std::filesystem::path{CENTURION_AGENT_CALL} / file, child / file);
+  }
+
+  bench.install();
+  auto const ran = bench.start("workflow-library", R"({"mode":"guard-reset"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("answer":"the answer")"));
+  CHECK(launches(bench.log_) == 1);
+#endif
+}
+
 TEST_CASE("an agent answer of the largest size fits the attempt's result reservation", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
