@@ -16,6 +16,13 @@ namespace centurion::host {
 
 namespace {
 
+// The name the workflow library is required by (ADR-0088).
+constexpr auto workflow_module = std::string_view{"centurion.workflow"};
+
+// The workflow library's source, generated from lua/workflow.lua (ADR-0088).
+extern "C" char const          centurion_host_workflow_lua[];
+extern "C" unsigned long const centurion_host_workflow_lua_size;
+
 // The agent activity's code: one once call of the capability that fails, rather than parks, when its outcome is unclear.
 constexpr auto agent_source = std::string_view{R"lua(return capability.call("agent.run", input, { unclear = "fail" }))lua"};
 
@@ -54,6 +61,9 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
       .database_     = {.path_ = database.string()},
       .extensions_   = std::move(extensions),
       .worker_id_    = std::string(worker_id),
+      .lua_modules_  = {engine::runtime::lua_module{
+          .name_   = std::string{workflow_module},
+          .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)}},
       .capabilities_ = {agent_capability::make(std::move(agent))},
       .grant_policy_ = [](std::string_view,
                           std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {

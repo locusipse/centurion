@@ -163,6 +163,51 @@ non-`completed` outcome means, as the example does with `workflow.fail`.
   repository's `HEAD`: uncommitted changes are not in it. It is never removed
   automatically.
 
+## The workflow library
+
+`require("centurion.workflow")` offers Claude Code's dynamic workflow calls
+over the agent activity and child runs
+([ADR-0088](../../../../../docs/adr/0088-the-workflow-library.md)). The host
+embeds it, so a bundle needs no copy. It needs `lua-5.5-v11` and an
+`agent.run` grant, and a `parallel` call also needs the child bundle
+[`centurion-agent-call@1`](../library/agent-call/bundle.json) installed beside
+the bundle.
+
+| Call | Use |
+|---|---|
+| `wf.agent(prompt, opts)` | One agent call. Returns the text, or the `structured` object when `opts.schema` is given. Raises `{code = "agent_not_completed", outcome}` when the outcome is not `completed`. |
+| `wf.parallel(thunks, opts)` | Runs each thunk's call as a child run and returns the results in order. A thunk is a function that returns the prompt and, optionally, the options. It must not call `wf.agent`. `opts.concurrency` is 1 to 256, default 4. |
+| `wf.phase(title)` | Starts a phase. Later call keys carry its number, so the history shows which phase made each call. |
+| `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`. |
+
+Options for `agent` and `parallel` items are `model` (default `haiku`),
+`effort` (default `low`), `tools`, `system`, `schema`, `max_budget_usd`
+(default 1) and `deadline_ms` (default 600000). Any other key is refused. Each
+must lie within the grant, as the table in the
+[agent activity](#the-agent-activity) section says.
+
+```lua
+local wf = require("centurion.workflow")
+
+wf.phase("Review")
+local reviews = wf.parallel({
+  function() return "Review the change for correctness.", { schema = FINDINGS } end,
+  function() return "Review the change for tests.", { schema = FINDINGS } end,
+})
+
+wf.phase("Verify")
+local verdict = wf.agent("Keep only the findings that hold: " .. json.encode(reviews), { schema = VERDICT })
+return wf.finish({ verdict = verdict })
+```
+
+Keys are fixed by the order of the calls, so replay makes the same calls. A
+child run holds the parent's `agent.run` grant and no more. The engine has no
+log sink, so `wf.log` lines are durable only through the result. The
+[review example](../examples/review/main.lua) is the full shape: parallel
+reviewers, then one verify call. A thunk describes its call; it does not make
+it, which is why a script that calls `agent` inside `parallel` must be
+rewritten this way.
+
 ## Run the examples
 
 From the repository root, put the Centurion executable on your path and
@@ -209,6 +254,14 @@ centurion --database "$checkdb" --json run start example-check@1 --wait --local
 It completes with `passed: true`, `build: "building\n"` and
 `test: "testing\n"`. A `test.sh` that exits nonzero makes the run fail with
 `test_failed`.
+
+The [review](../examples/review/main.lua) example needs the agent-call child
+bundle as well as its own repository path. Install
+[`library/agent-call`](../library/agent-call/bundle.json) with it, in the same
+directory of bundles, and replace the placeholder in `review/bundle.json` as the
+agent-answer steps below do. Run it against the fake `claude` with
+`{"focus":"ok-review"}`: three reviewers and one verify call complete, and
+`reviewed` is 3.
 
 The [agent-answer](../examples/agent-answer/main.lua) example needs a real
 repository path in its grant. Check a candidate with the repository's fake

@@ -301,6 +301,13 @@ its worktree.
   timeout. A failing command is a value; only a call that could not run raises.
   It requires a `process.exec` grant: without one the attempt fails with
   `capability_not_granted`.
+- **The workflow library** is `centurion.workflow`, in
+  [`lua/workflow.lua`](../lua/workflow.lua) and embedded in the host. It offers
+  `agent` (one `centurion.agent@1` call), `parallel` (thunks that each return
+  one call, run as child runs of `centurion-agent-call@1` and joined in order),
+  `phase` and `log`, over `lua-5.5-v11`. Its calls, keys and result shape are
+  in [ADR-0088](adr/0088-the-workflow-library.md); the author's reference is
+  the [Lua reference](../plugins/centurion/skills/author-workflow/references/lua.md#the-workflow-library).
 
 Limits, recorded and not fixed:
 

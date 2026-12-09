@@ -42,7 +42,11 @@ result, never retry it, and keep secrets out of prompts, which stay in the
 history. Declare the grant and its limits as the
 [validation reference](references/validation.md#grant-the-agent-activity)
 says, and check the candidate with the fake `claude`, never a real one. The
-[agent-answer example](examples/agent-answer/main.lua) is a starting point.
+[agent-answer example](examples/agent-answer/main.lua) is a starting point. For fan-out (several calls at once, then a join), use the workflow library:
+`require("centurion.workflow")` with `parallel` and `phase`, as the
+[Lua reference](references/lua.md#the-workflow-library) and the
+[review example](examples/review/main.lua) show. Install its child bundle,
+[`library/agent-call`](library/agent-call/bundle.json), beside the workflow.
 
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths

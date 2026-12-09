@@ -164,7 +164,9 @@ flowchart TD
 - `lua/`: the flat Lua library folder of
   [ADR-0066](adr/0066-where-lua-files-and-the-authoring-skills-live.md).
   `check.lua` is `centurion.check@1`; CMake embeds it in the `process`
-  library, so the binary carries it.
+  library, so the binary carries it. `workflow.lua` is the workflow library
+  ([ADR-0088](adr/0088-the-workflow-library.md)); the `host` library embeds it
+  and registers it as the `centurion.workflow` module.
 - `src/host/`: `centurion.host`.
 - `src/cmds/centurion/`: the `centurion` binary.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
@@ -232,7 +234,8 @@ The retry rules are in [spec.md](spec.md#lua-activities-and-retries) and
 | [workflow-author](../plugins/centurion/agents/workflow-author.md) | Maps a spec to Lua, writes bundle manifests and records preflight results. | The caller owns submission and live execution. |
   They version with the Lua framework and the capability list.
 
-The flat Lua library has its first file, `lua/check.lua`; the rest is planned.
+The flat Lua library has `lua/check.lua` (the check activity) and `lua/workflow.lua`
+(the workflow library, [ADR-0088](adr/0088-the-workflow-library.md)); the rest is planned.
 The authoring plugin lives under `plugins/centurion/`.
 
 ## centuriond and transport

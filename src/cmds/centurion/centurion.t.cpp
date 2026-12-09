@@ -962,6 +962,57 @@ TEST_CASE("the agent-answer example installs and completes with the fake claude"
 #endif
 }
 
+// The review example (ADR-0088): parallel reviewers, each a child run of the library's agent-call bundle, then one
+// verify call. It installs with the child bundle and completes against the fake claude; the marker in the focus reaches
+// every prompt, and a focus without it makes every reviewer fail, so parallel raises and the run fails.
+TEST_CASE("the review example fans out child reviewers and verifies through the fake claude",
+          "[centurion][agent][example][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+
+  auto const example = std::filesystem::path{CENTURION_EXAMPLES} / "review";
+  auto const review  = bench.bundles_ / "review";
+  std::filesystem::create_directories(review);
+  std::filesystem::copy_file(example / "main.lua", review / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{example / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  write_file(review / "bundle.json", manifest);
+
+  // The child bundle the library's parallel runs, from the authoring plugin.
+  auto const child = bench.bundles_ / "agent-call";
+  std::filesystem::create_directories(child);
+  for (auto const* file : {"bundle.json", "main.lua"}) {
+    std::filesystem::copy_file(std::filesystem::path{CENTURION_AGENT_CALL} / file, child / file);
+  }
+
+  bench.install();
+  auto const ran = bench.start("example-review", R"({"focus":"ok-review"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/phase") == "Verify");
+  CHECK(ran.out_.contains(R"("reviewed":3)"));
+  CHECK(ran.out_.contains(R"("done":true)"));
+  // Three reviewers and one verify call, each one launch of the fake claude.
+  CHECK(launches(bench.log_) == 4);
+
+  // A focus without the marker: the reviewers' answers are unreadable, the group settles, and the run fails.
+  auto const failed = bench.start("example-review", R"({"focus":"no marker here"})");
+  INFO(failed.out_ << failed.err_);
+  auto const failed_doc = parsed(failed);
+  CHECK(text_field(failed_doc, "/status") == "failed");
+  CHECK(text_field(failed_doc, "/error/code") == "lua_runtime_error");
+#endif
+}
+
 TEST_CASE("an agent answer of the largest size fits the attempt's result reservation", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
