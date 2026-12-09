@@ -845,6 +845,39 @@ class SortHoleTest(LuaTestCase):
             self.assertEqual(fields, "FAIL sort_of_non_primitive", items)
 
 
+class StringFormTest(LuaTestCase):
+    """A template literal, String(x) and string + turn an array or an object into text as JavaScript does (ADR-0090
+    section 5): an array joins its items' string forms with a comma, a hole or null is empty, an object is
+    [object Object]."""
+
+    def test_an_array_joins_its_items_with_commas(self):
+        fields = self.run_main("const xs = ['a', 'b']\nreturn { template: `${xs}`, coerced: String(xs), "
+                               "plus: 'list=' + xs, number: `${[1, 2.5, true]}` }\n")
+        self.assertEqual(fields, {"template": "a,b", "coerced": "a,b", "plus": "list=a,b", "number": "1,2.5,true"})
+
+    def test_a_hole_or_a_null_item_is_empty_and_nothing_ends_the_run(self):
+        fields = self.run_main("const holes = [1, args.missing, 3]\nconst lead = [null, 'z']\n"
+                               "return { holes: `${holes}`, lead: `${lead}`, last: `${[1, args.missing]}` }\n")
+        self.assertEqual(fields, {"holes": "1,,3", "lead": ",z", "last": "1,"})
+
+    def test_a_nested_array_flattens_through_its_own_string_form(self):
+        fields = self.run_main("const nested = [[1, 2], [3], []]\nreturn { text: `${nested}` }\n")
+        self.assertEqual(fields, {"text": "1,2,3,"})
+
+    def test_an_empty_array_is_empty_text_and_an_empty_object_is_not(self):
+        fields = self.run_main("const none = []\nconst o = {}\nreturn { a: `[${none}]`, b: `${o}` }\n")
+        self.assertEqual(fields, {"a": "[]", "b": "[object Object]"})
+
+    def test_an_object_is_object_object_alone_and_inside_an_array(self):
+        fields = self.run_main("const o = { k: 1 }\nreturn { alone: `${o}`, plus: 'o=' + o, inside: `${[o, 'q']}` }\n")
+        self.assertEqual(fields, {"alone": "[object Object]", "plus": "o=[object Object]",
+                                  "inside": "[object Object],q"})
+
+    def test_scalars_keep_their_forms(self):
+        fields = self.run_main("return { a: `${1}`, b: `${1.5}`, c: `${true}`, d: `${args.missing}`, e: 'x' + 2 }\n")
+        self.assertEqual(fields, {"a": "1", "b": "1.5", "c": "true", "d": "null", "e": "x2"})
+
+
 class RunTest(unittest.TestCase):
     """Install the translated bundles and run them to completion with the fake claude (ADR-0085 test double).
 
@@ -929,6 +962,33 @@ class RunTest(unittest.TestCase):
                                  "--timeout", "60", "--local", **env)
             self.assertNotIn("completed", run.stdout)
             self.assertIn("sort_of_non_primitive", run.stdout + run.stderr)
+
+    def test_string_forms_follow_javascript(self):
+        """A template literal over an array or an object gives JavaScript's text through the host's own encoder."""
+        with TemporaryDirectory() as root:
+            root = Path(root)
+            repo = root / "repo"
+            repo.mkdir()
+            repo = repo.resolve()
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+            worktrees = root / "worktrees"
+            worktrees.mkdir()
+            database = str(root / "centurion.db")
+            env = {"CENTURION_WORKTREES": str(worktrees)}
+            self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
+            out = root / "bundle"
+            self.assertEqual(js2lua.main([str(HERE / "fixtures" / "string-forms.js"), "--out", str(out),
+                                          "--repository", str(repo), "--name", "fixture-string-forms"]), 0)
+            self.assertEqual(self.centurion(database, "bundle", "install", str(out), **env).returncode, 0)
+            run = self.centurion(database, "run", "start", "fixture-string-forms@1", "--input", "{}", "--wait",
+                                 "--timeout", "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            result = self.result_of(run)["result"]
+            self.assertEqual(result, {"template": "a,b", "coerced": "a,b", "plus": "list=a,b", "holes": "1,,3",
+                                      "nulls": ",z", "nested": "1,2,3", "none": "[]", "object": "[object Object]",
+                                      "objectPlus": "o=[object Object]", "inArray": "[object Object],q",
+                                      "plain": "x1.5true"})
 
     def check_review(self, outcome):
         self.assertEqual(outcome["result"]["reviewed"], 3)
