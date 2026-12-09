@@ -25,7 +25,8 @@ needed to qualify the workflow.
    each requirement to the relevant workflow and verification evidence.
    Include the requested grants, budget, and attachment paths in the
    handoff. A `process.exec` grant follows the
-   [grant rules](references/validation.md#grant-process-exec-for-centurioncheck1). Use only fields supported by the target manifest schema.
+   [grant rules](references/validation.md#grant-processexec-for-centurioncheck1).
+   Use only fields supported by the target manifest schema.
 4. Check the candidate with the target runtime. Exercise success and the
    relevant failure paths with fakes or a disposable effect-free bundle.
    Report which checks ran, which are outstanding, and what would be

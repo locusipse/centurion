@@ -50,7 +50,7 @@ spec and acceptance checks in the handoff. The operator can then use
 [the reviewed Colours command](https://github.com/locusipse/centurion/blob/main/docs/spec.md#run-reviewed-colours-live)
 with the approved package digest, cost estimate, budget and prepared guests.
 A `process.exec` grant is the counterpart: a manifest may carry one, under
-the rules in [the next section](#grant-process-exec-for-centurioncheck1), and
+the rules in [the next section](#grant-processexec-for-centurioncheck1), and
 it never reaches Claude or Codex.
 
 Use the same selected Codex profile for preflight and reviewed execution.

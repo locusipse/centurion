@@ -42,7 +42,7 @@ narrow the inherited set where supported. For Impulsor work, see the
 [`centurion.check@1`](https://github.com/locusipse/centurion/blob/main/docs/adr/0087-check-activity-and-process-exec-contract.md)
 runs one granted command in the run's worktree and says whether it passed.
 It needs a `process.exec` grant in the bundle (see
-[the grant block](validation.md#grant-process-exec-for-centurioncheck1)).
+[the grant block](validation.md#grant-processexec-for-centurioncheck1)).
 Without the grant the attempt fails with `capability_not_granted` before Lua
 runs.
 
