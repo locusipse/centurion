@@ -371,11 +371,18 @@ constexpr auto both_files =
     std::string_view{R"([{"name":"files-exist","argv":["sh","-c","test -f one.txt && test -f two.txt"]}])"};
 
 /// The conductor's input: the task carries the fake claude's scenario, @p extra is more members (with a leading comma).
-auto conductor_input(std::string_view scenario, std::string_view extra = "", std::string_view acceptance = both_files)
-    -> std::string {
+auto conductor_input(std::string_view scenario, std::string_view extra = "", std::string_view acceptance = both_files,
+                     std::size_t padding = 0) -> std::string {
+  auto prompt = std::format("Add two files. @fake:{}", scenario);
+  while (padding > 0) {
+    // Words with no brackets, so the fake claude's markers are found only where the stages put them.
+    auto const word = std::string_view{" lorem"}.substr(0, padding);
+    prompt += word;
+    padding -= word.size();
+  }
   return std::format(R"({{"prompt":{},"shape":{},"spec_path":"docs/spec.md","branch":"feat/chain","acceptance_checks":{},)"
                      R"("check_programs":["sh"],"budget_usd":20,"max_call_usd":0.5{}}})",
-                     quote(std::format("Add two files. @fake:{}", scenario)), shape, acceptance, extra);
+                     quote(prompt), shape, acceptance, extra);
 }
 
 /// Every word that would be a fetch, a push or a remote, and every git call that does not carry the fixed prefix.
@@ -683,6 +690,60 @@ TEST_CASE("a steering note reaches the next stage's prompt", "[delivery][chain][
 #endif
 }
 
+// The engine charges a library call by the size of its string arguments, so text cleaned one byte at a time costs the square of
+// its length and a text over about 4 KB used a whole evaluation's instruction budget (ADR-0091 section 7).
+TEST_CASE("a steering note of 6 KB is cut and reaches the next stage's prompt", "[delivery][chain][steering][bounds]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("happy")), "/id");
+  auto const note  = "tail-marker " + std::string(5988, 'n');
+  REQUIRE(note.size() == 6000);
+  auto const sent = space.cli({"steer", run, note});
+  INFO(sent.out_ << sent.err_);
+  REQUIRE(sent.code_ == 0);
+  auto const planned = space.answer(run, "spec", true);
+  REQUIRE(status_of(planned) == "waiting_user");
+  // The plan prompt carries the note cut to 1000 bytes: its start, not its end.
+  CHECK(space.logged("- tail-marker nnnn") >= 1);
+  CHECK(space.logged(std::string(1001, 'n')) == 0);
+  CHECK(space.logged(std::string(980, 'n')) >= 1);
+#endif
+}
+
+TEST_CASE("a prompt of 40 KiB reaches the pr gate, with a title cut at 72 bytes and a body cut at 1500",
+          "[delivery][chain][bounds]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{};
+  auto const started = space.start(conductor_input("happy", "", both_files, 40000 - 26));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run = string_at(started, "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const pr_gate = space.only_gate(run, "pr");
+  CHECK(pr_gate.summary_.contains("Verdict: done"));
+  auto const finished = space.answer(run, "pr", true);
+  REQUIRE(status_of(finished) == "completed");
+  auto const title = string_at(finished, "/result/pr_title");
+  CHECK(title.starts_with("Add two files. @fake:happy lorem"));
+  CHECK(title.size() <= 72);
+  CHECK(string_at(finished, "/result/pr_body").size() < 4000);
+#endif
+}
+
+TEST_CASE("a gate text of 15,000 bytes is shown whole, and a text over its limit is cut", "[delivery][chain][bounds]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{};
+  auto const started = space.start(conductor_input("long-spec"));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run  = string_at(started, "/id");
+  auto const gate = space.only_gate(run, "spec");
+  CHECK(gate.summary_.size() > 8000);
+  CHECK(gate.summary_.size() <= 15000);
+  CHECK(gate.summary_.contains("Line 0 of the long specification"));
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+#endif
+}
+
 TEST_CASE("the run continues under serve after a gate, with the commit and the plan stage in the serving runtime",
           "[delivery][chain][serve]") {
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -871,11 +932,26 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
   CHECK(string_at(rework, "/result/results/1/value/findings/0/title") == "The round did not pass");
   CHECK(string_at(rework, "/result/results/2/value/findings/0/detail") == "The check did not pass.");
 
-  auto const cleaned =
-      space.module("clean_text", cases_of({R"({"a":"a\u0000b\u001bc\td\ne","b":100})", R"({"a":"   ","b":10,"c":"x"})",
-                                           std::format(R"({{"a":"{}","b":10}})", std::string(50, 'y'))}));
+  // A long text is cut first and then cleaned: the cut falls on a character boundary, and a control character past the limit is
+  // never looked at. The texts are far over the 4 KB a byte-by-byte loop could clean inside one evaluation.
+  auto const big     = std::string(20000, 'b') + "\\u0001" + std::string(20000, 'c');
+  auto const accents = [] {
+    auto text = std::string{};
+    for (auto index = 0; index < 4000; ++index) {
+      text += "\xc3\xa9";
+    }
+    return text;
+  }();
+  auto const cleaned = space.module(
+      "clean_text", cases_of({R"({"a":"a\u0000b\u001bc\td\ne","b":100})", R"({"a":"   ","b":10,"c":"x"})",
+                              std::format(R"({{"a":"{}","b":10}})", std::string(50, 'y')),
+                              std::format(R"({{"a":"{}","b":15000}})", big), std::format(R"({{"a":"{}","b":7999}})", accents),
+                              std::format(R"({{"a":"\u0001{}","b":100}})", std::string(30000, 'z'))}));
   CHECK(string_at(cleaned, "/result/results/0/value") == "abc\td\ne");
   CHECK(string_at(cleaned, "/result/results/2/value") == std::string(10, 'y'));
+  CHECK(string_at(cleaned, "/result/results/3/value") == std::string(15000, 'b'));
+  CHECK(string_at(cleaned, "/result/results/4/value").size() == 7998);
+  CHECK(string_at(cleaned, "/result/results/5/value") == std::string(99, 'z'));
 
   auto const pr = space.module(
       "render_pr",

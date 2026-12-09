@@ -32,6 +32,7 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 # --- The delivery chain's scenarios (ADR-0091): `@fake:<scenario>` and `[stage:<name>]` in the prompt. ---------------------
 # Stages: spec, plan, build, build-fix, build-review and review (with `[lens:<name>]`). Scenarios:
 #   happy               the spec is written, a plan of two steps, each step's file is written, every review is clean
+#   long-spec           as happy, with a specification of about 15,000 bytes
 #   spec-missing        the spec stage writes nothing
 #   bad-plan            the plan names git as a check program
 #   bad-plan-path       a step's path leaves the repository
@@ -92,6 +93,13 @@ case "$last" in
       path=$(line_value spec-path)
       mkdir -p "$(dirname "$path")"
       printf '# Specification\n\nWritten by the fake claude.\n' >"$path"
+      if [ "$scenario" = long-spec ]; then
+        line=0
+        while [ "$line" -lt 250 ]; do
+          printf 'Line %s of the long specification, written by the fake claude.\n' "$line" >>"$path"
+          line=$((line + 1))
+        done
+      fi
     fi
     emit_text "The specification covers two files."
     ;;
