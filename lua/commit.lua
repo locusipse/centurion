@@ -11,6 +11,7 @@ local GIT = "git"
 local CONFIG = {
   "-c", "core.hooksPath=/dev/null",
   "-c", "core.fsmonitor=false",
+  "-c", "core.symlinks=false",
   "-c", "commit.gpgsign=false",
   "-c", "user.name=Centurion",
   "-c", "user.email=centurion@centurion.invalid",

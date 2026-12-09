@@ -152,12 +152,23 @@ in a test, as the check's are.
 - **Result** `{step_key, commit, branch, created}`: the commit's hash, HEAD's
   branch (`null` when HEAD is detached) and whether a commit carries the step.
 - **Every git call** is `git -c core.hooksPath=/dev/null -c core.fsmonitor=false
-  -c commit.gpgsign=false -c user.name=Centurion -c
+  -c core.symlinks=false -c commit.gpgsign=false -c user.name=Centurion -c
   user.email=centurion@centurion.invalid <subcommand>` through `process.exec`,
   with argv[0] the bare name `git`, so the grant lists exactly one program whose
   basename is `git`. There is no `-s`, no sign-off, no fetch, pull, push, remote
   or clone. The commit is `commit --no-verify --no-gpg-sign -q -F - --trailer
   Centurion-Step=<step_key>`, the message on stdin.
+- **Symlinks stay plain files, in the commit too.** The agent activity makes the
+  worktree with `core.symlinks=false` (ADR-0085 turns symlinks off beside hooks;
+  this ADR keeps that choice, so no tracked symlink leads an agent's tools out
+  of the worktree), and git does not remember the setting, because `-c` on
+  `worktree add` is not written to the configuration. The snapshot a gate shows
+  reads with the setting; a commit without it saw every tracked symlink as a
+  type change and staged it as a plain file, a change no gate listed. The commit
+  passes the same `core.symlinks=false`, so a tracked symlink stays unchanged
+  unless the agent really changes it, and then both the snapshot and the commit
+  show it, as `T` when its type changed. The paths a commit stages are those the
+  gate listed.
 - **The steps.** (1) Look the trailer up: `git log -n 1000` with the commit hash
   and its `Centurion-Step` values, one per line. A commit that carries
   `step_key` is the answer: `{commit, created = true}`, whatever the worktree
@@ -448,7 +459,7 @@ the build; `review_model` haiku at `low` (runs 1 to 3) and sonnet at `low` (run 
 |---|---|---|---|---|
 | 1 | the snapshot before the `spec` gate | `lua_runtime_error` | none (the spec stage used 0.1243) | `delivery.clean_text` ran out of the instruction budget; cut first and cleaned in one pass since (section 4) |
 | 2 | the `pr` gate, verdict `escalated` | cancelled by the session at the `pr` gate | 0.1639 | The build's worst case, 4 USD, did not fit the 3.5 USD budget |
-| 3 | the `pr` gate, verdict `escalated` | cancelled by the session at the `pr` gate | 3.3433 | The haiku step review was `blocked` (defect 2) |
+| 3 | the `pr` gate, verdict `escalated` | cancelled by the session at the `pr` gate | 3.3433 | The haiku step review was `blocked` (a denied tool, below) |
 | 4 | the `pr` gate, verdict `done` | left at the `pr` gate for the owner | 0.5659 | Round 1 passed with no fix pass |
 
 Run 1 used a conductor with the unmodified bundle, and failed. Runs 2 to 4 used a
@@ -501,17 +512,13 @@ so this is for the owner to confirm or undo. The decisions, all approvals:
 
 Run 1 ended before its gate. No gate was rejected and no steering note was sent.
 
+The first commit of runs 2 to 4 also changed `CLAUDE.md` from a symlink to a plain
+file, which no gate showed. The commit now reads with `core.symlinks=false` like
+the snapshot (section 3).
+
 **What failed or surprised.**
 
-1. **The worktree and the first commit** (runs 2 to 4; a defect). The agent
-   activity makes the worktree with `core.symlinks=false`, so a tracked symlink
-   (here `CLAUDE.md`) is a plain file there and shows as a type change. The
-   snapshot at the `spec` gate does not list it, and `git add -A` in
-   `centurion.commit@1` commits it: the first commit of every run changed
-   `CLAUDE.md` from a symlink to a short plain file. The commit must not include
-   what the gate did not show; the fix is its own Red-test commit (a repository
-   with a tracked symlink).
-2. **A denied tool turns the whole call `blocked`** (run 3). The haiku step
+1. **A denied tool turns the whole call `blocked`** (run 3). The haiku step
    review, a read-only call with `Read`, `Grep` and `Glob`, was denied one `Grep`
    use and still returned an answer, but ADR-0085's rule that `blocked` beats
    every other outcome made the call fail and the build stage with it
@@ -523,13 +530,13 @@ Run 1 ended before its gate. No gate was rejected and no steering note was sent.
    empty. Whether a lone denial of a read tool should fail a review, and whether
    an escalation should commit or say that the worktree holds uncommitted work,
    are for the owner.
-3. **Escalation before the engine limit works, and is pessimistic** (run 2).
+2. **Escalation before the engine limit works, and is pessimistic** (run 2).
    After 0.1639 USD spent the conductor refused a build of two steps that
    might cost 8 calls at 0.5 USD and went to the `escalate` gate before any
    engine limit. Run 3 recorded 3.3433 USD for a build that spent 0.12 USD,
    because a failed stage counts its worst case (section 5, bounds). Both are as
    designed and are open point 11.
-4. **The escalated pull-request text is thin before a build.** With no round
+3. **The escalated pull-request text is thin before a build.** With no round
    run, "Acceptance checks" and "Steps" are empty headings and the failing list
    says "nothing recorded as failing".
 
