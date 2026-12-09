@@ -52,10 +52,11 @@ Checklist for agent calls in a bundle:
 
 - Use `require("centurion.workflow")` for agent calls, not a direct
   `workflow.activity` call, unless the call needs the raw reply.
-- `wf.agent(prompt, opts)` returns the answer, or `nil` and the reply when the
-  outcome is not `completed`; test for `nil`.
+- `wf.agent(prompt, opts)` returns `answer, reply` (the reply's `cost_usd` is the
+  recorded cost), or `nil` and the reply when the outcome is not `completed`;
+  test for `nil`.
 - `wf.parallel(thunks)` takes thunks that return a prompt and options, reads
-  to `results.n` with nil slots, and returns `failures`; its items are
+  to `results.n` with nil slots, and returns `failures` and `costs` (`costs.total`); its items are
   read-only or write disjoint paths.
 - Count the calls against the tree-wide 16, and check with the checks in
   [library bundles](references/validation.md#check-a-bundle-that-uses-the-workflow-library).
@@ -77,6 +78,11 @@ Checklist for agent calls in a bundle:
   sequential only, and its text is untrusted.
   [Lua reference](references/lua.md#the-workspace-snapshot),
   [validation](references/validation.md#check-a-bundle-that-calls-wfchanges).
+- `require("centurion.delivery")` holds the delivery chain's plan, findings and
+  verdict schemas, their fail-closed validators and `decide`; the five stage bundles
+  that use it (spec, plan, build, review, decide) are in
+  [`plugins/centurion/delivery/`](../../delivery/README.md), with their install
+  guide. [Lua reference](references/lua.md#the-delivery-chains-module-and-stage-bundles).
 
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths

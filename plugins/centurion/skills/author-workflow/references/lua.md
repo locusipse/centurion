@@ -225,8 +225,8 @@ the bundle.
 
 | Call | Use |
 |---|---|
-| `wf.agent(prompt, opts)` | One agent call, one attempt. Returns the text, or the `structured` object when `opts.schema` is given, when the outcome is `completed`. For any other outcome it returns `nil` and the reply (`reply.outcome`, `reply.reason`). |
-| `wf.parallel(thunks, opts)` | Runs each thunk's call as a child run and returns `results, failures`. A thunk is a function that returns the prompt and, optionally, the options. It must not call `wf.agent`. `results.n` is the number of thunks and a slot is `nil` when that call's outcome was not `completed`; `failures` lists `{index, outcome, reason}`. `opts.concurrency` is 1 to 256, default 4. |
+| `wf.agent(prompt, opts)` | One agent call, one attempt. Returns `answer, reply` when the outcome is `completed`: the text, or the `structured` object when `opts.schema` is given, and the reply, whose `reply.cost_usd` is the recorded cost (a workflow that sums it replays the same spend). For any other outcome it returns `nil` and the reply (`reply.outcome`, `reply.reason`). |
+| `wf.parallel(thunks, opts)` | Runs each thunk's call as a child run and returns `results, failures, costs`. A thunk is a function that returns the prompt and, optionally, the options. It must not call `wf.agent`. `results.n` is the number of thunks and a slot is `nil` when that call's outcome was not `completed`; `failures` lists `{index, outcome, reason}`. `costs` holds the recorded `cost_usd` of each call (0 when none), `costs.n` and the sum `costs.total`, for every outcome. `opts.concurrency` is 1 to 256, default 4. |
 | `wf.compact(results)` | The non-nil values of a `parallel` result, in order. |
 | `wf.phase(title)` | Starts a phase. Later call keys carry its number, so the history shows which phase made each call. |
 | `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`, or in the failure of `wf.fail`. |
@@ -396,6 +396,31 @@ local approved = wf.gate("build", "Review the change before the merge step")
   put it into a prompt that has `Edit` or `Write`, and know that a secret an agent
   wrote lands in the effect log. Replay returns the recorded snapshot and reads
   nothing.
+
+## The delivery chain's module and stage bundles
+
+[`require("centurion.delivery")`](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+(proposed, ADR-0091 sections 4 and 5) is the pure data layer of the delivery
+chain: the schemas the stages pass to the agent, fail-closed validators and
+`decide`. The host embeds it beside `centurion.workflow`. Its functions never
+raise for bad data: a validator returns the normalized value, or `nil` and a
+message.
+
+| Function | Use |
+|---|---|
+| `delivery.schemas.plan`, `.findings`, `.verdict` | The JSON schemas (each under 16 KiB) for the `schema` option of `wf.agent`. A reply is validated again: a schema is a request, not a guarantee. |
+| `delivery.validate_plan(plan, {check_programs, attempts_left?, fix_rounds?, acceptance?, lenses?})` | A plan is `{summary, steps}` of 1 to 12 steps, each `{id, title, instructions, commit, paths, checks}` with at most 4 checks `{name, argv}`. Refused: an unknown key, a duplicate id, an absolute path, a `..` or `.git` segment, an `argv[1]` that is not a bare name from `check_programs` or is `git`, a bound exceeded, and a worst case of attempts above `attempts_left`. |
+| `delivery.worst_case_attempts(plan, opts)`, `delivery.step_attempts(step, fix_rounds)` | The attempts a round costs at most: per step `(checks + 3) * (1 + fix_rounds) + 2`, plus the acceptance checks and a review (`1 + lenses`). |
+| `delivery.render_plan(plan, limit?)` | The plan as text for the plan gate, cut to 12 KiB on a character boundary. |
+| `delivery.validate_findings(reply)` | `{summary, findings}`, at most 64 findings of `{severity: blocking, major, minor, nit; scope: build, plan; title; detail; path?; line?}`. |
+| `delivery.validate_verdict(verdict)`, `delivery.merge_findings(lists)` | A verdict is the merged findings with the `actor` (`name@version`) that gave it. |
+| `delivery.decide(state)` | `done`, `rework_build`, `rework_plan` or `escalate` from `{acceptance, steps, verdict, incomplete?, round, max_rounds, block_on_major?}`. Anything it cannot read, or a rework past the last round, is `escalate`; a failing acceptance check never gives `done`. |
+
+The five stage bundles are in
+[`plugins/centurion/delivery/`](../../../delivery/README.md) with the
+placeholders to fill in and the grant each stage needs. Read them as examples of
+a stage that fails closed: an input it refuses ends the run with
+`invalid_input`, and each stage names the code it fails with.
 
 ## Run the examples
 

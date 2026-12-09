@@ -38,6 +38,7 @@ if(TARGET centurion_tests)
     CENTURION_CHECK_EXAMPLE="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples/check"
     CENTURION_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-claude"
     CENTURION_EXAMPLES="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples"
+    CENTURION_DELIVERY_BUNDLES="${PROJECT_SOURCE_DIR}/plugins/centurion/delivery"
     CENTURION_AGENT_CALL="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/library/agent-call"
     CENTURION_WORKFLOW_LIBRARY="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-library"
     CENTURION_WORKFLOW_GATE="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-gate"

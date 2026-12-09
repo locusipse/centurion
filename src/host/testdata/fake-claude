@@ -1,5 +1,8 @@
 #!/bin/sh
-# A stand-in for `claude` in offline tests (ADR-0085). The last argument is the prompt, and a marker in it selects the
+# A stand-in for `claude` in offline tests (ADR-0085). A prompt that holds `@fake:<scenario>` is read first, before every
+# marker below (ADR-0091): the delivery chain's stage bundles put `[stage:<name>]` in their prompts, and the pair selects
+# the answer (see the scenario block). FAKE_CLAUDE_STATE names a directory, outside the worktree, for the counters a
+# scenario keeps between calls. Without the token, the last argument is the prompt, and a marker in it selects the
 # stdout shape: ok-text, ok-schema, ok-findings (a findings object), ok-verdict (a verdict object; it wins over ok-findings), ok-summary (a schema answer {summary}), ok-big (a 65000-byte answer), edit-files (it appends a line to NOTES.md, creates NEW.txt and an ignored build.log in the working directory, and answers like ok-text), schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
 # file, each call appends its working directory, its argument vector and its HOME to it. FAKE_CLAUDE_VERSION replaces the
 # version `--version` prints.
@@ -25,6 +28,115 @@ if [ -n "$FAKE_CLAUDE_LOG" ]; then
 fi
 
 common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"duration_ms":1015,"total_cost_usd":0.0055,"usage":{"input_tokens":3,"cache_creation_input_tokens":19187,"cache_read_input_tokens":11990,"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":3}},"credential_expires_at":"2026-12-13T21:47:19.876Z"'
+
+# --- The delivery chain's scenarios (ADR-0091): `@fake:<scenario>` and `[stage:<name>]` in the prompt. ---------------------
+# Stages: spec, plan, build, build-fix, build-review and review (with `[lens:<name>]`). Scenarios:
+#   happy               the spec is written, a plan of two steps, each step's file is written, every review is clean
+#   spec-missing        the spec stage writes nothing
+#   bad-plan            the plan names git as a check program
+#   bad-plan-path       a step's path leaves the repository
+#   broken              a step's file is not written by the first edit, and is by the fix call
+#   broken-forever      a step's file is never written
+#   block-once          the first step review and the first lens each report one blocking build finding, then are clean
+#   plan-scope          every step review and lens reports a blocking finding of scope plan
+#   malformed-findings  every review answers a finding with a severity the schema does not have
+#   lens-blocked        the risk lens is denied a tool, so its outcome is `blocked`
+#   minor-only          every review answers one minor finding
+# A `step-id=<id>` line in a build prompt names the file `<id>.txt` the edit writes, and `spec-path=<path>` names the spec.
+
+emit_text() {
+  printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"%s"}\n' "$common" "$1"
+}
+emit_structured() {
+  printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"raw result text","structured_output":%s}\n' "$common" "$1"
+}
+emit_denied() {
+  printf '{"type":"result","subtype":"success","is_error":false,%s,"permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"ls"}}],"result":"could not"}\n' "$common"
+}
+# Prints how many calls this key had before this one, and counts this one.
+count_call() {
+  [ -n "$FAKE_CLAUDE_STATE" ] || { printf '0'; return; }
+  mkdir -p "$FAKE_CLAUDE_STATE"
+  counter="$FAKE_CLAUDE_STATE/$1"
+  seen=0
+  [ -f "$counter" ] && seen=$(cat "$counter")
+  printf '%s' $((seen + 1)) >"$counter"
+  printf '%s' "$seen"
+}
+line_value() {
+  printf '%s\n' "$last" | sed -n "s/^$1=//p" | head -n 1
+}
+
+PLAN_HAPPY='{"summary":"Add two files.","steps":[{"id":"one","title":"Add the first file","instructions":"Create one.txt.","commit":"feat: add the first file","paths":["one.txt"],"checks":[{"name":"one-exists","argv":["sh","-c","test -f one.txt"]}]},{"id":"two","title":"Add the second file","instructions":"Create two.txt.","commit":"feat: add the second file","paths":["two.txt"],"checks":[{"name":"two-exists","argv":["sh","-c","test -f two.txt"]}]}]}'
+PLAN_GIT='{"summary":"Bad.","steps":[{"id":"one","title":"Use git","instructions":"Run git.","commit":"feat: use git","paths":[],"checks":[{"name":"git-status","argv":["git","status"]}]}]}'
+PLAN_PATH='{"summary":"Bad.","steps":[{"id":"one","title":"Escape","instructions":"Leave the repository.","commit":"feat: escape","paths":["../outside.txt"],"checks":[]}]}'
+FINDINGS_CLEAN='{"summary":"Nothing blocks.","findings":[]}'
+FINDINGS_MINOR='{"summary":"One small thing.","findings":[{"severity":"minor","scope":"build","title":"A minor point","detail":"A small thing to tidy."}]}'
+FINDINGS_BLOCK='{"summary":"One problem.","findings":[{"severity":"blocking","scope":"build","title":"The file is wrong","detail":"The content does not meet the specification.","path":"one.txt","line":1}]}'
+FINDINGS_PLAN='{"summary":"The plan is wrong.","findings":[{"severity":"blocking","scope":"plan","title":"The plan misses a requirement","detail":"No step covers the second requirement."}]}'
+FINDINGS_BAD='{"summary":"Bad.","findings":[{"severity":"catastrophic","scope":"build","title":"Unknown severity","detail":"The severity is not in the schema."}]}'
+
+case "$last" in
+*@fake:*)
+  scenario=${last#*@fake:}
+  scenario=${scenario%%[!A-Za-z0-9_-]*}
+  stage=${last#*\[stage:}
+  stage=${stage%%\]*}
+  lens=${last#*\[lens:}
+  case "$last" in *\[lens:*) lens=${lens%%\]*} ;; *) lens=none ;; esac
+  case "$stage" in
+  spec)
+    if [ "$scenario" != spec-missing ]; then
+      path=$(line_value spec-path)
+      mkdir -p "$(dirname "$path")"
+      printf '# Specification\n\nWritten by the fake claude.\n' >"$path"
+    fi
+    emit_text "The specification covers two files."
+    ;;
+  plan)
+    case "$scenario" in
+    bad-plan) emit_structured "$PLAN_GIT" ;;
+    bad-plan-path) emit_structured "$PLAN_PATH" ;;
+    *) emit_structured "$PLAN_HAPPY" ;;
+    esac
+    ;;
+  build | build-fix)
+    id=$(line_value step-id)
+    write=yes
+    [ "$scenario" = broken ] && [ "$stage" = build ] && write=no
+    [ "$scenario" = broken-forever ] && write=no
+    if [ "$write" = yes ]; then
+      printf 'content of %s\n' "$id" >"$id.txt"
+    fi
+    emit_text "edited"
+    ;;
+  build-review | review)
+    seen=$(count_call "review-$scenario-$stage-$lens")
+    case "$scenario" in
+    plan-scope) emit_structured "$FINDINGS_PLAN" ;;
+    malformed-findings) emit_structured "$FINDINGS_BAD" ;;
+    minor-only) emit_structured "$FINDINGS_MINOR" ;;
+    lens-blocked)
+      if [ "$lens" = risk ]; then emit_denied; else emit_structured "$FINDINGS_CLEAN"; fi
+      ;;
+    block-once)
+      # The first lens to ask in the first review blocks; a step's first review blocks once.
+      if [ "$seen" = 0 ] && { [ "$stage" = build-review ] || [ "$lens" = correctness ]; }; then
+        emit_structured "$FINDINGS_BLOCK"
+      else
+        emit_structured "$FINDINGS_CLEAN"
+      fi
+      ;;
+    *) emit_structured "$FINDINGS_CLEAN" ;;
+    esac
+    ;;
+  *)
+    emit_text "unknown stage $stage"
+    ;;
+  esac
+  exit 0
+  ;;
+esac
 
 case "$last" in
 *edit-files*)

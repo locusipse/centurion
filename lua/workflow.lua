@@ -1,7 +1,7 @@
 -- centurion.workflow (ADR-0088): Claude Code's dynamic workflow calls over the agent activity and child runs.
 --
 --   local wf = require("centurion.workflow")
---   local answer = wf.agent("Summarise NOTES.md", { schema = { ... } })
+--   local answer, reply = wf.agent("Summarise NOTES.md", { schema = { ... } })   -- reply.cost_usd is the recorded cost
 --   local results = wf.parallel({ function() return "Review A", { schema = S } end, ... })
 --   wf.phase("Verify")
 --   wf.log("two reviewers returned")
@@ -190,7 +190,7 @@ local function log_metadata(key, opts)
 end
 
 -- Makes one centurion.agent@1 call under @p key. It returns the answer (the structured object when the request had a
--- schema, the text otherwise) when the outcome is `completed`, and nil and the reply for any other outcome. An activity
+-- schema, the text otherwise) and the reply when the outcome is `completed`, and nil and the reply for any other outcome. An activity
 -- that failed ends the run. The key must be unique in the run.
 local function call_agent(key, request)
   local body, error_json = workflow.try_activity(key, wf.AGENT_ACTIVITY, json.encode(request), call_options(request))
@@ -203,9 +203,9 @@ local function call_agent(key, request)
     return nil, reply
   end
   if request.schema ~= nil then
-    return reply.structured
+    return reply.structured, reply
   end
-  return reply.answer
+  return reply.answer, reply
 end
 
 -- Starts a new phase. Phases number the keys of the calls under them, so the history shows which phase made each call.
@@ -239,8 +239,9 @@ function wf.fail(code, message)
   return end_run(code, type(message) == "string" and message or code)
 end
 
--- One agent call. Returns the answer, or the structured object when `opts.schema` is given, when the outcome is
--- `completed`. For any other outcome it returns nil and the reply, whose `outcome` and `reason` say why. An activity
+-- One agent call. Returns the answer, or the structured object when `opts.schema` is given, and the reply when the outcome
+-- is `completed`: the reply's `cost_usd` is what the call cost, recorded, so a workflow that sums it replays the same
+-- spend. For any other outcome it returns nil and the reply, whose `outcome` and `reason` say why. An activity
 -- that failed ends the run. Not allowed inside a parallel thunk, which only describes its call.
 -- @param opts model, effort, tools, system, schema, max_budget_usd, deadline_ms; label and phase are logged, not sent.
 function wf.agent(prompt, opts)
@@ -489,8 +490,10 @@ end
 -- Each call is a child run of wf.CHILD_BUNDLE, with the grant narrowed to agent.run (ADR-0030 section 2). The group
 -- waits for all of them (collect_all).
 --
--- Returns `results, failures`. `results.n` is the number of thunks and a slot is nil when that call's outcome was not
--- `completed`, so read it with `for i = 1, results.n`. `failures` lists {index, outcome, reason} for those calls. A child
+-- Returns `results, failures, costs`. `results.n` is the number of thunks and a slot is nil when that call's outcome was not
+-- `completed`, so read it with `for i = 1, results.n`. `failures` lists {index, outcome, reason} for those calls. `costs`
+-- holds the recorded `cost_usd` of each call (0 when the call recorded none), `costs.n` and their sum `costs.total`, for
+-- every outcome: a call that did not complete still cost. A child
 -- that did not complete (failed, refused, cancelled, nondeterministic) is an infrastructure failure: the run ends with
 -- parallel_child_failed, naming the item, its status and its error.
 --
@@ -508,7 +511,7 @@ function wf.parallel(thunks, opts)
   end
   local count = #thunks
   if count == 0 then
-    return { n = 0 }, {}
+    return { n = 0 }, {}, { n = 0, total = 0 }
   end
 
   local items = {}
@@ -547,6 +550,7 @@ function wf.parallel(thunks, opts)
 
   local results = { n = count }
   local failures = {}
+  local costs = { n = count, total = 0 }
   for index = 1, count do
     local status, body = workflow.child_result(group, "item-" .. index)
     if status ~= "completed" then
@@ -559,13 +563,15 @@ function wf.parallel(thunks, opts)
       })
     end
     local reply = json.decode(body)
+    costs[index] = type(reply.cost_usd) == "number" and reply.cost_usd or 0
+    costs.total = costs.total + costs[index]
     if reply.outcome == "completed" then
       results[index] = reply.value
     else
       failures[#failures + 1] = { index = index, outcome = reply.outcome, reason = reply.reason }
     end
   end
-  return results, failures
+  return results, failures, costs
 end
 
 -- The values of a parallel's results that are not nil, in order.

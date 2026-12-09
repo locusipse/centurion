@@ -31,8 +31,9 @@ No engine change is needed. What the pieces leave open, and this ADR decides:
    next, so they need schemas and a validator that fails closed.
 
 Sections 2 to 7 describe what steps e2 to e5 build and are updated as each
-lands. Sections 1 to 3 are built (steps e1 and e2); sections 4 and 5 are built
-with steps e3 and e4. Each step changes this ADR in the commit that changes the
+lands. Sections 1 to 3 are built (steps e1 and e2), section 4 and the stage
+bundles of section 5 with step e3; the conductor and its gates (section 5) are
+built with step e4. Each step changes this ADR in the commit that changes the
 code.
 
 ## Decision
@@ -195,17 +196,130 @@ in a test, as the check's are.
 
 ### 4. The host module `centurion.delivery`
 
-Planned (step e3). The schemas for the plan, the findings and the verdict (the
-verdict names its actor), fail-closed validators, a bounded `render_plan`,
-`worst_case_attempts`, and a pure `decide` that returns `done`, `rework_build`,
-`rework_plan` or `escalate`.
+Built (step e3). `lua/delivery.lua` is embedded in the `host` library and
+registered as the module `centurion.delivery` on every runtime beside
+`centurion.workflow`, so a run freezes it with its source (engine ADR-0029). It is
+pure: no call to the world, no state, and no raise for bad data. Every validator
+returns the normalized value, or `nil` and a message, and a stage ends the run
+on the message. What it holds:
+
+- **Schemas** `delivery.schemas.plan`, `.findings` and `.verdict`, passed as the
+  `schema` of an agent call, each at most 16 KiB minified (a test pins it). A
+  model is not trusted to keep to its schema, so every reply is validated again.
+- **The plan** is `{summary, steps}`: 1 to 12 steps, each `{id, title,
+  instructions, commit, paths, checks}`. `id` is 1 to 32 of `a-z 0-9 _ -`, unique.
+  `commit` is one line of at most 100 bytes. `paths` has at most 16 repository-
+  relative paths. `checks` has at most 4 `{name, argv}`, with unique names and an
+  argv of at most 16 words. All text is UTF-8 without control characters (an
+  `instructions` or argument may hold line feeds and tabs). `validate_plan(plan,
+  {check_programs, attempts_left?, fix_rounds?, acceptance?, lenses?})` refuses
+  an unknown key at any level; a duplicate id; a path that is absolute, has a
+  backslash, an empty, `.` or `..` segment, or a `.git` segment in any case; an
+  `argv[1]` that has a slash, is not in `check_programs`, or is `git`; a plan over
+  48 KiB encoded; and, when `attempts_left` is given, a plan whose worst case of
+  attempts is more than what is left. `check_programs` is required, so a caller
+  cannot skip the program check by omission.
+- **The worst case of attempts** of a step is `(checks + 3) * (1 + fix_rounds) +
+  2`: per pass an edit or fix call, each check, one `wf.changes` and one review
+  call, and the commit with one retry. A round adds the acceptance checks and,
+  for a review, one snapshot and one call per lens. Every call of the stages is
+  made with one attempt, so the count is a bound and not an estimate. The
+  conductor compares it with the attempts the run has left before each stage.
+- **`render_plan`** is the plan as text for the `plan` gate, cut on a character
+  boundary at 12 KiB with a marker that says the full plan is in the history.
+- **Findings** `{summary, findings}`: at most 64 findings, each `{severity:
+  blocking | major | minor | nit, scope: build | plan, title, detail, path?,
+  line?}`. A `path` is held to the plan's path rule. A finding blocks when its
+  severity is `blocking`, or `major` when `block_on_major` is set (open point 2).
+- **The verdict** is the merged findings of a review plus the `actor`
+  (`name@version`, required), the lenses, the round and `truncated`. Merging
+  tags each finding with its lens, keeps the same finding from two lenses once,
+  orders by severity and keeps 64.
+- **`decide(state)`**, a pure function of `{acceptance, steps, verdict,
+  incomplete?, round, max_rounds, block_on_major?}`:
+
+  | Order | Condition | Action |
+  |---|---|---|
+  | 1 | The state, the verdict or the acceptance list cannot be read (acceptance must list 1 to 8 checks), the review gave no verdict, or a stage did not complete | `escalate` |
+  | 2 | A blocking finding has scope `plan` | `rework_plan` |
+  | 3 | A step failed after its fix rounds | `rework_plan` |
+  | 4 | An acceptance check failed, or a blocking finding has scope `build` | `rework_build` |
+  | 5 | Otherwise | `done` |
+
+  A rework (rows 2 to 4) in the last round (`round >= max_rounds`) is
+  `escalate`, and the reason names what it would have done. A plan-scope
+  finding that is not blocking does not decide; it is shown. `done` needs every
+  acceptance check passing, every step passing and no blocking finding, so a
+  clean review with a failing acceptance check is `rework_build`, never `done`.
+- **`rework_step(plan, findings)`** is the one step a rework round builds
+  instead of the plan's steps: id `rework`, the findings in its instructions, the
+  plan's checks once each (at most 8), commit subject `fix: address the review
+  findings`.
+- **Stage inputs** are read by `spec_input`, `plan_input`, `build_input` and
+  `review_input`: every key is named, an unknown key is `invalid_input`, and each
+  value has a bound (a task prompt 40 KiB, with the shape together; notes at most
+  4 of 1 KiB; `max_call_usd` above 0 and at most 20; `fix_rounds` 0 to 3; a
+  program list without `git`).
 
 ### 5. The contracts of the stages and the conductor
 
-Planned (steps e3 and e4). Spec, plan, build, review and decide are child
-bundles; the conductor is the root run. The gates are `spec`, `plan` (again after
-every re-plan), `escalate` and `pr`. The workflow never pushes: its last gate
-presents the branch and a PR body, and a person pushes.
+The five stage bundles are built (step e3) in `plugins/centurion/delivery/<stage>/`
+with placeholders and an install guide. Each is named
+`centurion-delivery-<stage>@1`, runs on `lua-5.5-v11`, and fails closed: an input
+it refuses ends the run with `invalid_input`. The conductor is the root run and
+starts a stage as a child with the capabilities the stage needs and no more.
+Every prompt carries a `[stage:<name>]` tag (`spec`, `plan`, `build`,
+`build-fix`, `build-review`, `review` with `[lens:<name>]`), which the fake claude
+reads and a person reads in the history.
+
+| Stage | Reads | Calls | Completes with |
+|---|---|---|---|
+| spec | `{prompt, shape, spec_path, repository_note?, notes?, model?, effort?, max_call_usd?, deadline_ms?}`; the prompt and the shape are at most 40 KiB together | One agent call with Read, Grep, Glob, Edit and Write; then `wf.changes` | `{actor, spec_path, file, summary, other_files, head, cost_usd}`; fails `spec_not_written` when the file is not in the worktree |
+| plan | `{prompt, spec_path, check_programs, attempts_left, fix_rounds?, acceptance_count?, review_lenses?, rework?, notes?, ...}` | One read-only agent call with the plan schema; `validate_plan` | `{actor, plan, digest, worst_case_attempts, cost_usd}`; fails `invalid_plan` |
+| build | `{prompt, plan, branch, check_programs, spec_path, plan_revision?, round?, fix_rounds?, rework?, block_on_major?, notes?, models...}`; the plan is validated again | Per step, see below | `{actor, passed, steps, skipped, head?, cost_usd}` |
+| review | `{prompt, spec_path, plan_summary, lenses, round?, acceptance?, notes?, review_model?, ...}` | `wf.changes`; 1 to 3 lenses through `wf.parallel` (ADR-0015), read tools only | `{actor, verdict, files_changed, diff_truncated, cost_usd}`; fails `review_incomplete` or `invalid_findings` |
+| decide | `{acceptance, steps, verdict?, incomplete?, round, max_rounds, block_on_major?}` | None | `{actor, action, reason, blocking, failing_checks, failed_steps}` |
+
+- **Capabilities.** spec holds `agent.run` and `workspace.changes`: the design
+  listed `agent.run` alone, but a stage that is to say whether its file was
+  written has to read the worktree, and the read is the snapshot the conductor
+  will also take before the gate. plan holds `agent.run`. build holds `agent.run`,
+  `process.exec` (git for the commit, and the check programs) and
+  `workspace.changes`. review holds `agent.run` and `workspace.changes`, and passes
+  only Read, Grep and Glob. decide holds nothing.
+- **Build, one step** (plan steps in order, one at a time, since they share the
+  worktree): (1) an agent edit with Read, Grep, Glob, Edit and Write from the
+  step's instructions; (2) the step's checks through `centurion.check@1`, each
+  with one attempt; (3) when they pass, `wf.changes` and a read-only review of
+  the step with the findings schema; (4) a failing check or a blocking finding of
+  scope `build` starts a fix pass fed with the failing output (1.5 KiB each) or the
+  findings, up to `fix_rounds` times (default 1), and a pass repeats 2 and 3; (5) a
+  step that passes is committed once with `centurion.commit@1`, whose step key is
+  `<branch>/p<plan revision>/r<round>/<step id>`, so a re-plan or another round
+  never repeats a key. A step that fails after its fix passes is not committed and
+  the build stops: the steps after it are `skipped`. A blocking finding of scope
+  `plan` stops a step at once (no fix can answer it), and so does an agent call
+  that did not complete (`failure` is `agent_<outcome>`). These are results, and
+  `decide` sends the run back to the plan. A malformed finding, a failed
+  activity and a review call that did not complete end the run. With `rework` the
+  stage builds the rework step of section 4 and not the plan.
+- **Review.** Each lens (`correctness`, `coverage`, `risk`) is a child run of
+  `centurion-agent-call@1` with the `agent.run` grant. The prompt carries the
+  snapshot: the files, and the diff, which the snapshot cuts at 32 KiB, and says
+  so and to Read the files. A lens that did not complete (blocked, schema not
+  met, timed out) fails the stage `review_incomplete`: a verdict that did not see
+  the change must not pass it. The verdict's actor is
+  `centurion-delivery-review@1`.
+- **Cost.** A stage returns `cost_usd`, the sum of the recorded `cost_usd` of its
+  calls, from `wf.agent`'s reply and `wf.parallel`'s `costs`, so the conductor's
+  spend replays.
+- **The conductor** (step e4): the root run, started only through `centurion
+  delivery start`, with its input, flow and gates as the design lists them: the
+  gates `spec`, `plan` (again after every re-plan), `escalate` and `pr`; steering
+  drained between stages and passed to the children as `notes`; the comparison of
+  spend and attempts with each stage's worst case before the stage runs. The
+  workflow never pushes: its last gate presents the branch and a PR body.
+  Planned.
 
 ### 6. Bounds and the security model
 
@@ -262,3 +376,7 @@ For the owner to decide before this ADR is accepted:
    that requires one needs it added by the person who pushes.
 5. `HOME` for checks: the host's, or a scratch one.
 6. Whether a session may approve gates during the dogfood run.
+7. The three review lenses and their wording, the rule that a lens that does not
+   complete fails the review (and so escalates), and the rework step (one step
+   that runs the plan's checks) in place of a re-run of the plan's steps.
+8. That spec also holds `workspace.changes` (section 5).

@@ -1,0 +1,1172 @@
+-- centurion.delivery (ADR-0091 section 4): the data of the delivery chain and the rules that read it.
+--
+--   local delivery = require("centurion.delivery")
+--   local plan, why = delivery.validate_plan(candidate, { check_programs = { "sh" }, attempts_left = 400, fix_rounds = 1 })
+--   local decision = delivery.decide({ acceptance = ..., steps = ..., verdict = ..., round = 1, max_rounds = 2 })
+--
+-- The host embeds this module beside centurion.workflow, so a bundle reads it with require and no copy is needed. It is
+-- pure: it makes no call to the world, keeps no state and never raises for bad data. Every validator fails closed: it
+-- returns the normalized value, or `nil` and a message, and a value with a key it does not know, a field out of bounds,
+-- a path that leaves the repository or a name that is not in its list is refused. The stage bundles end the run on a
+-- refusal. `decide` returns `escalate` for anything it cannot read, so a malformed verdict can never give `done`.
+--
+-- The plan, the findings and the verdict are what a model writes, so they are untrusted text: every bound here is a
+-- bound on text a client will show a person.
+
+local delivery = {}
+
+delivery.PLAN_BUNDLE = "centurion-delivery-plan@1"
+delivery.REVIEW_ACTOR = "centurion-delivery-review@1"
+
+-- What a plan holds, and what its steps cost.
+local MAX_STEPS = 12
+local MAX_PATHS = 16
+local MAX_CHECKS = 4
+local MAX_ARGV = 16
+local MAX_ARG_BYTES = 1024
+local MAX_FINDINGS = 64
+local MAX_REWORK_CHECKS = 8
+local MAX_PLAN_BYTES = 49152
+local RENDER_PLAN_BYTES = 12288
+-- A commit that did not land the first time is tried once more (ADR-0091 section 3).
+local COMMIT_ATTEMPTS = 2
+
+delivery.MAX_STEPS = MAX_STEPS
+delivery.MAX_CHECKS = MAX_CHECKS
+delivery.MAX_FINDINGS = MAX_FINDINGS
+delivery.MAX_REWORK_CHECKS = MAX_REWORK_CHECKS
+delivery.RENDER_PLAN_BYTES = RENDER_PLAN_BYTES
+delivery.COMMIT_ATTEMPTS = COMMIT_ATTEMPTS
+
+local SEVERITIES = { blocking = true, major = true, minor = true, nit = true }
+local SCOPES = { build = true, plan = true }
+local EFFORTS = { low = true, medium = true, high = true, xhigh = true, max = true }
+
+-- The lenses a review may use, in the order the review lists them (ADR-0091 section 5).
+local LENSES = {
+  { name = "correctness", focus = "Does the change do what the specification says, and is it correct? Look for defects, requirements that were missed and edge cases that are wrong." },
+  { name = "coverage", focus = "Do the checks and tests cover the specified behaviour? Look for paths nothing exercises and checks that cannot fail." },
+  { name = "risk", focus = "What risks does the change add? Look at safety, data loss, compatibility, error handling and what a maintainer will trip over." },
+}
+local LENS_FOCUS = {}
+for _, lens in ipairs(LENSES) do
+  LENS_FOCUS[lens.name] = lens.focus
+end
+delivery.LENSES = LENSES
+
+---------------------------------------------------------------------------------------------------------------------
+-- Small helpers
+---------------------------------------------------------------------------------------------------------------------
+
+local function absent(value)
+  return value == nil or value == json.null
+end
+
+-- A sequence: a table whose keys are exactly 1..n (the empty table counts).
+local function is_list(value)
+  if type(value) ~= "table" then
+    return false
+  end
+  local count = 0
+  for key in pairs(value) do
+    if math.type(key) ~= "integer" then
+      return false
+    end
+    count = count + 1
+  end
+  for index = 1, count do
+    if value[index] == nil then
+      return false
+    end
+  end
+  return true
+end
+
+-- A table with string keys only (the empty table counts).
+local function is_object(value)
+  if type(value) ~= "table" then
+    return false
+  end
+  for key in pairs(value) do
+    if type(key) ~= "string" then
+      return false
+    end
+  end
+  return true
+end
+
+-- The smallest key of @p value that @p allowed (a set) does not name, or nil.
+local function unknown_key(value, allowed)
+  local extra = {}
+  for key in pairs(value) do
+    if type(key) ~= "string" or not allowed[key] then
+      extra[#extra + 1] = tostring(key)
+    end
+  end
+  if #extra == 0 then
+    return nil
+  end
+  table.sort(extra)
+  return extra[1]
+end
+
+local function set_of(names)
+  local set = {}
+  for _, name in ipairs(names) do
+    set[name] = true
+  end
+  return set
+end
+
+local function array(items)
+  return json.array(items)
+end
+
+-- Why @p value is not valid text of @p min to @p max bytes, or nil. Text is UTF-8 without control characters; a
+-- multiline text may hold line feeds and tabs.
+local function text_problem(value, min, max, multiline)
+  if type(value) ~= "string" then
+    return "must be a string"
+  end
+  if #value < min or #value > max then
+    return "must be " .. min .. " to " .. max .. " bytes"
+  end
+  if utf8.len(value) == nil then
+    return "must be UTF-8"
+  end
+  if multiline then
+    if regex.find(value, [=[[\x00-\x08\x0b-\x1f\x7f]]=]) then
+      return "must not hold a control character"
+    end
+  elseif regex.find(value, [=[[\x00-\x1f\x7f]]=]) then
+    return "must be one line without control characters"
+  end
+  if min > 0 and regex.find(value, [[\S]]) == nil then
+    return "must not be blank"
+  end
+  return nil
+end
+
+-- @p text cut to at most @p max bytes on a character boundary.
+function delivery.cut(text, max)
+  if #text <= max then
+    return text
+  end
+  local keep = max
+  while keep > 0 and (string.byte(text, keep + 1) & 0xC0) == 0x80 do
+    keep = keep - 1
+  end
+  return string.sub(text, 1, keep)
+end
+
+-- @p text cut to @p max bytes, with a marker that says how long it was when it was cut.
+local function bounded(text, max)
+  if #text <= max then
+    return text
+  end
+  local marker = "\n[cut: " .. #text .. " bytes, " .. max .. " shown]"
+  return delivery.cut(text, max - #marker) .. marker
+end
+delivery.bounded = bounded
+
+-- Why @p path is not a relative path inside a repository, or nil: no leading slash, no backslash, no empty, `.` or `..`
+-- segment and no `.git` segment, in any case.
+function delivery.path_problem(path, max)
+  local problem = text_problem(path, 1, max or 256, false)
+  if problem then
+    return problem
+  end
+  if string.byte(path, 1) == 47 then
+    return "must be relative to the repository"
+  end
+  if regex.find(path, [[\\]]) then
+    return "must not hold a backslash"
+  end
+  local start = 1
+  while start <= #path + 1 do
+    local stop = start
+    while stop <= #path and string.byte(path, stop) ~= 47 do
+      stop = stop + 1
+    end
+    local segment = string.sub(path, start, stop - 1)
+    if segment == "" then
+      return "must not hold an empty segment"
+    end
+    if segment == "." or segment == ".." then
+      return "must not hold a . or .. segment"
+    end
+    if string.lower(segment) == ".git" then
+      return "must not name .git"
+    end
+    start = stop + 1
+  end
+  return nil
+end
+
+-- Why @p branch is not a plain branch name, or nil. It is the rule of centurion.commit@1 with a shorter bound.
+function delivery.branch_problem(branch)
+  if type(branch) ~= "string" or #branch < 1 or #branch > 100
+    or regex.find(branch, [[^[A-Za-z0-9][A-Za-z0-9._/-]*$]]) == nil
+    or regex.find(branch, [[\.\.|//|/$|\.lock$|/\.|\.$]]) then
+    return "must be a plain branch name of at most 100 characters"
+  end
+  return nil
+end
+
+local function integer_problem(value, min, max)
+  if math.type(value) ~= "integer" or value < min or value > max then
+    return "must be an integer from " .. min .. " to " .. max
+  end
+  return nil
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Schemas
+---------------------------------------------------------------------------------------------------------------------
+
+local function text_schema(description)
+  return { type = "string", description = description }
+end
+
+local check_schema = {
+  type = "object",
+  additionalProperties = false,
+  required = { "name", "argv" },
+  properties = {
+    name = text_schema("A short name for the check."),
+    argv = { type = "array", items = { type = "string" }, description = "The command and its arguments; the first is a bare program name." },
+  },
+}
+
+local step_schema = {
+  type = "object",
+  additionalProperties = false,
+  required = { "id", "title", "instructions", "commit", "paths", "checks" },
+  properties = {
+    id = text_schema("A short id: lowercase letters, digits, - and _."),
+    title = text_schema("What the step does, in one line."),
+    instructions = text_schema("What to change and why, enough for a developer who has read the specification."),
+    commit = text_schema("The commit subject, one line, in conventional commit form."),
+    paths = { type = "array", items = { type = "string" }, description = "Repository-relative paths the step touches." },
+    checks = { type = "array", items = check_schema, description = "Commands that must pass after the step." },
+  },
+}
+
+local finding_properties = {
+  severity = { type = "string", enum = { "blocking", "major", "minor", "nit" } },
+  scope = { type = "string", enum = { "build", "plan" }, description = "plan when the plan itself must change." },
+  title = text_schema("One line."),
+  detail = text_schema("What is wrong, where and why it matters."),
+  path = text_schema("A repository-relative path, when the finding is about one file."),
+  line = { type = "integer" },
+}
+
+local finding_schema = {
+  type = "object",
+  additionalProperties = false,
+  required = { "severity", "scope", "title", "detail" },
+  properties = finding_properties,
+}
+
+local verdict_finding_properties = {}
+for key, value in pairs(finding_properties) do
+  verdict_finding_properties[key] = value
+end
+verdict_finding_properties.lens = text_schema("The review lens that raised it.")
+
+-- What `schemas` holds: the JSON schemas passed to the agent, each well under 16 KiB. The validators below hold the
+-- bounds; a model cannot be trusted to keep to the schema's words, so a reply is validated again.
+delivery.schemas = {
+  plan = {
+    type = "object",
+    additionalProperties = false,
+    required = { "summary", "steps" },
+    properties = {
+      summary = text_schema("What the plan builds, in a few lines."),
+      steps = { type = "array", items = step_schema, description = "At most 12 steps, done in order." },
+    },
+  },
+  findings = {
+    type = "object",
+    additionalProperties = false,
+    required = { "summary", "findings" },
+    properties = {
+      summary = text_schema("The review in two or three lines."),
+      findings = { type = "array", items = finding_schema, description = "At most 64; empty when there is nothing to report." },
+    },
+  },
+  verdict = {
+    type = "object",
+    additionalProperties = false,
+    required = { "actor", "summary", "findings" },
+    properties = {
+      actor = text_schema("The bundle that gave the verdict, as name@version."),
+      summary = text_schema("The review in a few lines."),
+      round = { type = "integer" },
+      lenses = { type = "array", items = { type = "string" } },
+      truncated = { type = "boolean" },
+      findings = {
+        type = "array",
+        items = {
+          type = "object",
+          additionalProperties = false,
+          required = { "severity", "scope", "title", "detail" },
+          properties = verdict_finding_properties,
+        },
+      },
+    },
+  },
+}
+
+---------------------------------------------------------------------------------------------------------------------
+-- The plan
+---------------------------------------------------------------------------------------------------------------------
+
+-- The worst case of attempts one step costs: per pass an edit, its checks, a snapshot and a review, and as many passes
+-- as the fix rounds allow after the first, then the commit.
+function delivery.step_attempts(step, fix_rounds)
+  return (#step.checks + 3) * (1 + fix_rounds) + COMMIT_ATTEMPTS
+end
+
+-- The attempts one round of the plan can cost at most, which the conductor compares with the attempts the run has left:
+-- every step, then the acceptance checks (`opts.acceptance`, a count) and a review of `opts.lenses` lenses (a count) with
+-- its snapshot. `opts.fix_rounds` defaults to 1.
+function delivery.worst_case_attempts(plan, opts)
+  opts = opts or {}
+  local fix_rounds = opts.fix_rounds or 1
+  local total = 0
+  for _, step in ipairs(plan.steps) do
+    total = total + delivery.step_attempts(step, fix_rounds)
+  end
+  total = total + (opts.acceptance or 0)
+  if (opts.lenses or 0) > 0 then
+    total = total + 1 + opts.lenses
+  end
+  return total
+end
+
+local STEP_KEYS = set_of({ "id", "title", "instructions", "commit", "paths", "checks" })
+local CHECK_KEYS = set_of({ "name", "argv" })
+local PLAN_KEYS = set_of({ "summary", "steps" })
+
+local function check_problem(check, programs)
+  if not is_object(check) then
+    return "must be an object"
+  end
+  local extra = unknown_key(check, CHECK_KEYS)
+  if extra then
+    return "unknown key " .. extra
+  end
+  local problem = text_problem(check.name, 1, 64, false)
+  if problem then
+    return "name " .. problem
+  end
+  if not is_list(check.argv) or #check.argv < 1 or #check.argv > MAX_ARGV then
+    return "argv must be a list of 1 to " .. MAX_ARGV .. " strings"
+  end
+  for index, word in ipairs(check.argv) do
+    problem = text_problem(word, 1, MAX_ARG_BYTES, true)
+    if index == 1 and not problem and regex.find(word, [[\n]]) then
+      problem = "must be one line"
+    end
+    if problem then
+      return "argv[" .. index .. "] " .. problem
+    end
+  end
+  local program = check.argv[1]
+  if regex.find(program, [[/]]) then
+    return "argv[1] must be a bare program name, not a path"
+  end
+  if program == "git" then
+    return "argv[1] must not be git: a step reaches git only through its commit"
+  end
+  if not programs[program] then
+    return "argv[1] " .. program .. " is not one of the granted check programs"
+  end
+  return nil
+end
+
+-- Validates one step, and returns its normalized copy or nil and a message.
+local function validate_step(step, programs)
+  if not is_object(step) then
+    return nil, "must be an object"
+  end
+  local extra = unknown_key(step, STEP_KEYS)
+  if extra then
+    return nil, "unknown key " .. extra
+  end
+  local problem = text_problem(step.id, 1, 32, false)
+  if problem or regex.find(step.id, [[^[a-z0-9][a-z0-9_-]*$]]) == nil then
+    return nil, "id must be 1 to 32 characters of a-z, 0-9, '_' and '-'"
+  end
+  for _, field in ipairs({ { "title", 120, false }, { "commit", 100, false }, { "instructions", 4000, true } }) do
+    problem = text_problem(step[field[1]], 1, field[2], field[3])
+    if problem then
+      return nil, field[1] .. " " .. problem
+    end
+  end
+  if not is_list(step.paths) or #step.paths > MAX_PATHS then
+    return nil, "paths must be a list of at most " .. MAX_PATHS .. " paths"
+  end
+  local paths = {}
+  for index, path in ipairs(step.paths) do
+    problem = delivery.path_problem(path, 256)
+    if problem then
+      return nil, "paths[" .. index .. "] " .. problem
+    end
+    paths[index] = path
+  end
+  if not is_list(step.checks) or #step.checks > MAX_CHECKS then
+    return nil, "checks must be a list of at most " .. MAX_CHECKS .. " checks"
+  end
+  local checks = {}
+  local names = {}
+  for index, check in ipairs(step.checks) do
+    problem = check_problem(check, programs)
+    if problem then
+      return nil, "checks[" .. index .. "] " .. problem
+    end
+    if names[check.name] then
+      return nil, "checks[" .. index .. "] repeats the name " .. check.name
+    end
+    names[check.name] = true
+    local argv = {}
+    for word_index, word in ipairs(check.argv) do
+      argv[word_index] = word
+    end
+    checks[index] = { name = check.name, argv = array(argv) }
+  end
+  return {
+    id = step.id,
+    title = step.title,
+    instructions = step.instructions,
+    commit = step.commit,
+    paths = array(paths),
+    checks = array(checks),
+  }
+end
+
+-- Validates a plan: `{summary, steps}`. It returns the normalized plan, or nil and a message, for
+--   - a key, a field or a list that is not in the schema or is out of bounds,
+--   - a duplicate step id,
+--   - an absolute path, a `..` or a `.git` segment in a step's paths,
+--   - a check whose argv[1] is not a bare name from `opts.check_programs`, or is git,
+--   - and, when `opts.attempts_left` is given, a plan whose worst case of attempts (worst_case_attempts, with
+--     `opts.fix_rounds`, `opts.acceptance` and `opts.lenses`) is more than the attempts left.
+-- `opts.check_programs` is required: a list of the programs the checks may name.
+function delivery.validate_plan(plan, opts)
+  opts = opts or {}
+  if not is_list(opts.check_programs) then
+    return nil, "plan: check_programs must be given"
+  end
+  local fix_rounds = opts.fix_rounds
+  if fix_rounds == nil then
+    fix_rounds = 1
+  end
+  if integer_problem(fix_rounds, 0, 3) then
+    return nil, "plan: fix_rounds " .. integer_problem(fix_rounds, 0, 3)
+  end
+  local programs = {}
+  for _, program in ipairs(opts.check_programs) do
+    programs[program] = true
+  end
+  if not is_object(plan) then
+    return nil, "plan must be an object"
+  end
+  local extra = unknown_key(plan, PLAN_KEYS)
+  if extra then
+    return nil, "plan: unknown key " .. extra
+  end
+  local problem = text_problem(plan.summary, 1, 2000, true)
+  if problem then
+    return nil, "plan: summary " .. problem
+  end
+  if not is_list(plan.steps) or #plan.steps < 1 or #plan.steps > MAX_STEPS then
+    return nil, "plan: steps must be a list of 1 to " .. MAX_STEPS .. " steps"
+  end
+  local steps = {}
+  local seen = {}
+  for index, step in ipairs(plan.steps) do
+    local normalized, why = validate_step(step, programs)
+    if normalized == nil then
+      return nil, "plan: steps[" .. index .. "] " .. why
+    end
+    if seen[normalized.id] then
+      return nil, "plan: steps[" .. index .. "] repeats the id " .. normalized.id
+    end
+    seen[normalized.id] = true
+    steps[index] = normalized
+  end
+  local normalized = { summary = plan.summary, steps = array(steps) }
+  if #json.encode(normalized) > MAX_PLAN_BYTES then
+    return nil, "plan: more than " .. MAX_PLAN_BYTES .. " bytes"
+  end
+  if opts.attempts_left ~= nil then
+    local needed = delivery.worst_case_attempts(normalized,
+      { fix_rounds = fix_rounds, acceptance = opts.acceptance, lenses = opts.lenses })
+    if needed > opts.attempts_left then
+      return nil, "plan: worst case of " .. needed .. " attempts is more than the " .. opts.attempts_left .. " left"
+    end
+  end
+  return normalized
+end
+
+-- The plan as text for a person at the plan gate, cut to @p limit bytes (default and most 12 KiB). Its text comes from a
+-- model: a client treats it as untrusted.
+function delivery.render_plan(plan, limit)
+  limit = math.min(limit or RENDER_PLAN_BYTES, RENDER_PLAN_BYTES)
+  local lines = { "Plan: " .. plan.summary, "Steps (" .. #plan.steps .. "):" }
+  for index, step in ipairs(plan.steps) do
+    lines[#lines + 1] = index .. ". [" .. step.id .. "] " .. step.title
+    lines[#lines + 1] = "   commit: " .. step.commit
+    if #step.paths > 0 then
+      lines[#lines + 1] = "   paths: " .. table.concat(step.paths, ", ")
+    end
+    for _, check in ipairs(step.checks) do
+      lines[#lines + 1] = "   check " .. check.name .. ": " .. table.concat(check.argv, " ")
+    end
+    lines[#lines + 1] = "   " .. step.instructions
+  end
+  local text = table.concat(lines, "\n")
+  if #text <= limit then
+    return text
+  end
+  local marker = "\n[plan cut at " .. limit .. " of " .. #text .. " bytes; the full plan is in the run history]"
+  return delivery.cut(text, limit - #marker) .. marker
+end
+
+-- The step a rework round runs (ADR-0091 section 5): one step that addresses the findings and the failing checks, and runs
+-- the plan's checks once more (the same argv once, at most 8). It is shaped like a plan step.
+function delivery.rework_step(plan, findings)
+  local checks = {}
+  local seen = {}
+  local names = {}
+  for _, step in ipairs(plan.steps) do
+    for _, check in ipairs(step.checks) do
+      local identity = json.encode(check.argv)
+      if not seen[identity] and #checks < MAX_REWORK_CHECKS then
+        seen[identity] = true
+        local name = check.name
+        local suffix = 1
+        while names[name] do
+          suffix = suffix + 1
+          name = delivery.cut(check.name, 58) .. "-" .. suffix
+        end
+        names[name] = true
+        checks[#checks + 1] = { name = name, argv = check.argv }
+      end
+    end
+  end
+  return {
+    id = "rework",
+    title = "Address the review findings",
+    instructions = bounded("Address these findings and keep the plan's checks passing:\n" .. delivery.render_findings(findings, 3000), 4000),
+    commit = "fix: address the review findings",
+    paths = array({}),
+    checks = array(checks),
+  }
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Findings and the verdict
+---------------------------------------------------------------------------------------------------------------------
+
+local FINDING_KEYS = set_of({ "severity", "scope", "title", "detail", "path", "line" })
+local VERDICT_FINDING_KEYS = set_of({ "severity", "scope", "title", "detail", "path", "line", "lens" })
+local FINDINGS_KEYS = set_of({ "summary", "findings" })
+local VERDICT_KEYS = set_of({ "actor", "summary", "findings", "round", "lenses", "truncated" })
+
+local function validate_finding(finding, allowed)
+  if not is_object(finding) then
+    return nil, "must be an object"
+  end
+  local extra = unknown_key(finding, allowed)
+  if extra then
+    return nil, "unknown key " .. extra
+  end
+  if type(finding.severity) ~= "string" or not SEVERITIES[finding.severity] then
+    return nil, "severity must be blocking, major, minor or nit"
+  end
+  if type(finding.scope) ~= "string" or not SCOPES[finding.scope] then
+    return nil, "scope must be build or plan"
+  end
+  local problem = text_problem(finding.title, 1, 200, false)
+  if problem then
+    return nil, "title " .. problem
+  end
+  problem = text_problem(finding.detail, 1, 2000, true)
+  if problem then
+    return nil, "detail " .. problem
+  end
+  local normalized = { severity = finding.severity, scope = finding.scope, title = finding.title, detail = finding.detail }
+  if not absent(finding.path) then
+    problem = delivery.path_problem(finding.path, 256)
+    if problem then
+      return nil, "path " .. problem
+    end
+    normalized.path = finding.path
+  end
+  if not absent(finding.line) then
+    problem = integer_problem(finding.line, 1, 10000000)
+    if problem then
+      return nil, "line " .. problem
+    end
+    normalized.line = finding.line
+  end
+  if allowed.lens and not absent(finding.lens) then
+    problem = text_problem(finding.lens, 1, 32, false)
+    if problem then
+      return nil, "lens " .. problem
+    end
+    normalized.lens = finding.lens
+  end
+  return normalized
+end
+
+local function validate_finding_list(list, allowed)
+  if not is_list(list) or #list > MAX_FINDINGS then
+    return nil, "findings must be a list of at most " .. MAX_FINDINGS .. " findings"
+  end
+  local findings = {}
+  for index, finding in ipairs(list) do
+    local normalized, why = validate_finding(finding, allowed)
+    if normalized == nil then
+      return nil, "findings[" .. index .. "] " .. why
+    end
+    findings[index] = normalized
+  end
+  return array(findings)
+end
+
+-- Validates a reviewer's reply: `{summary, findings}` with at most 64 findings, each a severity (blocking, major, minor
+-- or nit), a scope (build, or plan when the plan itself must change), a title, a detail and optionally a relative path
+-- and a line. It returns the normalized value, or nil and a message.
+function delivery.validate_findings(value)
+  if not is_object(value) then
+    return nil, "findings reply must be an object"
+  end
+  local extra = unknown_key(value, FINDINGS_KEYS)
+  if extra then
+    return nil, "findings reply: unknown key " .. extra
+  end
+  local problem = text_problem(value.summary, 1, 2000, true)
+  if problem then
+    return nil, "findings reply: summary " .. problem
+  end
+  local findings, why = validate_finding_list(value.findings, FINDING_KEYS)
+  if findings == nil then
+    return nil, "findings reply: " .. why
+  end
+  return { summary = value.summary, findings = findings }
+end
+
+local ACTOR_PATTERN = [[^[a-z0-9][a-z0-9._-]*@[0-9]+$]]
+
+-- Validates a verdict: a review's merged findings and the bundle that gave it. `actor` is `name@version` and is required,
+-- so a verdict always says who gave it. It returns the normalized verdict, or nil and a message.
+function delivery.validate_verdict(value)
+  if not is_object(value) then
+    return nil, "verdict must be an object"
+  end
+  local extra = unknown_key(value, VERDICT_KEYS)
+  if extra then
+    return nil, "verdict: unknown key " .. extra
+  end
+  if text_problem(value.actor, 3, 96, false) or regex.find(value.actor, ACTOR_PATTERN) == nil then
+    return nil, "verdict: actor must be name@version"
+  end
+  local problem = text_problem(value.summary, 1, 2000, true)
+  if problem then
+    return nil, "verdict: summary " .. problem
+  end
+  local findings, why = validate_finding_list(value.findings, VERDICT_FINDING_KEYS)
+  if findings == nil then
+    return nil, "verdict: " .. why
+  end
+  local verdict = { actor = value.actor, summary = value.summary, findings = findings }
+  if not absent(value.round) then
+    problem = integer_problem(value.round, 1, 99)
+    if problem then
+      return nil, "verdict: round " .. problem
+    end
+    verdict.round = value.round
+  end
+  if not absent(value.lenses) then
+    if not is_list(value.lenses) or #value.lenses > 3 then
+      return nil, "verdict: lenses must be a list of at most 3 names"
+    end
+    local lenses = {}
+    for index, lens in ipairs(value.lenses) do
+      if type(lens) ~= "string" or not LENS_FOCUS[lens] then
+        return nil, "verdict: lenses[" .. index .. "] is not a known lens"
+      end
+      lenses[index] = lens
+    end
+    verdict.lenses = array(lenses)
+  end
+  if not absent(value.truncated) then
+    if type(value.truncated) ~= "boolean" then
+      return nil, "verdict: truncated must be a boolean"
+    end
+    verdict.truncated = value.truncated
+  end
+  return verdict
+end
+
+local SEVERITY_RANK = { blocking = 1, major = 2, minor = 3, nit = 4 }
+
+-- Merges the validated findings of several lenses into one list: each finding tagged with its lens, the same finding
+-- from two lenses once, the most severe first (ties in the order of the lenses), at most 64. `lists` is
+-- `{ {lens = name, findings = {...}}, ... }`. It returns the list and whether findings were dropped.
+function delivery.merge_findings(lists)
+  local merged = {}
+  local seen = {}
+  for _, entry in ipairs(lists) do
+    for _, finding in ipairs(entry.findings) do
+      local identity = json.encode({ finding.severity, finding.scope, finding.title, finding.path, finding.line })
+      if not seen[identity] then
+        seen[identity] = true
+        local copy = {}
+        for key, value in pairs(finding) do
+          copy[key] = value
+        end
+        copy.lens = entry.lens
+        merged[#merged + 1] = { rank = SEVERITY_RANK[finding.severity], order = #merged, finding = copy }
+      end
+    end
+  end
+  table.sort(merged, function(left, right)
+    if left.rank ~= right.rank then
+      return left.rank < right.rank
+    end
+    return left.order < right.order
+  end)
+  local findings = {}
+  for index = 1, math.min(#merged, MAX_FINDINGS) do
+    findings[index] = merged[index].finding
+  end
+  return array(findings), #merged > MAX_FINDINGS
+end
+
+-- The findings as text for a prompt or a gate, one per finding, cut to @p limit bytes. It is untrusted text.
+function delivery.render_findings(findings, limit)
+  local lines = {}
+  for _, finding in ipairs(findings) do
+    local where = ""
+    if finding.path ~= nil then
+      where = " (" .. finding.path .. (finding.line ~= nil and (":" .. finding.line) or "") .. ")"
+    end
+    lines[#lines + 1] = "- [" .. finding.severity .. "/" .. finding.scope .. "] " .. finding.title .. where .. ": " .. finding.detail
+  end
+  return bounded(table.concat(lines, "\n"), limit or 8192)
+end
+
+-- Whether @p finding stops the work: a blocking one, and a major one when @p block_on_major.
+local function blocks(finding, block_on_major)
+  return finding.severity == "blocking" or (block_on_major == true and finding.severity == "major")
+end
+
+-- The findings of @p list that stop the work, with @p scope (build or plan) when given.
+function delivery.blocking(list, scope, block_on_major)
+  local found = {}
+  for _, finding in ipairs(list) do
+    if blocks(finding, block_on_major) and (scope == nil or finding.scope == scope) then
+      found[#found + 1] = finding
+    end
+  end
+  return array(found)
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Decide
+---------------------------------------------------------------------------------------------------------------------
+
+local function decision(action, reason, extra)
+  local result = extra or {}
+  result.action = action
+  result.reason = bounded(reason, 1024)
+  result.blocking = result.blocking or array({})
+  result.failing_checks = result.failing_checks or array({})
+  result.failed_steps = result.failed_steps or array({})
+  return result
+end
+
+-- What the chain does next, from what one round produced. A pure function of `state`:
+--   acceptance  a list of {name, passed}, at least one: the checks the person supplied, run on the whole tree
+--   steps       a list of {id, passed}: what the build did
+--   verdict     the review's verdict (validated here); absent when the review did not complete
+--   incomplete  set (true or a text) when a stage ended without completing
+--   round, max_rounds   this round and the most rounds
+--   block_on_major      whether a major finding blocks (default: only blocking ones do)
+-- It returns {action, reason, blocking, failing_checks, failed_steps} with `action` one of
+--   done          every acceptance check passed, every step passed and no finding blocks
+--   rework_plan   a blocking finding has scope plan, or a step failed after its fix rounds
+--   rework_build  an acceptance check failed, or a blocking finding has scope build
+--   escalate      a stage did not complete, the state or the verdict cannot be read, or a rework would pass the last round
+-- It never gives done on state it cannot read, and a passing review never gives done while an acceptance check fails.
+function delivery.decide(state)
+  if type(state) ~= "table" then
+    return decision("escalate", "invalid state: not an object")
+  end
+  local round, max_rounds = state.round, state.max_rounds
+  if integer_problem(round, 1, 99) or integer_problem(max_rounds, 1, 99) then
+    return decision("escalate", "invalid state: round and max_rounds must be integers from 1 to 99")
+  end
+  if not is_list(state.acceptance) or #state.acceptance < 1 or #state.acceptance > 8 then
+    return decision("escalate", "invalid state: acceptance must list 1 to 8 checks")
+  end
+  local failing_checks = {}
+  for index, check in ipairs(state.acceptance) do
+    if not is_object(check) or type(check.name) ~= "string" or type(check.passed) ~= "boolean" then
+      return decision("escalate", "invalid state: acceptance[" .. index .. "] must be {name, passed}")
+    end
+    if not check.passed then
+      failing_checks[#failing_checks + 1] = check.name
+    end
+  end
+  if not is_list(state.steps) or #state.steps > 64 then
+    return decision("escalate", "invalid state: steps must be a list of at most 64 results")
+  end
+  local failed_steps = {}
+  for index, step in ipairs(state.steps) do
+    if not is_object(step) or type(step.id) ~= "string" or type(step.passed) ~= "boolean" then
+      return decision("escalate", "invalid state: steps[" .. index .. "] must be {id, passed}")
+    end
+    if not step.passed then
+      failed_steps[#failed_steps + 1] = step.id
+    end
+  end
+  local extra = { failing_checks = array(failing_checks), failed_steps = array(failed_steps) }
+  if not absent(state.incomplete) and state.incomplete ~= false then
+    local why = type(state.incomplete) == "string" and state.incomplete or "a stage"
+    return decision("escalate", "a stage ended without completing: " .. why, extra)
+  end
+  if absent(state.verdict) then
+    return decision("escalate", "the review gave no verdict", extra)
+  end
+  local verdict, why = delivery.validate_verdict(state.verdict)
+  if verdict == nil then
+    return decision("escalate", "invalid verdict: " .. why, extra)
+  end
+  local block_on_major = state.block_on_major == true
+  local plan_blocking = delivery.blocking(verdict.findings, "plan", block_on_major)
+  local build_blocking = delivery.blocking(verdict.findings, "build", block_on_major)
+  extra.blocking = array({})
+  for _, finding in ipairs(plan_blocking) do
+    extra.blocking[#extra.blocking + 1] = finding
+  end
+  for _, finding in ipairs(build_blocking) do
+    extra.blocking[#extra.blocking + 1] = finding
+  end
+
+  local action, reason
+  if #plan_blocking > 0 then
+    action, reason = "rework_plan", "a blocking finding is about the plan"
+  elseif #failed_steps > 0 then
+    action, reason = "rework_plan", "a step failed after its fix rounds: " .. table.concat(failed_steps, ", ")
+  elseif #failing_checks > 0 then
+    action, reason = "rework_build", "an acceptance check failed: " .. table.concat(failing_checks, ", ")
+  elseif #build_blocking > 0 then
+    action, reason = "rework_build", #build_blocking .. " blocking finding(s) about the build"
+  else
+    return decision("done", "every acceptance check passed and no finding blocks", extra)
+  end
+  if round >= max_rounds then
+    return decision("escalate", "round " .. round .. " of " .. max_rounds .. " ends with " .. action .. ": " .. reason, extra)
+  end
+  return decision(action, reason, extra)
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Stage inputs
+---------------------------------------------------------------------------------------------------------------------
+
+-- The rules for the fields that more than one stage reads. Each returns the normalized value or nil and a message.
+local FIELDS = {}
+
+local function text_field(min, max, multiline)
+  return function(value)
+    local problem = text_problem(value, min, max, multiline)
+    if problem then
+      return nil, problem
+    end
+    return value
+  end
+end
+
+local function integer_field(min, max)
+  return function(value)
+    local problem = integer_problem(value, min, max)
+    if problem then
+      return nil, problem
+    end
+    return value
+  end
+end
+
+local function model_field(value)
+  if type(value) ~= "string" or #value < 1 or #value > 64 or regex.find(value, [[^[A-Za-z0-9._-]+$]]) == nil then
+    return nil, "must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_' and '-'"
+  end
+  return value
+end
+
+local function effort_field(value)
+  if type(value) ~= "string" or not EFFORTS[value] then
+    return nil, "must be low, medium, high, xhigh or max"
+  end
+  return value
+end
+
+local function boolean_field(value)
+  if type(value) ~= "boolean" then
+    return nil, "must be a boolean"
+  end
+  return value
+end
+
+FIELDS.prompt = text_field(1, 40960, true)
+FIELDS.repository_note = text_field(1, 2048, true)
+FIELDS.spec_path = function(value)
+  local problem = delivery.path_problem(value, 256)
+  if problem then
+    return nil, problem
+  end
+  return value
+end
+FIELDS.branch = function(value)
+  local problem = delivery.branch_problem(value)
+  if problem then
+    return nil, problem
+  end
+  return value
+end
+FIELDS.model = model_field
+FIELDS.effort = effort_field
+FIELDS.review_model = model_field
+FIELDS.review_effort = effort_field
+FIELDS.max_call_usd = function(value)
+  if (math.type(value) ~= "integer" and math.type(value) ~= "float") or not (value > 0 and value <= 20) then
+    return nil, "must be a number above 0 and at most 20"
+  end
+  return value
+end
+FIELDS.deadline_ms = integer_field(1000, 1500000)
+FIELDS.attempts_left = integer_field(0, 1000000)
+FIELDS.fix_rounds = integer_field(0, 3)
+FIELDS.round = integer_field(1, 99)
+FIELDS.plan_revision = integer_field(1, 99)
+FIELDS.acceptance_count = integer_field(0, 8)
+FIELDS.review_lenses = integer_field(0, 3)
+FIELDS.block_on_major = boolean_field
+FIELDS.notes = function(value)
+  if not is_list(value) or #value > 4 then
+    return nil, "must be a list of at most 4 notes"
+  end
+  local notes = {}
+  for index, note in ipairs(value) do
+    local problem = text_problem(note, 1, 1024, true)
+    if problem then
+      return nil, "[" .. index .. "] " .. problem
+    end
+    notes[index] = note
+  end
+  return array(notes)
+end
+FIELDS.check_programs = function(value)
+  if not is_list(value) or #value > 16 then
+    return nil, "must be a list of at most 16 program names"
+  end
+  local programs = {}
+  for index, program in ipairs(value) do
+    if type(program) ~= "string" or #program < 1 or #program > 64 or regex.find(program, [[^[A-Za-z0-9._+-]+$]]) == nil
+      or program == "git" then
+      return nil, "[" .. index .. "] must be a bare program name other than git"
+    end
+    programs[index] = program
+  end
+  return array(programs)
+end
+FIELDS.shape = function(value)
+  if not is_object(value) then
+    return nil, "must be an object"
+  end
+  local extra = unknown_key(value, set_of({ "name", "instructions", "template" }))
+  if extra then
+    return nil, "unknown key " .. extra
+  end
+  for _, field in ipairs({ { "name", 64, false }, { "instructions", 32768, true }, { "template", 32768, true } }) do
+    local problem = text_problem(value[field[1]], 1, field[2], field[3])
+    if problem then
+      return nil, field[1] .. " " .. problem
+    end
+  end
+  return { name = value.name, instructions = value.instructions, template = value.template }
+end
+FIELDS.lenses = function(value)
+  if not is_list(value) or #value < 1 or #value > 3 then
+    return nil, "must be a list of 1 to 3 lens names"
+  end
+  local lenses = {}
+  local seen = {}
+  for index, lens in ipairs(value) do
+    if type(lens) ~= "string" or not LENS_FOCUS[lens] or seen[lens] then
+      return nil, "[" .. index .. "] must be a lens name (correctness, coverage or risk) used once"
+    end
+    seen[lens] = true
+    lenses[index] = lens
+  end
+  return array(lenses)
+end
+FIELDS.rework = function(value)
+  if not is_object(value) then
+    return nil, "must be an object"
+  end
+  local extra = unknown_key(value, set_of({ "summary", "findings" }))
+  if extra then
+    return nil, "unknown key " .. extra
+  end
+  local checked, why = delivery.validate_findings({ summary = value.summary, findings = value.findings })
+  if checked == nil then
+    return nil, why
+  end
+  return checked
+end
+FIELDS.acceptance = function(value)
+  if not is_list(value) or #value > 8 then
+    return nil, "must be a list of at most 8 results"
+  end
+  local results = {}
+  for index, result in ipairs(value) do
+    if not is_object(result) or text_problem(result.name, 1, 128, false) or type(result.passed) ~= "boolean" then
+      return nil, "[" .. index .. "] must be {name, passed}"
+    end
+    results[index] = { name = result.name, passed = result.passed }
+  end
+  return array(results)
+end
+FIELDS.plan_summary = text_field(1, 4096, true)
+
+-- Reads @p input against a stage's fields: `required` and `optional` list names from FIELDS. An unknown key, a missing
+-- required field or a bad value is refused. A null counts as absent for an optional field. It returns the normalized
+-- table, or nil and a message.
+local function read_fields(input, required, optional)
+  if not is_object(input) then
+    return nil, "input must be an object"
+  end
+  local allowed = {}
+  for _, name in ipairs(required) do
+    allowed[name] = true
+  end
+  for _, name in ipairs(optional) do
+    allowed[name] = true
+  end
+  local extra = unknown_key(input, allowed)
+  if extra then
+    return nil, "unknown input key " .. extra
+  end
+  local result = {}
+  for _, name in ipairs(required) do
+    if absent(input[name]) then
+      return nil, "input " .. name .. " is required"
+    end
+    local value, why = FIELDS[name](input[name])
+    if value == nil then
+      return nil, "input " .. name .. " " .. why
+    end
+    result[name] = value
+  end
+  for _, name in ipairs(optional) do
+    if not absent(input[name]) then
+      local value, why = FIELDS[name](input[name])
+      if value == nil then
+        return nil, "input " .. name .. " " .. why
+      end
+      result[name] = value
+    end
+  end
+  return result
+end
+
+-- The input of the spec stage: {prompt, shape, spec_path} and optionally repository_note, notes, model, effort,
+-- max_call_usd and deadline_ms. The prompt and the shape together are at most 40 KiB.
+function delivery.spec_input(input)
+  local checked, why = read_fields(input, { "prompt", "shape", "spec_path" },
+    { "repository_note", "notes", "model", "effort", "max_call_usd", "deadline_ms" })
+  if checked == nil then
+    return nil, why
+  end
+  local size = #checked.prompt + #checked.shape.name + #checked.shape.instructions + #checked.shape.template
+  if size > 40960 then
+    return nil, "input prompt and shape are " .. size .. " bytes, more than 40960"
+  end
+  return checked
+end
+
+-- The input of the plan stage: {prompt, spec_path, check_programs, attempts_left} and optionally fix_rounds,
+-- acceptance_count, review_lenses, rework ({summary, findings}), notes, model, effort, max_call_usd and deadline_ms.
+function delivery.plan_input(input)
+  return read_fields(input, { "prompt", "spec_path", "check_programs", "attempts_left" },
+    { "fix_rounds", "acceptance_count", "review_lenses", "rework", "notes", "model", "effort", "max_call_usd", "deadline_ms" })
+end
+
+-- The input of the build stage: {prompt, plan, branch, check_programs, spec_path} and optionally plan_revision, round,
+-- fix_rounds, rework ({summary, findings}: build the rework step instead of the plan's steps), block_on_major, notes, model,
+-- effort, review_model, review_effort, max_call_usd and deadline_ms. The plan is validated again.
+function delivery.build_input(input)
+  if is_object(input) and input.plan ~= nil then
+    local rest = {}
+    for key, value in pairs(input) do
+      if key ~= "plan" then
+        rest[key] = value
+      end
+    end
+    local checked, why = read_fields(rest, { "prompt", "branch", "check_programs", "spec_path" },
+      { "plan_revision", "round", "fix_rounds", "rework", "block_on_major", "notes", "model", "effort", "review_model",
+        "review_effort", "max_call_usd", "deadline_ms" })
+    if checked == nil then
+      return nil, why
+    end
+    local plan, plan_why = delivery.validate_plan(input.plan,
+      { check_programs = checked.check_programs, fix_rounds = checked.fix_rounds })
+    if plan == nil then
+      return nil, plan_why
+    end
+    checked.plan = plan
+    return checked
+  end
+  return nil, "input plan is required"
+end
+
+-- The input of the review stage: {prompt, spec_path, plan_summary, lenses} and optionally round, acceptance (a list of
+-- {name, passed}), notes, review_model, review_effort, max_call_usd and deadline_ms.
+function delivery.review_input(input)
+  return read_fields(input, { "prompt", "spec_path", "plan_summary", "lenses" },
+    { "round", "acceptance", "notes", "review_model", "review_effort", "max_call_usd", "deadline_ms" })
+end
+
+-- The text of @p lens for a reviewer's prompt.
+function delivery.lens_focus(name)
+  return LENS_FOCUS[name]
+end
+
+-- The files and diff of a workspace snapshot (wf.changes) as text for a prompt, at most @p limit bytes (default 40 KiB).
+-- The snapshot's diff is cut at 32 KiB and its file list at 256 files, so the text says so.
+function delivery.render_snapshot(snapshot, limit)
+  limit = limit or 40960
+  local lines = { "Files changed since the branch base (" .. #snapshot.files .. "):" }
+  for index, file in ipairs(snapshot.files) do
+    if index > 64 then
+      lines[#lines + 1] = "  ... and " .. (#snapshot.files - 64) .. " more"
+      break
+    end
+    lines[#lines + 1] = "  " .. file.status .. " " .. file.path .. " (+" .. file.added .. " -" .. file.removed .. ")"
+  end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = snapshot.truncated and "Diff (cut at 32 KiB: the rest is not shown, Read the files):"
+    or "Diff:"
+  lines[#lines + 1] = snapshot.diff
+  return bounded(table.concat(lines, "\n"), limit)
+end
+
+return delivery

@@ -44,7 +44,8 @@ are refused with `unsupported_option`, and any other key with `invalid_options`.
 Install the child bundle `library/agent-call` (`centurion-agent-call@1`) in the
 trial database beside the workflow, and make the `agent.run` grant cover the
 library defaults (`haiku`, `low`, 1 USD, 600000 ms) or pass values inside it.
-Keep `parallel` calls read-only, read their results to `results.n` and report
+`wf.agent` returns `answer, reply` and `wf.parallel` returns `results, failures, costs`:
+`reply.cost_usd` and `costs.total` are the recorded cost. Keep `parallel` calls read-only, read their results to `results.n` and report
 the number of calls against the tree-wide limit of 16. Run the checks in the
 [validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-uses-the-workflow-library).
 

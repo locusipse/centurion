@@ -21,6 +21,13 @@ namespace {
 // The name the workflow library is required by (ADR-0088).
 constexpr auto workflow_module = std::string_view{"centurion.workflow"};
 
+// The name the delivery chain's module is required by (ADR-0091 section 4).
+constexpr auto delivery_module = std::string_view{"centurion.delivery"};
+
+// The delivery module's source, generated from lua/delivery.lua (ADR-0091 section 4).
+extern "C" char const          centurion_host_delivery_lua[];
+extern "C" unsigned long const centurion_host_delivery_lua_size;
+
 // The workflow library's source, generated from lua/workflow.lua (ADR-0088).
 extern "C" char const          centurion_host_workflow_lua[];
 extern "C" unsigned long const centurion_host_workflow_lua_size;
@@ -87,12 +94,14 @@ auto worktree_resolver(agent_run::options agent) -> std::function<std::optional<
 auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
                      agent_run::options agent) -> engine::runtime::runtime_options {
   return engine::runtime::runtime_options{
-      .database_     = {.path_ = database.string()},
-      .extensions_   = std::move(extensions),
-      .worker_id_    = std::string(worker_id),
-      .lua_modules_  = {engine::runtime::lua_module{
-          .name_   = std::string{workflow_module},
-          .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)}},
+      .database_   = {.path_ = database.string()},
+      .extensions_ = std::move(extensions),
+      .worker_id_  = std::string(worker_id),
+      .lua_modules_ =
+          {engine::runtime::lua_module{.name_   = std::string{workflow_module},
+                                       .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)},
+           engine::runtime::lua_module{.name_   = std::string{delivery_module},
+                                       .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)}},
       .capabilities_ = {agent_capability::make(agent), workspace_capability::make(std::move(agent))},
       .grant_policy_ = [](std::string_view,
                           std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {

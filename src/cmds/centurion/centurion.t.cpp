@@ -1108,6 +1108,29 @@ TEST_CASE("a parallel item whose outcome is not completed is a nil slot and a fa
 #endif
 }
 
+// A workflow that sums the recorded cost replays the same spend (ADR-0091 section 5): wf.agent returns the reply, and
+// wf.parallel returns what each call cost, for every outcome.
+TEST_CASE("wf.agent returns the reply and wf.parallel returns the recorded costs", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"costs"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("answer":"the answer")"));
+  CHECK(ran.out_.contains(R"("reply_outcome":"completed")"));
+  CHECK(ran.out_.contains(R"("agent_cost":0.0055)"));
+  CHECK(ran.out_.contains(R"("cost_n":2)"));
+  CHECK(ran.out_.contains(R"("cost_first":0.0055)"));
+  CHECK(ran.out_.contains(R"("cost_second":0.0055)"));
+  CHECK(ran.out_.contains(R"("failures":1)"));
+  CHECK(ran.out_.contains(R"("empty_n":0)"));
+  CHECK(ran.out_.contains(R"("empty_total":0)"));
+  CHECK(launches(bench.log_) == 3);
+#endif
+}
+
 TEST_CASE("a sequential agent call whose outcome is not completed returns nil and the reply", "[centurion][agent][library]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};

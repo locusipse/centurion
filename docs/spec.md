@@ -46,6 +46,7 @@ Status (2026-12-07).
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
+| The delivery chain's module `centurion.delivery` and its five stage bundles: spec, plan, build, review, decide | Built (2026-12-09), proposed in [ADR-0091](adr/0091-the-delivery-chain.md); tested offline with the fake claude, each stage as a child run under the grants the conductor will give it. The conductor (the root run), its gates and the end-to-end chain are the next step. | [The delivery chain](#the-delivery-chain) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
 | Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
@@ -350,7 +351,9 @@ its worktree.
   one call, run as child runs of `centurion-agent-call@1` and joined in order),
   `compact`, `phase`, `log`, `finish` and `fail`, over `lua-5.5-v11`. An agent
   outcome that is not `completed` is a value (`agent` returns `nil` and the
-  reply; `parallel` leaves a nil slot and lists a failure); an activity failure,
+  reply; `parallel` leaves a nil slot and lists a failure); a completed `agent`
+  returns the answer and the reply, whose `cost_usd` is the recorded cost, and
+  `parallel` returns `costs` (each call's `cost_usd`, `costs.total`) as a third value; an activity failure,
   a child that did not complete and a library refusal end the run through
   `workflow.fail` with the code and the log. The engine's tree-wide bounds
   apply (16 calls, 30 minutes), and parallel calls share one worktree. Its
@@ -369,8 +372,9 @@ Limits, recorded and not fixed:
 - **The `cwd` check has a small race.** The worktree is resolved and the
   directory opened a moment later, so a symlink swapped in between could
   move the command's directory.
-- **The worktree is static.** The grant names one directory, which does not
-  yet follow a worktree created for each root run.
+- **The string form of the worktree is static.** The root-run form follows the
+  worktree made for each root run ([ADR-0091](adr/0091-the-delivery-chain.md)
+  section 1).
 - **No ceilings on CPU and memory** (ADR-0086, proposed on its own branch, is
   not implemented) and no replay substitute.
 
@@ -759,6 +763,36 @@ waiting, and the conductor drains it. `wf.changes(label)` gives the person who a
   Centurion also exposes, answer or steer with any text and no rule about gates.
   Nothing here enforces who may approve.
 
+## The delivery chain
+
+Status: the stage workflows are built; the conductor is not
+([ADR-0091](adr/0091-the-delivery-chain.md), proposed, holds the contracts, the
+bounds and the reasons). The chain turns a task into a branch of reviewed
+commits and a pull-request body, and a person pushes: no stage pushes.
+
+| Piece | What it is | Status |
+|---|---|---|
+| `centurion.delivery` ([`lua/delivery.lua`](../lua/delivery.lua)) | A host module: the plan, findings and verdict schemas (each under 16 KiB), fail-closed validators, `render_plan` (12 KiB), `worst_case_attempts` and `decide` | Built |
+| `centurion-delivery-spec@1` | An agent with Edit and Write writes the specification to `spec_path` in the shape the input gives; it reads the file back with `wf.changes` | Built |
+| `centurion-delivery-plan@1` | A read-only agent returns the plan as JSON data; the stage validates it and ends the run with `invalid_plan` when it fails | Built |
+| `centurion-delivery-build@1` | Per step: an edit, the step's checks, a read-only review of the step, up to `fix_rounds` fix passes, then one commit through `centurion.commit@1`. A step that fails after its fix passes is not committed and the later steps are skipped | Built |
+| `centurion-delivery-review@1` | 1 to 3 read-only lenses at once; the findings are validated and merged into a verdict that names its actor | Built |
+| `centurion-delivery-decide@1` | `decide` as a workflow: `done`, `rework_build`, `rework_plan` or `escalate` | Built |
+| The conductor, the gates `spec`, `plan`, `escalate` and `pr`, the end-to-end chain | The root run, started with `centurion delivery start` | Planned |
+
+The stage bundles are in [`plugins/centurion/delivery/`](../plugins/centurion/delivery/README.md)
+with an install guide that fills in the repository and program paths. A stage
+that cannot complete fails with a code (`invalid_input`, `agent_<outcome>`,
+`invalid_plan`, `invalid_findings`, `review_incomplete`, `spec_not_written`,
+`workspace_unavailable`) and the conductor escalates it; a step that failed and a
+blocking finding about the plan are results that `decide` reads. A plan is
+untrusted data until `validate_plan` accepts it: no unknown key, no duplicate
+id, no absolute, `..` or `.git` path, no check program outside the granted list
+or named git, and a worst case of attempts within what the run has left. A
+finding blocks only when its severity is `blocking` (a `major` one blocks when
+the input says so). The build stage's checks run code an agent wrote, on the host:
+this is not a sandbox.
+
 ## PR triage loop
 
 **Planned.** A loop that triages pull requests into lanes and reviews them. In
@@ -981,8 +1015,8 @@ private).
   `centurion.check@1` activity and the exact `process.exec` and `clock`
   contracts (accepted).
 - [ADR-0091](adr/0091-the-delivery-chain.md): the delivery chain: the root-run
-  worktree grant, the delivery start and its budget, and `centurion.commit@1`
-  (proposed).
+  worktree grant, the delivery start and its budget, `centurion.commit@1`, the
+  `centurion.delivery` module and the stage workflows (proposed).
 - [ADR-0084](adr/0084-centurion-keeps-its-own-store.md): Centurion keeps its
   own tables in its own SQLite file (accepted).
 - [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):

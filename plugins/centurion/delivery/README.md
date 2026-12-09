@@ -1,0 +1,58 @@
+# The delivery chain's stage bundles
+
+Five Centurion bundles carry out the stages of the delivery chain
+([ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+sections 4 and 5, proposed): `spec`, `plan`, `build`, `review` and `decide`. Each is a directory with a
+`bundle.json` and a `main.lua`, named `centurion-delivery-<stage>@1`, and each reads the host module
+`require("centurion.delivery")` and the workflow library. The conductor (the root run, step e4) starts them as child
+runs with the grants each needs; started alone, each runs under the grants in its own manifest.
+
+| Stage | Does | Fails with | Grants it needs |
+|---|---|---|---|
+| `spec` | Writes the specification to `spec_path` with Edit and Write, in a shape the input gives, and reads it back with `wf.changes` | `invalid_input`, `agent_<outcome>`, `spec_not_written` | `agent.run` (Read, Grep, Glob, Edit, Write), `workspace.changes` |
+| `plan` | Returns a plan as data (`{summary, steps}`), validated, with a digest of at most 12 KiB for the gate | `invalid_input`, `agent_<outcome>`, `invalid_plan` | `agent.run` (Read, Grep, Glob) |
+| `build` | For each step: an edit, the step's checks, a read-only review of the step, up to `fix_rounds` fix passes, then one commit through `centurion.commit@1` | `invalid_input`, `agent_<outcome>` of a review, `invalid_findings`, `workspace_unavailable`, the failure of a check or commit call | `agent.run` (with Edit and Write), `process.exec` (root-run form: git and the check programs), `workspace.changes` |
+| `review` | An adversarial review by 1 to 3 lenses at once (child runs of `centurion-agent-call@1`), merged into a verdict that names its actor | `invalid_input`, `workspace_unavailable`, `review_incomplete`, `invalid_findings` | `agent.run` (read tools are the only ones it passes), `workspace.changes` |
+| `decide` | `done`, `rework_build`, `rework_plan` or `escalate`, from the round's data alone | none: input it cannot read is `escalate` | none |
+
+A stage that did not complete is a failed child run: the conductor escalates it. A step that failed after its fix
+passes, and a blocking finding of scope `plan`, are results of the build, not failures: `decide` reads them.
+
+## Placeholders to fill in
+
+The manifests hold placeholders, so a bundle cannot be installed before they are replaced.
+
+| Placeholder | Replace it with |
+|---|---|
+| `/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH` | The absolute path of the repository, equal to its own `realpath`, with a `.git` |
+| `/REPLACE/WITH/ABSOLUTE/PATH/TO/git` | The absolute path of `git` (`command -v git`); `build` only |
+| `/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM` | One entry per program a step's check may run, each an absolute path (`/bin/sh`, `/usr/bin/make`); `build` only. A check names a program by its basename, and never git |
+
+```sh
+repo=$(cd /path/to/repo && pwd -P)
+install_dir=$(mktemp -d)
+for stage in spec plan build review decide; do
+  mkdir -p "$install_dir/centurion-delivery-$stage"
+  cp "$stage/main.lua" "$install_dir/centurion-delivery-$stage/"
+  sed -e "s#/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH#$repo#g" \
+      -e "s#/REPLACE/WITH/ABSOLUTE/PATH/TO/git#$(command -v git)#g" \
+      -e "s#\"/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM\"#\"/bin/sh\", \"/usr/bin/make\"#g" \
+      "$stage/bundle.json" > "$install_dir/centurion-delivery-$stage/bundle.json"
+done
+mkdir -p "$install_dir/centurion-agent-call"
+cp ../skills/author-workflow/library/agent-call/* "$install_dir/centurion-agent-call/"
+centurion bundle install "$install_dir"
+```
+
+Run it from this directory. `review` needs `centurion-agent-call@1` installed beside it. The manifests list the
+models `haiku` and `sonnet`, the efforts `low` and `medium`, 0.5 USD and 15 minutes per call: change them to what the
+person allows before installing. The bundle's grant is the most a run may use.
+
+## The security model
+
+- A stage's grants are all it holds, and narrowing a child drops capabilities and not limits. That `review` and `plan`
+  only read, and that git runs only through `centurion.commit@1`, are rules of this reviewed Lua, not of the engine.
+- `build` runs the plan's checks on the host, as Centurion's user, with the network on and `HOME` passed. The plan is
+  written by a model and approved by a person at a gate, and the checks run code the agent wrote. This is not a
+  sandbox. The bundle never pushes; that holds for its own code only.
+- Everything the agents write is recorded verbatim in the effect log and the run history, a secret included.

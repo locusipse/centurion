@@ -185,7 +185,13 @@ flowchart TD
   ([ADR-0091](adr/0091-the-delivery-chain.md)); CMake embeds both in the `process`
   library, so the binary carries them. `workflow.lua` is the workflow library
   ([ADR-0088](adr/0088-the-workflow-library.md)); the `host` library embeds it
-  and registers it as the `centurion.workflow` module.
+  and registers it as the `centurion.workflow` module. `delivery.lua` is the
+  delivery chain's module ([ADR-0091](adr/0091-the-delivery-chain.md) section 4),
+  embedded and registered the same way as `centurion.delivery`.
+- `plugins/centurion/delivery/`: the five stage bundles of the delivery chain
+  (spec, plan, build, review, decide), with placeholders for the repository and
+  program paths. They are installed bundles, not embedded code; the host
+  provides the module they read.
 - `src/host/`: `centurion.host`.
 - `src/cmds/centurion/`: the `centurion` binary.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and

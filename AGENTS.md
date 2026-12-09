@@ -52,7 +52,11 @@ Register every new README or spec in this table or from a linked document.
   (ADR-0060, ADR-0087, ADR-0091).
 - `lua/`: the flat Lua library folder (ADR-0066): `check.lua` is
   `centurion.check@1` and `commit.lua` is `centurion.commit@1`, both embedded
-  in the `process` library at build time.
+  in the `process` library at build time. `workflow.lua` and `delivery.lua` are
+  the `centurion.workflow` and `centurion.delivery` modules, embedded in the
+  `host` library (ADR-0088, ADR-0091).
+- `plugins/centurion/delivery/`: the delivery chain's stage bundles (spec, plan,
+  build, review, decide) and their install guide (ADR-0091).
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: the
   registry of its activities and its runtime options.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
