@@ -809,6 +809,7 @@ struct agent_bench {
     REQUIRE(made.has_value());
     registry_ = std::move(*made);
     REQUIRE(centurion::host::add_agent_activity(*registry_).has_value());
+    REQUIRE(centurion::host::add_workspace_activity(*registry_).has_value());
     base_ = centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings());
   }
 
@@ -1850,6 +1851,7 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   auto made    = centurion::host::make_extensions(clients);
   REQUIRE(made.has_value());
   REQUIRE(centurion::host::add_agent_activity(**made).has_value());
+  REQUIRE(centurion::host::add_workspace_activity(**made).has_value());
   auto const client_base = centurion::host::runtime_options(bench.base_.database_.path_, *made, bench.settings());
   auto const cli         = [&](std::vector<std::string> words) {
     words.insert(words.begin(), {"--database", bench.base_.database_.path_});
@@ -1908,6 +1910,234 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   CHECK(cli({"--principal", "mallory", "gate", "list", run}).code_ == 1);
   serving->stop();
 #endif
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and wf.changes
+// (ADR-0089 section 7), with the fake claude. The git reads themselves are tested in src/host/workspace_changes.t.cpp.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Installs the workflow-changes test bundle, with its repository placeholders replaced, and adds a .gitignore to the
+// bench repository before any worktree is cut from it, so the fake claude's build.log is ignored.
+auto install_changes_test(agent_bench const& bench) -> void {
+  write_file(bench.repository_ / ".gitignore", "*.log\n");
+  REQUIRE(run_shell("git -C '" + bench.repository_.string() + "' add -A && git -C '" + bench.repository_.string() +
+                    "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m ignore") == 0);
+  auto const source = std::filesystem::path{CENTURION_WORKFLOW_CHANGES};
+  auto const test   = bench.bundles_ / "workflow-changes";
+  std::filesystem::create_directories(test);
+  std::filesystem::copy_file(source / "main.lua", test / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  for (auto at = manifest.find(placeholder); at != std::string::npos; at = manifest.find(placeholder)) {
+    manifest.replace(at, placeholder.size(), bench.repository_.string());
+  }
+  write_file(test / "bundle.json", manifest);
+  bench.install();
+}
+
+// The "status path" text of each file of a snapshot at @p pointer.
+auto snapshot_files(engine::json::document const& doc, std::string const& pointer) -> std::vector<std::string> {
+  auto const files = doc.root().at_pointer(pointer + "/files").and_then([](engine::json::value v) { return v.get_array(); });
+  REQUIRE(files.has_value());
+  auto out = std::vector<std::string>{};
+  for (auto const file : *files) {
+    auto const status = file.at_key("status").and_then([](engine::json::value v) { return v.get<std::string>(); });
+    auto const path   = file.at_key("path").and_then([](engine::json::value v) { return v.get<std::string>(); });
+    REQUIRE((status && path));
+    out.push_back(*status + " " + *path);
+  }
+  return out;
+}
+
+} // namespace
+
+TEST_CASE("wf.changes records a snapshot of what an agent edited, and replay returns the record",
+          "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  auto const ran = bench.start("workflow-changes", R"({"mode":"edit"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(launches(bench.log_) == 1);
+
+  // The edited tracked file and the new file are listed, the ignored build.log is not, and the diff holds the change.
+  auto const files = snapshot_files(doc, "/result/result/snapshot");
+  CHECK(files == std::vector<std::string>{"? NEW.txt", "M NOTES.md"});
+  auto const diff = text_field(doc, "/result/result/snapshot/diff");
+  CHECK(diff.contains("+The agent added this line."));
+  CHECK(diff.contains("+++ b/NEW.txt"));
+  CHECK(diff.contains("+a new file"));
+  CHECK_FALSE(diff.contains("build"));
+  CHECK(text_field(doc, "/result/result/snapshot/base_commit").size() == 40);
+  CHECK(text_field(doc, "/result/result/snapshot/base_commit") == text_field(doc, "/result/result/snapshot/head"));
+  CHECK_FALSE(doc.root().at_pointer("/result/result/snapshot/truncated")->get<bool>().value());
+  CHECK(text_field(doc, "/result/phase") == "Review");
+
+  // The call is one idempotent capability call in the effect log, its label is in the recorded input and the snapshot is
+  // in the recorded output. It is a read, so the capability's default is run_again.
+  auto const run     = text_field(doc, "/id");
+  auto const effects = bench.cli({"--json", "run", "effects", run});
+  INFO(effects.out_ << effects.err_);
+  REQUIRE(effects.code_ == 0);
+  CHECK(effects.out_.contains(R"("capability":"workspace.changes")"));
+  CHECK(effects.out_.contains(R"("implementation":"workspace.changes/git@1")"));
+  CHECK(effects.out_.contains("after the build"));
+  CHECK(effects.out_.contains("NEW.txt"));
+  CHECK(effects.out_.contains(R"("state":"finished")"));
+  CHECK(history_of(bench, run).contains("phase-2.changes-2"));
+
+  // The worktree changes after the call; replay launches nothing and reads nothing, and the record stays what it was.
+  auto const worktree = bench.space_.path_ / "state" / "worktrees" / run;
+  REQUIRE(std::filesystem::exists(worktree / "NEW.txt"));
+  std::filesystem::remove(worktree / "NEW.txt");
+  auto const replayed = bench.cli({"--json", "run", "replay", run});
+  INFO(replayed.out_ << replayed.err_);
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+  CHECK(launches(bench.log_) == 1);
+  auto const after = bench.cli({"--json", "run", "effects", run});
+  CHECK(after.out_.contains("NEW.txt"));
+#endif
+}
+
+TEST_CASE("wf.changes before any worktree exists returns nil and no_worktree, and creates no worktree",
+          "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  auto const ran = bench.start("workflow-changes", R"({"mode":"before-worktree"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/err/error") == "no_worktree");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/snapshot").has_value());
+  CHECK(launches(bench.log_) == 0);
+  CHECK_FALSE(std::filesystem::exists(bench.space_.path_ / "state" / "worktrees"));
+#endif
+}
+
+TEST_CASE("two snapshots in one run each read the tree as it was, and an omitted label is empty",
+          "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  auto const ran = bench.start("workflow-changes", R"({"mode":"twice"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(snapshot_files(doc, "/result/result/first").empty());
+  CHECK(snapshot_files(doc, "/result/result/second") == std::vector<std::string>{"? NEW.txt", "M NOTES.md"});
+  CHECK(text_field(doc, "/result/result/first/diff").empty());
+
+  auto const run     = text_field(doc, "/id");
+  auto const history = history_of(bench, run);
+  CHECK(history.contains("phase-0.changes-2"));
+  CHECK(history.contains("phase-0.changes-4"));
+
+  auto const unlabelled = bench.start("workflow-changes", R"({"mode":"default-label"})");
+  auto const second     = parsed(unlabelled);
+  REQUIRE(unlabelled.code_ == 0);
+  auto const effects = bench.cli({"--json", "run", "effects", text_field(second, "/id")});
+  CHECK(effects.out_.contains(R"("label":"")"));
+#endif
+}
+
+TEST_CASE("a changes refusal fails the run with its code and the log", "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  auto const [mode, code] = GENERATE(table<std::string_view, std::string_view>({
+      {"changes-in-thunk", "changes_in_thunk"},
+      {"bad-label", "invalid_changes"},
+      {"long-label", "invalid_changes"},
+      {"control-label", "invalid_changes"},
+  }));
+  CAPTURE(mode, code);
+  auto const ran = bench.start("workflow-changes", R"({"mode":")" + std::string{mode} + R"("})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == code);
+  CHECK(text_field(doc, "/error/logs/0") == "before the refusal");
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+TEST_CASE("the workspace snapshot is refused without its grant and from a script", "[centurion][agent][changes]") {
+  auto       bench = agent_bench{};
+  auto const call  = std::string_view{R"lua(
+return workflow.complete(workflow.activity("look", "centurion.workspace@1", json.encode({ label = "x" })))
+)lua"};
+  SECTION("a bundle that holds only the agent grant") {
+    bench.bundle("changes-ungranted", call, bench.grants());
+    bench.install();
+    auto const ran = bench.start("changes-ungranted", R"({"prompt":"ok-text"})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("capability_not_granted"));
+    CHECK_FALSE(std::filesystem::exists(bench.log_));
+  }
+  SECTION("a script, which is not an installed bundle") {
+    auto const grants = R"([{"capability":"workspace.changes","limits":{"repository":")" + bench.repository_.string() + R"("}}])";
+    auto const ran    = bench.script(call, grants);
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("workspace_admission_refused"));
+  }
+  SECTION("a call whose input is not a label") {
+    auto const grants =
+        bench.grants(R"(,{"capability":"workspace.changes","limits":{"repository":")" + bench.repository_.string() + R"("}})");
+    bench.bundle("changes-bad-input", R"lua(
+return workflow.complete(workflow.activity("look", "centurion.workspace@1", json.encode({ label = "x", extra = true })))
+)lua",
+                 grants);
+    bench.install();
+    auto const ran = bench.start("changes-bad-input", R"({"prompt":"ok-text"})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("workspace_input_refused"));
+  }
+}
+
+TEST_CASE("workspace.changes limits outside the closed schema are refused at the start", "[centurion][agent][changes]") {
+  auto       bench = agent_bench{};
+  auto const noop  = std::string_view{R"lua(return workflow.complete("{}"))lua"};
+  auto const with  = [&](std::string const& limits) {
+    return bench.script(noop, R"([{"capability":"workspace.changes","limits":)" + limits + "}]");
+  };
+  SECTION("the closed limits pass") {
+    auto const ran = with(R"({"repository":")" + bench.repository_.string() + R"("})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ == 0);
+  }
+  SECTION("an extra limit") {
+    auto const ran = with(R"({"repository":")" + bench.repository_.string() + R"(","models":["haiku"]})");
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  SECTION("a relative repository") {
+    auto const ran = with(R"({"repository":"repo"})");
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  SECTION("a repository that is not a work tree") {
+    auto const plain = bench.repository_.parent_path() / "plain";
+    std::filesystem::create_directories(plain);
+    auto const ran = with(R"({"repository":")" + plain.string() + R"("})");
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
 }
 
 TEST_CASE("an agent answer of the largest size fits the attempt's result reservation", "[centurion][agent]") {
@@ -1973,7 +2203,8 @@ return workflow.complete(reply)
 TEST_CASE("an agent call whose outcome is unclear fails and never launches claude twice", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
-  REQUIRE(bench.base_.capabilities_.size() == 1);
+  REQUIRE(bench.base_.capabilities_.size() == 2);
+  REQUIRE(bench.base_.capabilities_[0]->descriptor().name_ == "agent.run");
   bench.base_.capabilities_[0] = std::make_shared<crash_after_launch>(bench.base_.capabilities_[0]);
   bench.bundle("agent-ask", agent_bench::ask, bench.grants());
   bench.install();

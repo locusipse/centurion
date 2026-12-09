@@ -1,6 +1,6 @@
 #!/bin/sh
 # A stand-in for `claude` in offline tests (ADR-0085). The last argument is the prompt, and a marker in it selects the
-# stdout shape: ok-text, ok-schema, ok-findings (a findings object), ok-verdict (a verdict object; it wins over ok-findings), ok-summary (a schema answer {summary}), ok-big (a 65000-byte answer), schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
+# stdout shape: ok-text, ok-schema, ok-findings (a findings object), ok-verdict (a verdict object; it wins over ok-findings), ok-summary (a schema answer {summary}), ok-big (a 65000-byte answer), edit-files (it appends a line to NOTES.md, creates NEW.txt and an ignored build.log in the working directory, and answers like ok-text), schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
 # file, each call appends its working directory, its argument vector and its HOME to it. FAKE_CLAUDE_VERSION replaces the
 # version `--version` prints.
 
@@ -27,6 +27,12 @@ fi
 common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"duration_ms":1015,"total_cost_usd":0.0055,"usage":{"input_tokens":3,"cache_creation_input_tokens":19187,"cache_read_input_tokens":11990,"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":3}},"credential_expires_at":"2026-12-13T21:47:19.876Z"'
 
 case "$last" in
+*edit-files*)
+  printf 'The agent added this line.\n' >>NOTES.md
+  printf 'a new file\n' >NEW.txt
+  printf 'build noise\n' >build.log
+  printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"edited"}\n' "$common"
+  ;;
 *ok-summary*)
   printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"raw result text","structured_output":{"summary":"The repository holds one notes file about a teal sky."}}\n' "$common"
   ;;

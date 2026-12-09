@@ -11,6 +11,8 @@ import centurion.engine.store;
 import centurion.host.agent_capability;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.workspace_capability;
+import centurion.host.workspace_changes;
 
 namespace centurion::host {
 
@@ -25,6 +27,9 @@ extern "C" unsigned long const centurion_host_workflow_lua_size;
 
 // The agent activity's code: one once call of the capability that fails, rather than parks, when its outcome is unclear.
 constexpr auto agent_source = std::string_view{R"lua(return capability.call("agent.run", input, { unclear = "fail" }))lua"};
+
+// The workspace activity's code: one call of the read-only capability. A read repeats safely, so it keeps the default.
+constexpr auto workspace_source = std::string_view{R"lua(return capability.call("workspace.changes", input))lua"};
 
 } // namespace
 
@@ -55,6 +60,26 @@ auto add_agent_activity(engine::extension::registry& registry) -> std::expected<
   return registry.authorize(descriptor.qualified_name(), {std::string{agent_contract::capability_name}});
 }
 
+auto add_workspace_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
+  auto const descriptor =
+      engine::extension::activity_descriptor{.namespace_               = "centurion",
+                                             .name_                    = "workspace",
+                                             .contract_version_        = 1,
+                                             .input_schema_digest_     = workspace_changes::input_schema_sha256(),
+                                             .result_schema_digest_    = workspace_changes::result_schema_sha256(),
+                                             .result_nullable_         = false,
+                                             .effect_                  = engine::store::activity_effect::idempotent,
+                                             .required_capabilities_   = {std::string{workspace_changes::capability_name}},
+                                             .max_concurrent_attempts_ = 2};
+  if (auto registered = registry.register_lua_activity(
+          descriptor,
+          engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{workspace_source}});
+      !registered) {
+    return registered;
+  }
+  return registry.authorize(descriptor.qualified_name(), {std::string{workspace_changes::capability_name}});
+}
+
 auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
                      agent_run::options agent) -> engine::runtime::runtime_options {
   return engine::runtime::runtime_options{
@@ -64,7 +89,7 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
       .lua_modules_  = {engine::runtime::lua_module{
           .name_   = std::string{workflow_module},
           .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)}},
-      .capabilities_ = {agent_capability::make(std::move(agent))},
+      .capabilities_ = {agent_capability::make(agent), workspace_capability::make(std::move(agent))},
       .grant_policy_ = [](std::string_view,
                           std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
         for (auto const& grant : grants) {
@@ -78,6 +103,15 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
             }
             if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
               return std::unexpected("agent.run limits refused: " + on_disk.error());
+            }
+          }
+          if (grant.capability_ == workspace_changes::capability_name) {
+            auto const limits = workspace_changes::validate_limits(grant.limits_json_);
+            if (!limits) {
+              return std::unexpected("workspace.changes limits refused: " + limits.error());
+            }
+            if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
+              return std::unexpected("workspace.changes limits refused: " + on_disk.error());
             }
           }
         }

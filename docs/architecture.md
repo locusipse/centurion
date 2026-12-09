@@ -114,6 +114,19 @@ flowchart TD
     runner's scope, runs it on a small pool of its own threads so the Lua
     executor is never blocked, and returns the encoded result as both the value
     and the recorded form.
+  - `centurion.host.workspace_changes` (`src/host/workspace_changes.cppm`) is the
+    contract and the reader of the workspace snapshot
+    ([ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md) section 7):
+    the schemas and their digests, the validation of its `{repository}` limits
+    (through `agent_contract::repository_path`) and of the `{label}` input, the
+    caps (`encode`) and `snapshot`, which runs git with an explicit environment
+    in a private index and object directory. It builds with or without the
+    Impulsor session library. `centurion.host.workspace_capability` is the
+    `workspace.changes` v1 capability over it, with default `run_again` (a read
+    repeats safely): it admits by the same provenance rule as `agent.run`, finds
+    the root run's worktree with `agent_run::worktree_path` (the same directory the
+    agent runner makes, and never creates it) and reads on a two-thread pool of its
+    own.
   - `host.cpp` registers `centurion.agent@1` with `add_agent_activity`: a Lua
     activity (`return capability.call("agent.run", input, { unclear = "fail" })`),
     idempotent, requiring the `agent.run` grant, with the schema digests of
@@ -123,6 +136,11 @@ flowchart TD
     and a grant policy that checks `agent.run`'s limits against their closed
     schema, checks on disk that the granted repository is its own real path
     and a non-bare work tree, and still refuses `session.run`.
+    `add_workspace_activity` registers `centurion.workspace@1`
+    (`return capability.call("workspace.changes", input)`), idempotent, requiring
+    the `workspace.changes` grant, which `runtime_options` serves and whose
+    `{repository}` limits its grant policy checks the same way. `main.cpp` adds both
+    activities.
 - **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
   families over those runtime options, plus `version`
   ([spec](spec.md#the-centurion-command)).

@@ -154,6 +154,7 @@ keeps every rule of the previous section and adds these:
   `completed`, and a missing child bundle. Expect `workflow.fail` codes from
   the library (`invalid_options`, `unsupported_option`, `agent_in_thunk`,
   `gate_in_thunk`, `invalid_gate`, `steering_in_thunk`, `invalid_steering`,
+  `changes_in_thunk`, `invalid_changes`,
   `parallel_child_failed`) in the run's recorded error with the logs. An
   engine limit, such as `resource_exhausted` at the 17th call, ends the run
   with the engine's own error and no library logs; with `parallel` it
@@ -184,6 +185,27 @@ keeps the rules above and adds these:
 - **Check steering with the command.** `centurion steer RUN 'a note'` while the
   run waits at a gate, then answer the gate: the next `wf.steering()` returns the note, and one sent after the call
   waits for the next.
+
+## Check a bundle that calls `wf.changes`
+
+A bundle that calls `wf.changes`
+([Lua reference](lua.md#the-workspace-snapshot),
+[ADR-0089](https://github.com/locusipse/centurion/blob/main/docs/adr/0089-gates-steering-and-the-workspace-snapshot.md))
+keeps the rules above and adds these:
+
+- **Declare the grant.** The manifest needs `workspace.changes` with
+  `{"repository": "..."}`, the same repository as `agent.run`. Without it the
+  call fails with `capability_not_granted`; a script run fails with
+  `workspace_admission_refused`.
+- **Call it before each gate, and read `truncated`.** The diff holds at most
+  32 KiB and the list 256 files.
+- **Handle `nil, err`.** `no_worktree` before the first agent call and
+  `git_failed` are values.
+- **Run it with the fake `claude`.** Its `edit-files` marker appends to
+  `NOTES.md` and creates `NEW.txt` and an ignored `build.log` in the worktree:
+  the snapshot lists the first two and never the third. `run effects RUN` shows
+  the recorded call with its label and snapshot, and `run replay RUN` stays
+  consistent after the worktree changes.
 
 ## Hand off for submission
 

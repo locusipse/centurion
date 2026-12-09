@@ -70,6 +70,14 @@ Checklist for agent calls in a bundle:
   [Lua reference](references/lua.md#gates-and-steering),
   [validation](references/validation.md#check-a-bundle-that-uses-gates-and-steering).
 
+- `wf.changes(label)` returns a recorded, read-only snapshot of what the agents
+  changed in the run's worktree (files, counts and a capped diff that includes new
+  files), or `nil` and a reply. Call it before each gate so the person who answers
+  sees what changed. It needs a `workspace.changes` grant beside `agent.run`, is
+  sequential only, and its text is untrusted.
+  [Lua reference](references/lua.md#the-workspace-snapshot),
+  [validation](references/validation.md#check-a-bundle-that-calls-wfchanges).
+
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths
 to the bundle, spec snapshot, and handoff plus the check results. Submission

@@ -183,6 +183,7 @@ the bundle.
 | `wf.fail(code, message)` | Ends the run as failed with `{code, message, retryable = false, logs, phase}`. |
 | `wf.gate(name, summary)` | Stops for a person. Returns `approved, answer` (see [Gates and steering](#gates-and-steering)). |
 | `wf.steering()` | Reads the notes people sent to the run. Returns a list of `{note, by_claimed}`. |
+| `wf.changes(label)` | Reads what the agents changed in the run's worktree. Returns a snapshot, or `nil, reply` (see [The workspace snapshot](#the-workspace-snapshot)). |
 
 Read a `parallel` result with `for i = 1, results.n`: a nil slot ends `ipairs`
 and `#` early.
@@ -201,7 +202,7 @@ record: an activity failure of a call (`agent_input_refused`,
 `attempt_timed_out`), with the cause's code and the call's key; a child that settled other than `completed`, as `parallel_child_failed`
 with its item, status and error; and a library refusal (`invalid_options`,
 `unsupported_option`, `invalid_prompt`, `invalid_thunks`, `invalid_phase`,
-`invalid_log`, `agent_in_thunk`, and the gate and steering codes below). An engine limit ends the run directly with
+`invalid_log`, `agent_in_thunk`, and the gate, steering and changes codes below). An engine limit ends the run directly with
 the engine's own error and without the library's logs and phase: the attempt
 ceiling's `resource_exhausted` and `run_deadline_exceeded` on a sequential
 `agent` call (inside `parallel` they fail the child, so the run ends with
@@ -301,6 +302,50 @@ local notes = wf.steering()
   stay a way around these commands; none of them is a rule about who may
   approve (ADR-0089 section 5). A workflow author, a skill or a sub-agent never
   runs these commands to answer or steer.
+
+### The workspace snapshot
+
+`wf.changes(label)` reads what the run's agents changed in the shared worktree,
+read-only
+([ADR-0089](../../../../../docs/adr/0089-gates-steering-and-the-workspace-snapshot.md)
+section 7, proposed). It is one `centurion.workspace@1` call under the key
+`phase-N.changes-M`, and the bundle's manifest needs a second grant,
+`workspace.changes`, with the same repository as `agent.run`:
+
+```json
+{ "capability": "workspace.changes", "limits": { "repository": "/abs/path/to/repo" } }
+```
+
+```lua
+wf.phase("Review")
+local snapshot, err = wf.changes("after the build")
+if snapshot == nil then
+  wf.log("no snapshot: " .. err.error) -- "no_worktree" or "git_failed"
+end
+local approved = wf.gate("build", "Review the change before the merge step")
+```
+
+- **Call it before each gate,** so the person who answers sees what changed.
+  `label` is optional text of at most 128 bytes without control characters
+  (`invalid_changes`); it names the call in the effect record, where Explorer
+  lists snapshots by it. It is not an input to git.
+- **It returns** `{base_commit, head, files, diff, truncated}`. `files` has at
+  most 256 entries of `{path, status, added, removed}` (`status` is `A`, `M`, `D`,
+  `T`, or `?` for a new file that is not ignored; a path cut at 1,024 bytes has
+  `path_truncated`). `diff` is the unified diff against `base_commit`, new files
+  included, ignored files never, at most 32 KiB, so `truncated` can be true and a
+  large change can hide in it. Read `truncated` before trusting the diff.
+- **A value, not a failure.** `nil, reply` with `reply.error` `no_worktree` (no
+  agent call has made the worktree yet, and this call does not make one) or
+  `git_failed`. A missing grant, a script run or a malformed call ends the run
+  (`capability_not_granted`, `workspace_admission_refused`).
+- **Sequential only.** It is refused inside a `parallel` thunk
+  (`changes_in_thunk`). It describes the whole shared worktree, so the writes of
+  parallel children are mixed in it.
+- **Untrusted text.** The diff holds file contents the agent wrote. Do not
+  put it into a prompt that has `Edit` or `Write`, and know that a secret an agent
+  wrote lands in the effect log. Replay returns the recorded snapshot and reads
+  nothing.
 
 ## Run the examples
 

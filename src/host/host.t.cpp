@@ -116,11 +116,45 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   // Registering it twice is refused: the contract is frozen.
   CHECK_FALSE(centurion::host::add_agent_activity(**extensions).has_value());
   auto const options = centurion::host::runtime_options(":memory:", *extensions);
-  REQUIRE(options.capabilities_.size() == 1);
+  REQUIRE(options.capabilities_.size() == 2);
   CHECK(options.capabilities_.front()->descriptor().name_ == "agent.run");
   CHECK(options.capabilities_.front()->descriptor().default_ == engine::capability::call_default::once);
+  // The read-only workspace capability is served beside it, and a read repeats safely.
+  CHECK(options.capabilities_.back()->descriptor().name_ == "workspace.changes");
+  CHECK(options.capabilities_.back()->descriptor().default_ == engine::capability::call_default::run_again);
   auto host = engine::runtime::runtime::open(options);
   CHECK(host.has_value());
+}
+
+TEST_CASE("the workspace activity is registered, authorized and refused a second time", "[host][workspace]") {
+  auto executor   = engine::async::thread_executor{};
+  auto extensions = centurion::host::make_extensions(executor);
+  REQUIRE(extensions.has_value());
+  REQUIRE(centurion::host::add_workspace_activity(**extensions).has_value());
+  CHECK_FALSE(centurion::host::add_workspace_activity(**extensions).has_value());
+  // Both activities live in one registry.
+  REQUIRE(centurion::host::add_agent_activity(**extensions).has_value());
+  auto host = engine::runtime::runtime::open(centurion::host::runtime_options(":memory:", *extensions));
+  CHECK(host.has_value());
+}
+
+TEST_CASE("the regular Centurion runtime checks workspace.changes' limits", "[host][workspace]") {
+  auto const options = centurion::host::runtime_options(":memory:", nullptr);
+  REQUIRE(options.grant_policy_);
+  auto const grant = [](std::string limits) {
+    return std::array{engine::store::capability_grant{.capability_ = "workspace.changes", .limits_json_ = std::move(limits)}};
+  };
+  auto const base = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+                    std::format("host-workspace-grant-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  std::filesystem::create_directories(base / "work" / ".git");
+  auto const repo = [&](std::string_view path) { return R"({"repository":")" + std::string{path} + R"("})"; };
+  CHECK(options.grant_policy_("local", grant(repo((base / "work").string()))).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant("{}")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant(repo("relative"))).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant(repo((base / "missing").string()))).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant(R"({"repository":")" + (base / "work").string() + R"(","tools":["Read"]})"))
+                  .has_value());
+  std::filesystem::remove_all(base);
 }
 
 TEST_CASE("the regular Centurion runtime checks agent.run's limits against their closed schema", "[host][agent]") {

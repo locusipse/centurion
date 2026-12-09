@@ -45,6 +45,7 @@ Status (2026-12-07).
 | Process-execution and clock capabilities, and the `centurion.check@1` activity (Centurion) | Built and registered in the general `centurion` command (2026-12-08): run a granted build or test command in a worktree, with grants checked at start. No replay substitute, no resource ceilings, no contained execution. The contract is ADR-0087, accepted. | [Process execution and the clock](#process-execution-and-the-clock), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (accepted), [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted) |
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
+| The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
 | Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
@@ -375,6 +376,51 @@ ADR holds the contract, the bounds and the reasons.
   plugin's [agent-answer example](../plugins/centurion/skills/author-workflow/examples/agent-answer/main.lua)
   is installed and run the same way.
 
+### The workspace snapshot
+
+Status: built as [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md)
+section 7 decided (proposed). `centurion.agent@1` is unchanged.
+
+- **What it is.** `centurion.workspace@1` is a Lua activity, registered by the
+  `centurion` binary beside the agent activity, over the read-only
+  `workspace.changes` v1 capability. A call reads the root run's existing
+  worktree and returns a bounded snapshot of what differs from where the
+  worktree began. It creates no worktree: before any agent call made one the
+  result is `{"error":"no_worktree"}`.
+- **Grant.** A bundle declares `workspace.changes` with exactly
+  `{"repository": "/abs/repo"}`, checked as `agent.run` checks its repository
+  (absolute, normalized, its own real path, a non-bare work tree) and refused at
+  the start with `grant_refused` otherwise. Admission is the same provenance
+  rule: only an installed bundle, else `workspace_admission_refused`. The input
+  is exactly `{"label": text}`, at most 128 bytes (`workspace_input_refused`).
+- **Result.** At most 65,536 bytes: `base_commit` (where the worktree began, the
+  oldest entry of its HEAD reflog), `head`, `files` (at most 256 of `path`,
+  `status` `A`, `M`, `D`, `T` or `?` for an untracked file that is not ignored,
+  `added`, `removed`; a path over 1,024 bytes is cut and marked
+  `path_truncated`), `diff` (at most 32 KiB, cut on a UTF-8 boundary, invalid
+  bytes shown as U+FFFD) and `truncated`. The file list takes at most 32 KiB, so
+  the diff keeps room. A worktree that is not a work tree of the granted
+  repository, a failed git command, a cancellation and a passed deadline give
+  `{"error":"git_failed"}`: the activity never fails for them.
+- **How it reads.** The diff is built in a private temporary index and object
+  directory, with the repository's objects as an alternate, so the worktree's
+  index, its mtime and the repository's objects are not written. Git runs with an
+  explicit environment, `--no-optional-locks`, `GIT_CONFIG_GLOBAL=/dev/null`,
+  `GIT_CONFIG_NOSYSTEM=1`, an empty `HOME`, and hooks, fsmonitor, symlinks,
+  external diff, textconv and attribute and ignore files off. A repository-local
+  filter driver that the worktree's `.gitattributes` selects is not covered
+  (ADR-0089 states the residual risk). The snapshot holds file contents, so a
+  secret an agent wrote reaches the effect log.
+- **In a workflow.** `wf.changes(label)` (the [workflow library](adr/0088-the-workflow-library.md))
+  returns the snapshot or `nil, {error = ...}`. It describes the whole shared
+  worktree, so parallel children's writes are mixed.
+- **Tests.** `src/host/workspace_changes.t.cpp` reads real temporary repositories
+  (tracked, deleted, new, ignored, staged and binary files, a commit in the
+  worktree, a filter that must not run, a hook that must not run, a symlink that
+  is not followed, the caps and every `git_failed` cause). The command-tree tests
+  run `wf.changes` against the fake claude's `edit-files` mode, check replay
+  against the record, and check a missing grant, a script run and refused limits.
+
 ## Lua activities and retries
 
 The engine surface is engine ADR-0031
@@ -635,7 +681,7 @@ checked when an activity is claimed, so a gate-bearing run needs a
 `run_deadline_ms` that covers the human wait; the host's budget profile does
 not yet. A gate is sequential only, allowed in child runs, and refused inside a
 `parallel` thunk. `wf.steering()` reads `centurion.steer` signals without
-waiting, and the conductor drains it. See
+waiting, and the conductor drains it. `wf.changes(label)` gives the person who answers a recorded snapshot of what changed ([workspace snapshot](#the-workspace-snapshot)); call it before each gate. See
 [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md) (proposed).
 
 **Built in the CLI.** Global options such as `--json`, `--principal` and

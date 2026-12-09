@@ -34,13 +34,22 @@ export [[nodiscard]] auto make_extensions(engine::async::executor& on)
 export [[nodiscard]] auto add_agent_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
+/// Registers and authorizes the workspace activity `centurion.workspace@1` (ADR-0089): a Lua activity over the read-only
+/// `workspace.changes` capability, which a runtime opened with `runtime_options` serves. It reads the root run's existing
+/// worktree and creates none.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_workspace_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
 /// The runtime options a Centurion process opens the engine with.
 /// @param database The SQLite file, or `:memory:`.
 /// @param extensions The registry of activities the runtime serves.
-/// @param agent Host settings of the `agent.run` capability: the `claude` path and the worktrees and evidence roots; an
-///        empty setting resolves from the environment.
-/// @return The database, registry, worker identity, the `agent.run` capability, and a grant policy that reserves
-///         `session.run` for the controlled workflow and checks `agent.run`'s limits against their closed schema.
+/// @param agent Host settings of the `agent.run` and `workspace.changes` capabilities: the `claude` path and the worktrees
+///        and evidence roots; an empty setting resolves from the environment.
+/// @return The database, registry, worker identity, the `agent.run` and `workspace.changes` capabilities, and a grant
+///         policy that reserves `session.run` for the controlled workflow and checks the limits of `agent.run` and
+///         `workspace.changes` against their closed schemas.
 export [[nodiscard]] auto runtime_options(std::filesystem::path const&                 database,
                                           std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {})
     -> engine::runtime::runtime_options;

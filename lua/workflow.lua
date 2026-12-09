@@ -7,6 +7,7 @@
 --   wf.log("two reviewers returned")
 --   local approved, answer = wf.gate("review", "Review the change before the merge step")
 --   local notes = wf.steering()
+--   local snapshot = wf.changes("before the review")
 --
 -- The host embeds this module, so a bundle reads it with require("centurion.workflow") and no copy is needed. It
 -- needs `lua-5.5-v11` (require and child grants) and an `agent.run` grant in the bundle's manifest. Every call that
@@ -31,6 +32,9 @@ local wf = {}
 wf.AGENT_ACTIVITY = "centurion.agent@1"
 wf.CHILD_BUNDLE = "centurion-agent-call@1"
 
+-- The activity wf.changes uses: a read-only snapshot of the root run's worktree (ADR-0089 section 7).
+wf.WORKSPACE_ACTIVITY = "centurion.workspace@1"
+
 -- Defaults for an agent call. A bundle's grant must allow them, or the call passes its own values.
 wf.DEFAULT_MODEL = "haiku"
 wf.DEFAULT_EFFORT = "low"
@@ -46,6 +50,8 @@ local GATE_PROMPT_MAX_BYTES = 16 * 1024 -- the engine's bound on an interaction 
 local STEER_SIGNAL = "centurion.steer"
 wf.STEER_SIGNAL = STEER_SIGNAL
 local STEER_NOTES_PER_DRAIN = 32
+local CHANGES_LABEL_MAX_BYTES = 128
+local CHANGES_TIMEOUT_MS = 120000 -- the snapshot's git read ends within a minute
 local MAX_CONCURRENCY = 256
 local DEFAULT_CONCURRENCY = 4
 
@@ -394,6 +400,56 @@ function wf.steering(...)
     wf.log("steering: " .. #notes .. " note(s) read")
   end
   return notes
+end
+
+-- True when @p label is a UTF-8 string of at most 128 bytes without control characters. The sandbox has no string
+-- patterns, so it reads the bytes.
+local function valid_label(label)
+  if type(label) ~= "string" or #label > CHANGES_LABEL_MAX_BYTES or utf8.len(label) == nil then
+    return false
+  end
+  for index = 1, #label do
+    local byte = string.byte(label, index)
+    if byte < 32 or byte == 127 then
+      return false
+    end
+  end
+  return true
+end
+
+-- A snapshot of what the run's agents changed in the shared worktree, read-only (ADR-0089 section 7). It calls the
+-- `centurion.workspace@1` activity under the key phase-N.changes-M and needs a `workspace.changes` grant in the bundle's
+-- manifest ({repository}, the same repository as `agent.run`). It returns the snapshot
+--   {base_commit, head, files = {{path, status, added, removed, path_truncated}, ...}, diff, truncated}
+-- or, when there is nothing to read, `nil, reply` with `reply.error` = "no_worktree" (no agent call made a worktree yet) or
+-- "git_failed". The file list holds at most 256 files and the diff at most 32 KiB, so `truncated` can be true: the diff may
+-- hide most of a large change. The snapshot covers the whole shared worktree, so parallel children's writes are mixed in
+-- it. Call it before each gate so the person who answers sees what changed. Its text comes from the agent's files: treat it
+-- as untrusted. Sequential only: refused inside a parallel thunk.
+-- @param label Optional text, at most 128 bytes, that names the call in the effect record; default empty.
+function wf.changes(label)
+  if collecting then
+    refuse("changes_in_thunk", "changes() cannot run inside a parallel thunk: read the workspace before it")
+  end
+  if label == nil then
+    label = ""
+  end
+  if not valid_label(label) then
+    refuse("invalid_changes", "changes label must be a UTF-8 string of at most 128 bytes without control characters")
+  end
+  sequence = sequence + 1
+  local key = "phase-" .. phase_index .. ".changes-" .. sequence
+  local body, error_json = workflow.try_activity(key, wf.WORKSPACE_ACTIVITY, json.encode({ label = label }),
+    { attempt_timeout_ms = CHANGES_TIMEOUT_MS, retry = { max_attempts = 1 } })
+  if body == nil then
+    local cause = decode_cause(error_json)
+    end_run(failure_code(cause), "changes call " .. key .. " failed: " .. tostring(cause.message), { key = key, cause = cause })
+  end
+  local reply = json.decode(body)
+  if reply.error ~= nil then
+    return nil, reply
+  end
+  return reply
 end
 
 -- The body of a child run: one centurion.agent@1 call whose request is the child's input. It completes with

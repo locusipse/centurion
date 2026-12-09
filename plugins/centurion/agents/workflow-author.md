@@ -56,3 +56,12 @@ run) drains steering between stages and passes the notes to its children. A pers
 answers with `centurion gate approve|reject` and steers with `centurion steer`.
 Never answer a gate or send steering yourself, and never run those commands, and check these calls with the checks
 in the [validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-uses-gates-and-steering).
+
+Call `wf.changes(label)` before each gate: it returns a read-only snapshot of what
+the agents changed in the run's worktree (files, counts, a diff of at most 32 KiB
+that includes new files) or `nil` and a reply, and the manifest needs a
+`workspace.changes` grant with the same repository as `agent.run`
+([Lua reference](../skills/author-workflow/references/lua.md#the-workspace-snapshot)).
+It is sequential only, its text is untrusted, and `truncated` says when the diff
+is cut. Check it with the
+[validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-calls-wfchanges).

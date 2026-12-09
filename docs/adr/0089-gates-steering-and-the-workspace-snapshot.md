@@ -179,7 +179,11 @@ untouched.
 host capability, **`workspace.changes`**, with the contract
 `centurion.workspace@1`, is registered beside `agent.run`. It reads the root
 run's existing worktree; it creates none. With no worktree yet it returns
-`{error: "no_worktree"}`.
+`{error: "no_worktree"}`. A workflow reaches it through the Lua activity
+`centurion.workspace@1` (idempotent, requiring the `workspace.changes` grant),
+whose input is exactly `{"label": text}`: at most 128 bytes of UTF-8 without
+control characters, naming the call in the effect record and never reaching git.
+The capability defaults to `run_again`, because a read repeats safely.
 
 **Grant.** `workspace.changes` is declared in the bundle manifest with
 `{"repository": "/abs/repo"}`, validated by the same check `agent.run` makes
@@ -202,20 +206,32 @@ to list the capability; it is read-only and confined to the run's worktree.
 ```
 
 - `files` has at most 256 entries. A path is at most 1,024 bytes; a longer
-  path is cut and marked. `status` is the git status letter, `?` for an
-  untracked file that is not ignored.
+  path is cut on a UTF-8 boundary and marked with `path_truncated: true`.
+  `status` is `A`, `M`, `D` or `T`, and `?` for an untracked file that is not
+  ignored. The list itself takes at most 32 KiB of the result, so the diff keeps
+  room. Bytes of a path or a diff that are not UTF-8 are shown as U+FFFD.
+- `base_commit` is where the worktree began, the oldest entry of its HEAD
+  reflog (HEAD when that is missing). A commit made in the worktree moves
+  `head` and leaves the diff against `base_commit`.
 - `diff` covers tracked changes against `base_commit` and untracked,
   non-ignored files. It is built through a private temporary
-  `GIT_INDEX_FILE`, so the worktree's own index is not read for writing and
-  its mtime does not change. It is cut at 32 KiB on a UTF-8 boundary.
+  `GIT_INDEX_FILE` and a private object directory, with the repository's own
+  objects as an alternate, so neither the worktree's index nor the repository's
+  objects are written and the index's mtime does not change. It is cut at
+  32 KiB on a UTF-8 boundary, and further when its JSON escaping would take the
+  whole result past 65,536 bytes.
   `truncated` is true when any cap cut the result.
 - A git failure returns `{error: "git_failed"}` and never fails the activity.
+  So do a worktree that is not a work tree of the granted repository, a
+  cancellation and a passed deadline. A worktree path that is a link is refused
+  the same way.
 - The snapshot describes the whole shared worktree. Parallel children's writes
   are mixed, and a 32 KiB diff can hide most of a large change.
 
 **Git hardening.** Git runs with `--no-optional-locks`,
 `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, hooks, fsmonitor,
-symlinks, external diff and textconv off, and an explicit environment. The
+symlinks, external diff, textconv and attribute and ignore files off, an empty
+`HOME` and an explicit environment. The
 **residual risk**: repository-local git configuration, which an agent cannot
 normally write, can still define filter drivers that a `.gitattributes` in the
 worktree selects. A test shows a `.gitattributes` naming a filter does not run

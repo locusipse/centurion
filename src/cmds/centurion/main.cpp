@@ -22,6 +22,11 @@ auto main(int argc, char** argv) -> int {
     std::cerr << "error: " << added.error().message() << '\n';
     return 1;
   }
+  // Delivery chain piece d (ADR-0089): `centurion.workspace@1`, the read-only snapshot of a run's worktree.
+  if (auto added = centurion::host::add_workspace_activity(**extensions); !added) {
+    std::cerr << "error: " << added.error().message() << '\n';
+    return 1;
+  }
   auto options = centurion::host::runtime_options(centurion::cmd::centurion::defaults.database_file_, *extensions);
   {
     // Delivery chain piece b (ADR-0087): `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
