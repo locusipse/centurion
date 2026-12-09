@@ -4,6 +4,7 @@ claude. Run with `python3 plugins/centurion/skills/author-workflow/translate/tes
 from pathlib import Path
 import json
 import os
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -673,6 +674,161 @@ class TryFallbackTest(unittest.TestCase):
         self.assertIn("try_catch", names_of(result["problems"]))
 
 
+# A stand-in for the host's `json` and `wf`, to run a translated main.lua under the plain `lua` binary. The encoder
+# mimics the host's: it ignores js_lengths (a table counts as an array by its border), and it refuses a table with a
+# hole in it, as the host does.
+LUA_HARNESS = r"""
+local arrays = setmetatable({}, { __mode = "k" })
+local json = {}
+function json.array(t) arrays[t] = true; return t end
+function json.decode(_) return {} end
+local function escape(s)
+  return (s:gsub('[%c"\\]', function(c) return string.format("\\u%04x", c:byte()) end))
+end
+function json.encode(v)
+  local t = type(v)
+  if v == nil then return "null" end
+  if t == "string" then return '"' .. escape(v) .. '"' end
+  if t == "number" then return math.type(v) == "integer" and tostring(v) or string.format("%.14g", v) end
+  if t == "boolean" then return tostring(v) end
+  if t ~= "table" then error("json.encode: unsupported " .. t) end
+  local count = 0
+  for _ in pairs(v) do count = count + 1 end
+  if count == 0 then return arrays[v] and "[]" or "{}" end
+  if #v == count then
+    local parts = {}
+    for i = 1, #v do parts[i] = json.encode(v[i]) end
+    return "[" .. table.concat(parts, ",") .. "]"
+  end
+  local keys = {}
+  for k in pairs(v) do
+    if type(k) ~= "string" then error("json.encode: a table with a hole in it") end
+    keys[#keys + 1] = k
+  end
+  table.sort(keys)
+  local parts = {}
+  for i, k in ipairs(keys) do parts[i] = json.encode(k) .. ":" .. json.encode(v[k]) end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+_G.json = json
+_G.workflow = { input = function() return "{}" end }
+local result
+package.preload["centurion.workflow"] = function()
+  return {
+    finish = function(v) result = v; return v end,
+    fail = function(code, message) error({ fail = code }, 0) end,
+  }
+end
+local ok, err = pcall(dofile, arg[1])
+if not ok then
+  if type(err) == "table" then print("FAIL " .. err.fail) else print("ERROR " .. tostring(err)) end
+  os.exit(0)
+end
+local keys = {}
+for k in pairs(result or {}) do keys[#keys + 1] = k end
+table.sort(keys)
+for _, k in ipairs(keys) do
+  local v = result[k]
+  if type(v) == "string" then v = '"' .. v:gsub("[\\\\\"]", "\\%0"):gsub("\n", "\\n") .. '"' else v = tostring(v) end
+  print(k .. " " .. v)
+end
+"""
+
+
+class LuaTestCase(unittest.TestCase):
+    """Run a translated script's main.lua under the plain `lua` binary, with the stand-ins above. Needs `lua`; the
+    gate (`make test-all`, CENTURION_REQUIRE_RUN=1) fails without it, and a bare run skips."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lua = shutil.which("lua")
+        if cls.lua is None:
+            if os.environ.get("CENTURION_REQUIRE_RUN") == "1":
+                raise AssertionError("CENTURION_REQUIRE_RUN=1 and there is no `lua` on the path")
+            raise unittest.SkipTest("needs a `lua` binary")
+
+    def run_main(self, body, head=""):
+        """The translated script's returned fields, or the string 'FAIL <code>' when it ends through wf.fail."""
+        main = main_of(body, head)
+        with TemporaryDirectory() as root:
+            (Path(root) / "main.lua").write_text(main, encoding="utf-8")
+            (Path(root) / "harness.lua").write_text(LUA_HARNESS, encoding="utf-8")
+            done = subprocess.run([self.lua, str(Path(root) / "harness.lua"), str(Path(root) / "main.lua")],
+                                  capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = done.stdout.splitlines()
+        if len(lines) == 1 and lines[0].startswith(("FAIL ", "ERROR ")):
+            return lines[0]
+        fields = {}
+        for line in lines:
+            key, _, value = line.partition(" ")
+            fields[key] = json.loads(value) if value.startswith('"') else value
+        return fields
+
+
+class StringifyHoleTest(LuaTestCase):
+    """Every JSON.stringify writes every item of an array, a missing one as null, and never ends in a bare Lua error."""
+
+    def test_the_plain_form_writes_the_items_after_a_missing_one(self):
+        fields = self.run_main("return {\n"
+                               "  flat: JSON.stringify([{ a: 1 }].flatMap(x => [x.a, x.b])),\n"
+                               "  missing: JSON.stringify([1, args.missing]),\n"
+                               "  nulled: JSON.stringify([1, null]),\n"
+                               "  lead: JSON.stringify([null, 1]),\n"
+                               "  inner: JSON.stringify({ k: [null, 2] }),\n"
+                               "  deep: JSON.stringify([[1, null], { z: [args.missing] }]),\n"
+                               "  replacerless: JSON.stringify([1, args.missing], null),\n"
+                               "}\n")
+        self.assertEqual(fields, {"flat": "[1,null]", "missing": "[1,null]", "nulled": "[1,null]",
+                                  "lead": "[null,1]", "inner": '{"k":[null,2]}', "deep": '[[1,null],{"z":[null]}]',
+                                  "replacerless": "[1,null]"})
+
+    def test_an_indent_of_zero_or_an_empty_string_is_the_compact_form_with_every_item(self):
+        fields = self.run_main("return {\n"
+                               "  zero: JSON.stringify([1, null], null, 0),\n"
+                               "  empty: JSON.stringify([1, null], null, ''),\n"
+                               "  lead: JSON.stringify([null, 1], undefined, 0),\n"
+                               "  object: JSON.stringify({ b: [1, args.missing], a: 2 }, null, 0),\n"
+                               "}\n")
+        self.assertEqual(fields, {"zero": "[1,null]", "empty": "[1,null]", "lead": "[null,1]",
+                                  "object": '{"a":2,"b":[1,null]}'})
+
+    def test_the_pretty_and_the_plain_form_agree_on_the_items(self):
+        fields = self.run_main("return { pretty: JSON.stringify([1, args.missing, [null]], null, 1) }\n")
+        self.assertEqual(fields, {"pretty": '[\n 1,\n null,\n [\n  null\n ]\n]'})
+
+    def test_empty_arrays_and_objects_stay_different_in_both_forms(self):
+        fields = self.run_main("return { plain: JSON.stringify({ l: [], m: {} }), "
+                               "pretty: JSON.stringify({ l: [], m: {} }, null, 1) }\n")
+        self.assertEqual(fields, {"plain": '{"l":[],"m":{}}', "pretty": '{\n "l": [],\n "m": {}\n}'})
+
+    def test_no_stringify_hands_a_table_to_the_encoder(self):
+        for call in ("JSON.stringify(o)", "JSON.stringify(o, null)", "JSON.stringify(o, null, 0)",
+                     "JSON.stringify(o, null, 2)"):
+            main = main_of(f"const o = [args.a, 1]\nreturn {{ text: {call} }}\n")
+            self.assertNotIn("json.encode(o", main, call)
+
+
+class SortHoleTest(LuaTestCase):
+    """A missing item in a sort without a comparator ends the run through wf.fail, as ADR-0090 section 5 says."""
+
+    def test_a_missing_item_ends_the_run_wherever_it_is(self):
+        for items in ("[args.missing, 'b', 'a']", "['b', args.missing, 'a']", "['b', 'a', args.missing]",
+                      "[null, 'b']", "[undefined, 1]", "[args.missing]"):
+            fields = self.run_main(f"const s = {items}.sort()\nreturn {{ n: s.length }}\n")
+            self.assertEqual(fields, "FAIL sort_of_non_primitive", items)
+
+    def test_a_list_of_strings_numbers_and_booleans_still_sorts(self):
+        fields = self.run_main("return { text: JSON.stringify(['b', 'a', true, 10, 9].sort()), "
+                               "none: JSON.stringify([].sort()) }\n")
+        self.assertEqual(fields, {"text": '[10,9,"a","b",true]', "none": "[]"})
+
+    def test_an_object_or_an_array_item_still_ends_the_run(self):
+        for items in ("[{ a: 1 }, 'b']", "[[1], 'b']"):
+            fields = self.run_main(f"const s = {items}.sort()\nreturn {{ n: s.length }}\n")
+            self.assertEqual(fields, "FAIL sort_of_non_primitive", items)
+
+
 class RunTest(unittest.TestCase):
     """Install the translated bundles and run them to completion with the fake claude (ADR-0085 test double).
 
@@ -709,7 +865,8 @@ class RunTest(unittest.TestCase):
                  ("plan-build-fix", '{"goal":"a change"}', self.check_plan_build_fix),
                  ("shapes", "{}", self.check_shapes),
                  ("edges", "{}", self.check_edges),
-                 ("holes", "{}", self.check_holes)]
+                 ("holes", "{}", self.check_holes),
+                 ("stringify-holes", '{"present":1}', self.check_stringify_holes)]
         with TemporaryDirectory() as root:
             root = Path(root)
             repo = (root / "repo")
@@ -747,6 +904,15 @@ class RunTest(unittest.TestCase):
                                  "--timeout", "60", "--local", **env)
             self.assertNotIn("completed", run.stdout)
             self.assertIn("set_of_non_primitive", run.stdout + run.stderr)
+            # A sort without a comparator over a missing item ends the run too, and says so.
+            out = root / "bundle-hole-sort"
+            self.assertEqual(js2lua.main([str(HERE / "fixtures" / "hole-sort.js"), "--out", str(out),
+                                          "--repository", str(repo), "--name", "fixture-hole-sort"]), 0)
+            self.assertEqual(self.centurion(database, "bundle", "install", str(out), **env).returncode, 0)
+            run = self.centurion(database, "run", "start", "fixture-hole-sort@1", "--input", "{}", "--wait",
+                                 "--timeout", "60", "--local", **env)
+            self.assertNotIn("completed", run.stdout)
+            self.assertIn("sort_of_non_primitive", run.stdout + run.stderr)
 
     def check_review(self, outcome):
         self.assertEqual(outcome["result"]["reviewed"], 3)
@@ -780,8 +946,18 @@ class RunTest(unittest.TestCase):
         self.assertEqual(result["prettyNull"], '[\n  null,\n  1\n]')
         self.assertEqual(result["prettyMissing"], '[\n  null,\n  1\n]')
         self.assertEqual(result["spreadLen"], 3)
-        self.assertEqual(result["sortedText"], '[\n "a",\n "b",\n true\n]')
         self.assertEqual(result["inner"], 2)
+
+    def check_stringify_holes(self, outcome):
+        # Every stringify, with or without an indent, writes every item and a missing one as null.
+        result = outcome["result"]
+        self.assertEqual(result["flat"], "[1,null]")
+        self.assertEqual(result["zero"], "[1,null]")
+        self.assertEqual(result["empty"], "[1,null]")
+        self.assertEqual(result["missing"], "[1,null]")
+        self.assertEqual(result["lead"], "[null,1]")
+        self.assertEqual(result["inner"], '{"k":[null,2]}')
+        self.assertEqual(result["pretty"], '[\n  1,\n  null\n]')
 
     def check_edges(self, outcome):
         result = outcome["result"]
