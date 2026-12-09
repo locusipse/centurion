@@ -349,7 +349,11 @@ ADR holds the contract, the bounds and the reasons.
   whose outcome is unclear fails with `effect_outcome_unknown` instead of
   launching again. Replay re-evaluates the workflow and launches nothing.
 - **The worktree** is one per root run, shared by its child runs, under
-  `CENTURION_WORKTREES`, and is never removed automatically.
+  `CENTURION_WORKTREES` (else `$HOME/.local/state/centurion/worktrees`), and is
+  never removed automatically. The README's
+  [procedure](../README.md#run-the-agent-activity) installs a bundle, runs it,
+  reads the effect log, finds the worktree and removes it, and holds the
+  documented live smoke command, which has not been run.
 - **Tests.** The command-tree tests run it end to end with
   `src/host/testdata/fake-claude`: the schema answer reaching Lua, replay,
   the memoized retry, the unclear call, a script run refused, a child run in
