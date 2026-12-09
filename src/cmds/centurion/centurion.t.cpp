@@ -1103,6 +1103,22 @@ TEST_CASE("grant limits outside the closed schema, and the reserved session gran
     CHECK(ran.code_ != 0);
     CHECK((ran.out_ + ran.err_).contains("grant_refused"));
   }
+  SECTION("a repository that is not its own real path") {
+    auto const link = bench.repository_.parent_path() / "repo-link";
+    std::filesystem::create_directory_symlink(bench.repository_, link);
+    auto const ran = with(closed(R"(["Read"])", link.string(), "2", "1200000"));
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  SECTION("a bare repository") {
+    auto const bare = bench.repository_.parent_path() / "bare.git";
+    REQUIRE(run_shell("git init -q --bare '" + bare.string() + "'") == 0);
+    auto const ran = with(closed(R"(["Read"])", bare.string(), "2", "1200000"));
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
   SECTION("a budget over the ceiling") {
     auto const ran = with(closed(R"(["Read"])", repository, "50", "1200000"));
     CHECK(ran.code_ != 0);
