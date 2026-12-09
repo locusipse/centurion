@@ -45,7 +45,7 @@ Status (2026-12-07).
 | Process-execution and clock capabilities, and the `centurion.check@1` activity (Centurion) | Built and registered in the general `centurion` command (2026-12-08): run a granted build or test command in a worktree, with grants checked at start. No replay substitute, no resource ceilings, no contained execution. The contract is ADR-0087, accepted. | [Process execution and the clock](#process-execution-and-the-clock), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (accepted), [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted) |
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
-| Backends: headless Claude Code, headless Codex, replay, Anthropic API | Planned; Claude Code and Codex proposed. Replay has no accepted design: [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) withdrew its replay sections | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md) |
+| Backends: headless Claude Code, headless Codex, replay, Anthropic API | Planned; Claude Code proposed in [ADR-0085](adr/0085-the-agent-activity.md); Codex and replay open | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (proposed). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
 | Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity ([architecture](architecture.md#tool-calls-from-the-daemon-era)) |
 | Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
@@ -787,6 +787,8 @@ private).
 - [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md): the
   `centurion.check@1` activity and the exact `process.exec` and `clock`
   contracts (accepted).
+- [ADR-0084](adr/0084-centurion-keeps-its-own-store.md): Centurion keeps its
+  own tables in its own SQLite file (accepted).
 - [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):
   the session capability over the impulsor library.
 - [ADR-0061](adr/0061-lua-evals-beside-the-code.md): the eval file format and

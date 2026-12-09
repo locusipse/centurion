@@ -328,6 +328,12 @@ is a new contract version.
 - One git command runs on the host outside
   [ADR-0060](0060-process-execution-and-clock-capabilities-and-replay.md)'s
   `process.exec`.
+- ADR-0060, as revised and accepted on 2026-12-08, says vendor agents run
+  "through `session.run` only (ADR-0072)". This ADR adds `agent.run` as a
+  second impulsor-backed capability under ADR-0072, beside `session.run`.
+  ADR-0060 is not edited. Its rule that a `process.exec` grant never names
+  `claude` or `codex` still holds: a vendor agent reaches a run only through
+  `session.run` or `agent.run`.
 - History holds prompts and answers. Authors must not put secrets in them.
 - Docs and authoring guidance change: the spec, the architecture, the Lua
   and validation references, the authoring skill and a new example.
@@ -359,6 +365,9 @@ For the owner to confirm:
    load. Is the project `CLAUDE.md` wanted?
 9. There is no per-run cost ceiling beyond the budget times the attempt
    ceiling.
+10. That `agent.run` stands beside `session.run` as a second
+   impulsor-backed path for vendor agents, extending the wording of
+   ADR-0060 (see Consequences).
 
 Unverified until the live smoke: Claude Code 2.1.339's behaviour for
 `--setting-sources=` with `--restricted`, `--effort` on haiku, the relative
