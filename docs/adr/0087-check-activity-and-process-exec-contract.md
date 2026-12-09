@@ -1,11 +1,12 @@
 # 0087 — The check activity and the process.exec and clock contracts
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
 - Author: Claude Code agent, scoping delivery chain piece b at the owner's request
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: the owner
+- Accepted-on: 2026-12-08
+- Ratification: independent
+- Ratification-evidence: the owner's instruction of 2026-12-08 to accept it as written, `env.secret` included, after [Centurion PR #85](https://github.com/locusipse/centurion/pull/85) proposed it
 
 ## Context
 

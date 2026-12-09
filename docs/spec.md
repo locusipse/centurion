@@ -133,7 +133,7 @@ Centurion's side is [ADR-0063](adr/0063-effects-reach-the-world-through-granted-
   read-file tool
   ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
   accepted; [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md),
-  proposed, has the detail).
+  accepted, has the detail).
 - **A granted command is trusted with the host.** `process.exec` is not a
   sandbox. A program in a grant runs as Centurion's user, with the host's
   file system, network and toolchains, and can start anything it can reach,
@@ -254,7 +254,7 @@ final eval still checks the retained feature output and overlap.
 ## Process execution and the clock
 
 **Built** in the general `centurion` command (2026-12-08). The contract is
-[ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (proposed),
+[ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted),
 which completes [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)
 (accepted). A run of the delivery chain uses it to run its build and tests in
 its worktree.
@@ -784,7 +784,7 @@ private).
   are withdrawn).
 - [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md): the
   `centurion.check@1` activity and the exact `process.exec` and `clock`
-  contracts (proposed).
+  contracts (accepted).
 - [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):
   the session capability over the impulsor library.
 - [ADR-0061](adr/0061-lua-evals-beside-the-code.md): the eval file format and

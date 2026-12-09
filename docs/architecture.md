@@ -334,7 +334,7 @@ pure.
 - [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)
   (accepted; its replay sections are withdrawn) and
   [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)
-  (proposed): the `process.exec` and `clock` capabilities, and the
+  (accepted): the `process.exec` and `clock` capabilities, and the
   `centurion.check@1` activity.
 - [ADR-0062](adr/0062-no-vendor-agent-activity.md) to
   [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md): the
