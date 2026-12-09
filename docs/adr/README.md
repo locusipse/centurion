@@ -221,6 +221,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0082 — Corroborated interactive Codex turn intervals](0082-interactive-codex-turn-intervals.md) (accepted; self-accepted)
 - [0083 — Reviewed headless Colours](0083-reviewed-headless-colours.md) (accepted; self-accepted)
 - [0084 — Centurion keeps its own store](0084-centurion-keeps-its-own-store.md) (accepted; ratified by the owner)
+- [0086 — Resource ceilings on launched commands](0086-resource-ceilings-on-launched-commands.md) (proposed; ratification pending)
 
 
 ### Superseded by centurion-engine
