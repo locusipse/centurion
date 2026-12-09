@@ -35,7 +35,8 @@ if(TARGET centurion_tests)
   target_compile_definitions(centurion_tests PRIVATE
     CENTURION_TEST_BUNDLES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles"
     CENTURION_CHECK_EXAMPLE="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples/check"
-    CENTURION_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-claude")
+    CENTURION_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-claude"
+    CENTURION_EXAMPLES="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples")
   # The check tests run the supervisor's fixture tool; the build order is not a link edge.
   add_dependencies(centurion_tests centurion_supervisor_fixture)
   target_compile_definitions(centurion_tests PRIVATE

@@ -354,7 +354,9 @@ ADR holds the contract, the bounds and the reasons.
   `src/host/testdata/fake-claude`: the schema answer reaching Lua, replay,
   the memoized retry, the unclear call, a script run refused, a child run in
   the root's worktree, a call outside its grant refused, refused grant limits,
-  and the largest answer fitting the result reservation.
+  and the largest answer fitting the result reservation. The authoring
+  plugin's [agent-answer example](../plugins/centurion/skills/author-workflow/examples/agent-answer/main.lua)
+  is installed and run the same way.
 
 ## Lua activities and retries
 

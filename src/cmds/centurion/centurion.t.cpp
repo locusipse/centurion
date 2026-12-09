@@ -926,6 +926,42 @@ TEST_CASE("an agent call from an installed bundle runs claude in a worktree and 
 #endif
 }
 
+// The authoring plugin's example, with its repository placeholder replaced as its reader would: it installs and
+// completes against the fake claude, so the guidance's commands are run, not only written.
+TEST_CASE("the agent-answer example installs and completes with the fake claude", "[centurion][agent][example]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+
+  auto const source      = std::filesystem::path{CENTURION_EXAMPLES} / "agent-answer";
+  auto const destination = bench.bundles_ / "agent-answer";
+  std::filesystem::create_directories(destination);
+  std::filesystem::copy_file(source / "main.lua", destination / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  write_file(destination / "bundle.json", manifest);
+
+  bench.install();
+  auto const ran = bench.start("example-agent-answer", R"({"question":"ok-summary"})");
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/summary") == "The repository holds one notes file about a teal sky.");
+  CHECK(launches(bench.log_) == 1);
+
+  // The call was read-only: the default tools, and no write tool in the argument vector.
+  auto const args = log_lines(bench.log_, "arg=");
+  CHECK(std::ranges::contains(args, "Read,Grep,Glob"));
+  CHECK_FALSE(std::ranges::contains(args, "Edit"));
+#endif
+}
+
 TEST_CASE("an agent answer of the largest size fits the attempt's result reservation", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};

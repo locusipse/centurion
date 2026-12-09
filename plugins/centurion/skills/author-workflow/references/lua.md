@@ -1,9 +1,12 @@
 # Centurion Lua authoring reference
 
 Use the [target engine's Lua surface and manifest schema](validation.md#use-the-target-build)
-to choose the version. The sequence and fan-out examples use the v7 host surface and
-require no activities or capability grants. The check example calls
-`centurion.check@1` and needs a `process.exec` grant.
+to choose the version. The examples here use the v7 host surface. The
+sequence and fan-out examples need no activities or capability grants. The
+[check example](../examples/check/main.lua) calls `centurion.check@1` under a
+`process.exec` grant, and the
+[agent-answer example](../examples/agent-answer/main.lua) calls
+`centurion.agent@1` under an `agent.run` grant.
 
 ## Workflow decisions
 
@@ -93,6 +96,73 @@ second time. Do not list a program that must never repeat in a grant that a
 The [check example](../examples/check/main.lua) runs a build script and then a
 test script this way and fails the workflow with the failing step's code.
 
+## The agent activity
+
+`centurion.agent@1` runs one headless Claude Code call on a prompt, in a git
+worktree of the repository the bundle's grant names. Call it on `lua-5.5-v7`
+or newer from a bundle that holds an `agent.run` grant
+([manifest grant](validation.md#grant-the-agent-activity)).
+
+```lua
+local reply = json.decode(workflow.activity("ask", "centurion.agent@1", json.encode(request),
+  { attempt_timeout_ms = request.deadline_ms + 60000 }))
+```
+
+The input is a closed object; an unknown key is `agent_input_refused`.
+
+| Field | Rule |
+|---|---|
+| `vendor` | Required, `"claude"`. |
+| `prompt` | Required, 1 to 65,536 UTF-8 bytes. |
+| `model` | Required, in the grant's `models`. |
+| `effort` | Required: `low`, `medium`, `high`, `xhigh` or `max`, in the grant's `efforts`. |
+| `tools` | Optional. Default `["Read","Grep","Glob"]`. `Edit` and `Write` are opt-in and must be in the grant's `tools`. `Bash` and every other tool are refused. |
+| `schema` | Optional JSON Schema object, at most 16,384 bytes. |
+| `system` | Optional extra system prompt, at most 16,384 bytes. |
+| `max_budget_usd` | Required, above 0 and at most the grant's. |
+| `deadline_ms` | Required, 1,000 up to the grant's `max_deadline_ms`. |
+
+The result is a value, whatever happened. Check `outcome` before using the
+rest: it is `completed` only when Claude finished without a denied tool, an
+error or an unmet schema. The others are `blocked` (a tool was denied),
+`schema_unmet`, `vendor_failed`, `invalid_stdout`, `output_limit`,
+`answer_limit`, `nonzero_exit`, `timed_out`, `cancelled`, `evidence_failure`
+and `launch_failure` (its `reason` says why, for example `worktree_failed`
+when the grant's repository is not a work tree). The workflow decides what a
+non-`completed` outcome means, as the example does with `workflow.fail`.
+
+- **The answer.** Without a `schema`, a completed result has `answer`, a
+  string. With one, it has `structured`, the object Claude returned for that
+  schema, and no `answer`. Read `structured` fields only after the outcome
+  check. Decode the result with `json.decode`; an empty array or object in it
+  stays one.
+- **Also in the result:** `workspace.path` and `workspace.base_commit`,
+  `model`, `session_id`, `num_turns`, `duration_ms`, `usage`, `cost_usd`,
+  `permission_denials`, and the evidence `recording` with its digest.
+- **No retry policy.** Do not pass `retry`. A refusal
+  (`agent_input_refused`, `agent_admission_refused`,
+  `capability_not_granted`) is not retryable, and a retry after a failed
+  attempt returns the recorded call without launching Claude again. A call
+  whose outcome is unclear fails with `effect_outcome_unknown` and never
+  launches twice. To ask again, use a new activity key and a new request.
+- **Set `attempt_timeout_ms` above `deadline_ms`,** by 60,000 or more. The
+  call stops at `deadline_ms`, and the attempt must outlast it.
+- **Stable keys.** The activity key and the request are part of the recorded
+  decision. Derive both from the workflow input and earlier results, in a
+  fixed order, so replay makes the same call.
+- **Prompts and answers are history.** They are stored in the run history and
+  the effect log, and anyone who can read the database can read them. Do not
+  put a secret in a prompt, a system text or a schema, and do not ask Claude to
+  print one.
+- **Run budgets.** One root run, with its children, admits at most 16
+  attempts and takes no new attempt 30 minutes after it starts, so one call's
+  deadline stays below 25 minutes. All results of a run share 1 MiB, and one
+  agent result can be up to 96 KiB, so about ten large calls fit. The
+  command line cannot raise these.
+- **One worktree per root run,** shared by its child runs and made from the
+  repository's `HEAD`: uncommitted changes are not in it. It is never removed
+  automatically.
+
 ## Run the examples
 
 From the repository root, put the Centurion executable on your path and
@@ -139,3 +209,33 @@ centurion --database "$checkdb" --json run start example-check@1 --wait --local
 It completes with `passed: true`, `build: "building\n"` and
 `test: "testing\n"`. A `test.sh` that exits nonzero makes the run fail with
 `test_failed`.
+
+The [agent-answer](../examples/agent-answer/main.lua) example needs a real
+repository path in its grant. Check a candidate with the repository's fake
+`claude`: a real call costs money, and whether to make one is the operator's
+decision. Copy the example, replace the placeholder with the repository's real path
+(`pwd -P`, with no symlink in it), and run it:
+
+```sh
+trial=$(cd "$(mktemp -d)" && pwd -P)
+repo="$trial/repo"
+git init -q -b main "$repo"
+echo "The sky is teal." >"$repo/NOTES.md"
+git -C "$repo" add -A
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init
+mkdir "$trial/bundles"
+cp -R "$examples/agent-answer" "$trial/bundles/"
+sed -i.bak "s#/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH#$repo#" "$trial/bundles/agent-answer/bundle.json"
+rm "$trial/bundles/agent-answer/bundle.json.bak"
+export CENTURION_CLAUDE="$PWD/src/host/testdata/fake-claude" CENTURION_WORKTREES="$trial/worktrees"
+db="$trial/agent.db"
+centurion --database "$db" db migrate
+centurion --database "$db" bundle install "$trial/bundles"
+centurion --database "$db" --json run start example-agent-answer@1 --input '{"question":"ok-summary"}' --wait --local
+```
+
+The fake `claude` answers by a marker in the prompt, so the question
+`ok-summary` makes it return `{"summary": ...}`; the run completes with that
+summary. Installing the whole `examples` directory also installs the example
+with its placeholder; a run of it then ends with the `launch_failure` outcome
+and the workflow's `agent_not_completed` failure.

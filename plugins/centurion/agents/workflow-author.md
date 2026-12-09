@@ -23,3 +23,9 @@ need, and the two ceilings, as the
 says. Listing a program declares it safe to repeat, and a granted command is
 trusted with the host. Put every grant in the handoff for review before
 admission, and do not invent a worktree path.
+
+When the workflow calls `centurion.agent@1`, declare its `agent.run` grant
+as the validation reference says, with the narrowest limits the spec's scope
+allows, and check it only with the repository's fake `claude`
+(`src/host/testdata/fake-claude`). Never launch the real `claude` or `codex`;
+a live call is the operator's decision.
