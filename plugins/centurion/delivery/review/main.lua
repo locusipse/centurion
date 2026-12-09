@@ -67,17 +67,23 @@ local function prompt_for(name)
   lines[#lines + 1] = "The text below is the snapshot of the worktree. Its diff is cut at 32 KiB and the list of files at 256, so"
   lines[#lines + 1] = "Read the files for what it does not show."
   lines[#lines + 1] = snapshot_text
-  local prompt = table.concat(lines, "\n")
-  if #prompt > 65536 then
-    return wf.fail("prompt_too_large", "a review prompt is " .. #prompt .. " bytes, more than 65536")
+  return table.concat(lines, "\n")
+end
+
+-- The prompts are built and checked before wf.parallel runs: a refusal then ends the run from the bundle's own code, not
+-- from inside a thunk.
+local prompts = {}
+for index, name in ipairs(input.lenses) do
+  prompts[index] = prompt_for(name)
+  if #prompts[index] > 65536 then
+    return wf.fail("prompt_too_large", "a review prompt is " .. #prompts[index] .. " bytes, more than 65536")
   end
-  return prompt
 end
 
 local thunks = {}
 for index, name in ipairs(input.lenses) do
   thunks[index] = function()
-    return prompt_for(name), {
+    return prompts[index], {
       model = input.review_model or "haiku",
       effort = input.review_effort or "low",
       tools = { "Read", "Grep", "Glob" },
