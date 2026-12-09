@@ -21,7 +21,11 @@ narrowest absolute `programs` list, only the environment names the checks
 need, and the two ceilings, as the
 [validation reference](../skills/author-workflow/references/validation.md#grant-processexec-for-centurioncheck1)
 says. Listing a program declares it safe to repeat, and a granted command is
-trusted with the host. Put every grant in the handoff for review before
+trusted with the host. To commit, call `centurion.commit@1` (never `git`
+through `centurion.check@1`), and start a run that waits at gates with
+`centurion delivery start`, as the
+[Lua reference](../skills/author-workflow/references/lua.md#commit-a-step-with-centurioncommit1)
+says. Put every grant in the handoff for review before
 admission, and do not invent a worktree path.
 
 When the workflow calls `centurion.agent@1`, declare its `agent.run` grant

@@ -152,7 +152,7 @@ flowchart TD
   accepted; [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)).
   They enforce the grant on every call and run the supervisor off the Lua
   home thread. `centurion.process.install` registers them, with the Lua
-  activity `centurion.check@1` over `process.exec`, on the options of the
+  activities `centurion.check@1` and `centurion.commit@1` over `process.exec`, on the options of the
   general `centurion` binary: one call in its `main.cpp`, beside the host's
   composition, which it leaves as it is. The grants are checked again when a
   root run starts, by a policy wrapped around the host's.
@@ -178,11 +178,12 @@ flowchart TD
   capability) and `centurion.process.clock` (the `clock` capability). It
   runs the supervisor for each call on a thread executor of its own.
   `centurion.process.install` adds the capabilities, the check of their
-  grants and `centurion.check@1` to a runtime's options.
+  grants, `centurion.check@1` and `centurion.commit@1` to a runtime's options.
 - `lua/`: the flat Lua library folder of
   [ADR-0066](adr/0066-where-lua-files-and-the-authoring-skills-live.md).
-  `check.lua` is `centurion.check@1`; CMake embeds it in the `process`
-  library, so the binary carries it. `workflow.lua` is the workflow library
+  `check.lua` is `centurion.check@1` and `commit.lua` is `centurion.commit@1`
+  ([ADR-0091](adr/0091-the-delivery-chain.md)); CMake embeds both in the `process`
+  library, so the binary carries them. `workflow.lua` is the workflow library
   ([ADR-0088](adr/0088-the-workflow-library.md)); the `host` library embeds it
   and registers it as the `centurion.workflow` module.
 - `src/host/`: `centurion.host`.
@@ -238,7 +239,7 @@ The retry rules are in [spec.md](spec.md#lua-activities-and-retries) and
 
 - **Centurion has a Lua library folder, flat:** one file per activity, with
   its eval beside it, for example `claude_call.lua` and `claude_call_eval.lua`.
-  It is `lua/` at the repository root, and holds `check.lua` today.
+  It is `lua/` at the repository root, and holds `check.lua` and `commit.lua` today.
 - **An eval's data goes in a folder,** with one subfolder per eval for its
   recordings and case files, the way Go keeps fixtures in `testdata`:
   `testdata/<name>_eval/` (not final, and restructured later if it gets
@@ -252,7 +253,7 @@ The retry rules are in [spec.md](spec.md#lua-activities-and-retries) and
 | [workflow-author](../plugins/centurion/agents/workflow-author.md) | Maps a spec to Lua, writes bundle manifests and records preflight results. | The caller owns submission and live execution. |
   They version with the Lua framework and the capability list.
 
-The flat Lua library has `lua/check.lua` (the check activity) and `lua/workflow.lua`
+The flat Lua library has `lua/check.lua` (the check activity), `lua/commit.lua` (the commit activity) and `lua/workflow.lua`
 (the workflow library, [ADR-0088](adr/0088-the-workflow-library.md)); the rest is planned.
 The authoring plugin lives under `plugins/centurion/`.
 
@@ -410,6 +411,13 @@ what the engine has, and change nothing in it:
 - The engine's own `interaction answer` and `run signal` remain: they take any
   text for any interaction, so they are a way around the gate commands until the
   engine has a rule about which principal may take which action (R75).
+
+`delivery start` (`src/cmds/centurion/delivery_start.cpp`,
+[ADR-0091](adr/0091-the-delivery-chain.md) section 2) is `run start` with a
+budget set per start: `bundle_start::budget_` in-process, the `budget` argument
+of `run.start_bundle` through the daemon, both through the engine's own
+per-start budget. It changes no runtime default and no engine code, so every
+other start keeps the compiled budget.
 
 ## Parked designs
 

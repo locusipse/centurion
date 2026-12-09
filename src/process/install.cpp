@@ -18,6 +18,10 @@ extern "C" {
 extern char const centurion_process_check_lua[];
 /// The length of centurion_process_check_lua, without a terminator.
 extern unsigned long const centurion_process_check_lua_size;
+/// The bytes of lua/commit.lua, from the generated source.
+extern char const centurion_process_commit_lua[];
+/// The length of centurion_process_commit_lua, without a terminator.
+extern unsigned long const centurion_process_commit_lua_size;
 }
 
 namespace centurion::process {
@@ -47,7 +51,28 @@ auto result_schema() -> std::string {
                      stream_schema, stream_schema);
 }
 
+auto commit_input_schema() -> std::string {
+  return R"({"type":"object","required":["message","step_key"],"additionalProperties":false,"properties":{)"
+         R"("message":{"type":"string","minLength":1,"maxLength":16384},)"
+         R"("step_key":{"type":"string","minLength":1,"maxLength":160,"pattern":"^[A-Za-z0-9._/-]+$"},)"
+         R"("branch":{"type":"string","minLength":1,"maxLength":128}}})";
+}
+
+auto commit_result_schema() -> std::string {
+  return R"({"type":"object","required":["step_key","commit","branch","created"],"additionalProperties":false,"properties":{)"
+         R"("step_key":{"type":"string"},"commit":{"type":"string"},"branch":{"type":["string","null"]},)"
+         R"("created":{"type":"boolean"}}})";
+}
+
 } // namespace
+
+auto commit_input_schema_digest() -> std::string {
+  return engine::crypto::sha256_hex(commit_input_schema());
+}
+
+auto commit_result_schema_digest() -> std::string {
+  return engine::crypto::sha256_hex(commit_result_schema());
+}
 
 auto check_input_schema_digest() -> std::string {
   return engine::crypto::sha256_hex(input_schema());
@@ -78,6 +103,29 @@ auto install(engine::extension::registry& registry, engine::runtime::runtime_opt
     return std::unexpected(std::move(registered.error()));
   }
   if (auto authorized = registry.authorize(descriptor.qualified_name(), {std::string{grants::exec_name}}); !authorized) {
+    return std::unexpected(std::move(authorized.error()));
+  }
+  // One commit at a time: the steps share one worktree and one index.
+  auto const commit_descriptor =
+      engine::extension::activity_descriptor{.namespace_               = "centurion",
+                                             .name_                    = "commit",
+                                             .contract_version_        = 1,
+                                             .input_schema_digest_     = commit_input_schema_digest(),
+                                             .result_schema_digest_    = commit_result_schema_digest(),
+                                             .result_nullable_         = false,
+                                             .effect_                  = engine::store::activity_effect::idempotent,
+                                             .required_capabilities_   = {std::string{grants::exec_name}},
+                                             .max_concurrent_attempts_ = 1};
+  auto commit_source = engine::extension::lua_activity_source{
+      .surface_      = "lua-5.5-activity-v1",
+      .source_       = std::string(centurion_process_commit_lua, centurion_process_commit_lua_size),
+      .modules_      = {},
+      .memory_bytes_ = check_memory_bytes,
+      .instructions_ = 0};
+  if (auto registered = registry.register_lua_activity(commit_descriptor, std::move(commit_source)); !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+  if (auto authorized = registry.authorize(commit_descriptor.qualified_name(), {std::string{grants::exec_name}}); !authorized) {
     return std::unexpected(std::move(authorized.error()));
   }
   options.capabilities_.push_back(exec::make_capability(std::move(exec)));

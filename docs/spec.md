@@ -40,9 +40,9 @@ Status (2026-12-07).
 | Capability | Status | Reference |
 |---|---|---|
 | Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
-| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version`, `run watch`, `gate` and `steer` | Done (2026-12-05). It registers `centurion.agent@1` and `agent.run` ([ADR-0085](adr/0085-the-agent-activity.md)), and `centurion.check@1`, `process.exec` and `clock` ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)) (2026-12-08) | [The centurion command](#the-centurion-command) |
+| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version`, `run watch`, `gate`, `steer` and `delivery start` | Done (2026-12-05). It registers `centurion.agent@1` and `agent.run` ([ADR-0085](adr/0085-the-agent-activity.md)), and `centurion.check@1`, `process.exec` and `clock` ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)) (2026-12-08), and `centurion.commit@1` and `delivery start` ([ADR-0091](adr/0091-the-delivery-chain.md), proposed) | [The centurion command](#the-centurion-command) |
 | Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md#lua-activities) |
-| Process-execution and clock capabilities, and the `centurion.check@1` activity (Centurion) | Built and registered in the general `centurion` command (2026-12-08): run a granted build or test command in a worktree, with grants checked at start. A grant may name the calling root run's own worktree, checked against the repository on every call ([ADR-0091](adr/0091-the-delivery-chain.md), proposed). No replay substitute, no resource ceilings, no contained execution. The contract is ADR-0087, accepted. | [Process execution and the clock](#process-execution-and-the-clock), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (accepted), [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted) |
+| Process-execution and clock capabilities, and the `centurion.check@1` and `centurion.commit@1` activities (Centurion) | Built and registered in the general `centurion` command (2026-12-08; the commit activity 2026-12-09, proposed): run a granted build or test command in a worktree, with grants checked at start. A grant may name the calling root run's own worktree, checked against the repository on every call ([ADR-0091](adr/0091-the-delivery-chain.md), proposed). No replay substitute, no resource ceilings, no contained execution. The contract is ADR-0087, accepted. | [Process execution and the clock](#process-execution-and-the-clock), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (accepted), [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted) |
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
@@ -72,7 +72,8 @@ are in [legacy/](legacy/).
 The `centurion` binary carries the engine's command families
 (`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
 `run`, `interaction`, `serve`) over Centurion's runtime options, so they run
-Centurion's activities. It adds `version`, [`run watch`](#live-view) and the [`gate` and `steer` commands](#human-gates).
+Centurion's activities. It adds `version`, [`run watch`](#live-view), the [`gate` and `steer` commands](#human-gates) and
+[`delivery start`](#the-delivery-start).
 
 - The database is `--database`, else `$CENTURION_DATABASE`, else
   `centurion.db`.
@@ -84,6 +85,24 @@ Centurion's activities. It adds `version`, [`run watch`](#live-view) and the [`g
   [ADR-0061](adr/0061-lua-evals-beside-the-code.md), both proposed).
 
 How the binary is built on the engine is in [engine.md](engine.md).
+
+### The delivery start
+
+`centurion delivery start <bundle[@version]> [--input JSON] [--key K] [--effects JSON] [--wait] [--timeout S] [--local]`
+([ADR-0091](adr/0091-the-delivery-chain.md) section 2, proposed) starts a bundle
+run as `run start` does, with one difference: the run's budget is the delivery
+profile, set for that start only. A delivery run waits at gates for hours, which
+the default budget (30 minutes, 16 attempts, 1 MiB) cannot hold. The profile is
+a 24-hour run deadline, 4096 attempts, 16 MiB each of input, result and
+evidence, a 256 MiB effect log and 4 live attempts. `run start`, `script run` and
+every other start keep the defaults, and no runtime default changes. Through a
+daemon that serves the database the profile goes in the `budget` argument of
+`run.start_bundle`. `--local` is refused while a daemon serves the database, as
+for `run start`. The run deadline is absolute from the run's creation and is
+checked when an activity is claimed, so a wait at a gate counts, and a run held
+longer than 24 hours fails at its next activity with `run_deadline_exceeded`.
+`--wait` with `--local` returns at the first gate; `centurion serve` continues
+the run after the gate is answered.
 
 ## Effects: workflows, activities and capabilities
 
@@ -310,6 +329,21 @@ its worktree.
   timeout. A failing command is a value; only a call that could not run raises.
   It requires a `process.exec` grant: without one the attempt fails with
   `capability_not_granted`.
+- **`centurion.commit@1`** is a Lua activity over `process.exec`, in
+  [`lua/commit.lua`](../lua/commit.lua)
+  ([ADR-0091](adr/0091-the-delivery-chain.md) section 3, proposed). It takes
+  `{message, step_key, branch?}`, never argv, and returns `{step_key, commit,
+  branch, created}`. It commits the whole worktree once per step key, as
+  Centurion (`Centurion <centurion@centurion.invalid>`), without a sign-off, and
+  adds the trailer `Centurion-Step: <step_key>`. Every git call runs with hooks,
+  the file-system monitor and signing off. A commit that already carries the
+  step's trailer is returned as it was made; a clean tree gives
+  `created = false` and the HEAD commit; a branch is created with `git switch
+  -c` unless HEAD is already on it, and a branch that exists elsewhere fails
+  `branch_exists`. It never fetches, pushes or names a remote. The commit call is
+  a `once` call: an unclear outcome parks the activity (engine ADR-0031).
+  A message carrying its own `Centurion-Step` line is refused. It needs a
+  `process.exec` grant that lists `git` and the root-run worktree.
 - **The workflow library** is `centurion.workflow`, in
   [`lua/workflow.lua`](../lua/workflow.lua) and embedded in the host. It offers
   `agent` (one `centurion.agent@1` call), `parallel` (thunks that each return
@@ -946,6 +980,9 @@ private).
 - [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md): the
   `centurion.check@1` activity and the exact `process.exec` and `clock`
   contracts (accepted).
+- [ADR-0091](adr/0091-the-delivery-chain.md): the delivery chain: the root-run
+  worktree grant, the delivery start and its budget, and `centurion.commit@1`
+  (proposed).
 - [ADR-0084](adr/0084-centurion-keeps-its-own-store.md): Centurion keeps its
   own tables in its own SQLite file (accepted).
 - [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):

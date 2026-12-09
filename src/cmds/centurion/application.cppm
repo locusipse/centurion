@@ -63,6 +63,18 @@ auto gate_reject(engine::cli::arguments const& args, engine::commands::context& 
 /// @return The exit code.
 auto steer(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
+/// The run budget of a delivery run (ADR-0091 section 2): a 24-hour deadline, 4096 attempts, 16 MiB of input, result and
+/// evidence, a 256 MiB effect log and 4 live attempts. Only `delivery start` applies it; no runtime default changes.
+/// @return The budget, every value set.
+export [[nodiscard]] auto delivery_budget() -> engine::runtime::run_budget;
+
+/// Starts a bundle run with the delivery budget, in-process or through the daemon that serves the database (ADR-0091
+/// section 2).
+/// @param args The bundle, `--input`, `--key`, `--effects`, `--wait`, `--timeout` and `--local`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code, as `run start` gives it.
+auto delivery_start(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
 /// Builds the command tree.
 /// @param base The runtime composition every command starts from: Centurion's activity registry and worker identity
 ///             (`centurion::host::runtime_options`). `--database` replaces its database.

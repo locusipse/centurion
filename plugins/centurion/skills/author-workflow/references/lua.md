@@ -41,6 +41,19 @@ Child runs inherit grants from the parent. On v11 and newer, a child can
 narrow the inherited set where supported. For Impulsor work, see the
 [session admission boundary](validation.md#hand-off-for-submission).
 
+## Start a long run with `centurion delivery start`
+
+A run that waits at gates for hours needs more than the default budget of 30
+minutes and 16 attempts. `centurion delivery start <bundle> --input JSON` starts
+a run of an installed bundle like `run start` does, with the delivery budget for
+that start only: a 24-hour run deadline, 4096 attempts, 16 MiB each of input,
+result and evidence, a 256 MiB effect log and 4 live attempts
+([ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+section 2, proposed). The deadline is absolute from the run's creation and counts
+the time spent at a gate. Other starts keep the defaults. `--wait` with
+`--local` returns at the first gate; `centurion serve` continues the run after the
+gate is answered.
+
 ## Run a build or test with `centurion.check@1`
 
 [`centurion.check@1`](https://github.com/locusipse/centurion/blob/main/docs/adr/0087-check-activity-and-process-exec-contract.md)
@@ -95,6 +108,43 @@ second time. Do not list a program that must never repeat in a grant that a
 
 The [check example](../examples/check/main.lua) runs a build script and then a
 test script this way and fails the workflow with the failing step's code.
+
+## Commit a step with `centurion.commit@1`
+
+[`centurion.commit@1`](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+(proposed) commits the run's worktree once and says which commit it made. It is
+the only way a workflow runs `git`: the input is data, never argv, and every
+git call runs with hooks, the file-system monitor and signing off, as Centurion,
+without a sign-off line. It never fetches, pushes or names a remote. It needs
+the root-run `process.exec` grant (see
+[the grant block](validation.md#grant-processexec-for-centurioncheck1)) with `git` in
+`programs`, so it too fails with `worktree_missing` before the run's first agent
+call.
+
+| Field | Meaning |
+|---|---|
+| `message` | Required. 1 to 16384 bytes of UTF-8, not blank. A line that starts with `Centurion-Step:` (any case) is refused, because the activity adds that trailer itself. |
+| `step_key` | Required. 1 to 160 characters of `A-Z a-z 0-9 . _ / -`. It names the step: the commit gets the trailer `Centurion-Step: <step_key>`. Make it unique within the branch's history, for example from the branch name, the stage and the step id. |
+| `branch` | Optional. A plain branch name (at most 128 characters, no `..`, no `//`, no leading `-`, no `.lock` end). If HEAD is not that branch the activity creates it with `git switch -c`; if HEAD is on it already, nothing happens; if it exists elsewhere the call fails `branch_exists`. |
+
+Output: `{step_key, commit, branch, created}`. `created` is `true` when a commit
+carries the step's trailer, whether this call made it or an earlier one did (a
+repeat returns the same hash and changes nothing). `created = false` means the
+tree was clean: `commit` is HEAD. `branch` is HEAD's branch, or `null` when HEAD
+is detached.
+
+```lua
+local made = json.decode(workflow.activity("commit-step-1", "centurion.commit@1",
+  json.encode({ message = "feat: add the parser\n\nWhy it is needed.", step_key = "feat-x/build/step-1",
+                branch = "feat/x" })))
+```
+
+The activity commits everything the worktree holds that git does not ignore
+(`git add -A`), so run the step's checks first. The commit call is `once`: if
+its outcome is unclear after a crash the activity parks and a person decides.
+Failures are `{code, message, retryable = false}`: `invalid_input`, `branch_exists`,
+`git_failed`, and the `process.exec` codes. Never call `centurion.check@1` with
+`git` as a program: a check declares its programs safe to repeat.
 
 ## The agent activity
 

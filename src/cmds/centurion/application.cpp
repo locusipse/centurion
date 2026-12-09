@@ -200,6 +200,23 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
       return std::unexpected(std::move(added.error()));
     }
   }
+  application.describe({"delivery"}, "start runs of the delivery chain (ADR-0091)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"delivery", "start"},
+          .help_        = "start a run of an installed bundle with the delivery budget (24 h, 4096 attempts)",
+          .positionals_ = {{.name_ = "bundle", .help_ = "name (published version) or name@version"}},
+          .options_     = {{.name_ = "input", .help_ = "input JSON", .default_ = "{}"},
+                           key,
+                           {.name_ = "wait", .help_ = "wait until the run settles or reaches a gate", .flag_ = true},
+                           {.name_ = "timeout", .help_ = "seconds to wait with --wait", .default_ = "600"},
+                           {.name_ = "local",
+                            .help_ = "start and evaluate in this process; refused while a daemon serves the database",
+                            .flag_ = true},
+                           {.name_ = "effects", .help_ = "what the run's effect log records, as JSON (as run start)"}},
+          .handler_     = engine::commands::bind(base, delivery_start)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   auto added =
       application.add(engine::cli::command{.path_    = {"version"},
                                            .help_    = "print the versions this binary was built from",

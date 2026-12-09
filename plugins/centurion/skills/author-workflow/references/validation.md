@@ -260,7 +260,7 @@ attempt with `capability_not_granted`.
 
 | Limit | Rule |
 |---|---|
-| `worktree` | Required. An absolute path to an existing directory, resolved on every call, never a filesystem root. A string only: an object form is reserved and refused. |
+| `worktree` | Required. An absolute path to an existing directory, resolved on every call, never a filesystem root. A string, or the closed object `{"root_run": true, "repository": "/abs/repo"}` for the run's own worktree (see the rules below). |
 | `programs` | Required, 1 to 64 absolute paths to existing executables. |
 | `env.allow` | Names the workflow's input may set. |
 | `env.pass` | Names copied from Centurion's own environment when set. There are no default variables: list `PATH`, `HOME`, `TMPDIR` and the like when the build needs them. |
@@ -275,7 +275,7 @@ is refused with `invalid_grant` (at start, the run fails with
 
 - a limit is missing, out of range, of the wrong type or unknown;
 - the worktree is missing, is not a directory, is relative, is a filesystem
-  root or is an object;
+  root or is an object other than the closed root-run form;
 - a program is relative, does not exist or is not an executable file, or the
   list is empty, has more than 64 entries or lists a program twice;
 - any path component of a program, or of its `realpath`, is `claude`, `codex`,
@@ -308,6 +308,17 @@ Rules for the author and the reviewer:
   passes `again = true`, so a bundle that grants `process.exec` and calls it
   states that each listed program may run twice (a retry, or a cancelled
   check). Do not list a program that must never repeat, such as a deploy.
+- **`git` is for `centurion.commit@1` only.** A bundle that commits lists `git`
+  (an absolute path) in `programs`, with the root-run worktree. Nothing else
+  may call it: `centurion.check@1` passes `again = true` and so declares every
+  listed program safe to repeat, and a workflow reaches git only through
+  `centurion.commit@1`, which fixes the arguments (no fetch, push or remote), runs
+  with hooks and the file-system monitor off and commits once. The engine does
+  not stop a workflow from calling `git` through `centurion.check@1`; a reviewer
+  rejects one that does, and a delivery conductor refuses `git` in the argv it
+  runs ([ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+  sections 3 and 6). `git add -A` runs the repository's own filter drivers, so
+  grant it only in a repository whose `.gitattributes` and config are trusted.
 - **Never grant claude, codex or a credential variable.** Agents run through
   `session.run`, which a manifest does not grant (see above). The vendor
   rule is best effort: a renamed copy or a granted interpreter can still
