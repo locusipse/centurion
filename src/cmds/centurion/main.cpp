@@ -4,6 +4,7 @@ import std;
 import centurion.cmd.centurion.application;
 import centurion.engine.async;
 import centurion.host;
+import centurion.process.install;
 
 /// Builds Centurion's activity registry and the command tree, and runs the command @p argv selects.
 /// @param argc Argument count.
@@ -17,8 +18,15 @@ auto main(int argc, char** argv) -> int {
     std::cerr << "error: " << extensions.error().message() << '\n';
     return 1;
   }
-  auto application = centurion::cmd::centurion::make_application(
-      centurion::host::runtime_options(centurion::cmd::centurion::defaults.database_file_, std::move(*extensions)));
+  auto options = centurion::host::runtime_options(centurion::cmd::centurion::defaults.database_file_, *extensions);
+  {
+    // Delivery chain piece b (ADR-0087): `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
+    if (auto installed = centurion::process::install(**extensions, options); !installed) {
+      std::cerr << "error: " << installed.error().message() << '\n';
+      return 1;
+    }
+  }
+  auto application = centurion::cmd::centurion::make_application(options);
   if (!application) {
     std::cerr << "error: " << application.error() << '\n';
     return 1;

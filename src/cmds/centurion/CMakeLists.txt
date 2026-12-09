@@ -7,6 +7,7 @@ centurion_add_executable(centurion
   SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp terminal.cpp watch.cpp
   DEPS
     centurion::host
+    centurion::process
     centurion_engine::async
     centurion_engine::cli
     centurion_engine::client
@@ -31,5 +32,10 @@ foreach(target centurion centurion_tests)
 endforeach()
 if(TARGET centurion_tests)
   target_compile_definitions(centurion_tests PRIVATE
-    CENTURION_TEST_BUNDLES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles")
+    CENTURION_TEST_BUNDLES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles"
+    CENTURION_CHECK_EXAMPLE="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples/check")
+  # The check tests run the supervisor's fixture tool; the build order is not a link edge.
+  add_dependencies(centurion_tests centurion_supervisor_fixture)
+  target_compile_definitions(centurion_tests PRIVATE
+    CENTURION_SUPERVISOR_FIXTURE="$<TARGET_FILE:centurion_supervisor_fixture>")
 endif()
