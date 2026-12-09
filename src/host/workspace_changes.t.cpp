@@ -472,3 +472,20 @@ TEST_CASE("the call input is exactly a label", "[host][workspace]") {
   CHECK_FALSE(snap::validate_input(R"({"label":")" + std::string(129, 'a') + R"("})"));
   CHECK(snap::validate_input(R"({"label":")" + std::string(128, 'a') + R"("})"));
 }
+
+TEST_CASE("the call input may carry a plain branch name to probe, and nothing else", "[host][workspace][branch]") {
+  CHECK(snap::validate_input(R"({"label":"branch free","branch":"feat/chain"})").value() == "branch free");
+  CHECK(snap::validate_input(R"({"label":"","branch":"fix/a.b_c-1"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":""})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":7})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"-d"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a..b"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a//b"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a/"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a.lock"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a b"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a@{1}"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":")" + std::string(129, 'a') + R"("})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a","extra":1})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a","branch":"b"})"));
+}

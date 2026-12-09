@@ -766,6 +766,35 @@ TEST_CASE("the reads that name the committed paths are held back from the attemp
 #endif
 }
 
+// A run that was rejected or failed leaves its branch in the repository. The restart must say so before the first agent call, not
+// at commit.spec after the specification stage has spent money.
+TEST_CASE("a branch that already exists ends the run before any agent call", "[delivery][chain][branch]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  static_cast<void>(space.git("branch feat/chain"));
+  auto const ended = space.start(conductor_input("happy"));
+  REQUIRE(status_of(ended) == "failed");
+  CHECK(string_at(ended, "/error/code") == "branch_exists");
+  CHECK(string_at(ended, "/error/message").contains("feat/chain"));
+  CHECK_FALSE(fs::exists(space.log()));
+  CHECK(space.git("rev-list --count --all") == "1");
+  CHECK(space.pending(string_at(ended, "/id")).empty());
+#endif
+}
+
+// A branch the repository does not have is free: the probe says nothing about the branches that other runs hold.
+TEST_CASE("a branch that does not exist does not stop the run, and the probe is one read that changes nothing",
+          "[delivery][chain][branch]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  static_cast<void>(space.git("branch feat/other"));
+  auto const started = space.start(conductor_input("happy"));
+  REQUIRE(status_of(started) == "waiting_user");
+  CHECK(count_of(space.effects(), "branch free") == 1);
+  CHECK(space.git("branch --format=%(refname:short)") == "feat/other\nmain");
+#endif
+}
+
 TEST_CASE("a steering note reaches the next stage's prompt", "[delivery][chain][steering]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
