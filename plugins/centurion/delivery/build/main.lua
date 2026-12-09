@@ -19,7 +19,8 @@
 -- call that must complete and does not (the review) and findings that are malformed (`invalid_findings`).
 -- Grants: agent.run (Read, Grep, Glob, Edit, Write), process.exec (the root run's worktree: git for the commit and the
 -- check programs) and workspace.changes. Prompts carry [stage:build], [stage:build-fix] or [stage:build-review].
--- Git runs only through centurion.commit@1. Checks run code the agent wrote, on the host: this is not a sandbox.
+-- Git runs only through centurion.commit@1, which counts the paths changed since the worktree's base (the snapshot's
+-- base_commit) and refuses more than a gate names (delivery.LISTED_PATHS): the step then fails with `too_many_paths`. Checks run code the agent wrote, on the host: this is not a sandbox.
 
 local wf = require("centurion.workflow")
 local delivery = require("centurion.delivery")
@@ -47,6 +48,8 @@ local review_effort = input.review_effort or "low"
 local max_call = input.max_call_usd or 0.5
 local deadline = input.deadline_ms or 600000
 local cost = 0
+-- The commit the worktree began at, from the last snapshot a step review read: the commit counts the paths changed since it.
+local base_commit = nil
 
 local function add_cost(reply)
   if type(reply.cost_usd) == "number" then
@@ -229,6 +232,7 @@ local function run_step(step)
       if snapshot == nil then
         return wf.fail("workspace_unavailable", "step " .. step.id .. " could not be read back: " .. tostring(problem.error))
       end
+      base_commit = snapshot.base_commit
       local findings = review_step(step, snapshot)
       result.findings = findings
       if #delivery.blocking(findings, "plan", block_on_major) > 0 then
@@ -254,6 +258,7 @@ local function commit_step(step, result)
     message = message,
     step_key = input.branch .. "/p" .. revision .. "/r" .. round .. "/" .. step.id,
     branch = input.branch,
+    base = base_commit,
   }, delivery.COMMIT_ATTEMPTS)
   result.committed = committed.created == true
   result.commit = committed.commit

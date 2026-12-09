@@ -1150,23 +1150,79 @@ function delivery.lens_focus(name)
   return LENS_FOCUS[name]
 end
 
--- The files and diff of a workspace snapshot (wf.changes) as text for a prompt, at most @p limit bytes (default 40 KiB).
--- The snapshot's diff is cut at 32 KiB and its file list at 256 files, so the text says so.
-function delivery.render_snapshot(snapshot, limit)
-  limit = limit or 40960
+-- What a gate names (ADR-0091 section 3): every changed path, by name, in the text the person answers. At most LISTED_PATHS paths
+-- of at most LISTED_PATH_BYTES bytes each: the numbers of centurion.commit@1 (lua/commit.lua), which refuses to stage more, and a
+-- test holds the two together. A snapshot with more, or with a longer path, is not shown at a gate: the run ends instead.
+delivery.LISTED_PATHS = 64
+delivery.LISTED_PATH_BYTES = 100
+
+-- The lines that name the files of @p snapshot, the first @p most of them.
+local function path_lines(snapshot, most)
   local lines = { "Files changed since the branch base (" .. #snapshot.files .. "):" }
   for index, file in ipairs(snapshot.files) do
-    if index > 64 then
-      lines[#lines + 1] = "  ... and " .. (#snapshot.files - 64) .. " more"
+    if index > most then
+      lines[#lines + 1] = "  ... and " .. (#snapshot.files - most) .. " more"
       break
     end
     lines[#lines + 1] = "  " .. file.status .. " " .. file.path .. " (+" .. file.added .. " -" .. file.removed .. ")"
   end
+  return lines
+end
+
+-- Why a gate could not name every path of @p snapshot, as a code and a message, or nil when it can: `too_many_paths` (more than
+-- LISTED_PATHS files) or `path_not_listable` (a path longer than LISTED_PATH_BYTES, cut by the snapshot, or holding a control
+-- character or U+FFFD, which the gate text would show differently). The snapshot's own file list is cut at 256 files and 32 KiB,
+-- so a list within these limits is the whole list.
+function delivery.listing_problem(snapshot)
+  if #snapshot.files > delivery.LISTED_PATHS then
+    return "too_many_paths", #snapshot.files .. " paths changed since the branch base (at least; the snapshot lists at most 256): a gate " ..
+      "names at most " .. delivery.LISTED_PATHS .. ", so the person could not see them all"
+  end
+  for _, file in ipairs(snapshot.files) do
+    if file.path_truncated or #file.path > delivery.LISTED_PATH_BYTES or regex.find(file.path, [=[[\x00-\x1f\x7f]|\x{FFFD}]=]) then
+      return "path_not_listable", "a changed path is longer than " .. delivery.LISTED_PATH_BYTES ..
+        " bytes or holds a control character: a gate could not name it whole: " .. delivery.cut(file.path, 80)
+    end
+  end
+  return nil
+end
+
+-- The files and diff of a workspace snapshot (wf.changes) as text for a prompt, at most @p limit bytes (default 40 KiB). The
+-- first LISTED_PATHS files come first and the diff after them; the diff is cut at 32 KiB by the snapshot, so the text says so.
+-- A prompt is no gate: use render_gate for the text a person answers.
+function delivery.render_snapshot(snapshot, limit)
+  limit = limit or 40960
+  local lines = path_lines(snapshot, delivery.LISTED_PATHS)
   lines[#lines + 1] = ""
   lines[#lines + 1] = snapshot.truncated and "Diff (cut at 32 KiB: the rest is not shown, Read the files):"
     or "Diff:"
   lines[#lines + 1] = snapshot.diff
   return bounded(table.concat(lines, "\n"), limit)
+end
+
+-- The text of a gate that shows what changed: `state.before` (the question, and whatever the person needs to answer it), then
+-- the name of every changed path of `state.snapshot`, then the diff, in at most @p limit bytes. The diff is what is cut, then
+-- `before`; the path list never is. Returns the text, or nil, a code and a message when the snapshot has a path the gate cannot
+-- name (delivery.listing_problem) or the paths alone do not fit. A nil snapshot means no worktree yet.
+function delivery.render_gate(state, limit)
+  local before = state.before
+  local snapshot = state.snapshot
+  if snapshot == nil then
+    return bounded(before .. "\n\nNo worktree yet: nothing has been changed.", limit)
+  end
+  local code, message = delivery.listing_problem(snapshot)
+  if code ~= nil then
+    return nil, code, message
+  end
+  local paths = table.concat(path_lines(snapshot, delivery.LISTED_PATHS), "\n")
+  local heading = snapshot.truncated and "Diff (cut at 32 KiB: the rest is not shown, Read the files):" or "Diff:"
+  if #paths + #heading + 600 > limit then
+    return nil, "path_not_listable", "the changed paths take " .. #paths .. " bytes, more than a gate of " .. limit .. " bytes holds"
+  end
+  local kept = bounded(before, limit - #paths - #heading - 600)
+  local room = limit - #kept - #paths - #heading - 5
+  local diff = room >= 100 and bounded(snapshot.diff, room) or "(not shown: no room)"
+  return kept .. "\n\n" .. paths .. "\n\n" .. heading .. "\n" .. diff
 end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -1364,7 +1420,9 @@ end
 -- The title and body of the pull request the last gate presents, from what the run did. `state`: prompt, branch, head,
 -- verdict ("done" or "escalated"), reason, rounds, spend_usd, spec_path, plan_summary, acceptance ({name, passed}), steps
 -- ({id, passed, commit?}), blocking (open blocking findings), review_summary and files (paths). An escalated body starts
--- with what failed. The body is at most 12000 bytes and the title one line of at most 72. It is untrusted text.
+-- with what failed. The body is at most 14000 bytes and the title one line of at most 72. It is untrusted text. The body names
+-- every path of `files` (the most a gate names: LISTED_PATHS) whatever the other parts hold: the parts before the list are cut
+-- to 4500 bytes and the parts after it to what is left, so only they are cut.
 function delivery.render_pr(state)
   local first = delivery.clean_text(state.prompt or "", 400, "")
   local stop = 1
@@ -1380,6 +1438,7 @@ function delivery.render_pr(state)
   local function add(text)
     lines[#lines + 1] = text
   end
+  local head_text, files_text
   if state.verdict == "escalated" then
     add("## Escalated: the chain did not accept this change")
     add(delivery.clean_text(state.reason or "", 1000, "The chain stopped before the change was accepted."))
@@ -1418,6 +1477,19 @@ function delivery.render_pr(state)
     add("- specification: " .. state.spec_path)
   end
   add("")
+  head_text = bounded(table.concat(lines, "\n"), 4500)
+  lines = {}
+  add("## Files changed")
+  for index, path in ipairs(state.files or {}) do
+    if index > delivery.LISTED_PATHS then
+      add("- ... and " .. (#state.files - delivery.LISTED_PATHS) .. " more")
+      break
+    end
+    add("- " .. path)
+  end
+  files_text = table.concat(lines, "\n")
+  lines = {}
+  add("")
   add("## Acceptance checks")
   for _, check in ipairs(state.acceptance or {}) do
     add("- " .. check.name .. ": " .. (check.passed and "passed" or "FAILED"))
@@ -1438,17 +1510,10 @@ function delivery.render_pr(state)
     add(delivery.clean_text(state.review_summary, 1500))
   end
   add("")
-  add("## Files changed")
-  for index, path in ipairs(state.files or {}) do
-    if index > 40 then
-      add("- ... and " .. (#state.files - 40) .. " more")
-      break
-    end
-    add("- " .. path)
-  end
-  add("")
   add("The chain's commits carry a Centurion-Step trailer and no sign-off. The chain never pushes: push the branch and open the pull request yourself.")
-  return title, bounded(table.concat(lines, "\n"), 12000)
+  local room = 14000 - #head_text - #files_text - 4
+  local tail_text = room >= 200 and bounded(table.concat(lines, "\n"), room) or ""
+  return title, head_text .. "\n\n" .. files_text .. "\n" .. tail_text
 end
 
 return delivery

@@ -65,10 +65,10 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
 
 | Gate | Shown | Approve | Reject |
 |---|---|---|---|
-| `spec` | The summary and the snapshot (`wf.changes`) after the spec stage | Commits the specification on the branch | Ends the run (`spec_rejected`) |
+| `spec` | The summary and the snapshot (`wf.changes`) after the spec stage: every changed path by name, then the diff | Commits the specification on the branch | Ends the run (`spec_rejected`) |
 | `plan` | A digest of the plan, at most 12 KiB; again after every re-plan | Starts the build | Ends the run (`plan_rejected`) |
-| `escalate` | Why the chain stopped, what failed, what changed | Goes to `pr` with the verdict `escalated` | Ends the run (`escalation_rejected`) |
-| `pr` | The branch, its head and the pull request title and body | Completes the run | Ends the run (`pr_rejected`) |
+| `escalate` | Why the chain stopped, what failed, then every changed path by name and the diff | Goes to `pr` with the verdict `escalated` | Ends the run (`escalation_rejected`) |
+| `pr` | The branch, its head and the pull request title and body, which name every changed path | Completes the run | Ends the run (`pr_rejected`) |
 
 ```sh
 centurion gate list RUN
@@ -77,6 +77,11 @@ centurion gate reject RUN --gate plan --reason "too many steps"
 centurion steer RUN "keep each step to one file"    # read before the next stage, passed to it as notes
 centurion serve                                      # continues a local run after each gate
 ```
+
+Every path the chain commits is named in a gate you answer and in the pull request body. That holds because a gate
+names at most 64 changed paths of at most 100 bytes each, counted since the worktree's base across all the commits:
+`centurion.commit@1` refuses to stage more (`too_many_paths`, `path_not_listable`), and the run ends with that code
+instead of asking a gate that hides a path. The branch keeps what was committed.
 
 The run completes with `{actor, verdict: done | escalated, branch, head, pr_title, pr_body, rounds, plan_revisions,
 spend_usd, reason?, files}`. A rejected gate fails the run with its reason in the message. Every answer is the person's:

@@ -333,7 +333,7 @@ its worktree.
 - **`centurion.commit@1`** is a Lua activity over `process.exec`, in
   [`lua/commit.lua`](../lua/commit.lua)
   ([ADR-0091](adr/0091-the-delivery-chain.md) section 3, proposed). It takes
-  `{message, step_key, branch?}`, never argv, and returns `{step_key, commit,
+  `{message, step_key, branch?, base?}`, never argv, and returns `{step_key, commit,
   branch, created}`. It commits the whole worktree once per step key, as
   Centurion (`Centurion <centurion@centurion.invalid>`), without a sign-off, and
   adds the trailer `Centurion-Step: <step_key>`. Every git call runs with hooks,
@@ -341,10 +341,16 @@ its worktree.
   files off, as the gate's snapshot reads. The worktree keeps tracked symlinks as
   symlinks, so a commit does not turn one into a plain file. Before it commits it
   refuses, and unstages everything, when a tracked path changed type
-  (`type_change`) or more than 256 paths changed (`too_many_paths`, the most a gate
-  lists). The activity cannot read the gate's snapshot, so the staged set is the
-  snapshot's by the same git settings and these two refusals, not by a list passed
-  in; the user's other global git configuration still applies to the commit. A commit that already carries the
+  (`type_change`), when a changed path is longer than 100 bytes or needs quoting
+  (`path_not_listable`) or when more than 64 paths changed (`too_many_paths`):
+  64 paths of 100 bytes is what the conductor's gates name, so every path a
+  commit stages is named in a gate and in the pull request text. With `base`
+  (the snapshot's `base_commit`, a 40-digit hash) the paths are counted since
+  that commit, so the build's commits together stay within the pr gate's list;
+  without it they are counted from HEAD. The activity cannot read the gate's
+  snapshot, so the staged set is the snapshot's by the same git settings and
+  these refusals, not by a list passed in; the user's other global git
+  configuration still applies to the commit. A commit that already carries the
   step's trailer is returned as it was made; a clean tree gives
   `created = false` and the HEAD commit; a branch is created with `git switch
   -c` unless HEAD is already on it, and a branch that exists elsewhere fails
@@ -779,7 +785,7 @@ commits and a pull-request body, and a person pushes: no stage pushes.
 
 | Piece | What it is | Status |
 |---|---|---|
-| `centurion.delivery` ([`lua/delivery.lua`](../lua/delivery.lua)) | A host module: the plan, findings and verdict schemas (each under 16 KiB), fail-closed validators, `render_plan` (12 KiB), `worst_case_attempts` and `decide` | Built |
+| `centurion.delivery` ([`lua/delivery.lua`](../lua/delivery.lua)) | A host module: the plan, findings and verdict schemas (each under 16 KiB), fail-closed validators, `render_plan` (12 KiB), `render_gate` (the question, then every changed path, then the diff cut to what is left), `listing_problem` (a snapshot of more than 64 paths or a path a gate cannot name), `render_pr` (14,000 bytes, every path named), `worst_case_attempts` and `decide` | Built |
 | `centurion-delivery-spec@1` | An agent with Edit and Write writes the specification to `spec_path` in the shape the input gives; it reads the file back with `wf.changes` | Built |
 | `centurion-delivery-plan@1` | A read-only agent returns the plan as JSON data; the stage validates it and ends the run with `invalid_plan` when it fails | Built |
 | `centurion-delivery-build@1` | Per step: an edit, the step's checks, a read-only review of the step, up to `fix_rounds` fix passes, then one commit through `centurion.commit@1`. A step that fails after its fix passes is not committed and the later steps are skipped | Built |

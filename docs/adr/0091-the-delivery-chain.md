@@ -142,13 +142,15 @@ steps share one worktree and one index), 64 MiB of Lua memory. The input and
 result schemas have `additionalProperties: false`, and their digests are pinned
 in a test, as the check's are.
 
-- **Input** `{message, step_key, branch?}`, never argv. `message` is 1 to 16 384
+- **Input** `{message, step_key, branch?, base?}`, never argv. `message` is 1 to 16 384
   bytes, not blank, and may not hold a line that starts with `Centurion-Step:`
   in any case (the trailer is this activity's alone, and the lookup below trusts
   it). `step_key` is 1 to 160 characters of `A-Z a-z 0-9 . _ / -`. `branch` is a
   plain name of at most 128 characters: no leading `-`, no `..`, `//`, `.lock`
-  end, `/.` or trailing `.` or `/`. Anything else, and any other key, is
-  `invalid_input`.
+  end, `/.` or trailing `.` or `/`. `base` is a 40-digit lowercase commit hash,
+  the commit the worktree began at (the snapshot's `base_commit`): the paths
+  changed since it are counted (see "A commit stages no more than a gate names"
+  below). Anything else, and any other key, is `invalid_input`.
 - **Result** `{step_key, commit, branch, created}`: the commit's hash, HEAD's
   branch (`null` when HEAD is detached) and whether a commit carries the step.
 - **Every git call** is `git -c core.hooksPath=/dev/null -c core.fsmonitor=false
@@ -159,7 +161,7 @@ in a test, as the check's are.
   basename is `git`. There is no `-s`, no sign-off, no fetch, pull, push, remote
   or clone. The commit is `commit --no-verify --no-gpg-sign -q -F - --trailer
   Centurion-Step=<step_key>`, the message on stdin.
-- **Symlinks stay symlinks, and a commit stages no more than a gate can show.**
+- **Symlinks stay symlinks.**
   ADR-0085 made the worktree with `git -c core.symlinks=false worktree add`. Git
   does not keep a `-c` setting, so every later git call in the worktree, without
   the option, read each tracked symlink (`CLAUDE.md` -> `AGENTS.md` in both live
@@ -174,26 +176,52 @@ in a test, as the check's are.
   of the worktree" is only this ADR's inference, not recorded in ADR-0085; the
   agent's tools may now follow a tracked link that points outside the worktree
   (open point 14).
-  The activity cannot read the gate's snapshot, so it does not stage from its
-  list. It reads with the same git settings as the snapshot where they matter
-  (hooks, fsmonitor, and the user's global excludes and attributes files off;
-  the snapshot also sets `GIT_CONFIG_GLOBAL=/dev/null`, which a `-c` cannot do,
-  so the user's other global configuration still applies to the commit, and
-  `HOME` is passed by the grant), and after `add -A` it refuses and unstages
-  everything when (a) a tracked path changed type (`type_change`; the activity
-  cannot tell whether the agent meant it, and a person makes such a commit), or
-  (b) more than 256 paths are staged or the list is cut (`too_many_paths`; the
-  snapshot lists at most 256 paths). What a gate listed and what a commit stages
-  are the same set under those conditions only: a file the agent changes after
-  the last snapshot (a fix pass) is staged and was not in that snapshot, and the
-  user's global configuration is the residual difference named above.
+- **A commit stages no more than a gate names.** Every path the chain commits is
+  named in a gate the person answers before the pull request, and in the pull
+  request text. The numbers, one set for the commit and the gates
+  (`LISTED_PATHS`, `LISTED_PATH_BYTES` in `lua/commit.lua`; `delivery.LISTED_PATHS`,
+  `delivery.LISTED_PATH_BYTES` in `lua/delivery.lua`; tests in `commit.t.cpp` and
+  `delivery.t.cpp` hold the two pairs together):
+  - **at most 64 paths**, each **at most 100 bytes** and with no control
+    character, so a gate's list (a line of at most 130 bytes each, under 8 KiB) fits
+    the 15,000-byte gate text with room for the question. The snapshot itself
+    lists up to 256 files and 32 KiB, so a list within these limits is its whole
+    list. A path of 101 bytes is cut in the snapshot, and a path git has to quote
+    (a control character, a quote, a backslash) is shown differently from what it
+    is, so the activity refuses it as `path_not_listable`;
+  - the count is of the paths changed **since the worktree's base**, not of one
+    commit: the build passes `base` (the snapshot's `base_commit`), so the second
+    of several build commits, which has no gate before it, is refused
+    (`too_many_paths`) when the sum of all of them would pass what the `pr` gate
+    names. The spec commit counts from HEAD, the same set at that point.
+  After `add -A` the activity refuses and unstages everything when (a) a tracked
+  path changed type (`type_change`; the activity cannot tell whether the agent
+  meant it, and a person makes such a commit), (b) a path cannot be named
+  (`path_not_listable`), or (c) more than 64 paths changed (`too_many_paths`).
+  The conductor shows the path list before the diff in every gate that shows the
+  worktree (`delivery.render_gate`): the diff is cut first, then the question; the
+  path list is never cut. When the snapshot holds more than 64 paths, or one it
+  cannot name, **the run ends with `too_many_paths` or `path_not_listable` instead
+  of asking the gate**, at the spec gate (nothing is committed), at the escalate
+  gate and before the pr gate (the branch keeps what was committed; a person
+  decides what to do with it). That is the named code the run ends with when a
+  build's commits do not fit: it ends the run and does not present paths nobody
+  saw. The pull request body lists every path (`delivery.render_pr`): the part
+  before the list is cut to 4,500 bytes and the part after it to what is left of
+  14,000, so only they are cut. What a gate listed and what a commit stages are
+  the same set under these conditions only: a file the agent changes after the
+  last snapshot (a fix pass) is staged and was not in that snapshot, though the
+  commit counts it, and the user's other global git configuration is the residual
+  difference (the snapshot sets `GIT_CONFIG_GLOBAL=/dev/null`, which a `-c` cannot
+  do, and the grant passes `HOME`). The limit is small on purpose; open point 15
+  asks whether a larger list should take a second gate page.
 - **The steps.** (1) Look the trailer up: `git log -n 1000` with the commit hash
   and its `Centurion-Step` values, one per line. A commit that carries
   `step_key` is the answer: `{commit, created = true}`, whatever the worktree
   holds now. (2) Read HEAD's branch. If `branch` is given and HEAD is not on it,
   `git show-ref` first: a branch that exists is `branch_exists` (never a switch
   to or a reset of someone else's work); otherwise `git switch -c <branch>`. Being
-  on the branch already counts as done. (3) `add -A`, the two refusals above, then `diff --cached --quiet`:
+  on the branch already counts as done. (3) `add -A`, the refusals above, then `diff --cached --quiet`:
   nothing staged is `{commit = HEAD, created = false}`. (4) The commit, a `once`
   call. (5) `rev-parse HEAD`.
 - **Repeats.** Every call but the commit is `fresh` and `again`: it reads the
@@ -376,9 +404,11 @@ supplies, each `argv[1]` a bare name from `check_programs`, never `git`),
 
 **Flow.**
 
-1. spec: the spec stage writes the file; `wf.changes`; the `spec` gate. Approve
-   commits it with `centurion.commit@1` (step key `<branch>/spec`); reject ends
-   the run with `spec_rejected`.
+1. spec: the spec stage writes the file; `wf.changes`; the `spec` gate, whose
+   text names every changed path before its diff (section 3: at most 64 paths of
+   100 bytes; more ends the run with `too_many_paths` or `path_not_listable`
+   before the gate). Approve commits it with `centurion.commit@1` (step key
+   `<branch>/spec`); reject ends the run with `spec_rejected`.
 2. plan: the plan stage returns a validated plan (a malformed one ends the run
    with `invalid_plan`; its worst case must fit the attempts left after the
    stage and the decide stage); `wf.changes`; the `plan` gate (a digest of at most
@@ -398,12 +428,15 @@ supplies, each `argv[1]` a bare name from `check_programs`, never `git`),
    - `escalate`: the `escalate` gate. Approve goes to the `pr` gate with the
      verdict `escalated`; the pull-request body starts with the failing checks,
      the failed steps and the open blocking findings. Reject ends the run with
-     `escalation_rejected`.
+     `escalation_rejected`. The gate names every changed path before its diff;
+     a worktree whose paths it cannot name ends the run with `too_many_paths` or
+     `path_not_listable` (section 3), which is also how a build whose commits
+     together pass 64 paths ends.
    A build or review stage that did not complete, and a `decide` stage that did
    not, escalate; a spec or plan stage that did not complete ends the run with the
    stage's own code.
 4. `pr`: `wf.changes`, then the gate shows the branch, its head and the title and
-   body of `delivery.render_pr`. Approve completes the run with `{actor, verdict,
+   body of `delivery.render_pr`, which names every changed path (the same limit). Approve completes the run with `{actor, verdict,
    branch, head, pr_title, pr_body, rounds, plan_revisions, spend_usd, reason?,
    files}`; reject ends it with `pr_rejected`. The workflow never fetches or
    pushes, and the effect log of every test shows no git call but
@@ -634,3 +667,8 @@ For the owner to decide before this ADR is accepted:
     alternative is to keep them off and persist the setting in the worktree's
     configuration, which makes a file written over a link stage as a link whose
     target is the file's whole content.
+15. The gates name at most 64 changed paths of 100 bytes (section 3), a limit set
+    by what fits in one gate text of 15,000 bytes; a larger change ends the run
+    and the branch keeps what was committed. The alternative is a paged list
+    (several gates, or a file the person opens), since the engine's 16 KiB
+    interaction prompt holds no more in one text.

@@ -23,6 +23,11 @@
 -- Input: see delivery.conductor_input. Start it only with `centurion delivery start` (a plain `run start` has the default
 -- 30-minute budget, which no gate wait fits). Completes with {actor, verdict = done | escalated, branch, head, pr_title,
 -- pr_body, rounds, plan_revisions, spend_usd, reason?, files}.
+-- Every path the chain commits is named in a gate the person answers before the pull request and in the pull request text
+-- (ADR-0091 section 3): a gate names at most delivery.LISTED_PATHS paths of delivery.LISTED_PATH_BYTES bytes, and the path list
+-- comes before the diff so only the diff is cut. centurion.commit@1 refuses to stage more than that since the worktree's base.
+-- When the worktree holds more, or a longer path, the run ends with `too_many_paths` or `path_not_listable` instead of asking
+-- a gate that hides some, and the branch stays as it is.
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
 -- run's worktree: git for the commits and the check programs) and workspace.changes. Its children hold less: spec and
 -- review agent.run and workspace.changes, plan agent.run, build all three, decide none. Narrowing drops capabilities and not
@@ -121,11 +126,12 @@ local function drain_notes()
   return json.array(notes)
 end
 
-local function commit_spec()
+local function commit_spec(base)
   local result = call("commit.spec", COMMIT_ACTIVITY, {
     message = "docs: add the specification\n\nThe specification at " .. input.spec_path .. ", approved at the spec gate.",
     step_key = input.branch .. "/spec",
     branch = input.branch,
+    base = base,
   }, delivery.COMMIT_ATTEMPTS)
   return result.commit
 end
@@ -175,26 +181,39 @@ local function snapshot_for(label)
   return snapshot
 end
 
-local function snapshot_text(snapshot, limit)
-  if snapshot == nil then
-    return "No worktree yet: nothing has been changed."
-  end
-  return delivery.render_snapshot(snapshot, limit)
-end
-
 -- Asks one gate. The text is cleaned and bounded. Returns approved and the reason a person gave.
 local function ask(name, text)
   local approved, answer = wf.gate(name, delivery.clean_text(delivery.bounded(text, GATE_BYTES), GATE_BYTES))
   return approved, answer.reason or "no reason given"
 end
 
+-- Ends the run, by name, when @p snapshot holds a path a gate cannot name (delivery.listing_problem). The branch keeps what was
+-- committed; nothing is pushed.
+local function require_listable(snapshot, what)
+  if snapshot == nil then
+    return
+  end
+  local code, message = delivery.listing_problem(snapshot)
+  if code ~= nil then
+    return wf.fail(code, "before " .. what .. ": " .. message .. ". Branch " .. input.branch .. " holds what was committed.")
+  end
+end
+
+-- Asks a gate that shows the worktree: @p before, then the name of every changed path, then the diff cut to what is left.
+local function ask_with_paths(name, before, snapshot)
+  require_listable(snapshot, "the " .. name .. " gate")
+  local text, code, message = delivery.render_gate({ before = before, snapshot = snapshot }, GATE_BYTES)
+  if text == nil then
+    return wf.fail(code, "before the " .. name .. " gate: " .. message .. ". Branch " .. input.branch .. " holds what was committed.")
+  end
+  return ask(name, text)
+end
+
+-- The paths of @p snapshot, all of them: require_listable has been through it, so there are at most delivery.LISTED_PATHS.
 local function file_paths(snapshot)
   local paths = {}
   if snapshot ~= nil then
     for index, file in ipairs(snapshot.files) do
-      if index > 64 then
-        break
-      end
       paths[index] = file.path
     end
   end
@@ -206,6 +225,7 @@ end
 local function present(verdict, reason)
   wf.phase("Pull request")
   local snapshot = snapshot_for("before the pr gate")
+  require_listable(snapshot, "the pr gate")
   local head = snapshot ~= nil and snapshot.head or nil
   local title, body = delivery.render_pr({
     prompt = input.prompt,
@@ -250,9 +270,9 @@ local function escalate(reason)
   wf.phase("Escalate")
   local snapshot = snapshot_for("before the escalate gate")
   local failing = failing_text(last.acceptance, last.steps, last.blocking)
-  local approved, answer_reason = ask("escalate", "The chain stops here: " .. reason .. "\n\n" ..
+  local approved, answer_reason = ask_with_paths("escalate", "The chain stops here: " .. reason .. "\n\n" ..
     (failing ~= "" and (failing .. "\n\n") or "") .. "Approve to present the branch as it is, with the verdict escalated. " ..
-    "Reject to end the run.\n\n" .. snapshot_text(snapshot, 6000))
+    "Reject to end the run.", snapshot)
   if not approved then
     return wf.fail("escalation_rejected", "the escalate gate was rejected: " .. answer_reason .. " (" .. reason .. ")")
   end
@@ -383,12 +403,12 @@ local function chain()
   end
   do
     local snapshot = snapshot_for("before the spec gate")
-    local approved, reason = ask("spec", "Approve the specification at " .. input.spec_path .. "? Approve commits it on branch " ..
-      input.branch .. "; reject ends the run.\n\n" .. delivery.cut(spec.summary, 2000) .. "\n\n" .. snapshot_text(snapshot, 9000))
+    local approved, reason = ask_with_paths("spec", "Approve the specification at " .. input.spec_path .. "? Approve commits it on branch " ..
+      input.branch .. "; reject ends the run.\n\n" .. delivery.cut(spec.summary, 2000), snapshot)
     if not approved then
       return wf.fail("spec_rejected", "the spec gate was rejected: " .. reason)
     end
-    commit_spec()
+    commit_spec(snapshot ~= nil and snapshot.base_commit or nil)
   end
 
   -- 2. The plan, and again after every rework of the plan. Returns the result of the run when the stage did not fit.

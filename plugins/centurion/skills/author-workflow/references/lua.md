@@ -143,11 +143,14 @@ The activity commits everything the worktree holds that git does not ignore
 (`git add -A`, with the user's global excludes and attributes files off, as the
 gate's snapshot reads), so run the step's checks first. It refuses, and stages
 nothing, when a tracked path changed type (a symlink replaced by a file or the
-reverse: `type_change`) or when more than 256 paths changed (`too_many_paths`),
-because a gate lists at most 256 paths; a person makes such a commit. The commit call is `once`: if
+reverse: `type_change`), when a changed path is longer than 100 bytes or needs
+quoting (`path_not_listable`) or when more than 64 paths changed (`too_many_paths`),
+because the delivery gates name at most 64 paths of 100 bytes; a person makes such a
+commit. An optional `base` (the snapshot's `base_commit`) counts the paths since that
+commit, as the build does, so a run of commits stays within one gate's list. The commit call is `once`: if
 its outcome is unclear after a crash the activity parks and a person decides.
 Failures are `{code, message, retryable = false}`: `invalid_input`, `branch_exists`,
-`type_change`, `too_many_paths`, `git_failed`, and the `process.exec` codes. Never call `centurion.check@1` with
+`type_change`, `path_not_listable`, `too_many_paths`, `git_failed`, and the `process.exec` codes. Never call `centurion.check@1` with
 `git` as a program: a check declares its programs safe to repeat.
 
 ## The agent activity
@@ -416,6 +419,7 @@ message.
 | `delivery.validate_plan(plan, {check_programs, attempts_left?, fix_rounds?, acceptance?, lenses?})` | A plan is `{summary, steps}` of 1 to 12 steps, each `{id, title, instructions, commit, paths, checks}` with at most 4 checks `{name, argv}`. Refused: an unknown key, a duplicate id, an absolute path, a `..` or `.git` segment, an `argv[1]` that is not a bare name from `check_programs` or is `git`, a bound exceeded, and a worst case of attempts above `attempts_left`. |
 | `delivery.worst_case_attempts(plan, opts)`, `delivery.step_attempts(step, fix_rounds)` | The attempts a round costs at most: per step `(checks + 3) * (1 + fix_rounds) + 2`, plus the acceptance checks and a review (`1 + lenses`). |
 | `delivery.render_plan(plan, limit?)` | The plan as text for the plan gate, cut to 12 KiB on a character boundary. |
+| `delivery.render_gate({before, snapshot}, limit)`, `delivery.listing_problem(snapshot)` | The text of a gate that shows the worktree: `before`, then every changed path by name (at most `delivery.LISTED_PATHS` = 64, each at most `delivery.LISTED_PATH_BYTES` = 100 bytes), then the diff, which alone is cut to `limit`. `listing_problem` returns `too_many_paths` or `path_not_listable` and a message when a snapshot has more or longer paths (`render_gate` then returns `nil`, the code and the message): end the run instead of asking. |
 | `delivery.validate_findings(reply)` | `{summary, findings}`, at most 64 findings of `{severity: blocking, major, minor, nit; scope: build, plan; title; detail; path?; line?}`. |
 | `delivery.validate_verdict(verdict)`, `delivery.merge_findings(lists)` | A verdict is the merged findings with the `actor` (`name@version`) that gave it. |
 | `delivery.decide(state)` | `done`, `rework_build`, `rework_plan` or `escalate` from `{acceptance, steps, verdict, incomplete?, round, max_rounds, block_on_major?}`. Anything it cannot read, or a rework past the last round, is `escalate`; a failing acceptance check never gives `done`. |

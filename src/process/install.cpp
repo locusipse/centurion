@@ -55,7 +55,8 @@ auto commit_input_schema() -> std::string {
   return R"({"type":"object","required":["message","step_key"],"additionalProperties":false,"properties":{)"
          R"("message":{"type":"string","minLength":1,"maxLength":16384},)"
          R"("step_key":{"type":"string","minLength":1,"maxLength":160,"pattern":"^[A-Za-z0-9._/-]+$"},)"
-         R"("branch":{"type":"string","minLength":1,"maxLength":128}}})";
+         R"("branch":{"type":"string","minLength":1,"maxLength":128},)"
+         R"("base":{"type":"string","pattern":"^[0-9a-f]{40}$"}}})";
 }
 
 auto commit_result_schema() -> std::string {

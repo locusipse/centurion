@@ -4,8 +4,9 @@
 -- It never fetches, pushes or touches a remote.
 --
 -- The calls, in order: look the step's trailer up (a commit that carries it is the answer), read the current branch,
--- switch to the branch if it is not the current one, stage everything, refuse what a gate could not have shown, see
--- whether anything is staged, commit, read HEAD.
+-- switch to the branch if it is not the current one, stage everything, refuse what a gate could not have shown (a type
+-- change, a path a gate cannot name, more than LISTED_PATHS paths changed since the base), see whether anything is staged,
+-- commit, read HEAD.
 -- Every call but the commit is read fresh and may repeat. The commit is a `once` call: if its outcome is unclear after a
 -- failure the activity parks (engine ADR-0031) and a person decides.
 
@@ -25,8 +26,11 @@ local MESSAGE_MAX = 16 * 1024
 local STEP_KEY_MAX = 160
 local BRANCH_MAX = 128
 local LOG_LIMIT = "1000"
--- The most paths a gate's file list holds (workspace_changes max_files). More cannot all be shown, so they are not staged.
-local LISTED_MAX = 256
+-- What a gate names (ADR-0091 section 3): the conductor's gates list every changed path by name, at most LISTED_PATHS paths
+-- of at most LISTED_PATH_BYTES bytes each (delivery.LISTED_PATHS and delivery.LISTED_PATH_BYTES: the same numbers, held
+-- together by a test). More, or a longer path, cannot be shown whole, so it is not staged.
+local LISTED_PATHS = 64
+local LISTED_PATH_BYTES = 100
 
 local function refuse(code, message)
   error({ code = code, message = message, retryable = false }, 0)
@@ -62,7 +66,7 @@ local function check_branch(branch)
 end
 
 for key in pairs(input) do
-  if key ~= "message" and key ~= "step_key" and key ~= "branch" then
+  if key ~= "message" and key ~= "step_key" and key ~= "branch" and key ~= "base" then
     refuse("invalid_input", "unknown input key " .. tostring(key))
   end
 end
@@ -70,6 +74,11 @@ check_message(input.message)
 check_step_key(input.step_key)
 if input.branch ~= nil then
   check_branch(input.branch)
+end
+-- The commit the changed paths are counted from: the base of the worktree, as a gate's snapshot names it. Without it the
+-- paths are counted from HEAD, which is the same set for the first commit of a worktree.
+if input.base ~= nil and (type(input.base) ~= "string" or regex.find(input.base, [[^[0-9a-f]{40}$]]) == nil) then
+  refuse("invalid_input", "base must be a 40-digit lowercase hex commit")
 end
 
 -- One git call through process.exec. `rule` is the call's capability.call options.
@@ -180,10 +189,10 @@ if not succeeded(staged) then
   fail_git("add", staged)
 end
 
--- What is staged must be what a gate showed: a person approving a gate sees a list of at most LISTED_MAX paths. Refuse a
--- type change (a link made a file or a file made a link: the agent's tools may not have meant it, and a link's content is
--- its target) and a list the gate would have cut, and leave nothing staged. The activity cannot read the gate's snapshot,
--- so it checks the staged set against the limits that snapshot has.
+-- What is staged must be what a gate showed: a person approving a gate sees every changed path by name, at most LISTED_PATHS
+-- of at most LISTED_PATH_BYTES bytes. Refuse a type change (a link made a file or a file made a link: the agent's tools may
+-- not have meant it, and a link's content is its target) and a set the gate would not name whole, and leave nothing staged.
+-- The activity cannot read the gate's snapshot, so it checks the staged set against the limits the gate has.
 local function unstage_and_refuse(code, message)
   read({ "reset", "-q" })
   refuse(code, message)
@@ -197,18 +206,30 @@ if typed.stdout.text ~= "" then
   unstage_and_refuse("type_change", "a tracked path changed type (a symlink became a file or the reverse): " ..
     string.sub(typed.stdout.text, 1, 200))
 end
-local listed = read({ "diff", "--cached", "--no-renames", "--name-only" })
+-- The paths changed since the base (or HEAD), named as a gate names them: git's own names, quoted only when a character needs
+-- it (a control character, a quote or a backslash), which a gate text would not show as it is.
+local listed_args = { "-c", "core.quotePath=false", "diff", "--cached", "--no-renames", "--name-only" }
+if input.base ~= nil then
+  listed_args[#listed_args + 1] = input.base
+end
+local listed = read(listed_args)
 if not succeeded(listed) then
   fail_git("diff", listed)
 end
+if listed.stdout.truncated then
+  unstage_and_refuse("too_many_paths", "more than " .. LISTED_PATHS .. " changed paths: a gate lists at most that many")
+end
 local count = 0
-if not listed.stdout.truncated then
-  for _ in regex.gmatch(listed.stdout.text, [[[^\n]+\n]]) do
-    count = count + 1
+for name in regex.gmatch(listed.stdout.text, [[([^\n]+)\n]]) do
+  count = count + 1
+  if #name > LISTED_PATH_BYTES or string.byte(name, 1) == 34 then
+    unstage_and_refuse("path_not_listable", "a changed path is longer than " .. LISTED_PATH_BYTES ..
+      " bytes or holds a character a gate shows differently: a gate could not name it: " .. string.sub(name, 1, 120))
   end
 end
-if listed.stdout.truncated or count > LISTED_MAX then
-  unstage_and_refuse("too_many_paths", "more than " .. LISTED_MAX .. " changed paths: a gate lists at most that many")
+if count > LISTED_PATHS then
+  unstage_and_refuse("too_many_paths", "more than " .. LISTED_PATHS .. " changed paths" ..
+    (input.base ~= nil and " since the base" or "") .. ": a gate lists at most that many")
 end
 
 local diff = read({ "diff", "--cached", "--quiet", "--exit-code" })

@@ -175,6 +175,6 @@ TEST_CASE("the schemas of centurion.check@1 are pinned", "[process][install]") {
 
 TEST_CASE("the schemas of centurion.commit@1 are pinned", "[process][install]") {
   // A change to either digest is a new activity version (ADR-0091 section 3).
-  CHECK(centurion::process::commit_input_schema_digest() == "7ba2d2a27050ccbdec9c33d61086453eeacf89c60f9bd976a92045ee7c2242eb");
+  CHECK(centurion::process::commit_input_schema_digest() == "05cc9f7798961c54b2aeea3e0ed407ecbe863188c6a620844b8a86e263f0f089");
   CHECK(centurion::process::commit_result_schema_digest() == "4843d5a7da720bc5882c13554d0938c5fcb72630b33ea8d6740b7653c319913e");
 }
