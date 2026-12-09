@@ -46,6 +46,7 @@ Status (2026-12-07).
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
+| Centurion's own store: the file, its migration series, and the `store.put` capability and `centurion.store@1` activity that write a plan revision to it | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict and the refusals. The conductor does not call it yet, and `centurion plan show` is the next step. | [Centurion's store](#centurions-store) |
 | The delivery chain: the module `centurion.delivery`, the stage bundles spec, plan, build, review, decide and the conductor with its gates | Built (2026-12-09), proposed in [ADR-0091](adr/0091-the-delivery-chain.md); tested offline end to end with the fake claude: the happy path, rework to the build and to the plan, escalation by rounds, budget and attempts, rejected gates, steering and `serve`. One live run reached the `pr` gate at 0.57 USD (ADR-0091 section 7); it also found a defect the offline tests missed, left for its own Red-test commit: a denied read tool fails a review call as `blocked`. | [The delivery chain](#the-delivery-chain) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
@@ -77,7 +78,13 @@ Centurion's activities. It adds `version`, [`run watch`](#live-view), the [`gate
 [`delivery start`](#the-delivery-start).
 
 - The database is `--database`, else `$CENTURION_DATABASE`, else
-  `centurion.db`.
+  `centurion.db`. Centurion's own [store](#centurions-store) is a second file:
+  `$CENTURION_STORE` when it is set and not empty, otherwise `<stem>-store.db`
+  beside the database (`centurion-store.db` for the default), made absolute.
+  `main` resolves `--database` by the engine's rule before the command line is
+  parsed, so the store capability and the command name the same file. A database
+  of `:memory:` with no `CENTURION_STORE` has no store: a write fails
+  `store_unavailable`. Back up both files.
 - The commands are documented once, in the engine's
   [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md).
 - Centurion's own commands, such as `centurion eval` and
@@ -499,6 +506,52 @@ section 7 decided (proposed). `centurion.agent@1` is unchanged.
   is not followed, the caps and every `git_failed` cause). The command-tree tests
   run `wf.changes` against the fake claude's `edit-files` mode, check replay
   against the record, and check a missing grant, a script run and refused limits.
+
+### Centurion's store
+
+Status: built as [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md)
+decided (proposed). The engine's history carries identifiers and opaque
+payloads; what Centurion records about a delivery run is a row in a SQLite file
+of Centurion's own ([ADR-0084](adr/0084-centurion-keeps-its-own-store.md)), and a
+reader reads that file. The file, its location, its migrations and the plan
+tables are in [architecture](architecture.md#centurions-store).
+
+- **What it is.** `centurion.store@1` is a Lua activity, registered by the
+  `centurion` binary, over the `store.put` v1 capability. A call writes one
+  record under the call's root run and returns after the write is committed. It
+  is idempotent and the capability defaults to `run_again`.
+- **Input** `{"record": "plan", "key": "1", "value": {...}}`, closed keys. The
+  engine sees a record kind, a key and an opaque value. `record` is a closed
+  list, today `plan`; each later kind needs its own ADR and table. For `plan` the
+  key is the revision (digits, no leading zero) and the value is
+  `{summary, steps: [{id, title, commit, instructions, paths, checks: [{name,
+  argv}]}]}` with the bounds of the delivery plan (1 to 12 steps; the store holds
+  at most 49,152 bytes of it). The call's value is limited to 256 KiB before it is
+  parsed. Unknown keys, wrong types, bounds and repeated step ids are
+  `invalid_input`.
+- **Identity.** The run id is the call's root run and the writer is the calling
+  run. Neither is read from the input.
+- **Result** `{record, run_id, key, sha256, created}`. The same record again
+  returns `created: false` and changes no row. Other content under the same key
+  is `record_conflict`, which is not retryable. The effect log keeps the same
+  object as the call's record.
+- **Grant.** A bundle declares `store.put` with exactly
+  `{"records": ["plan"]}`: a non-empty list of kinds, none twice, refused at the
+  start with `grant_refused` otherwise. Admission is the same provenance rule as
+  `agent.run`: only an installed bundle, else `store_admission_refused`. A call
+  for a kind outside the grant is `record_not_granted`. A run without the grant
+  fails with `capability_not_granted`.
+- **Unavailable.** `store_unavailable` is a store that is not configured
+  (`:memory:`), cannot be created or opened, or a write that failed; a store
+  written by a newer Centurion fails it without a retry. A retry after a failure
+  that came after the commit finds the record and succeeds with `created: false`.
+  A completed run that is replayed or resumed does not call the capability again.
+- **Tests.** `src/host/store_capability.t.cpp`: a write read back through the
+  store module, a retry past the commit (two attempts, one row set), a replay and
+  a restart (the write counter stays), a repeat, a conflict, revisions, the
+  location from the options and `CENTURION_STORE`, `:memory:`, every refusal of
+  origin, grant and input, and a run without the grant. The command-tree tests
+  check that the database `main` resolves is the one `bind` gives a handler.
 
 ## Lua activities and retries
 

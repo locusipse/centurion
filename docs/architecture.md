@@ -128,6 +128,17 @@ flowchart TD
     the root run's worktree with `agent_run::worktree_path` (the same directory the
     agent runner makes, and never creates it) and reads on a two-thread pool of its
     own.
+  - `centurion.host.store_capability` (`src/host/store_capability.cppm`) is the
+    `store.put` v1 capability ([ADR-0093](adr/0093-centurions-store-and-the-plan-table.md)
+    section 5): the schemas and their digests, the closed `{records}` limits,
+    and the call `{record, key, value}`. It admits by the same provenance rule
+    as `agent.run`, takes the run id from `root_run_id_` and the writer from
+    `run_id_`, validates the value in C++, and writes through `centurion.store`
+    on a connection of its own, in one transaction that commits before the call
+    returns, on a two-thread pool made on the first call. It defaults to
+    `run_again`, because the same record again is a no-op. Its engine-visible
+    names say only store, put and record. A probe (a write counter and a failure
+    after the commit) is the seam for the retry and replay tests.
   - `host.cpp` registers `centurion.agent@1` with `add_agent_activity`: a Lua
     activity (`return capability.call("agent.run", input, { unclear = "fail" })`),
     idempotent, requiring the `agent.run` grant, with the schema digests of
@@ -140,8 +151,16 @@ flowchart TD
     `add_workspace_activity` registers `centurion.workspace@1`
     (`return capability.call("workspace.changes", input)`), idempotent, requiring
     the `workspace.changes` grant, which `runtime_options` serves and whose
-    `{repository}` limits its grant policy checks the same way. `main.cpp` adds both
-    activities.
+    `{repository}` limits its grant policy checks the same way. `main.cpp` adds the
+    agent, workspace and store activities. `add_store_activity` registers `centurion.store@1`
+    (`return capability.call("store.put", input)`), idempotent, requiring the
+    `store.put` grant, whose limits the grant policy checks. `runtime_options`
+    takes the store's file from `store::environment_location(database)` unless
+    a file is given, so a test fixture that passes `<root>/centurion.db` gets
+    `<root>/centurion-store.db`; `main.cpp` resolves `--database` (argv, then
+    `CENTURION_DATABASE`, then `centurion.db`) before the command line is
+    parsed and passes it, and a test runs a bound handler to check that the
+    resolver and the engine agree.
 - **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
   families over those runtime options, plus `version`
   ([spec](spec.md#the-centurion-command)).
@@ -248,8 +267,12 @@ never calls the engine's migrator.
   or a named one. Each further kind of record needs its own table, migration
   and ADR.
 
-The capability that writes it from a workflow and the command that reads it
-follow in later steps of ADR-0093.
+- **Writing.** The `store.put` capability in `src/host/` writes it from a
+  workflow ([spec](spec.md#centurions-store)); each call opens a connection of
+  its own. The environment variable `CENTURION_STORE` is read when
+  `runtime_options` builds the capability.
+
+The command that reads it follows in a later step of ADR-0093.
 
 ## The effect layers in flight
 

@@ -1,0 +1,429 @@
+/// @file
+/// @brief The `store.put` capability.
+module centurion.host.store_capability;
+
+import std;
+import centurion.engine.async;
+import centurion.engine.capability;
+import centurion.engine.crypto;
+import centurion.engine.json;
+import centurion.engine.store;
+import centurion.store;
+
+namespace centurion::host::store_capability {
+namespace {
+
+namespace cap   = engine::capability;
+namespace json  = engine::json;
+namespace async = engine::async;
+namespace st    = engine::store;
+namespace store = centurion::store;
+
+constexpr auto pool_workers  = std::size_t{2};
+constexpr auto pool_capacity = std::size_t{16};
+
+constexpr auto input_schema = std::string_view{
+    R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
+constexpr auto result_schema = std::string_view{
+    R"({"type":"object","required":["record","run_id","key","sha256","created"],"additionalProperties":false,"properties":{"record":{"enum":["plan"]},"run_id":{"type":"string"},"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"created":{"type":"boolean"}}})"};
+constexpr auto limits_schema = std::string_view{
+    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan"]}}}})"};
+
+// The failures a call returns. `invalid_input` and the others are the codes a workflow sees.
+auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
+  return std::unexpected(
+      cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = retryable});
+}
+
+auto fixed(std::string_view text) -> std::unexpected<std::string> {
+  return std::unexpected{std::string{text}};
+}
+
+auto kind_of(std::string_view name) -> std::optional<record_kind> {
+  for (auto const kind : {record_kind::plan}) {
+    if (record_name(kind) == name) {
+      return kind;
+    }
+  }
+  return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------
+// The value of a plan record: {summary, steps: [{id, title, commit, instructions, paths, checks: [{name, argv}]}]}.
+// Closed keys and types are checked here; the bounds of each text, the step count and the size are the store's.
+
+using parsed = std::expected<store::plan, std::string>;
+
+auto only_keys(json::value const& element, std::initializer_list<std::string_view> keys, std::string_view where)
+    -> std::expected<void, std::string> {
+  auto const object = element.get_object();
+  if (!object) {
+    return std::unexpected(std::format("{} is not an object", where));
+  }
+  if (object->size() != keys.size()) {
+    return std::unexpected(std::format("{} must have exactly the keys of its schema", where));
+  }
+  for (auto const member : *object) {
+    if (!std::ranges::contains(keys, member.key_)) {
+      return std::unexpected(std::format("{} has an unknown key", where));
+    }
+  }
+  return {};
+}
+
+auto text_at(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::string, std::string> {
+  auto text = element.at_key(key).and_then([](json::value const& v) { return v.get<std::string>(); });
+  if (!text) {
+    return std::unexpected(std::format("{} {} must be a string", where, key));
+  }
+  return std::move(*text);
+}
+
+auto words_at(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::vector<std::string>, std::string> {
+  auto const list = element.at_key(key).and_then([](json::value const& v) { return v.get_array(); });
+  if (!list) {
+    return std::unexpected(std::format("{} {} must be a list", where, key));
+  }
+  auto words = std::vector<std::string>{};
+  for (auto const item : *list) {
+    auto text = item.get<std::string>();
+    if (!text) {
+      return std::unexpected(std::format("{} {} must hold only strings", where, key));
+    }
+    words.push_back(std::move(*text));
+  }
+  return words;
+}
+
+auto parse_check(json::value const& element, std::string_view where) -> std::expected<store::plan_check, std::string> {
+  if (auto closed = only_keys(element, {"name", "argv"}, where); !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto name = text_at(element, "name", where);
+  auto argv = words_at(element, "argv", where);
+  if (!name) {
+    return std::unexpected(std::move(name.error()));
+  }
+  if (!argv) {
+    return std::unexpected(std::move(argv.error()));
+  }
+  return store::plan_check{.name_ = std::move(*name), .argv_ = std::move(*argv)};
+}
+
+auto parse_step(json::value const& element, std::string_view where) -> std::expected<store::plan_step, std::string> {
+  if (auto closed = only_keys(element, {"id", "title", "commit", "instructions", "paths", "checks"}, where); !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto id           = text_at(element, "id", where);
+  auto title        = text_at(element, "title", where);
+  auto commit       = text_at(element, "commit", where);
+  auto instructions = text_at(element, "instructions", where);
+  auto paths        = words_at(element, "paths", where);
+  for (auto const* problem : {&id, &title, &commit, &instructions}) {
+    if (!*problem) {
+      return std::unexpected(problem->error());
+    }
+  }
+  if (!paths) {
+    return std::unexpected(std::move(paths.error()));
+  }
+  auto const checks = element.at_key("checks").and_then([](json::value const& v) { return v.get_array(); });
+  if (!checks) {
+    return std::unexpected(std::format("{} checks must be a list", where));
+  }
+  auto step = store::plan_step{.id_             = std::move(*id),
+                               .title_          = std::move(*title),
+                               .commit_message_ = std::move(*commit),
+                               .paths_          = std::move(*paths),
+                               .checks_         = {},
+                               .instructions_   = std::move(*instructions)};
+  // A bound on the list keeps a hostile value from building a large vector before the store counts it.
+  if (checks->size() > store::max_checks) {
+    return std::unexpected(std::format("{} checks must be at most {} checks", where, store::max_checks));
+  }
+  auto position = std::size_t{0};
+  for (auto const check : *checks) {
+    auto parsed_check = parse_check(check, std::format("{} checks[{}]", where, ++position));
+    if (!parsed_check) {
+      return std::unexpected(std::move(parsed_check.error()));
+    }
+    step.checks_.push_back(std::move(*parsed_check));
+  }
+  return step;
+}
+
+auto parse_plan(json::value const& element) -> parsed {
+  if (auto closed = only_keys(element, {"summary", "steps"}, "value"); !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto summary = text_at(element, "summary", "value");
+  if (!summary) {
+    return std::unexpected(std::move(summary.error()));
+  }
+  auto const steps = element.at_key("steps").and_then([](json::value const& v) { return v.get_array(); });
+  if (!steps) {
+    return std::unexpected("value steps must be a list");
+  }
+  auto content = store::plan{.summary_ = std::move(*summary), .steps_ = {}};
+  if (steps->size() > store::max_steps) {
+    return std::unexpected(std::format("value steps must be 1 to {} steps", store::max_steps));
+  }
+  auto position = std::size_t{0};
+  for (auto const step : *steps) {
+    auto parsed_step = parse_step(step, std::format("steps[{}]", ++position));
+    if (!parsed_step) {
+      return std::unexpected(std::move(parsed_step.error()));
+    }
+    content.steps_.push_back(std::move(*parsed_step));
+  }
+  return content;
+}
+
+// A plan's key is its revision: digits, no leading zero, at most nine of them.
+auto revision_of(std::string_view key) -> std::optional<std::int64_t> {
+  if (key.empty() || key.size() > 9 || key.front() == '0' ||
+      !std::ranges::all_of(key, [](char c) { return c >= '0' && c <= '9'; })) {
+    return std::nullopt;
+  }
+  auto number = std::int64_t{};
+  std::from_chars(key.data(), key.data() + key.size(), number);
+  return number;
+}
+
+// ---------------------------------------------------------------------------
+
+auto result_of(record_kind kind, std::string_view run_id, std::string_view key, store::put_result const& put)
+    -> std::expected<json::document, std::string> {
+  auto text = json::writer{}
+                  .begin_object()
+                  .key("record")
+                  .value(record_name(kind))
+                  .key("run_id")
+                  .value(run_id)
+                  .key("key")
+                  .value(key)
+                  .key("sha256")
+                  .value(std::string_view{put.sha256_})
+                  .key("created")
+                  .value(put.created_)
+                  .end_object()
+                  .finish();
+  if (!text) {
+    return fixed("the result could not be encoded");
+  }
+  auto document = json::document::parse(*text);
+  if (!document) {
+    return fixed("the result could not be encoded");
+  }
+  return std::move(*document);
+}
+
+class store_put_capability final : public cap::capability {
+  cap::capability_descriptor                _descriptor{.name_                 = std::string{capability_name},
+                                                        .version_              = 1,
+                                                        .input_schema_digest_  = input_schema_sha256(),
+                                                        .output_schema_digest_ = result_schema_sha256(),
+                                                        .limits_schema_digest_ = limits_schema_sha256(),
+                                                        .default_              = cap::call_default::run_again,
+                                                        .implementation_       = std::string{implementation}};
+  options                                   _settings;
+  std::once_flag                            _started;
+  std::unique_ptr<async::blocking_executor> _pool;
+
+  // The pool is made on the first call, so a runtime that never writes a record holds no threads.
+  auto pool() -> async::blocking_executor& {
+    std::call_once(_started, [this] {
+      _pool = std::make_unique<async::blocking_executor>(
+          async::blocking_executor_config{.worker_count_ = pool_workers, .queue_capacity_ = pool_capacity});
+    });
+    return *_pool;
+  }
+
+  // One write on a connection of its own: open (creating and migrating), write in one transaction, commit, close.
+  auto write(record_kind kind, std::string_view run_id, std::string_view writer_run_id, std::string_view key,
+             store::plan const& value) -> cap::call_outcome {
+    auto opened = store::open_writer(*_settings.file_);
+    if (!opened) {
+      return refuse("store_unavailable", std::string{opened.error().message()},
+                    opened.error().code() != store::error_code::version_skew);
+    }
+    auto const revision = revision_of(key);
+    if (!revision) {
+      return refuse("invalid_input", "key must be the revision: digits, no leading zero");
+    }
+    auto put = store::put_plan(*opened, run_id, writer_run_id, *revision, value);
+    if (!put) {
+      switch (put.error().code()) {
+      case store::error_code::record_conflict:
+        return refuse("record_conflict", std::string{put.error().message()});
+      case store::error_code::invalid_input:
+        return refuse("invalid_input", std::string{put.error().message()});
+      default:
+        return refuse("store_unavailable", std::string{put.error().message()}, true);
+      }
+    }
+    if (_settings.probe_) {
+      auto expected = _settings.probe_->fail_after_commit_.load();
+      while (expected > 0 && !_settings.probe_->fail_after_commit_.compare_exchange_weak(expected, expected - 1)) {
+      }
+      if (expected > 0) {
+        return refuse("store_unavailable", "the store write was committed and the call failed after it (test seam)", true);
+      }
+    }
+    auto value_doc    = result_of(kind, run_id, key, *put);
+    auto recorded_doc = result_of(kind, run_id, key, *put);
+    if (!value_doc || !recorded_doc) {
+      return refuse("store_unavailable", "the store result could not be encoded");
+    }
+    return cap::capability_result{.value_ = std::move(*value_doc), .recorded_ = std::move(*recorded_doc)};
+  }
+
+public:
+  explicit store_put_capability(options settings) : _settings(std::move(settings)) {
+  }
+
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+
+  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
+    // Admission: an installed bundle only, for the run's code and for whoever fixed its grants, as agent.run does.
+    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
+      co_return refuse("store_admission_refused", "only an installed bundle may write to the store");
+    }
+    auto const limits_text = json::minify(limits);
+    auto const granted     = limits_text ? validate_limits(*limits_text)
+                                         : std::expected<store_capability::limits, std::string>{fixed("the grant is not valid")};
+    if (!granted) {
+      co_return refuse("store_admission_refused", "the store.put grant is not valid");
+    }
+
+    auto const object = input.get_object();
+    if (!object || object->size() != 3) {
+      co_return refuse("invalid_input", "the input must have exactly record, key and value");
+    }
+    for (auto const member : *object) {
+      if (member.key_ != "record" && member.key_ != "key" && member.key_ != "value") {
+        co_return refuse("invalid_input", "the input must have exactly record, key and value");
+      }
+    }
+    auto const name = input.at_key("record").and_then([](json::value const& v) { return v.get<std::string>(); });
+    auto const key  = input.at_key("key").and_then([](json::value const& v) { return v.get<std::string>(); });
+    auto const body = input.at_key("value");
+    if (!name || !key || !body || key->empty() || key->size() > 64) {
+      co_return refuse("invalid_input", "record and key must be strings, and value an object");
+    }
+    auto const kind = kind_of(*name);
+    if (!kind) {
+      co_return refuse("invalid_input", "record is not a kind the store keeps");
+    }
+    if (!std::ranges::contains(granted->records_, *kind)) {
+      co_return refuse("record_not_granted", "the grant does not allow this kind of record");
+    }
+    auto const body_text = json::minify(*body);
+    if (!body_text || body_text->size() > max_value_bytes) {
+      co_return refuse("invalid_input", std::format("value must be an object of at most {} bytes", max_value_bytes));
+    }
+
+    // One branch per kind; each later kind has its own parser and table.
+    switch (*kind) {
+    case record_kind::plan: {
+      auto content = parse_plan(*body);
+      if (!content) {
+        co_return refuse("invalid_input", std::move(content.error()));
+      }
+      if (auto valid = store::validate(*content); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      if (!revision_of(*key)) {
+        co_return refuse("invalid_input", "key must be the revision: digits, no leading zero");
+      }
+      if (!_settings.file_) {
+        co_return refuse("store_unavailable", "no store is configured");
+      }
+      if (_settings.probe_) {
+        _settings.probe_->puts_.fetch_add(1);
+      }
+      co_await async::resume_on(pool());
+      co_return write(*kind, context.root_run_id_, context.run_id_, *key, *content);
+    }
+    }
+    co_return refuse("invalid_input", "record is not a kind the store keeps");
+  }
+};
+
+} // namespace
+
+/// @cond implementation
+auto record_name(record_kind kind) -> std::string_view {
+  switch (kind) {
+  case record_kind::plan:
+    return "plan";
+  }
+  return {};
+}
+
+auto input_schema_json() -> std::string_view {
+  return input_schema;
+}
+auto result_schema_json() -> std::string_view {
+  return result_schema;
+}
+auto limits_schema_json() -> std::string_view {
+  return limits_schema;
+}
+auto input_schema_sha256() -> std::string {
+  return engine::crypto::sha256_hex(input_schema);
+}
+auto result_schema_sha256() -> std::string {
+  return engine::crypto::sha256_hex(result_schema);
+}
+auto limits_schema_sha256() -> std::string {
+  return engine::crypto::sha256_hex(limits_schema);
+}
+
+auto validate_limits(std::string_view limits_json) -> std::expected<limits, std::string> {
+  if (limits_json.empty() || limits_json.size() > 1'024) {
+    return fixed("limits are empty or too large");
+  }
+  auto const document = json::document::parse(limits_json);
+  if (!document) {
+    return fixed("limits are not one JSON object");
+  }
+  auto const root   = document->root();
+  auto const object = root.get_object();
+  if (!object || object->size() != 1) {
+    return fixed("limits must have exactly records");
+  }
+  for (auto const member : *object) {
+    if (member.key_ != "records") {
+      return fixed("limits must have exactly records");
+    }
+  }
+  auto const list = root.at_key("records").and_then([](json::value const& v) { return v.get_array(); });
+  if (!list || list->size() == 0) {
+    return fixed("records must be a non-empty list");
+  }
+  auto granted = limits{};
+  for (auto const item : *list) {
+    auto const name = item.get<std::string_view>();
+    auto const kind = name ? kind_of(*name) : std::nullopt;
+    if (!kind) {
+      return fixed("records must name kinds the store keeps");
+    }
+    if (std::ranges::contains(granted.records_, *kind)) {
+      return fixed("records must not repeat a kind");
+    }
+    granted.records_.push_back(*kind);
+  }
+  return granted;
+}
+
+auto make(options settings) -> std::shared_ptr<engine::capability::capability> {
+  return std::make_shared<store_put_capability>(std::move(settings));
+}
+/// @endcond
+
+} // namespace centurion::host::store_capability

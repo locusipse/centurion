@@ -171,7 +171,11 @@ body is `return capability.call("store.put", input)`.
   shape.
 - **Grant** `{"capability": "store.put", "limits": {"records": ["plan"]}}`,
   with closed keys, checked in `runtime_options`' grant policy. A record
-  outside the grant is refused with `record_not_granted`.
+  outside the grant is refused with `record_not_granted`. With one kind, no
+  valid grant leaves `plan` out, so the refusal first has a test when a second
+  kind exists; the check is in the code from the start. A call from code that is
+  not an installed bundle's, and a grant that is not valid, are refused as
+  `store_admission_refused`, as `agent.run` refuses with its own code.
 - **Names the engine sees** use only the words store, put and record.
 
 An attempt that fails after the commit and is retried finds the identical

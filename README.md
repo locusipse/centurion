@@ -255,6 +255,21 @@ Expect a completed run whose result is `{"summary": ...}`. Then
 whose `outcome` is `completed` and which has `structured.summary`, and the
 worktree is under `$work/worktrees`.
 
+## Centurion's store
+
+Centurion keeps what it records about a delivery run in a SQLite file of its own,
+beside the engine's database: `$CENTURION_STORE` when that is set, otherwise
+`<database stem>-store.db` (`centurion-store.db` for the default `centurion.db`).
+The file is created with mode 0600 on the first write and migrated by the binary
+that opens it, under its own version table, `_centurion_migrations`. A database
+of `:memory:` has no store unless `CENTURION_STORE` names one. Back up both files
+together. The `centurion.store@1` activity, over the `store.put` capability,
+writes a plan revision to it; a bundle that calls it declares
+`{"capability": "store.put", "limits": {"records": ["plan"]}}`. The
+[spec](docs/spec.md#centurions-store) has the contract, and
+[ADR-0093](docs/adr/0093-centurions-store-and-the-plan-table.md) (proposed) the
+decision.
+
 ## Link a pull-request check to Explorer
 
 After CI submits the workflow to the tenant runtime, pass its returned run ID and the public HTTPS origin of that runtime's Explorer deployment to the composite action. The job summary links to the run. Supply `event-sequence` to open a specific event. The action also returns `markdown` for an existing PR comment and `url` for other integrations.

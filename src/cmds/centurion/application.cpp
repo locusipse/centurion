@@ -26,6 +26,28 @@ auto colours_run_reviewed(engine::cli::arguments const& args, engine::cli::strea
 #endif
 /// @endcond
 
+auto resolve_database(std::span<char const* const> argv) -> std::string {
+  constexpr auto flag   = std::string_view{"--database"};
+  auto           chosen = std::optional<std::string>{};
+  for (std::size_t index = 1; index < argv.size(); ++index) {
+    auto const word = std::string_view{argv[index]};
+    if (word == "--") {
+      break;
+    }
+    if (word == flag && index + 1 < argv.size()) {
+      chosen = std::string{argv[index + 1]};
+      ++index;
+    } else if (word.starts_with("--database=")) {
+      chosen = std::string{word.substr(flag.size() + 1)};
+    }
+  }
+  if (chosen) {
+    return *chosen;
+  }
+  auto const* environment = std::getenv(defaults.database_variable_.c_str());
+  return environment != nullptr && *environment != '\0' ? std::string{environment} : defaults.database_file_;
+}
+
 auto version() -> std::string_view {
   return CENTURION_VERSION;
 }

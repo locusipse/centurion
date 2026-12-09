@@ -24,10 +24,6 @@ namespace json   = engine::json;
 namespace {
 
 constexpr std::size_t max_identifier_bytes = 128;
-constexpr std::size_t max_steps            = 12;
-constexpr std::size_t max_paths            = 16;
-constexpr std::size_t max_checks           = 4;
-constexpr std::size_t max_argv             = 16;
 
 auto invalid(std::string message) -> std::unexpected<error> {
   return std::unexpected(error(error_code::invalid_input, std::move(message)));

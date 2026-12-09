@@ -3,11 +3,15 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <stdlib.h>
+
 import std;
 import centurion.cmd.centurion.application;
 import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.capability;
+import centurion.engine.cli;
+import centurion.engine.commands;
 import centurion.engine.crypto;
 import centurion.engine.extension;
 import centurion.engine.json;
@@ -2226,7 +2230,7 @@ return workflow.complete(reply)
 TEST_CASE("an agent call whose outcome is unclear fails and never launches claude twice", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
-  REQUIRE(bench.base_.capabilities_.size() == 2);
+  REQUIRE(bench.base_.capabilities_.size() == 3);
   REQUIRE(bench.base_.capabilities_[0]->descriptor().name_ == "agent.run");
   bench.base_.capabilities_[0] = std::make_shared<crash_after_launch>(bench.base_.capabilities_[0]);
   bench.bundle("agent-ask", agent_bench::ask, bench.grants());
@@ -2368,4 +2372,101 @@ return workflow.complete(json.encode({ parent = mine.workspace.path, child = kid
   CHECK(directories[0] == directories[1]);
   CHECK(std::filesystem::equivalent(directories[0], worktree));
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// The store's location (ADR-0093 section 3). The runtime options, which build the store capability, are built before the
+// command line is parsed, so `main` resolves `--database` by the engine's rule. This runs a real handler, bound as the
+// commands are, and checks that the resolver and `bind` name the same database for each way of giving it.
+
+namespace {
+
+/// Sets or unsets `CENTURION_DATABASE` for one case and restores it.
+class database_variable {
+  std::optional<std::string> _previous;
+
+public:
+  explicit database_variable(std::optional<std::string> const& value) {
+    if (auto const* current = std::getenv("CENTURION_DATABASE")) {
+      _previous = current;
+    }
+    assign(value);
+  }
+  database_variable(database_variable const&)                    = delete;
+  auto operator=(database_variable const&) -> database_variable& = delete;
+  ~database_variable() {
+    assign(_previous);
+  }
+
+private:
+  static void assign(std::optional<std::string> const& value) {
+    if (value) {
+      ::setenv("CENTURION_DATABASE", value->c_str(), 1);
+    } else {
+      ::unsetenv("CENTURION_DATABASE");
+    }
+  }
+};
+
+struct database_case {
+  std::vector<std::string>   words_;       ///< The words before the probe command.
+  std::optional<std::string> environment_; ///< `CENTURION_DATABASE`, when set.
+  std::string                expected_;    ///< The database both must name.
+};
+
+} // namespace
+
+TEST_CASE("the database main resolves before parsing is the one bind gives a handler", "[centurion][store]") {
+  auto const cases = std::vector<database_case>{
+      {{"--database", "a.db"}, std::nullopt, "a.db"},
+      {{"--database=b.db"}, std::nullopt, "b.db"},
+      {{}, "c.db", "c.db"},
+      {{}, std::nullopt, "centurion.db"},
+      {{}, "", "centurion.db"},
+      {{"--database", "a.db"}, "c.db", "a.db"},
+      {{"--database=b.db"}, "c.db", "b.db"},
+      {{"--json", "--database", "/abs/dir/x.db", "--principal", "me"}, std::nullopt, "/abs/dir/x.db"},
+      {{"--principal", "me", "--database=rel/y.db"}, "c.db", "rel/y.db"},
+  };
+  for (auto const& row : cases) {
+    CAPTURE(row.words_, row.environment_.value_or("<unset>"), row.expected_);
+    auto const environment = database_variable{row.environment_};
+    auto       base        = centurion::host::runtime_options(":memory:", nullptr);
+    auto       application = app::make_application(base);
+    REQUIRE(application.has_value());
+
+    auto bound = std::string{};
+    auto probe = engine::cli::command{
+        .path_    = {"probe"},
+        .help_    = "report the database bind gives a handler",
+        .handler_ = engine::commands::bind(base, [&bound](engine::cli::arguments const&, engine::commands::context& invocation) {
+          bound = invocation.options_.database_.path_;
+          return engine::commands::exit_code::ok;
+        })};
+    REQUIRE(application->add(std::move(probe)).has_value());
+
+    // The global is accepted before the command word and after it; run both placements of the row's words.
+    for (auto const after : {false, true}) {
+      bound.clear();
+      auto words = std::vector<std::string>{"centurion"};
+      if (after) {
+        words.emplace_back("probe");
+      }
+      words.insert(words.end(), row.words_.begin(), row.words_.end());
+      if (!after) {
+        words.emplace_back("probe");
+      }
+      auto pointers = std::vector<char const*>{};
+      for (auto const& word : words) {
+        pointers.push_back(word.c_str());
+      }
+      auto out  = std::ostringstream{};
+      auto err  = std::ostringstream{};
+      auto code = application->run(pointers, out, err);
+      INFO(err.str());
+      REQUIRE(code == 0);
+      CHECK(bound == row.expected_);
+      CHECK(app::resolve_database(pointers) == bound);
+    }
+  }
 }

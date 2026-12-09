@@ -73,6 +73,15 @@ export [[nodiscard]] auto open_writer(std::filesystem::path const& path) -> std:
 /// @return The connection, empty when the file does not exist, or an error as `open_writer`.
 export [[nodiscard]] auto open_reader(std::filesystem::path const& path) -> std::expected<std::optional<database>, error>;
 
+/// The most steps in a plan.
+export inline constexpr std::size_t max_steps = 12;
+/// The most paths one step lists.
+export inline constexpr std::size_t max_paths = 16;
+/// The most checks one step runs.
+export inline constexpr std::size_t max_checks = 4;
+/// The most words in one check's argv.
+export inline constexpr std::size_t max_argv = 16;
+
 /// One check a plan step runs.
 export struct plan_check {
   std::string              name_; ///< One line, 1 to 64 bytes.

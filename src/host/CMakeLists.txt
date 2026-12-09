@@ -36,9 +36,9 @@ file(APPEND "${_centurion_delivery_cpp}"
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES retained_artifact.cppm agent_contract.cppm agent_run.cppm agent_capability.cppm workspace_changes.cppm workspace_capability.cppm host.cppm colours_fixture.cppm colours_session.cppm live_terminal.cppm live_terminal_discovery.cppm live_terminal_feed.cppm live_terminal_socket.cppm session_claude_observer.cppm session_codex_observer.cppm session_profile.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
+  INTERFACES retained_artifact.cppm agent_contract.cppm agent_run.cppm agent_capability.cppm workspace_changes.cppm workspace_capability.cppm store_capability.cppm host.cppm colours_fixture.cppm colours_session.cppm live_terminal.cppm live_terminal_discovery.cppm live_terminal_feed.cppm live_terminal_socket.cppm session_claude_observer.cppm session_codex_observer.cppm session_profile.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES retained_artifact.cpp agent_contract.cpp agent_run.cpp agent_capability.cpp workspace_changes.cpp workspace_capability.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" colours_fixture.cpp colours_session.cpp live_terminal.cpp live_terminal_discovery.cpp live_terminal_feed.cpp live_terminal_socket.cpp session_claude_observer.cpp session_codex_observer.cpp session_profile.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
+  SOURCES retained_artifact.cpp agent_contract.cpp agent_run.cpp agent_capability.cpp workspace_changes.cpp workspace_capability.cpp store_capability.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" colours_fixture.cpp colours_session.cpp live_terminal.cpp live_terminal_discovery.cpp live_terminal_feed.cpp live_terminal_socket.cpp session_claude_observer.cpp session_codex_observer.cpp session_profile.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion_engine::async
@@ -48,6 +48,7 @@ centurion_add_module(host
     centurion_engine::json
     centurion_engine::runtime
     centurion_engine::store
+    centurion::store
   PRIVATE_DEPS
     centurion_engine::activity
     centurion_engine::scheduler

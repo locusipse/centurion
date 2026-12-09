@@ -67,7 +67,11 @@ Register every new README or spec in this table or from a linked document.
   embedded in `centurion.store` at build time. A shipped script is immutable:
   a change is the next pair.
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: the
-  registry of its activities and its runtime options.
+  registry of its activities and its runtime options. `store_capability` is the
+  `store.put` capability behind `centurion.store@1` (ADR-0093); the runtime
+  options derive the store's file from the database path and `CENTURION_STORE`,
+  and `main.cpp` resolves `--database` first so the binary and the test fixtures
+  name the same file.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
   families over Centurion's runtime options, plus `run watch`, `gate`, `steer`,
   `delivery start` (the delivery budget, ADR-0091) and `version`.
@@ -157,7 +161,10 @@ make sql-lint                 # SQLFluff (sqlite dialect) over migrations/; part
 The migration tests are the `[store]` cases in `src/store/store.t.cpp`: fresh
 initialization, a repeated and a racing migrate, revert and reapply, a tampered
 applied script and an unknown applied version, and a reader of an unmigrated
-file. They run in both presets. SQLFluff must be installed (`sqlfluff` on the
+file. The `[store]` cases in `src/host/store_capability.t.cpp` cover the
+capability (write, retry past the commit, replay, conflict, refusals, location)
+and the one in `src/cmds/centurion/centurion.t.cpp` checks that `main`'s
+database resolution agrees with the engine's. They run in both presets. SQLFluff must be installed (`sqlfluff` on the
 `PATH`, or `make sql-lint SQLFLUFF=<path>`).
 
 Run both `make test-all` and `make test PRESET=asan` before reporting work

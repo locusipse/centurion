@@ -28,10 +28,20 @@ auto main(int argc, char** argv) -> int {
     std::cerr << "error: " << added.error().message() << '\n';
     return 1;
   }
+  // Delivery chain piece e (ADR-0093): `centurion.store@1`, which records a plan revision in Centurion's own store.
+  if (auto added = centurion::host::add_store_activity(**extensions); !added) {
+    std::cerr << "error: " << added.error().message() << '\n';
+    return 1;
+  }
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the
   // three name one directory (ADR-0091 section 1).
-  auto const agent   = centurion::host::agent_run::options{};
-  auto       options = centurion::host::runtime_options(centurion::cmd::centurion::defaults.database_file_, *extensions, agent);
+  auto const agent = centurion::host::agent_run::options{};
+  // Centurion's store sits beside the engine database the command line selects (ADR-0093 section 3). The runtime options are
+  // built before the command line is parsed, so the database is resolved here by the engine's rule, and a test checks that
+  // the two agree.
+  auto const database =
+      centurion::cmd::centurion::resolve_database(std::span<char const* const>(argv, static_cast<std::size_t>(argc)));
+  auto options = centurion::host::runtime_options(database, *extensions, agent);
   {
     // Delivery chain piece b (ADR-0087): `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
     // These options are the base of every command that evaluates runs: a local start, `serve` and a continuation.

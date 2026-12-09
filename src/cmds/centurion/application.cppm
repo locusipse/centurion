@@ -18,6 +18,14 @@ namespace centurion::cmd::centurion {
 export inline engine::commands::global_defaults const defaults{
     .database_variable_ = "CENTURION_DATABASE", .database_file_ = "centurion.db", .principal_ = "local"};
 
+/// The engine database a command line selects, resolved as the engine resolves it for `bind`: `--database X` or
+/// `--database=X` among the words (the last before any `--`), else `$CENTURION_DATABASE` when it is not empty, else
+/// `centurion.db`. The store's file is derived from it before the runtime options are built (ADR-0093 section 3), and the
+/// options are built before the command line is parsed. A test runs a real handler to check that the two agree.
+/// @param argv The command line, including the program name.
+/// @return The database path as given, not made absolute.
+export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) -> std::string;
+
 /// Returns Centurion's release version.
 /// @return `major.minor.patch`, from the top-level `project(VERSION)`.
 export [[nodiscard]] auto version() -> std::string_view;

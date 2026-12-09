@@ -14,6 +14,7 @@ import centurion.engine.async;
 import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.host.agent_run;
+import centurion.host.store_capability;
 
 namespace centurion::host {
 
@@ -42,6 +43,14 @@ export [[nodiscard]] auto add_agent_activity(engine::extension::registry& regist
 export [[nodiscard]] auto add_workspace_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
+/// Registers and authorizes the store activity `centurion.store@1` (ADR-0093 section 5): a Lua activity over the `store.put`
+/// capability, which a runtime opened with `runtime_options` serves. It writes one record to Centurion's own store under
+/// the call's root run and returns once the write is committed. It is idempotent: the same record again changes nothing.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_store_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
 /// The resolver of a root run's worktree, for `process.exec`'s root-run grant (ADR-0091 section 1): the directory
 /// `agent.run` makes or reuses for that root run, from the same settings. It names a path and checks nothing; the
 /// capability checks the path on every call. Pass it to `centurion::process::install` for every runtime that evaluates
@@ -57,11 +66,13 @@ export [[nodiscard]] auto worktree_resolver(agent_run::options agent)
 /// @param extensions The registry of activities the runtime serves.
 /// @param agent Host settings of the `agent.run` and `workspace.changes` capabilities: the `claude` path and the worktrees
 ///        and evidence roots; an empty setting resolves from the environment.
-/// @return The database, registry, worker identity, the `agent.run` and `workspace.changes` capabilities, and a grant
-///         policy that reserves `session.run` for the controlled workflow and checks the limits of `agent.run` and
-///         `workspace.changes` against their closed schemas.
+/// @param store Where `store.put` writes. By default the file is `store::environment_location(database)`: `$CENTURION_STORE`,
+///        else `<stem>-store.db` beside @p database, and none for `:memory:`. A given file replaces it.
+/// @return The database, registry, worker identity, the `agent.run`, `workspace.changes` and `store.put` capabilities, and a
+///         grant policy that reserves `session.run` for the controlled workflow and checks the limits of `agent.run`,
+///         `workspace.changes` and `store.put` against their closed schemas.
 export [[nodiscard]] auto runtime_options(std::filesystem::path const&                 database,
-                                          std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {})
-    -> engine::runtime::runtime_options;
+                                          std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {},
+                                          store_capability::options store = {}) -> engine::runtime::runtime_options;
 
 } // namespace centurion::host
