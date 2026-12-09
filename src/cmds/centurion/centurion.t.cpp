@@ -1394,6 +1394,8 @@ TEST_CASE("a gate or steering refusal fails the run with its code and the log", 
       {"bad-name", "invalid_gate"},
       {"long-name", "invalid_gate"},
       {"bad-summary", "invalid_gate"},
+      {"bad-utf8-summary", "invalid_gate"},
+      {"long-summary", "invalid_gate"},
       {"gate-in-thunk", "gate_in_thunk"},
       {"steering-in-thunk", "steering_in_thunk"},
       {"bad-steering", "invalid_steering"},
@@ -1408,6 +1410,18 @@ TEST_CASE("a gate or steering refusal fails the run with its code and the log", 
   CHECK(text_field(doc, "/error/phase") == "start");
   CHECK(launches(bench.log_) == 0);
   CHECK(pending_questions(bench).empty());
+#endif
+}
+
+TEST_CASE("the library exports the signal name that steering reads", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const ran = bench.start("workflow-gate", R"({"mode":"steer-signal"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/signal") == "centurion.steer");
 #endif
 }
 

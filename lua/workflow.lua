@@ -29,7 +29,6 @@ local wf = {}
 -- The activity every agent call uses, and the bundle `parallel` runs once per item. It is installed beside the bundle
 -- that calls parallel: `plugins/centurion/skills/author-workflow/library/agent-call`.
 wf.AGENT_ACTIVITY = "centurion.agent@1"
-wf.STEER_SIGNAL = STEER_SIGNAL
 wf.CHILD_BUNDLE = "centurion-agent-call@1"
 
 -- Defaults for an agent call. A bundle's grant must allow them, or the call passes its own values.
@@ -45,6 +44,7 @@ local ATTEMPT_MARGIN_MS = 60000
 local GATE_NAME_MAX_BYTES = 64
 local GATE_PROMPT_MAX_BYTES = 16 * 1024 -- the engine's bound on an interaction prompt
 local STEER_SIGNAL = "centurion.steer"
+wf.STEER_SIGNAL = STEER_SIGNAL
 local STEER_NOTES_PER_DRAIN = 32
 local MAX_CONCURRENCY = 256
 local DEFAULT_CONCURRENCY = 4

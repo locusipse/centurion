@@ -86,6 +86,24 @@ modes["bad-summary"] = function()
   return wf.gate("fine", "")
 end
 
+modes["bad-utf8-summary"] = function()
+  wf.log("before the refusal")
+  return wf.gate("fine", "caf\xC3 broken")
+end
+
+-- A name and summary that each fit, whose prompt "[gate <name>] <summary>" is one byte over the engine's 16 KiB bound.
+modes["long-summary"] = function()
+  wf.log("before the refusal")
+  local name = "fine"
+  local prefix = "[gate " .. name .. "] "
+  return wf.gate(name, string.rep("a", 16 * 1024 - #prefix + 1))
+end
+
+-- The signal name the library exports is the one steering reads and the CLI sends.
+modes["steer-signal"] = function()
+  return wf.finish({ signal = wf.STEER_SIGNAL })
+end
+
 modes["gate-in-thunk"] = function()
   wf.log("before the refusal")
   return wf.parallel({

@@ -153,7 +153,8 @@ keeps every rule of the previous section and adds these:
   partial failure (some slots `nil`), a call whose outcome is not
   `completed`, and a missing child bundle. Expect `workflow.fail` codes from
   the library (`invalid_options`, `unsupported_option`, `agent_in_thunk`,
-  `gate_in_thunk`, `invalid_gate`, `parallel_child_failed`) in the run's recorded error with the logs. An
+  `gate_in_thunk`, `invalid_gate`, `steering_in_thunk`, `invalid_steering`,
+  `parallel_child_failed`) in the run's recorded error with the logs. An
   engine limit, such as `resource_exhausted` at the 17th call, ends the run
   with the engine's own error and no library logs; with `parallel` it
   arrives as `parallel_child_failed`.
