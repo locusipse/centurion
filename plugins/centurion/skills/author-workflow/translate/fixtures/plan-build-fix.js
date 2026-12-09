@@ -11,7 +11,8 @@ let rounds = 0
 for (let round = 1; round <= MAX_ROUNDS; round++) {
   rounds = round
   phase(`Build ${round}`)
-  built = await agent(`Build round ${round} of the plan: ${plan.findings.join('; ')}. ok-text`, { model: 'haiku', effort: 'low', tools: ['Read', 'Edit'] })
+  // Read only: the prompt carries the plan agent's output, so this call must not be given Edit or Write.
+  built = await agent(`Build round ${round} of the plan: ${plan.findings.join('; ')}. ok-text`, { model: 'haiku', effort: 'low', tools: ['Read', 'Grep'] })
   if (!built) throw new Error('build failed')
   phase(`Verify ${round}`)
   const verdict = await agent(`Verify build round ${round}. ${round < 2 ? 'ok-findings' : 'ok-verdict'}`, { model: 'haiku', effort: 'low', tools: ['Read'], schema: PLAN })

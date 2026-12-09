@@ -463,6 +463,21 @@ class ArrayConstructTest(unittest.TestCase):
         result = translate_script("const thunks = []\nconst r = await parallel([...thunks])\nreturn { r }\n")
         self.assertIn("parallel_item_not_thunk", names_of(result["problems"]))
 
+    def test_an_array_literal_with_an_item_that_may_be_missing_is_sized(self):
+        """A table with a hole at the front has no length in Lua and `js_is_array` would take it for an object."""
+        main = main_of("const xs = [args.a, 1]\nconst ys = [null, 1]\nconst zs = [1, 2]\nconst ws = [...xs, args.b]\n"
+                       "return { xs, ys, zs, ws, f: xs.flatMap(x => [x, args.c]), s: [args.a, 'b'].sort() }\n")
+        self.assertIn("xs = js_sized({args.a, 1}, 2)", main)
+        self.assertIn("ys = js_sized({nil, 1}, 2)", main)
+        self.assertIn("zs = {1, 2}", main)  # known values need no size
+        self.assertIn("{run = js_sized({args.b}, 1)}", main)
+        self.assertIn("js_sized({x, args.c}, 2)", main)
+        self.assertIn("js_sort(js_sized({args.a, \"b\"}, 2))", main)
+
+    def test_a_set_over_an_item_that_may_be_missing_is_checked_when_the_run_has_it(self):
+        main = main_of("const s = new Set([args.a, 1])\nreturn { n: s.size }\n")
+        self.assertIn("js_set_new(js_sized({args.a, 1}, 2))", main)
+
     def test_flat_map_flattens_one_level_of_arrays(self):
         main = main_of("const xs = [[1], [2, 3]]\nreturn { n: xs.flatMap(x => x) }\n")
         self.assertIn("js_flatMap(xs, function(x)", main)
@@ -693,7 +708,8 @@ class RunTest(unittest.TestCase):
                  ("then-parallel", '{"repos":["alpha","beta"]}', None),
                  ("plan-build-fix", '{"goal":"a change"}', self.check_plan_build_fix),
                  ("shapes", "{}", self.check_shapes),
-                 ("edges", "{}", self.check_edges)]
+                 ("edges", "{}", self.check_edges),
+                 ("holes", "{}", self.check_holes)]
         with TemporaryDirectory() as root:
             root = Path(root)
             repo = (root / "repo")
@@ -722,6 +738,15 @@ class RunTest(unittest.TestCase):
                     outcome = self.result_of(run)
                     self.assertIsNotNone(outcome, name + ": " + run.stdout)
                     check(outcome)
+            # A Set holds only strings, numbers and booleans: a missing item ends the run, and says so.
+            out = root / "bundle-hole-set"
+            self.assertEqual(js2lua.main([str(HERE / "fixtures" / "hole-set.js"), "--out", str(out),
+                                          "--repository", str(repo), "--name", "fixture-hole-set"]), 0)
+            self.assertEqual(self.centurion(database, "bundle", "install", str(out), **env).returncode, 0)
+            run = self.centurion(database, "run", "start", "fixture-hole-set@1", "--input", "{}", "--wait",
+                                 "--timeout", "60", "--local", **env)
+            self.assertNotIn("completed", run.stdout)
+            self.assertIn("set_of_non_primitive", run.stdout + run.stderr)
 
     def check_review(self, outcome):
         self.assertEqual(outcome["result"]["reviewed"], 3)
@@ -747,6 +772,16 @@ class RunTest(unittest.TestCase):
         self.assertTrue(result["report"].startswith('{\n  "flat": [\n    1,'))
         logged = [line for line in outcome["logs"] if line.startswith("{")]
         self.assertEqual(json.loads(logged[0])["notes"], {"alpha": "the answer", "beta": "the answer"})
+
+    def check_holes(self, outcome):
+        result = outcome["result"]
+        # An array literal that starts with null or undefined is still an array.
+        self.assertEqual(result["flatLen"], 4)
+        self.assertEqual(result["prettyNull"], '[\n  null,\n  1\n]')
+        self.assertEqual(result["prettyMissing"], '[\n  null,\n  1\n]')
+        self.assertEqual(result["spreadLen"], 3)
+        self.assertEqual(result["sortedText"], '[\n "a",\n "b",\n true\n]')
+        self.assertEqual(result["inner"], 2)
 
     def check_edges(self, outcome):
         result = outcome["result"]

@@ -1204,6 +1204,7 @@ JS_METHODS = {"map": "js_map", "filter": "js_filter", "find": "js_find", "some":
               "forEach": "js_forEach", "flatMap": "js_flatMap"}
 # The values a Set may hold (ADR-0090 section 5) and the node kinds that are never one.
 SET_VALUE_KINDS = ("str", "num", "bool", "tmpl")
+NEVER_NIL_KINDS = ("str", "num", "bool", "tmpl", "object", "array", "arrow", "fnexpr", "regex")
 NON_PRIMITIVE_KINDS = ("object", "array", "arrow", "fnexpr", "new", "regex")
 
 
@@ -1800,7 +1801,7 @@ class Translator:
                 return "json.array({})"
             if any(item["k"] == "spread" for item in node["items"]):
                 return self.spread_array(node)
-            return "{" + ", ".join(self.expr(item) for item in node["items"]) + "}"
+            return self.sized_items(node["items"])
         if k == "object":
             return self.object(node)
         if k == "typeof":
@@ -1809,6 +1810,15 @@ class Translator:
             self.problem("assignment_in_expression", node["line"])
             return "nil"
         return "nil"
+
+    def sized_items(self, items):
+        """A Lua table of the items. When an item may be nil, the table is sized with `js_sized`, because Lua has no
+        length for a table with a hole at the front and `js_is_array` would take it for an object."""
+        text = "{" + ", ".join(self.expr(item) for item in items) + "}"
+        if all(item["k"] in NEVER_NIL_KINDS for item in items):
+            return text
+        self.use("js_sized")
+        return f"js_sized({text}, {len(items)})"
 
     def identifier(self, node):
         name = node["name"]
@@ -1980,15 +1990,15 @@ class Translator:
         for item in node["items"]:
             if item["k"] == "spread":
                 if run:
-                    parts.append("{run = {" + ", ".join(run) + "}}")
+                    parts.append("{run = " + self.sized_items(run) + "}")
                     run = []
                 source = item["e"]
                 text = self.set_operand(source) if self.is_set_operand(source) else self.expr(source)
                 parts.append("{spread = " + text + "}")
             else:
-                run.append(self.expr(item))
+                run.append(item)
         if run:
-            parts.append("{run = {" + ", ".join(run) + "}}")
+            parts.append("{run = " + self.sized_items(run) + "}")
         return f"{self.use('js_spread')}({{{', '.join(parts)}}})"
 
     # calls

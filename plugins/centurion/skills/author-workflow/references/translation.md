@@ -104,8 +104,11 @@ comparator is the unsupported construct `method:sort`.
 `Object.keys` and `Object.entries` return the keys sorted, not in insertion order (`key_order`). They end the run
 through `wf.fail("object_keys_of_non_object")` for a value that is not a table.
 
-An array spread over a value that is not an array ends the run through `wf.fail("spread_of_non_array")`, where
-JavaScript would throw a `TypeError`.
+An array spread over a value that is not an array ends the run through `wf.fail("spread_of_non_array")`.
+JavaScript spreads a string into its characters and throws a `TypeError` for a number or a missing value, so a spread
+whose source may be a string fails here where JavaScript succeeds. The failure is loud. An array literal whose items
+may be missing (a variable, a member, a call) is built with its length, so a leading `null` or `undefined` stays an
+array for `flatMap`, spread, `sort`, `Set` and pretty `JSON.stringify`.
 
 ### The try fallback
 

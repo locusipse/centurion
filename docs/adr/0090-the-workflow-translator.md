@@ -141,7 +141,10 @@ Three rules refine the options.
 - An empty array literal is `json.array({})`, so a schema's `required: []` encodes as `[]`.
 - Array spread (`[a, ...b]`) and `flatMap` (one level of arrays, as JavaScript flattens) translate
   to prelude helpers. A spread over a value that is not an array ends the run through
-  `wf.fail("spread_of_non_array")`, where JavaScript throws. A helper that returns an empty array
+  `wf.fail("spread_of_non_array")`. JavaScript spreads a string into its characters and throws
+  for a number or a missing value, so a source that may be a string fails here where JavaScript
+  succeeds: the failure is loud, never a wrong result. An array literal whose items may be
+  missing is sized, so a leading `null` or `undefined` stays an array. A helper that returns an empty array
   returns one that encodes as `[]`, so an empty array and an empty object stay different. Spread in
   a call's arguments stays `spread_argument`.
 - **Sets.** A `Set` is an array without repeats, in insertion order, over strings, numbers and
