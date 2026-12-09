@@ -1,11 +1,12 @@
 # 0085 — The agent activity: headless Claude Code on any prompt in a run's worktree
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
 - Author: Claude Code agent, workspace delivery chain piece a
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: the owner
+- Accepted-on: 2026-12-08
+- Ratification: independent
+- Ratification-evidence: the owner's instruction of 2026-12-08 to accept it as written, defaults included, after [Centurion PR #83](https://github.com/locusipse/centurion/pull/83) proposed it
 
 ## Context
 

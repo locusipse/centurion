@@ -66,7 +66,7 @@ flowchart TD
   contract-resolving host surfaces.
   - `centurion.host.agent_contract` (`src/host/agent_contract.cppm`) is the
     pure contract of the agent activity
-    ([ADR-0085](adr/0085-the-agent-activity.md), proposed): the canonical
+    ([ADR-0085](adr/0085-the-agent-activity.md), accepted): the canonical
     input, result and grant-limits schemas and their digests, the validation
     of limits and of each call against its grant, the exact `claude -p` argv,
     and the parse of Claude Code's JSON stdout into a bounded outcome and
@@ -389,7 +389,7 @@ pure.
   tables live in its own SQLite file and refer to engine objects by id only
   (accepted).
 - [ADR-0085](adr/0085-the-agent-activity.md): the agent activity, headless
-  Claude Code on any prompt in a run's worktree (proposed).
+  Claude Code on any prompt in a run's worktree (accepted).
 - ADRs from the retired daemon product that still bear on this design:
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md),
   [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md).
