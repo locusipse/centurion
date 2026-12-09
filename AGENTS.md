@@ -38,7 +38,7 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
-| Dated point-in-time assessments (history) | [docs/assessments/](docs/assessments/) |
+| Dated point-in-time assessments (history) | product-workbench's [records/centurion/](https://github.com/locusipse/product-workbench/tree/main/records/centurion) |
 | Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md) |
 
 Register every new README or spec in this table or from a linked document.

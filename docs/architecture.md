@@ -332,7 +332,7 @@ What exists at `b98cb4aa`:
   workspace from arguments, contains neither filesystem nor network access
   (network posture is recorded, not enforced), and classes process runs as
   `idempotent` or `reconcilable` rather than `opaque_effect`. See the
-  [assessment](assessments/2026-12-05-pr-21-process-supervision.md). Only its
+  [assessment](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md). Only its
   supervisor came back, as the `src/libs/supervisor/` library under
   [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md), behind the
   `process.exec` capability in `src/process/`.

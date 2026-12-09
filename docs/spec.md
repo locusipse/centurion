@@ -49,7 +49,7 @@ Status (2026-12-07).
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
 | Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity ([architecture](architecture.md#tool-calls-from-the-daemon-era)) |
-| Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
+| Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md). |
 | Lua loop framework | Planned | — |
 | `centuriond` on the engine: in-process, on demand with idle cooldown, long-running | Planned | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7; engine ADR-0014 (transport) and an engine ADR for the on-demand lifecycle; [architecture](architecture.md#centuriond-and-transport) |
 | Run-event stream, TUI, web run page | Local TUI and Explorer read the daemon history. Workers can publish captured stdout and stderr for an attempt. The Explorer link action adds run or event evidence to the CI job summary. General pushed activity progress remains planned. | [Live view](#live-view), [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md) |
@@ -843,7 +843,7 @@ private).
 - The engine's [cli.md](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md),
   [protocol.md](https://github.com/locusipse/centurion-engine/blob/main/docs/protocol.md)
   and [data-model.md](https://github.com/locusipse/centurion-engine/blob/main/docs/data-model.md).
-- [The assessment of pull request #21](assessments/2026-12-05-pr-21-process-supervision.md):
+- [The assessment of pull request #21](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md):
   a dated assessment of the process-supervision branch (history).
 
 A completed headless vendor response can contribute measured tokens and cost to the session receipt. Readers find the numeric fields in `model_usage` on the recorded capability output. Missing fields are unmeasured. See [ADR-0076](adr/0076-publish-vendor-usage-in-session-receipts.md) for vendor-specific accounting.

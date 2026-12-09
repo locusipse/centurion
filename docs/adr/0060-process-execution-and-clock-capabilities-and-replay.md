@@ -45,7 +45,7 @@ What is already decided:
   ([ADR-0072](0072-whole-prompts-only-through-the-impulsor-capability.md)).
 
 Pull request #21 left a process supervisor
-([assessment](../assessments/2026-12-05-pr-21-process-supervision.md)).
+([assessment](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md)).
 It becomes this capability.
 
 ## Decision
@@ -154,7 +154,7 @@ variable outside the allowlist, and a grant naming a vendor agent.
 
 - [spec.md](../spec.md) (Capabilities and grants, The effect log, Secrets
   and retention), ADR-0063, ADR-0064, ADR-0065.
-- [Assessment of pull request #21](../assessments/2026-12-05-pr-21-process-supervision.md).
+- [Assessment of pull request #21](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md).
 - ADR-0071, ADR-0072 and ADR-0073 (the session capability); ADR-0040
   (contained execution).
 - centurion-engine: ADR-0030, ADR-0031 and ADR-0032
