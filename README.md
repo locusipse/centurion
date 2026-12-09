@@ -194,8 +194,11 @@ centurion --database /absolute/agent.db --json run start example-agent-answer \
   --input '{"question":"What does this repository do?"}' --wait --timeout 400 --local
 ```
 
-A call that does not complete is still a result: read `outcome` in the run's
-result (`blocked`, `schema_unmet`, `timed_out` and so on) before the answer.
+A call that does not complete is still a result of the activity, not an error:
+its `outcome` (`blocked`, `schema_unmet`, `timed_out` and so on) is in the
+activity's result, which `run effects` shows. The example workflow turns a
+call that did not complete into the run failure `agent_not_completed` with the
+`outcome` in its error; a completed run's result is only `{"summary": ...}`.
 
 **Inspect.** The prompt and the answer are workflow data in the run's history
 and in its effect log, so keep secrets out of both. List the calls with
@@ -218,12 +221,16 @@ SHA-256 in the result) is at `evidence/<run id>/<activity id>.cast` beside the
 worktrees root.
 
 **Clean up.** Nothing removes a worktree. After you have read or taken what
-you need from it:
+you need from it, remove the worktree, its `<root run id>.lock` file beside it
+and the run's evidence. Set `root` to `$CENTURION_WORKTREES` when it is set,
+else to `$HOME/.local/state/centurion/worktrees`:
 
 ```sh
-git -C /absolute/repository worktree remove --force "$HOME/.local/state/centurion/worktrees/ROOT_RUN_ID"
+root="${CENTURION_WORKTREES:-$HOME/.local/state/centurion/worktrees}"
+git -C /absolute/repository worktree remove --force "$root/ROOT_RUN_ID"
 git -C /absolute/repository worktree prune
-rm -r "$HOME/.local/state/centurion/evidence/RUN_ID"
+rm -f "$root/ROOT_RUN_ID.lock"
+rm -r "$(dirname "$root")/evidence/RUN_ID"
 ```
 
 **Live smoke.** Not part of any test and not yet run. It checks the points
@@ -243,9 +250,10 @@ build/debug/bin/centurion --database "$work/agent.db" --json run start example-a
   --input '{"question":"What does README.md say?"}' --wait --timeout 400 --local
 ```
 
-Expect a completed run whose result has `outcome` `completed` and a
-`structured.summary`, one `agent.run` entry in `run effects`, and the worktree
-under `$work/worktrees`.
+Expect a completed run whose result is `{"summary": ...}`. Then
+`run effects RUN` shows one `agent.run` entry with rule `once` and an output
+whose `outcome` is `completed` and which has `structured.summary`, and the
+worktree is under `$work/worktrees`.
 
 ## Link a pull-request check to Explorer
 
