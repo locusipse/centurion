@@ -67,9 +67,16 @@ flowchart TD
 - **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
   families over those runtime options, plus `version`
   ([spec](spec.md#the-centurion-command)).
-- **Capabilities** are C++ in `src/`, against the engine's interface. None
-  exists yet ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
-  proposed).
+- **Capabilities** are C++ in `src/`, against the engine's interface.
+  `process.exec` and `clock` exist in `src/process/`
+  ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
+  accepted; [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)).
+  They enforce the grant on every call and run the supervisor off the Lua
+  home thread. `centurion.process.install` registers them, with the Lua
+  activity `centurion.check@1` over `process.exec`, on the options of the
+  general `centurion` binary: one call in its `main.cpp`, beside the host's
+  composition, which it leaves as it is. The grants are checked again when a
+  root run starts, by a policy wrapped around the host's.
 - **The impulsor library** is a planned dependency. The session capability,
   which runs agent command-line calls in a virtual terminal, is implemented
   here and links impulsor for the terminal machinery: the virtual terminal,
@@ -81,6 +88,22 @@ flowchart TD
 
 ## Code layout
 
+- `src/libs/supervisor/`: `centurion.supervisor`, a library that runs one
+  command in its own process group under a deadline and returns bounded,
+  scrubbed, UTF-8 encoded output
+  ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) section 5).
+  It blocks the calling thread, uses `poll()`, and has no policy, daemon or
+  libuv. Its tests run `src/libs/supervisor/fixture`, a scriptable tool.
+- `src/process/`: the `process` domain, with `centurion.process.grants` (the
+  grant limits and their checks), `centurion.process.exec` (the `process.exec`
+  capability) and `centurion.process.clock` (the `clock` capability). It
+  runs the supervisor for each call on a thread executor of its own.
+  `centurion.process.install` adds the capabilities, the check of their
+  grants and `centurion.check@1` to a runtime's options.
+- `lua/`: the flat Lua library folder of
+  [ADR-0066](adr/0066-where-lua-files-and-the-authoring-skills-live.md).
+  `check.lua` is `centurion.check@1`; CMake embeds it in the `process`
+  library, so the binary carries it.
 - `src/host/`: `centurion.host`.
 - `src/cmds/centurion/`: the `centurion` binary.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
@@ -108,12 +131,12 @@ sequenceDiagram
     participant W as workflow (Lua, replayed)
     participant E as engine
     participant A as claude_call.lua (activity attempt)
-    participant C as process.exec (capability)
+    participant C as session.run (capability)
     participant L as effect log
 
     W->>E: call activity claude_call
     E->>A: start attempt 1
-    A->>C: run claude -p (call 1)
+    A->>C: run the agent in a virtual terminal (call 1)
     Note over A,C: an activity can call exactly the capabilities its run was granted
     C->>L: record input and output
     C-->>A: result
@@ -134,6 +157,7 @@ The retry rules are in [spec.md](spec.md#lua-activities-and-retries) and
 
 - **Centurion has a Lua library folder, flat:** one file per activity, with
   its eval beside it, for example `claude_call.lua` and `claude_call_eval.lua`.
+  It is `lua/` at the repository root, and holds `check.lua` today.
 - **An eval's data goes in a folder,** with one subfolder per eval for its
   recordings and case files, the way Go keeps fixtures in `testdata`:
   `testdata/<name>_eval/` (not final, and restructured later if it gets
@@ -147,8 +171,8 @@ The retry rules are in [spec.md](spec.md#lua-activities-and-retries) and
 | [workflow-author](../plugins/centurion/agents/workflow-author.md) | Maps a spec to Lua, writes bundle manifests and records preflight results. | The caller owns submission and live execution. |
   They version with the Lua framework and the capability list.
 
-The flat Lua library is planned. The authoring plugin lives under
-`plugins/centurion/`.
+The flat Lua library has its first file, `lua/check.lua`; the rest is planned.
+The authoring plugin lives under `plugins/centurion/`.
 
 ## centuriond and transport
 
@@ -247,7 +271,10 @@ What exists at `b98cb4aa`:
   workspace from arguments, contains neither filesystem nor network access
   (network posture is recorded, not enforced), and classes process runs as
   `idempotent` or `reconcilable` rather than `opaque_effect`. See the
-  [assessment](assessments/2026-12-05-pr-21-process-supervision.md).
+  [assessment](assessments/2026-12-05-pr-21-process-supervision.md). Only its
+  supervisor came back, as the `src/libs/supervisor/` library under
+  [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md), behind the
+  `process.exec` capability in `src/process/`.
 
 What carries over: the tool definition shape (name, version, effect class,
 capability, argument and result schemas, digest); the capability vocabulary and
@@ -302,9 +329,13 @@ pure.
 - [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): Centurion
   consumes centurion-engine; `centuriond` is rebuilt on it.
 - [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md),
-  [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
-  [ADR-0061](adr/0061-lua-evals-beside-the-code.md): model calls, the first
-  capabilities and evals (proposed).
+  [ADR-0061](adr/0061-lua-evals-beside-the-code.md): model calls and evals
+  (proposed).
+- [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)
+  (accepted; its replay sections are withdrawn) and
+  [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)
+  (accepted): the `process.exec` and `clock` capabilities, and the
+  `centurion.check@1` activity.
 - [ADR-0062](adr/0062-no-vendor-agent-activity.md) to
   [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md): the
   substrate decisions of 2026-12-05 and 2026-12-06.

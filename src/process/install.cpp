@@ -1,0 +1,98 @@
+/// @file
+/// @brief Registration of the process capabilities and the check activity.
+module centurion.process.install;
+
+import std;
+import centurion.engine.capability;
+import centurion.engine.crypto;
+import centurion.engine.extension;
+import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.process.clock;
+import centurion.process.exec;
+import centurion.process.grants;
+
+// The text of lua/check.lua, written into a generated source by CMake. `extern "C"` keeps the name out of the module.
+extern "C" {
+/// The bytes of lua/check.lua, from the generated source.
+extern char const centurion_process_check_lua[];
+/// The length of centurion_process_check_lua, without a terminator.
+extern unsigned long const centurion_process_check_lua_size;
+}
+
+namespace centurion::process {
+namespace {
+
+constexpr auto stream_schema =
+    R"({"type":"object","required":["text","truncated","lossy","bytes"],"additionalProperties":false,)"
+    R"("properties":{"text":{"type":"string"},"truncated":{"type":"boolean"},"lossy":{"type":"boolean"},)"
+    R"("bytes":{"type":"integer","minimum":0}}})";
+
+auto input_schema() -> std::string {
+  return R"({"type":"object","required":["argv"],"additionalProperties":false,"properties":{)"
+         R"("argv":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string"}},)"
+         R"("cwd":{"type":"string"},)"
+         R"("env":{"type":"object","additionalProperties":{"type":"string"}},)"
+         R"("stdin":{"type":"string"},)"
+         R"("deadline_ms":{"type":"integer","minimum":1},)"
+         R"("name":{"type":"string","maxLength":128}}})";
+}
+
+auto result_schema() -> std::string {
+  return std::format(R"({{"type":"object","required":["name","passed","exit_status","signal","timed_out","stdout","stderr"],)"
+                     R"("additionalProperties":false,"properties":{{)"
+                     R"("name":{{"type":["string","null"]}},"passed":{{"type":"boolean"}},)"
+                     R"("exit_status":{{"type":["integer","null"]}},"signal":{{"type":["integer","null"]}},)"
+                     R"("timed_out":{{"type":"boolean"}},"stdout":{},"stderr":{}}}}})",
+                     stream_schema, stream_schema);
+}
+
+} // namespace
+
+auto check_input_schema_digest() -> std::string {
+  return engine::crypto::sha256_hex(input_schema());
+}
+
+auto check_result_schema_digest() -> std::string {
+  return engine::crypto::sha256_hex(result_schema());
+}
+
+auto install(engine::extension::registry& registry, engine::runtime::runtime_options& options)
+    -> std::expected<void, engine::extension::error> {
+  auto const descriptor = engine::extension::activity_descriptor{.namespace_            = "centurion",
+                                                                 .name_                 = "check",
+                                                                 .contract_version_     = 1,
+                                                                 .input_schema_digest_  = check_input_schema_digest(),
+                                                                 .result_schema_digest_ = check_result_schema_digest(),
+                                                                 .result_nullable_      = false,
+                                                                 .effect_ = engine::store::activity_effect::idempotent,
+                                                                 .required_capabilities_   = {std::string{grants::exec_name}},
+                                                                 .max_concurrent_attempts_ = 4};
+  auto       source     = engine::extension::lua_activity_source{
+      .surface_      = "lua-5.5-activity-v1",
+      .source_       = std::string(centurion_process_check_lua, centurion_process_check_lua_size),
+      .modules_      = {},
+      .memory_bytes_ = check_memory_bytes,
+      .instructions_ = 0};
+  if (auto registered = registry.register_lua_activity(descriptor, std::move(source)); !registered) {
+    return std::unexpected(std::move(registered.error()));
+  }
+  if (auto authorized = registry.authorize(descriptor.qualified_name(), {std::string{grants::exec_name}}); !authorized) {
+    return std::unexpected(std::move(authorized.error()));
+  }
+  options.capabilities_.push_back(exec::make_capability());
+  options.capabilities_.push_back(clock::make_capability());
+  options.grant_policy_ = [previous = std::move(options.grant_policy_)](
+                              std::string_view                                 principal,
+                              std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
+    if (previous) {
+      if (auto earlier = previous(principal, grants); !earlier) {
+        return earlier;
+      }
+    }
+    return grants::check_grants(grants);
+  };
+  return {};
+}
+
+} // namespace centurion::process

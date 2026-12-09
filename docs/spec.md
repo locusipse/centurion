@@ -40,12 +40,12 @@ Status (2026-12-07).
 | Capability | Status | Reference |
 |---|---|---|
 | Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
-| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version` and `run watch` | Done (2026-12-05); no Centurion activity is registered yet | [The centurion command](#the-centurion-command) |
+| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version` and `run watch` | Done (2026-12-05). It registers `centurion.check@1`, `process.exec` and `clock` (2026-12-08) | [The centurion command](#the-centurion-command) |
 | Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md#lua-activities) |
-| Process-execution and clock capabilities (Centurion) | Planned | [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (proposed) |
+| Process-execution and clock capabilities, and the `centurion.check@1` activity (Centurion) | Built and registered in the general `centurion` command (2026-12-08): run a granted build or test command in a worktree, with grants checked at start. No replay substitute, no resource ceilings, no contained execution. The contract is ADR-0087, accepted. | [Process execution and the clock](#process-execution-and-the-clock), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (accepted), [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted) |
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
-| Backends: headless Claude Code, headless Codex, replay, Anthropic API | Planned; Claude Code, Codex and replay proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (both proposed) |
+| Backends: headless Claude Code, headless Codex, replay, Anthropic API | Planned; Claude Code and Codex proposed. Replay has no accepted design: [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) withdrew its replay sections | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md) |
 | Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity ([architecture](architecture.md#tool-calls-from-the-daemon-era)) |
 | Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
@@ -125,12 +125,22 @@ Centurion's side is [ADR-0063](adr/0063-effects-reach-the-world-through-granted-
 - **The list to start from:** process execution, HTTP, file read and clock.
   Credentials are handled inside process execution and HTTP. The set is not
   final.
-- **The first set, for the Claude and Codex activities:** process execution,
-  to launch the CLIs, and clock, to measure latency. HTTP comes with the API
-  adapter, and file read with the read-file tool. Nothing else is in C++ for
-  these activities
+- **The first set:** process execution, to run a build or a test in a run's
+  worktree, and clock. `process.exec` never launches Claude or Codex: a grant
+  that names one is refused, and the CLIs run through the session capability
+  below. A call's duration comes from the call's record in the effect log, not
+  from the clock. HTTP comes with the API adapter, and file read with the
+  read-file tool
   ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
-  proposed, has the detail).
+  accepted; [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md),
+  accepted, has the detail).
+- **A granted command is trusted with the host.** `process.exec` is not a
+  sandbox. A program in a grant runs as Centurion's user, with the host's
+  file system, network and toolchains, and can start anything it can reach,
+  including a vendor agent through an interpreter. The grant is the list of
+  what may start, and it is reviewed before a run is admitted. A bundle that
+  grants `process.exec` and calls `centurion.check` also declares each listed
+  program safe to repeat.
 - **Planned: the session capability.** Headless Claude Code and Codex calls,
   and other agent command-line tools, run through a capability that starts
   the program in a virtual terminal, supervises it and records the session.
@@ -240,6 +250,72 @@ Use `--live-terminals` to open the private read-only workflow and terminal
 feeds. After the run, `colours inspect EVIDENCE` reopens the retained
 workflow history. A successful command returns the live run ID. Workbench's
 final eval still checks the retained feature output and overlap.
+
+## Process execution and the clock
+
+**Built** in the general `centurion` command (2026-12-08). The contract is
+[ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted),
+which completes [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)
+(accepted). A run of the delivery chain uses it to run its build and tests in
+its worktree.
+
+- **`process.exec`** runs one granted command, by default `once`. The grant
+  limits name the `worktree` (an absolute directory, never a filesystem
+  root), the `programs` (absolute paths to executables, at most 64), an `env`
+  block (`allow`, `pass` and `secret` names), `max_deadline_ms` and
+  `max_output_bytes`. Unknown keys are refused. The grants are checked when a
+  root run starts, so a bad bundle fails its start with `grant_refused`, and
+  again on every call.
+- **What a call takes.** `argv`, an optional `cwd` relative to the worktree,
+  an `env` of names the grant allows, `stdin` and a `deadline_ms` within the
+  ceiling. `argv[0]` is an exact grant entry or a bare name matching exactly
+  one entry's basename; `PATH` is never searched.
+- **What it returns.** `exit_status`, `signal`, `timed_out`, and `stdout` and
+  `stderr` as `{text, truncated, lossy, bytes}`. The text is bounded by
+  `max_output_bytes` on the encoded text and is valid UTF-8. A nonzero exit is
+  a value, not a failure. A failure is `{code, message, retryable}`, never
+  retryable.
+- **The environment is closed.** The child sees the names in `pass` that are
+  set in Centurion's environment, and the names the input sets from `allow`,
+  and nothing else. Names that match `ANTHROPIC_*`, `CLAUDE_*`, `OPENAI_*` or
+  `CODEX_*` are refused in a grant. A `secret` is a `pass` name whose value is
+  scrubbed from both streams, in the value and in the record, as
+  `[redacted:NAME]`.
+- **Vendor agents are refused.** A grant whose entry, or its `realpath`, has a
+  path component `claude`, `codex`, `claude-code`, `@anthropic-ai` or
+  `@openai`, or a basename starting `claude-` or `codex-`, is refused. Agents
+  run through `session.run`.
+- **Containment.** The command runs in a new process group, with signals
+  reset and every other descriptor closed. At the deadline, on cancellation,
+  or when the leader exits with group members left, the group gets SIGTERM and
+  then, after five seconds, SIGKILL. The pipes are drained for at most 100 ms
+  once the group is gone.
+- **`clock`** is by default `run_again`. Limits and input are `{}`. It returns
+  `wall_ms` (UTC milliseconds) and `monotonic_ms`, which is comparable only
+  within one process.
+- **`centurion.check@1`** is a Lua activity over `process.exec`, in
+  [`lua/check.lua`](../lua/check.lua). It takes the `process.exec` input plus
+  an optional `name`, and returns `{name, passed, exit_status, signal,
+  timed_out, stdout, stderr}`. `passed` is an exit status of 0 without a
+  timeout. A failing command is a value; only a call that could not run raises.
+  It requires a `process.exec` grant: without one the attempt fails with
+  `capability_not_granted`.
+
+Limits, recorded and not fixed:
+
+- **Not a sandbox.** See the grants section. Network and file access are the
+  host's.
+- **A process can escape its group.** One that calls `setsid` or forks into a
+  new group outlives the call, because macOS has no subreaper. The pipes are
+  closed after 100 ms so it cannot hold the call open. Contained execution is
+  [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md)'s.
+- **The `cwd` check has a small race.** The worktree is resolved and the
+  directory opened a moment later, so a symlink swapped in between could
+  move the command's directory.
+- **The worktree is static.** The grant names one directory, which does not
+  yet follow a worktree created for each root run.
+- **No ceilings on CPU and memory** (ADR-0086, proposed on its own branch, is
+  not implemented) and no replay substitute.
 
 ## Lua activities and retries
 
@@ -387,7 +463,8 @@ vendor's agent.
 | OpenAI, OpenRouter | Other providers | Adapters behind the same interface. |
 
 The headless backends each run a stripped-down CLI as a single model call,
-through a Lua activity over the process-execution capability. Known limits of
+through the session capability ([ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md)),
+never through `process.exec`. Known limits of
 the stripped-down `claude -p` backend:
 
 - **Tool calls are lossy.** With the CLI's tools off it returns no native
@@ -692,8 +769,9 @@ private).
   how centurion pins impulsor; whether a call may be sent input, under which
   grant, and whether input may answer an approval prompt; how a recorded
   terminal session fits the effect log, the once default and replay. The ADR
-  that settles these revises
-  [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md).
+  that settles these writes the replay design that
+  [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)
+  withdrew.
 - **Who may read a run** is deferred until there is a shared server.
 
 ## Specialized documents
@@ -702,7 +780,11 @@ private).
   the content-block format, v1, and the Claude and Codex activities
   (proposed).
 - [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md):
-  the `process.exec` and `clock` capabilities and replay (proposed).
+  the `process.exec` and `clock` capabilities (accepted; its replay sections
+  are withdrawn).
+- [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md): the
+  `centurion.check@1` activity and the exact `process.exec` and `clock`
+  contracts (accepted).
 - [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):
   the session capability over the impulsor library.
 - [ADR-0061](adr/0061-lua-evals-beside-the-code.md): the eval file format and

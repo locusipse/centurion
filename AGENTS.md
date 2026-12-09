@@ -43,6 +43,14 @@ Register every new README or spec in this table or from a linked document.
 
 ## Layout
 
+- `src/libs/supervisor/`: `centurion.supervisor`, the library that runs one
+  command in its own process group under a deadline (ADR-0087), and its test
+  fixture tool.
+- `src/process/`: the `process` domain: the `process.exec` and `clock`
+  capabilities, the grant checks that go with them and `centurion.process.install`,
+  which registers them and `centurion.check@1` (ADR-0060, ADR-0087).
+- `lua/`: the flat Lua library folder (ADR-0066): `check.lua` is
+  `centurion.check@1`, embedded in the `process` library at build time.
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: the
   registry of its activities and its runtime options.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
