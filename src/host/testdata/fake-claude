@@ -45,6 +45,9 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 #   minor-only          every review answers one minor finding
 #   plan-scope-lens-once  the first answer of the first full-review lens is a blocking finding of scope plan; step reviews
 #                       and later lenses are clean
+#   spec-many           as happy, with the spec stage writing 65 more files (gen/file-001.txt ...)
+#   wide-escalate       as broken-forever, with the spec stage writing 60 more files whose paths are 100 bytes long
+#   build-wide          as happy, with each step's edit writing 40 more files (bulk/<id>-01.txt ...)
 # A `step-id=<id>` line in a build prompt names the file `<id>.txt` the edit writes, and `spec-path=<path>` names the spec.
 
 emit_text() {
@@ -93,6 +96,26 @@ case "$last" in
       path=$(line_value spec-path)
       mkdir -p "$(dirname "$path")"
       printf '# Specification\n\nWritten by the fake claude.\n' >"$path"
+      case "$scenario" in
+      spec-many)
+        i=1
+        while [ "$i" -le 65 ]; do
+          mkdir -p gen
+          printf 'file %s\n' "$i" >"gen/file-$(printf %03d "$i").txt"
+          i=$((i + 1))
+        done
+        ;;
+      wide-escalate)
+        i=1
+        mkdir -p gen
+        while [ "$i" -le 60 ]; do
+          base="gen/wide-$(printf %03d "$i")-"
+          pad=$((100 - ${#base} - 4))
+          printf 'file %s\n' "$i" >"$base$(head -c "$pad" /dev/zero | tr '\0' x).txt"
+          i=$((i + 1))
+        done
+        ;;
+      esac
       if [ "$scenario" = long-spec ]; then
         line=0
         while [ "$line" -lt 250 ]; do
@@ -115,8 +138,17 @@ case "$last" in
     write=yes
     [ "$scenario" = broken ] && [ "$stage" = build ] && write=no
     [ "$scenario" = broken-forever ] && write=no
+    [ "$scenario" = wide-escalate ] && write=no
     if [ "$write" = yes ]; then
       printf 'content of %s\n' "$id" >"$id.txt"
+      if [ "$scenario" = build-wide ]; then
+        mkdir -p bulk
+        i=1
+        while [ "$i" -le 40 ]; do
+          printf 'bulk %s\n' "$i" >"bulk/$id-$(printf %02d "$i").txt"
+          i=$((i + 1))
+        done
+      fi
     fi
     emit_text "edited"
     ;;

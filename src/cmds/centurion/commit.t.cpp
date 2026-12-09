@@ -255,10 +255,14 @@ auto agent_step() -> std::string {
   return R"({"op":"agent"})";
 }
 
-auto commit_step(std::string_view step_key, std::string_view message, std::string_view branch = "") -> std::string {
+auto commit_step(std::string_view step_key, std::string_view message, std::string_view branch = "", std::string_view base = "")
+    -> std::string {
   auto request = std::format(R"({{"step_key":{},"message":{})", quote(step_key), quote(message));
   if (!branch.empty()) {
     request += std::format(R"(,"branch":{})", quote(branch));
+  }
+  if (!base.empty()) {
+    request += std::format(R"(,"base":{})", quote(base));
   }
   return R"({"op":"commit","request":)" + request + "}}";
 }
@@ -535,12 +539,58 @@ TEST_CASE("a commit refuses a type change and more paths than a gate lists, and 
   }
   CHECK(space.git("ls-tree main CLAUDE.md").starts_with("120000 "));
 
-  // 257 new paths are more than a gate lists.
-  auto const many = space.start(steps_of({agent_step(), sh_step("i=0; while [ $i -lt 257 ]; do : > f$i.txt; i=$((i+1)); done"),
+  // 65 new paths are more than a gate lists (64).
+  auto const many = space.start(steps_of({agent_step(), sh_step("i=0; while [ $i -lt 65 ]; do : > f$i.txt; i=$((i+1)); done"),
                                           commit_step("run-1/many", "feat: many", "feat/many")}),
                                 "many");
   CHECK(many.code_ != 0);
   CHECK((many.out_ + many.err_).contains("too_many_paths"));
   CHECK(space.git("rev-list --count refs/heads/feat/many") == "2");
+#endif
+}
+
+TEST_CASE("a commit stages exactly 64 paths of 100 bytes, and refuses a longer path", "[commit]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = commit_space{};
+  // The most a gate lists: 64 paths, the longest of 100 bytes.
+  auto const fits = space.start(steps_of({agent_step(),
+                                          sh_step("i=1; while [ $i -le 61 ]; do : > f$i.txt; i=$((i+1)); done; "
+                                                  "n=$(printf 'x%.0s' $(seq 1 96)); : > $n.txt"),
+                                          commit_step("run-1/fits", "feat: fits", "feat/fits")}),
+                                "fits");
+  INFO(fits.out_ << fits.err_);
+  REQUIRE(fits.code_ == 0);
+  // The agent's own two files (NOTES.md, NEW.txt), 61 more and the one of 100 bytes.
+  auto const names = space.git("diff --name-only main refs/heads/feat/fits");
+  CHECK(std::ranges::count(names, '\n') == 63);
+
+  // A path of 101 bytes is cut in the gate's list, so the commit would stage a path the gate cannot name.
+  auto const longer = space.start(steps_of({agent_step(), sh_step("n=$(printf 'y%.0s' $(seq 1 97)); : > $n.txt"),
+                                            commit_step("run-1/long", "feat: long", "feat/long")}),
+                                  "long");
+  CHECK(longer.code_ != 0);
+  CHECK((longer.out_ + longer.err_).contains("path_not_listable"));
+  CHECK(space.git("rev-list --count refs/heads/feat/long") == "1");
+#endif
+}
+
+TEST_CASE("a commit counts the paths since the base, so several commits cannot pass what the last gate lists", "[commit]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = commit_space{};
+  auto const base  = space.git("rev-parse main");
+  // 40 paths since the base: committed. 30 more are 70 since the base, more than a gate lists, though the commit holds only 30.
+  auto const ran = space.start(steps_of({agent_step(), sh_step("i=1; while [ $i -le 40 ]; do : > a$i.txt; i=$((i+1)); done"),
+                                         commit_step("run-1/first", "feat: first", "feat/sum", base),
+                                         sh_step("i=1; while [ $i -le 30 ]; do : > b$i.txt; i=$((i+1)); done"),
+                                         commit_step("run-1/second", "feat: second", "feat/sum", base)}),
+                               "sum");
+  CHECK(ran.code_ != 0);
+  CHECK((ran.out_ + ran.err_).contains("too_many_paths"));
+  CHECK(space.git("rev-list --count refs/heads/feat/sum") == "2");
+  for (auto const& entry : fs::directory_iterator{space.worktrees()}) {
+    if (entry.is_directory()) {
+      CHECK(capture("git -C '" + entry.path().string() + "' diff --cached --name-only", space.root()).empty());
+    }
+  }
 #endif
 }

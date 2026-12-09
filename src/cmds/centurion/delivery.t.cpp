@@ -408,6 +408,12 @@ auto status_of(json::document const& document) -> std::string {
   return status;
 }
 
+/// The path the fake claude's `wide-escalate` scenario writes for file @p index: 100 bytes.
+auto wide_path(int index) -> std::string {
+  auto const base = std::format("gen/wide-{:03}-", index);
+  return base + std::string(100 - base.size() - 4, 'x') + ".txt";
+}
+
 } // namespace
 
 TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with one commit per step and no push",
@@ -744,6 +750,81 @@ TEST_CASE("a gate text of 15,000 bytes is shown whole, and a text over its limit
 #endif
 }
 
+TEST_CASE("a spec gate that would hide a changed path is not asked: the run ends and commits nothing",
+          "[delivery][chain][paths]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  // The spec stage left 66 paths in the worktree: the gate lists at most 64, so the person could not see all they approve.
+  auto const started = space.start(conductor_input("spec-many"));
+  REQUIRE(status_of(started) == "failed");
+  CHECK(string_at(started, "/error/code") == "too_many_paths");
+  CHECK(string_at(started, "/error/message").contains("64"));
+  CHECK(space.git("rev-list --count --all") == "1");
+  CHECK(space.logged("[stage:plan]") == 0);
+#endif
+}
+
+TEST_CASE("every committed path is named in the gates and in the pull request text, at 60 paths of 100 bytes",
+          "[delivery][chain][paths]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{};
+  auto const started = space.start(conductor_input("wide-escalate"));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run = string_at(started, "/id");
+  // The spec gate names the specification and each of the 60 paths, the longest 100 bytes.
+  auto const spec_gate = space.only_gate(run, "spec");
+  CHECK(spec_gate.summary_.size() <= 15000);
+  for (auto index = 1; index <= 60; ++index) {
+    CAPTURE(index);
+    CHECK(spec_gate.summary_.contains(wide_path(index)));
+  }
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  // The escalate gate carries a long account of what failed; the paths come before the diff and are never cut.
+  auto const escalate_gate = space.only_gate(run, "escalate");
+  CHECK(escalate_gate.summary_.size() <= 15000);
+  for (auto index = 1; index <= 60; ++index) {
+    CAPTURE(index);
+    CHECK(escalate_gate.summary_.contains(wide_path(index)));
+  }
+  REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
+  auto const pr_gate = space.only_gate(run, "pr");
+  CHECK(pr_gate.summary_.size() <= 15000);
+  for (auto index = 1; index <= 60; ++index) {
+    CAPTURE(index);
+    CHECK(pr_gate.summary_.contains(wide_path(index)));
+  }
+  auto const finished = space.answer(run, "pr", true);
+  REQUIRE(status_of(finished) == "completed");
+  auto const body = string_at(finished, "/result/pr_body");
+  CHECK(body.size() <= 14000);
+  for (auto index = 1; index <= 60; ++index) {
+    CAPTURE(index);
+    CHECK(body.contains(wide_path(index)));
+    CHECK(string_at(finished, std::format("/result/files/{}", index)).size() > 0);
+  }
+  CHECK_FALSE(has(finished, "/result/files/61"));
+#endif
+}
+
+TEST_CASE("build commits whose paths together pass what the pr gate lists end the run, and the last is not committed",
+          "[delivery][chain][paths]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{};
+  auto const started = space.start(conductor_input("build-wide"));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run = string_at(started, "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  // Step one adds 41 paths, 42 with the specification: it is committed. Step two would make 83: it is not.
+  auto const ended = space.answer(run, "plan", true);
+  REQUIRE(status_of(ended) == "failed");
+  CHECK(string_at(ended, "/error/code") == "too_many_paths");
+  CHECK(space.git("log --format=%s feat/chain") == "feat: add the first file\ndocs: add the specification\ninit");
+  CHECK(space.pending(run).empty());
+#endif
+}
+
 TEST_CASE("the run continues under serve after a gate, with the commit and the plan stage in the serving runtime",
           "[delivery][chain][serve]") {
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -969,5 +1050,74 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
   CHECK(string_at(pr, "/result/results/0/message").contains("USD): 0.1235"));
   CHECK_FALSE(string_at(pr, "/result/results/1/message").contains("Escalated"));
   CHECK(string_at(pr, "/result/results/1/message").contains("- r1/one: passed, commit c1"));
+#endif
+}
+
+TEST_CASE("the paths of a snapshot come before its diff in a gate text, and a snapshot a gate cannot list is named",
+          "[delivery][module][paths]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const files = [](int count, std::size_t width) {
+    auto text = std::string{"["};
+    for (auto index = 0; index < count; ++index) {
+      auto const name = std::format("dir/f{:03}-", index);
+      text += std::format(R"({}{{"path":"{}","status":"A","added":1,"removed":0}})", index == 0 ? "" : ",",
+                          name + std::string(width - name.size(), 'p'));
+    }
+    return text + "]";
+  };
+  auto const snapshot = [&](int count, std::size_t width, std::size_t diff) {
+    return std::format(R"({{"base_commit":"{}","head":"{}","files":{},"diff":"{}","truncated":true}})", std::string(40, 'a'),
+                       std::string(40, 'b'), files(count, width), std::string(diff, 'd'));
+  };
+  // 64 paths of 100 bytes with a 32 KiB diff and a 20,000-byte text before them, in a gate of 15,000 bytes.
+  auto const gate = space.module(
+      "render_gate", cases_of({std::format(R"({{"a":{{"before":"{}","snapshot":{}}},"b":15000}})", std::string(20000, 'w'),
+                                           snapshot(64, 100, 32000)),
+                               std::format(R"({{"a":{{"before":"Approve?","snapshot":{}}},"b":15000}})", snapshot(65, 20, 10))}));
+  auto const text = string_at(gate, "/result/results/0/value");
+  CHECK(text.size() <= 15000);
+  for (auto index = 0; index < 64; ++index) {
+    CAPTURE(index);
+    CHECK(text.contains(std::format("dir/f{:03}-", index)));
+  }
+  CHECK(text.find("dir/f063-") < text.find("dddd"));
+  CHECK_FALSE(has(gate, "/result/results/1/value"));
+  CHECK(string_at(gate, "/result/results/1/message").contains("too_many_paths"));
+
+  auto const problems = space.module("listing_problem", cases_of({std::format(R"({{"a":{}}})", snapshot(64, 100, 10)),
+                                                                  std::format(R"({{"a":{}}})", snapshot(65, 20, 10)),
+                                                                  std::format(R"({{"a":{}}})", snapshot(2, 101, 10))}));
+  CHECK_FALSE(has(problems, "/result/results/0/value"));
+  CHECK(string_at(problems, "/result/results/1/value") == "too_many_paths");
+  CHECK(string_at(problems, "/result/results/2/value") == "path_not_listable");
+
+  // The pull request text names every path, whatever the steps and findings before it hold.
+  auto const names = [] {
+    auto text = std::string{"["};
+    for (auto index = 0; index < 64; ++index) {
+      text += std::format("{}\"{}\"", index == 0 ? "" : ",", std::format("dir/f{:03}-", index) + std::string(88, 'p'));
+    }
+    return text + "]";
+  }();
+  auto const steps = [] {
+    auto text = std::string{"["};
+    for (auto index = 0; index < 64; ++index) {
+      text += std::format(R"({}{{"id":"r1/{}","passed":false}})", index == 0 ? "" : ",",
+                          std::string(60, 's') + std::to_string(index));
+    }
+    return text + "]";
+  }();
+  auto const pr = space.module(
+      "render_pr",
+      cases_of({std::format(
+          R"({{"a":{{"prompt":"P","branch":"b","head":"abc","verdict":"escalated","reason":"{}","rounds":1,"spend_usd":0,"acceptance":[],"steps":{},"files":{},"plan_summary":"{}","review_summary":"{}"}}}})",
+          std::string(900, 'r'), steps, names, std::string(1400, 'x'), std::string(1400, 'y'))}));
+  auto const body = string_at(pr, "/result/results/0/message");
+  CHECK(body.size() <= 14000);
+  for (auto index = 0; index < 64; ++index) {
+    CAPTURE(index);
+    CHECK(body.contains(std::format("dir/f{:03}-", index)));
+  }
 #endif
 }
