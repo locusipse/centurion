@@ -35,7 +35,7 @@ git -C extern/centurion-engine checkout <commit>
 git add extern/centurion-engine
 ```
 
-Pin a commit on the engine's `master`, or on an open engine pull request this
+Pin a commit on the engine's `main`, or on an open engine pull request this
 change depends on; say which in the pull request.
 
 ## How it builds
@@ -73,4 +73,4 @@ party.
   Centurion's activities, plus its own `version`. The database is
   `--database`, else `$CENTURION_DATABASE`, else `centurion.db`. The commands
   are documented once, in the engine's
-  [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md).
+  [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md).

@@ -24,7 +24,7 @@ gRPC contract, is at the tag `legacy/daemon-final` and its docs are in
 
 Centurion needs LLVM clang 23+ with its libc++ modules, CMake 4.5+ and Ninja.
 The default arm64 macOS build also needs Zig 0.17.1 for Impulsor. See the
-[engine toolchain guide](https://github.com/locusipse/centurion-engine/blob/master/docs/toolchain.md)
+[engine toolchain guide](https://github.com/locusipse/centurion-engine/blob/main/docs/toolchain.md)
 and [Impulsor build options](docs/impulsor.md).
 
 ```sh

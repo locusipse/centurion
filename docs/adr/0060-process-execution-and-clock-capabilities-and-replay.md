@@ -158,4 +158,4 @@ variable outside the allowlist, and a grant naming a vendor agent.
 - ADR-0071, ADR-0072 and ADR-0073 (the session capability); ADR-0040
   (contained execution).
 - centurion-engine: ADR-0030, ADR-0031 and ADR-0032
-  ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+  ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)).
