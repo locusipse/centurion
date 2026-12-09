@@ -1,0 +1,67 @@
+#!/bin/sh
+# A stand-in for `claude` in offline tests (ADR-0085). The last argument is the prompt, and a marker in it selects the
+# stdout shape: ok-text, ok-schema, schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
+# file, each call appends its working directory, its argument vector and its HOME to it. FAKE_CLAUDE_VERSION replaces the
+# version `--version` prints.
+
+if [ "$1" = "--version" ]; then
+  printf '%s (Claude Code)\n' "${FAKE_CLAUDE_VERSION:-2.1.339}"
+  exit 0
+fi
+
+for last in "$@"; do :; done
+
+if [ -n "$FAKE_CLAUDE_LOG" ]; then
+  {
+    printf 'call\n'
+    printf 'cwd=%s\n' "$(pwd -P)"
+    printf 'home=%s\n' "$HOME"
+    printf 'path=%s\n' "$PATH"
+    printf 'secret=%s\n' "${CENTURION_TEST_SECRET-unset}"
+    for arg in "$@"; do
+      printf 'arg=%s\n' "$arg"
+    done
+  } >>"$FAKE_CLAUDE_LOG"
+fi
+
+common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"duration_ms":1015,"total_cost_usd":0.0055,"usage":{"input_tokens":3,"cache_creation_input_tokens":19187,"cache_read_input_tokens":11990,"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":3}},"credential_expires_at":"2026-12-13T21:47:19.876Z"'
+
+case "$last" in
+*ok-schema*)
+  printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"raw result text","structured_output":{"colour":"teal","tags":[],"nested":{}}}\n' "$common"
+  ;;
+*schema-unmet*)
+  printf '{"type":"result","subtype":"error_max_structured_output_retries","is_error":true,%s,"permission_denials":[]}\n' "$common"
+  exit 1
+  ;;
+*answer-limit*)
+  printf '{"type":"result","subtype":"success","is_error":false,%s,"permission_denials":[],"result":"%s"}\n' "$common" "$(head -c 70000 /dev/zero | tr '\0' 'a')"
+  ;;
+*ok-text*)
+  printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"the answer"}\n' "$common"
+  ;;
+*error*)
+  printf '{"type":"result","subtype":"error_during_execution","is_error":true,%s,"permission_denials":[]}\n' "$common"
+  exit 1
+  ;;
+*budget*)
+  printf '{"type":"result","subtype":"error_max_budget_usd","is_error":true,%s,"permission_denials":[]}\n' "$common"
+  exit 1
+  ;;
+*denial*)
+  printf '{"type":"result","subtype":"success","is_error":false,%s,"permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"ls"}}],"result":"could not"}\n' "$common"
+  ;;
+*nonzero*)
+  printf '{"type":"result","subtype":"success","is_error":false,%s,"permission_denials":[],"result":"the answer"}\n' "$common"
+  exit 3
+  ;;
+*sleep*)
+  sleep 30
+  ;;
+*huge*)
+  head -c 1100000 /dev/zero | tr '\0' 'x'
+  ;;
+*garbage*)
+  printf 'this is not json\n'
+  ;;
+esac

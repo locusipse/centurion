@@ -71,8 +71,40 @@ flowchart TD
     of limits and of each call against its grant, the exact `claude -p` argv,
     and the parse of Claude Code's JSON stdout into a bounded outcome and
     answer. It runs no process and builds with or without the Impulsor
-    session library. The runner and the capability that apply it come in
-    later steps.
+    session library. The capability that applies it comes in a later step.
+  - `centurion.host.agent_run` (`src/host/agent_run.cppm`) is the runner of
+    one call. It takes an explicit scope (root run id, run and activity ids,
+    origin, deadline, cancellation) instead of the engine's capability
+    context, so it needs nothing the engine pin does not have. `run` admits
+    only origin `file` (a refusal otherwise, before any effect); resolves
+    `claude` (host option, then `CENTURION_CLAUDE`, then `PATH`, always
+    absolute) and requires version 2.1.337 or later; takes an exclusive lock
+    beside the worktree and creates or verifies `<worktrees root>/<root run
+    id>`; then runs one `claude -p` through `session_process::run` with an
+    explicit environment, a 1 MiB stdout bound, a 32 KiB cast and the smaller
+    of the call's and the attempt's deadline, and parses the stdout with
+    `agent_contract`. It blocks until the call ends, so its caller runs it on
+    a dedicated thread.
+    - The worktree root is `CENTURION_WORKTREES`, else
+      `$HOME/.local/state/centurion/worktrees`. The first call of a run tree
+      runs `git worktree add --detach <path> HEAD` with
+      `core.hooksPath=/dev/null`, `core.symlinks=false` and
+      `core.fsmonitor=false` and an explicit environment, so no repository
+      hook runs and tracked symlinks become plain files. Later calls, child
+      runs included, reuse the directory only if it is a work tree of the same
+      repository (equal real git common directory). A directory of another
+      repository is `worktree_mismatch`, one that is not a work tree
+      `worktree_failed`. Nothing removes a worktree.
+    - The evidence directory is `evidence` beside the worktrees root
+      (`$HOME/.local/state/centurion/evidence`): one cast per call at
+      `<run id>/<activity id>.cast`, with the cast's digest in the result.
+    - Calls to `session_process::run` set its `stdout_sink_` seam to receive
+      the captured stdout bytes and skip its own classification. The Colours
+      path leaves the seam empty and its receipts carry no output.
+    - Without `CENTURION_IMPULSOR_SESSION` the module is a stub: after
+      admission it reports `launch_failure` with reason `profile_unavailable`.
+    - Tests run it against `src/host/testdata/fake-claude`, a POSIX shell
+      stand-in whose prompt marker selects the stdout shape.
 - **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
   families over those runtime options, plus `version`
   ([spec](spec.md#the-centurion-command)).

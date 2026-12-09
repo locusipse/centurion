@@ -29,6 +29,12 @@ export struct request {
   std::size_t                                      stdout_limit_;    ///< Bound for unretained stdout bytes.
   std::size_t                                      recording_limit_; ///< Bound for the encoded cast.
   std::optional<observation>                       live_{};          ///< Optional live discovery and approved screen projection.
+  /// Opt-in seam for a caller that classifies its own stdout (the agent activity). When set, the complete captured
+  /// stdout bytes are handed to it once, before `run` returns, and `run` does not classify them: its outcome reports
+  /// only the lifecycle (`completed` for exit 0 with complete stdout, `nonzero_exit`, `output_limit`, `invalid_stdout`
+  /// for an incomplete capture, `timed_out`, `cancelled`). The Colours path never sets it, and its receipt never
+  /// carries output.
+  std::function<void(std::string_view)> stdout_sink_{};
 };
 
 /// The host reports lifecycle and stdout classification without returning process output.
