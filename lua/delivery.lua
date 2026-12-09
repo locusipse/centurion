@@ -1169,4 +1169,282 @@ function delivery.render_snapshot(snapshot, limit)
   return bounded(table.concat(lines, "\n"), limit)
 end
 
+---------------------------------------------------------------------------------------------------------------------
+-- The conductor (ADR-0091 section 5)
+---------------------------------------------------------------------------------------------------------------------
+
+-- The most owned child runs a tree may start over its life: the engine's fixed ceiling (engine ADR-0015), which no start
+-- profile changes. The conductor counts its stages and lenses against it.
+delivery.CHILD_CEILING = 64
+-- What the conductor itself uses around a stage: a snapshot before a gate, a commit with one retry.
+local CONDUCTOR_ATTEMPTS = 4
+delivery.CONDUCTOR_ATTEMPTS = CONDUCTOR_ATTEMPTS
+
+-- @p text without control characters (a line feed and a tab stay), cut to @p max bytes. Text that is not UTF-8 keeps only
+-- its ASCII. Blank text becomes @p fallback (default "(none)"), so the result always passes a one-line or multiline text
+-- rule that wants at least one character.
+function delivery.clean_text(text, max, fallback)
+  if type(text) ~= "string" then
+    text = ""
+  end
+  local keep_all = utf8.len(text) ~= nil
+  local out = {}
+  for index = 1, #text do
+    local byte = string.byte(text, index)
+    if byte == 9 or byte == 10 or (byte >= 32 and byte ~= 127 and (byte < 128 or keep_all)) then
+      out[#out + 1] = string.char(byte)
+    end
+  end
+  local cleaned = delivery.cut(table.concat(out), max)
+  if regex.find(cleaned, [[\S]]) == nil then
+    return fallback or "(none)"
+  end
+  return cleaned
+end
+
+-- A steering note as a stage's `notes` entry: cleaned, at most 1000 bytes, or nil when nothing is left.
+function delivery.note_text(note)
+  local cleaned = delivery.clean_text(note, 1000, "")
+  if cleaned == "" then
+    return nil
+  end
+  return cleaned
+end
+
+FIELDS.budget_usd = function(value)
+  if (math.type(value) ~= "integer" and math.type(value) ~= "float") or not (value > 0 and value <= 100) then
+    return nil, "must be a number above 0 and at most 100"
+  end
+  return value
+end
+FIELDS.max_rounds = integer_field(1, 5)
+FIELDS.attempt_budget = integer_field(1, 4096)
+FIELDS.acceptance_checks = function(value)
+  if not is_list(value) or #value < 1 or #value > 8 then
+    return nil, "must be a list of 1 to 8 checks"
+  end
+  return value
+end
+
+-- The input of the conductor (the root run of the chain): {prompt, shape, spec_path, branch, acceptance_checks,
+-- check_programs, budget_usd, max_call_usd} and optionally repository_note, max_rounds (1 to 5, default 2), fix_rounds (0
+-- to 3, default 1), attempt_budget (at most 4096, default 4096), lenses (default all three), block_on_major, model, effort,
+-- review_model, review_effort and deadline_ms. The acceptance checks are the person's: each is {name, argv} with the argv
+-- of a plan check (a bare program from check_programs, never git). The prompt and the shape together are at most 40 KiB.
+-- It returns the normalized input with its defaults, or nil and a message.
+function delivery.conductor_input(input)
+  local checked, why = read_fields(input, { "prompt", "shape", "spec_path", "branch", "acceptance_checks", "check_programs",
+    "budget_usd", "max_call_usd" },
+    { "repository_note", "max_rounds", "fix_rounds", "attempt_budget", "lenses", "block_on_major", "model", "effort",
+      "review_model", "review_effort", "deadline_ms" })
+  if checked == nil then
+    return nil, why
+  end
+  local size = #checked.prompt + #checked.shape.name + #checked.shape.instructions + #checked.shape.template
+  if size > 40960 then
+    return nil, "input prompt and shape are " .. size .. " bytes, more than 40960"
+  end
+  if #checked.check_programs < 1 then
+    return nil, "input check_programs must list at least one program"
+  end
+  if checked.max_call_usd > checked.budget_usd then
+    return nil, "input max_call_usd is more than budget_usd"
+  end
+  local programs = {}
+  for _, program in ipairs(checked.check_programs) do
+    programs[program] = true
+  end
+  local acceptance = {}
+  local names = {}
+  for index, check in ipairs(checked.acceptance_checks) do
+    local problem = check_problem(check, programs)
+    if problem then
+      return nil, "input acceptance_checks[" .. index .. "] " .. problem
+    end
+    if names[check.name] then
+      return nil, "input acceptance_checks[" .. index .. "] repeats the name " .. check.name
+    end
+    names[check.name] = true
+    local argv = {}
+    for word_index, word in ipairs(check.argv) do
+      argv[word_index] = word
+    end
+    acceptance[index] = { name = check.name, argv = array(argv) }
+  end
+  checked.acceptance_checks = array(acceptance)
+  if checked.max_rounds == nil then
+    checked.max_rounds = 2
+  end
+  if checked.fix_rounds == nil then
+    checked.fix_rounds = 1
+  end
+  if checked.attempt_budget == nil then
+    checked.attempt_budget = 4096
+  end
+  if checked.lenses == nil then
+    checked.lenses = array({ "correctness", "coverage", "risk" })
+  end
+  checked.block_on_major = checked.block_on_major == true
+  return checked
+end
+
+-- The most one stage can use, so the conductor can compare it with what is left before it starts the stage:
+-- `{calls, attempts, children}`, the agent calls (each costs at most max_call_usd), the activity attempts (every call is
+-- made with one attempt) and the owned child runs, the stage's own and its lenses'. `stage` is spec, plan, build, review,
+-- decide or acceptance. `opts`: `steps` (the steps a build runs), `fix_rounds` (default 1), `lenses` (a count) and
+-- `acceptance` (a count). It returns nil and a message for a stage it does not know.
+function delivery.stage_bounds(stage, opts)
+  opts = opts or {}
+  local fix_rounds = opts.fix_rounds
+  if fix_rounds == nil then
+    fix_rounds = 1
+  end
+  if stage == "spec" then
+    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS, children = 1 }
+  elseif stage == "plan" then
+    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS, children = 1 }
+  elseif stage == "build" then
+    local calls, attempts = 0, CONDUCTOR_ATTEMPTS
+    for _, step in ipairs(opts.steps or {}) do
+      calls = calls + 2 * (1 + fix_rounds)
+      attempts = attempts + delivery.step_attempts(step, fix_rounds)
+    end
+    return { calls = calls, attempts = attempts, children = 1 }
+  elseif stage == "review" then
+    local lenses = opts.lenses or 0
+    return { calls = lenses, attempts = 1 + lenses + CONDUCTOR_ATTEMPTS, children = 1 + lenses }
+  elseif stage == "decide" then
+    return { calls = 0, attempts = CONDUCTOR_ATTEMPTS, children = 1 }
+  elseif stage == "acceptance" then
+    return { calls = 0, attempts = opts.acceptance or 0, children = 0 }
+  end
+  return nil, "unknown stage " .. tostring(stage)
+end
+
+-- The findings that send a round back (to the build, or to the plan), as the `rework` input of a stage: `{summary,
+-- findings}`, validated. `state`: `reason`, `blocking` (the verdict's blocking findings), `acceptance` (a list of {name,
+-- passed, detail?}) and `steps` (a list of {id, passed, failure?, detail?}). Each failing acceptance check becomes a
+-- blocking finding of scope build and each failed step one of scope plan, so a rework never starts from nothing. At most 64.
+function delivery.rework_findings(state)
+  local findings = {}
+  local function add(finding)
+    if #findings < MAX_FINDINGS then
+      findings[#findings + 1] = finding
+    end
+  end
+  for _, finding in ipairs(state.blocking or {}) do
+    add({ severity = finding.severity, scope = finding.scope, title = finding.title, detail = finding.detail,
+      path = finding.path, line = finding.line })
+  end
+  for _, check in ipairs(state.acceptance or {}) do
+    if check.passed == false then
+      add({ severity = "blocking", scope = "build", title = delivery.clean_text("Acceptance check failed: " .. tostring(check.name), 190, "Acceptance check failed"),
+        detail = delivery.clean_text(check.detail or "The check did not pass.", 1900, "The check did not pass.") })
+    end
+  end
+  for _, step in ipairs(state.steps or {}) do
+    if step.passed == false then
+      add({ severity = "blocking", scope = "plan", title = delivery.clean_text("Step " .. tostring(step.id) .. " failed: " .. tostring(step.failure or "unknown"), 190, "A step failed"),
+        detail = delivery.clean_text(step.detail or "The step did not pass its checks and review after its fix passes.", 1900, "The step failed.") })
+    end
+  end
+  local summary = delivery.clean_text(state.reason or "The round did not pass.", 1900, "The round did not pass.")
+  local checked = delivery.validate_findings({ summary = summary, findings = array(findings) })
+  if checked == nil or #checked.findings == 0 then
+    checked = { summary = "The round did not pass.", findings = array({ { severity = "blocking", scope = "build",
+      title = "The round did not pass", detail = "No finding could be read; see the round's history." } }) }
+  end
+  return checked
+end
+
+-- The title and body of the pull request the last gate presents, from what the run did. `state`: prompt, branch, head,
+-- verdict ("done" or "escalated"), reason, rounds, spend_usd, spec_path, plan_summary, acceptance ({name, passed}), steps
+-- ({id, passed, commit?}), blocking (open blocking findings), review_summary and files (paths). An escalated body starts
+-- with what failed. The body is at most 12000 bytes and the title one line of at most 72. It is untrusted text.
+function delivery.render_pr(state)
+  local first = delivery.clean_text(state.prompt or "", 400, "")
+  local stop = 1
+  while stop <= #first and string.byte(first, stop) ~= 10 do
+    stop = stop + 1
+  end
+  first = string.sub(first, 1, stop - 1)
+  local title = delivery.clean_text(delivery.cut(first, 72), 72, "Change by the delivery chain")
+  if regex.find(title, [=[[\t]]=]) then
+    title = "Change by the delivery chain"
+  end
+  local lines = {}
+  local function add(text)
+    lines[#lines + 1] = text
+  end
+  if state.verdict == "escalated" then
+    add("## Escalated: the chain did not accept this change")
+    add(delivery.clean_text(state.reason or "", 1000, "The chain stopped before the change was accepted."))
+    local failing = {}
+    for _, check in ipairs(state.acceptance or {}) do
+      if check.passed == false then
+        failing[#failing + 1] = "- failing check: " .. check.name
+      end
+    end
+    for _, step in ipairs(state.steps or {}) do
+      if step.passed == false then
+        failing[#failing + 1] = "- failed step: " .. step.id
+      end
+    end
+    for _, finding in ipairs(state.blocking or {}) do
+      failing[#failing + 1] = "- open blocking finding [" .. finding.scope .. "]: " .. finding.title
+    end
+    if #failing == 0 then
+      failing[1] = "- nothing recorded as failing"
+    end
+    for _, text in ipairs(failing) do
+      add(text)
+    end
+    add("")
+  end
+  add("## Summary")
+  add(delivery.clean_text(state.prompt or "", 1500, "(no description)"))
+  add("")
+  add("## Delivery")
+  add("- verdict: " .. tostring(state.verdict))
+  add("- branch: " .. tostring(state.branch))
+  add("- head: " .. (state.head ~= nil and tostring(state.head) or "none (no worktree)"))
+  add("- rounds: " .. tostring(state.rounds))
+  add("- spend (recorded, USD): " .. tostring(math.floor((state.spend_usd or 0) * 10000 + 0.5) / 10000))
+  if state.spec_path ~= nil then
+    add("- specification: " .. state.spec_path)
+  end
+  add("")
+  add("## Acceptance checks")
+  for _, check in ipairs(state.acceptance or {}) do
+    add("- " .. check.name .. ": " .. (check.passed and "passed" or "FAILED"))
+  end
+  add("")
+  add("## Steps")
+  for _, step in ipairs(state.steps or {}) do
+    add("- " .. step.id .. ": " .. (step.passed and "passed" or "FAILED") .. (step.commit ~= nil and (", commit " .. step.commit) or ""))
+  end
+  if state.plan_summary ~= nil then
+    add("")
+    add("## Plan")
+    add(delivery.clean_text(state.plan_summary, 1500))
+  end
+  if state.review_summary ~= nil then
+    add("")
+    add("## Review")
+    add(delivery.clean_text(state.review_summary, 1500))
+  end
+  add("")
+  add("## Files changed")
+  for index, path in ipairs(state.files or {}) do
+    if index > 40 then
+      add("- ... and " .. (#state.files - 40) .. " more")
+      break
+    end
+    add("- " .. path)
+  end
+  add("")
+  add("The chain's commits carry a Centurion-Step trailer and no sign-off. The chain never pushes: push the branch and open the pull request yourself.")
+  return title, bounded(table.concat(lines, "\n"), 12000)
+end
+
 return delivery

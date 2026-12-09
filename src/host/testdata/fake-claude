@@ -42,6 +42,8 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 #   malformed-findings  every review answers a finding with a severity the schema does not have
 #   lens-blocked        the risk lens is denied a tool, so its outcome is `blocked`
 #   minor-only          every review answers one minor finding
+#   plan-scope-lens-once  the first answer of the first full-review lens is a blocking finding of scope plan; step reviews
+#                       and later lenses are clean
 # A `step-id=<id>` line in a build prompt names the file `<id>.txt` the edit writes, and `spec-path=<path>` names the spec.
 
 emit_text() {
@@ -116,6 +118,13 @@ case "$last" in
     plan-scope) emit_structured "$FINDINGS_PLAN" ;;
     malformed-findings) emit_structured "$FINDINGS_BAD" ;;
     minor-only) emit_structured "$FINDINGS_MINOR" ;;
+    plan-scope-lens-once)
+      if [ "$seen" = 0 ] && [ "$stage" = review ] && [ "$lens" = correctness ]; then
+        emit_structured "$FINDINGS_PLAN"
+      else
+        emit_structured "$FINDINGS_CLEAN"
+      fi
+      ;;
     lens-blocked)
       if [ "$lens" = risk ]; then emit_denied; else emit_structured "$FINDINGS_CLEAN"; fi
       ;;

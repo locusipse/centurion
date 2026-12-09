@@ -1,0 +1,894 @@
+// The delivery chain end to end (ADR-0091 section 5), offline: the conductor bundle and the five stage bundles from
+// plugins/centurion/delivery, installed with their placeholders filled in, started through `centurion delivery start` against
+// the fake claude, with the gates answered through `centurion gate` and the run continued in-process after each, as a person and
+// `centurion serve` would. The conductor's pure helpers in `centurion.delivery` run through a table-of-cases bundle.
+#include <catch2/catch_test_macros.hpp>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+import std;
+import centurion.cmd.centurion.application;
+import centurion.engine.async;
+import centurion.engine.extension;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.host;
+import centurion.host.agent_run;
+import centurion.process.install;
+
+namespace {
+
+namespace app    = centurion::cmd::centurion;
+namespace engine = centurion::engine;
+namespace fs     = std::filesystem;
+namespace json   = centurion::engine::json;
+
+auto quote(std::string_view text) -> std::string {
+  auto result = std::string{"\""};
+  for (auto const c : text) {
+    if (c == '"' || c == '\\') {
+      result += '\\';
+      result += c;
+    } else if (c == '\n') {
+      result += "\\n";
+    } else {
+      result += c;
+    }
+  }
+  return result + '"';
+}
+
+auto write(fs::path const& path, std::string_view text) -> void {
+  fs::create_directories(path.parent_path());
+  auto file = std::ofstream{path, std::ios::binary | std::ios::trunc};
+  file << text;
+  REQUIRE(file.good());
+}
+
+auto read(fs::path const& path) -> std::string {
+  auto file = std::ifstream{path, std::ios::binary};
+  return {std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+}
+
+auto shell(std::string const& command) -> int {
+  return std::system(command.c_str());
+}
+
+auto capture(std::string const& command, fs::path const& scratch) -> std::string {
+  auto const file = scratch / "capture.txt";
+  REQUIRE(shell("(" + command + ") > '" + file.string() + "' 2>&1") == 0);
+  auto text = read(file);
+  while (!text.empty() && text.back() == '\n') {
+    text.pop_back();
+  }
+  return text;
+}
+
+auto find_git() -> std::string {
+  auto const* path = std::getenv("PATH");
+  REQUIRE(path != nullptr);
+  auto stream = std::istringstream{path};
+  auto part   = std::string{};
+  while (std::getline(stream, part, ':')) {
+    auto const candidate = fs::path{part} / "git";
+    if (!part.empty() && fs::exists(candidate)) {
+      return candidate.string();
+    }
+  }
+  FAIL("no git on PATH");
+  return {};
+}
+
+struct outcome {
+  int         code_{};
+  std::string out_;
+  std::string err_;
+};
+
+auto parse(std::string const& text) -> json::document {
+  INFO(text);
+  auto parsed = json::document::parse(text);
+  REQUIRE(parsed.has_value());
+  return std::move(*parsed);
+}
+
+auto string_at(json::document const& document, std::string_view pointer) -> std::string {
+  CAPTURE(pointer);
+  auto found = document.root().at_pointer(pointer).and_then([](json::value v) { return v.get<std::string>(); });
+  REQUIRE(found.has_value());
+  return *found;
+}
+
+auto int_at(json::document const& document, std::string_view pointer) -> std::int64_t {
+  CAPTURE(pointer);
+  auto found = document.root().at_pointer(pointer).and_then([](json::value v) { return v.get<std::int64_t>(); });
+  REQUIRE(found.has_value());
+  return *found;
+}
+
+auto number_at(json::document const& document, std::string_view pointer) -> double {
+  CAPTURE(pointer);
+  auto found = document.root().at_pointer(pointer).and_then([](json::value v) { return v.get<double>(); });
+  REQUIRE(found.has_value());
+  return *found;
+}
+
+auto has(json::document const& document, std::string_view pointer) -> bool {
+  return document.root().at_pointer(pointer).has_value();
+}
+
+auto count_of(std::string const& haystack, std::string_view needle) -> std::size_t {
+  auto count = std::size_t{};
+  for (auto at = haystack.find(needle); at != std::string::npos; at = haystack.find(needle, at + needle.size())) {
+    ++count;
+  }
+  return count;
+}
+
+auto replace_all(std::string text, std::string_view from, std::string_view to) -> std::string {
+  for (auto at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+    text.replace(at, from.size(), to);
+  }
+  return text;
+}
+
+auto copy_bundle(fs::path const& from, fs::path const& to, std::string const& repository, std::string const& git) -> void {
+  for (auto const* file : {"bundle.json", "main.lua"}) {
+    auto text = read(from / file);
+    if (std::string_view{file} == "bundle.json") {
+      text = replace_all(std::move(text), "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH", repository);
+      text = replace_all(std::move(text), "/REPLACE/WITH/ABSOLUTE/PATH/TO/git", git);
+      text = replace_all(std::move(text), "/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM", "/bin/sh");
+    }
+    write(to / file, text);
+  }
+}
+
+struct gate_row {
+  std::string gate_;
+  std::string summary_;
+};
+
+/// A repository, the fake claude and the composition the binary builds (a main one that serves runs, and a client's), with the
+/// conductor, the five stage bundles and the test bundle for the module's cases installed.
+class chain_bench {
+  fs::path                                     _root;
+  std::string                                  _git;
+  engine::async::thread_executor               _executor;
+  engine::async::thread_executor               _client_executor;
+  std::shared_ptr<engine::extension::registry> _registry;
+  std::shared_ptr<engine::extension::registry> _client_registry;
+  engine::runtime::runtime_options             _options;
+  engine::runtime::runtime_options             _client_options;
+
+  [[nodiscard]] auto compose(engine::async::executor& executor, std::shared_ptr<engine::extension::registry>& registry) const
+      -> engine::runtime::runtime_options {
+    auto made = centurion::host::make_extensions(executor);
+    REQUIRE(made.has_value());
+    registry = std::move(*made);
+    REQUIRE(centurion::host::add_agent_activity(*registry).has_value());
+    REQUIRE(centurion::host::add_workspace_activity(*registry).has_value());
+    auto const agent = settings();
+    auto       out   = centurion::host::runtime_options(_root / "centurion.db", registry, agent);
+    auto       installed =
+        centurion::process::install(*registry, out, {.worktree_for_root_run_ = centurion::host::worktree_resolver(agent)});
+    REQUIRE(installed.has_value());
+    return out;
+  }
+
+public:
+  chain_bench() : _git(find_git()) {
+    auto pattern = (fs::temp_directory_path() / "centurion-chain-XXXXXX").string();
+    REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+    _root = fs::canonical(pattern);
+    fs::create_directories(repository());
+    write(repository() / "NOTES.md", "The colour of the sky in this repo is teal.\n");
+    REQUIRE(shell("git init -q -b main '" + repository().string() + "' && git -C '" + repository().string() +
+                  "' add -A && git -C '" + repository().string() +
+                  "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
+    _options        = compose(_executor, _registry);
+    _client_options = compose(_client_executor, _client_registry);
+    install_bundles();
+  }
+  chain_bench(chain_bench const&)                    = delete;
+  auto operator=(chain_bench const&) -> chain_bench& = delete;
+  ~chain_bench() {
+    auto error = std::error_code{};
+    fs::remove_all(_root, error);
+  }
+
+  [[nodiscard]] auto root() const -> fs::path {
+    return _root;
+  }
+  [[nodiscard]] auto repository() const -> fs::path {
+    return _root / "repo";
+  }
+  [[nodiscard]] auto log() const -> fs::path {
+    return _root / "fake.log";
+  }
+  [[nodiscard]] auto options() const -> engine::runtime::runtime_options const& {
+    return _options;
+  }
+  [[nodiscard]] auto settings() const -> centurion::host::agent_run::options {
+    auto out            = centurion::host::agent_run::options{};
+    out.claude_         = CENTURION_FAKE_CLAUDE;
+    out.worktrees_root_ = _root / "state/worktrees";
+    out.evidence_root_  = _root / "state/evidence";
+    out.environment_    = {{"FAKE_CLAUDE_LOG", log().string()}, {"FAKE_CLAUDE_STATE", (_root / "fake-state").string()}};
+    return out;
+  }
+
+  /// The occurrences of @p needle in the fake's log: its launches and what each was asked.
+  [[nodiscard]] auto logged(std::string_view needle) const -> std::size_t {
+    return count_of(read(log()), needle);
+  }
+
+  /// A git command in the shared repository, printed.
+  [[nodiscard]] auto git(std::string const& words) const -> std::string {
+    return capture("git -C '" + repository().string() + "' " + words, _root);
+  }
+
+  [[nodiscard]] auto cli(std::vector<std::string> words, bool as_client = false) const -> outcome {
+    words.insert(words.begin(), {"centurion", "--database", (_root / "centurion.db").string()});
+    auto pointers = std::vector<char const*>{};
+    for (auto const& word : words) {
+      pointers.push_back(word.c_str());
+    }
+    auto application = app::make_application(as_client ? _client_options : _options);
+    REQUIRE(application.has_value());
+    auto out  = std::ostringstream{};
+    auto err  = std::ostringstream{};
+    auto code = application->run(pointers, out, err);
+    return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+  }
+
+  /// Starts the conductor with `delivery start` and returns where it first stopped (the spec gate).
+  [[nodiscard]] auto start(std::string const& input, std::string const& key = "chain-1") const -> json::document {
+    auto const ran = cli({"--json", "delivery", "start", "centurion-delivery-conductor", "--input", input, "--wait", "--timeout",
+                          "120", "--local", "--key", key});
+    INFO(ran.out_ << ran.err_);
+    auto document = parse(ran.out_);
+    last_run_     = string_at(document, "/id");
+    return document;
+  }
+
+  /// Evaluates the run in-process until it waits again or ends, as `centurion serve` would, and shows it.
+  [[nodiscard]] auto advance(std::string const& run) const -> json::document {
+    {
+      auto host = engine::runtime::runtime::open(_options);
+      REQUIRE(host.has_value());
+      REQUIRE(host->recover().has_value());
+      auto const waited = host->run_until_settled(run, std::chrono::seconds{180});
+      REQUIRE(waited.has_value());
+    }
+    auto const shown = cli({"--json", "run", "show", run});
+    INFO(shown.out_ << shown.err_);
+    REQUIRE(shown.code_ == 0);
+    return parse(shown.out_);
+  }
+
+  /// The gates a person can answer now.
+  [[nodiscard]] auto pending(std::string const& run, bool as_client = false) const -> std::vector<gate_row> {
+    auto const listed = cli({"--json", "gate", "list", run}, as_client);
+    INFO(listed.out_ << listed.err_);
+    REQUIRE(listed.code_ == 0);
+    auto const rows = parse(listed.out_);
+    auto       out  = std::vector<gate_row>{};
+    for (auto index = 0; has(rows, std::format("/{}/gate", index)); ++index) {
+      out.push_back({string_at(rows, std::format("/{}/gate", index)), string_at(rows, std::format("/{}/summary", index))});
+    }
+    return out;
+  }
+
+  /// The one pending gate, which must be named @p name.
+  [[nodiscard]] auto only_gate(std::string const& run, std::string_view name) const -> gate_row {
+    auto const gates = pending(run);
+    REQUIRE(gates.size() == 1);
+    REQUIRE(gates.front().gate_ == name);
+    return gates.front();
+  }
+
+  /// Answers the run's one pending gate and continues the run to its next stop.
+  [[nodiscard]] auto answer(std::string const& run, std::string_view name, bool approve, std::string const& reason = "") const
+      -> json::document {
+    static_cast<void>(only_gate(run, name));
+    auto const key = std::format("answer-{}", ++_answers);
+    auto const out =
+        approve ? cli({"gate", "approve", run, "--gate", std::string{name}, "--note", "approved in the test", "--key", key})
+                : cli({"gate", "reject", run, "--gate", std::string{name}, "--reason", reason, "--key", key});
+    INFO(out.out_ << out.err_);
+    REQUIRE(out.code_ == 0);
+    return advance(run);
+  }
+
+  /// The recorded capability calls of the last run and of every run under it, as `run effects --json` prints them.
+  [[nodiscard]] auto effects() const -> std::string {
+    auto const listed = cli({"--json", "run", "list", "--all"});
+    REQUIRE(listed.code_ == 0);
+    auto const rows = parse(listed.out_);
+    auto       text = std::string{};
+    for (auto index = 0;; ++index) {
+      auto const root = rows.root().at_pointer(std::format("/{}/root_run_id", index)).and_then([](json::value v) {
+        return v.get<std::string>();
+      });
+      if (!root.has_value()) {
+        break;
+      }
+      if (*root != last_run_) {
+        continue;
+      }
+      auto const shown = cli({"--json", "run", "effects", string_at(rows, std::format("/{}/id", index))});
+      INFO(shown.out_ << shown.err_);
+      REQUIRE(shown.code_ == 0);
+      text += shown.out_;
+    }
+    return text;
+  }
+
+  /// A table of cases for one function of the module: `{a, b}` each, called as fn(a, b).
+  [[nodiscard]] auto module(std::string const& fn, std::string const& cases) const -> json::document {
+    auto const ran =
+        cli({"--json", "run", "start", "delivery-module", "--input", std::format(R"({{"fn":{},"cases":{}}})", quote(fn), cases),
+             "--wait", "--timeout", "60", "--local", "--key", "module-" + fn});
+    INFO(ran.out_ << ran.err_);
+    REQUIRE(ran.code_ == 0);
+    auto document = parse(ran.out_);
+    REQUIRE(string_at(document, "/status") == "completed");
+    return document;
+  }
+
+  /// Installs one of the authoring plugin's examples with its placeholders filled in, as its reader would.
+  void install_example(std::string const& name) const {
+    auto const directory = _root / "examples";
+    copy_bundle(fs::path{CENTURION_EXAMPLES} / name, directory / name, repository().string(), _git);
+    auto const installed = cli({"bundle", "install", directory.string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
+  }
+
+  mutable std::string last_run_;
+
+private:
+  mutable int _answers = 0;
+
+  void install_bundles() const {
+    auto const bundles  = _root / "bundles";
+    auto const delivery = fs::path{CENTURION_DELIVERY_BUNDLES};
+    for (auto const* stage : {"conductor", "spec", "plan", "build", "review", "decide"}) {
+      copy_bundle(delivery / stage, bundles / (std::string{"delivery-"} + stage), repository().string(), _git);
+    }
+    copy_bundle(fs::path{CENTURION_TEST_BUNDLES} / "delivery-module", bundles / "delivery-module", repository().string(), _git);
+    copy_bundle(CENTURION_AGENT_CALL, bundles / "agent-call", repository().string(), _git);
+    auto const installed = cli({"bundle", "install", bundles.string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
+  }
+};
+
+constexpr auto shape = std::string_view{R"({"name":"lightweight","instructions":"One short document.","template":"# Spec\n"})"};
+constexpr auto both_files =
+    std::string_view{R"([{"name":"files-exist","argv":["sh","-c","test -f one.txt && test -f two.txt"]}])"};
+
+/// The conductor's input: the task carries the fake claude's scenario, @p extra is more members (with a leading comma).
+auto conductor_input(std::string_view scenario, std::string_view extra = "", std::string_view acceptance = both_files)
+    -> std::string {
+  return std::format(R"({{"prompt":{},"shape":{},"spec_path":"docs/spec.md","branch":"feat/chain","acceptance_checks":{},)"
+                     R"("check_programs":["sh"],"budget_usd":20,"max_call_usd":0.5{}}})",
+                     quote(std::format("Add two files. @fake:{}", scenario)), shape, acceptance, extra);
+}
+
+/// Every word that would be a fetch, a push or a remote, and every git call that does not carry the fixed prefix.
+void check_no_network_git(std::string const& effects) {
+  for (auto const* word : {"fetch", "push", "pull", "remote", "clone", "--signoff", "--amend", "--force", "reset"}) {
+    CAPTURE(word);
+    CHECK(count_of(effects, "\"" + std::string{word} + "\"") == 0);
+  }
+  CHECK(count_of(effects, R"("-s")") == 0);
+  auto const git_calls = count_of(effects, R"("argv":["git")");
+  CHECK(git_calls > 0);
+  CHECK(count_of(effects, R"("argv":["git","-c","core.hooksPath=/dev/null")") == git_calls);
+}
+
+auto status_of(json::document const& document) -> std::string {
+  auto status = string_at(document, "/status");
+  if (status == "failed") {
+    auto const code = document.root().at_pointer("/error/code").and_then([](json::value v) { return v.get<std::string>(); });
+    auto const message =
+        document.root().at_pointer("/error/message").and_then([](json::value v) { return v.get<std::string>(); });
+    UNSCOPED_INFO("the run failed: " << code.value_or("?") << ": " << message.value_or("?"));
+  }
+  return status;
+}
+
+} // namespace
+
+TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with one commit per step and no push",
+          "[delivery][chain][happy]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{};
+  auto const started = space.start(conductor_input("happy"));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run = string_at(started, "/id");
+
+  // The spec gate shows the file; a rejected or an approved answer is the person's. Approve commits the specification.
+  auto const spec_gate = space.only_gate(run, "spec");
+  CHECK(spec_gate.summary_.contains("docs/spec.md"));
+  CHECK(spec_gate.summary_.contains("The specification covers two files."));
+  CHECK(space.git("rev-list --count --all") == "1");
+  auto const planned = space.answer(run, "spec", true);
+  REQUIRE(status_of(planned) == "waiting_user");
+  CHECK(space.git("log --format=%s feat/chain") == "docs: add the specification\ninit");
+
+  // The plan gate shows the plan digest.
+  auto const plan_gate = space.only_gate(run, "plan");
+  CHECK(plan_gate.summary_.contains("Add two files."));
+  CHECK(plan_gate.summary_.contains("[one] Add the first file"));
+  auto const built = space.answer(run, "plan", true);
+  REQUIRE(status_of(built) == "waiting_user");
+
+  // The build ran, the person's acceptance check passed, the review was clean: the pr gate presents the branch.
+  auto const pr_gate = space.only_gate(run, "pr");
+  CHECK(pr_gate.summary_.contains("Verdict: done"));
+  CHECK(pr_gate.summary_.contains("Branch feat/chain"));
+  CHECK(pr_gate.summary_.contains("files-exist: passed"));
+  CHECK(space.git("log --format=%s feat/chain") ==
+        "feat: add the second file\nfeat: add the first file\ndocs: add the specification\ninit");
+  CHECK(space.git("rev-list --count main") == "1");
+
+  auto const finished = space.answer(run, "pr", true);
+  INFO(finished.root().at_pointer("/result").has_value());
+  REQUIRE(status_of(finished) == "completed");
+  CHECK(string_at(finished, "/result/actor") == "centurion-delivery-conductor@1");
+  CHECK(string_at(finished, "/result/verdict") == "done");
+  CHECK(string_at(finished, "/result/branch") == "feat/chain");
+  CHECK(string_at(finished, "/result/head") == space.git("rev-parse refs/heads/feat/chain"));
+  CHECK(string_at(finished, "/result/pr_title") == "Add two files. @fake:happy");
+  CHECK(string_at(finished, "/result/pr_body").contains("- files-exist: passed"));
+  CHECK(string_at(finished, "/result/pr_body").contains("- r1/two: passed, commit "));
+  CHECK_FALSE(string_at(finished, "/result/pr_body").contains("Escalated"));
+  CHECK(int_at(finished, "/result/rounds") == 1);
+  CHECK(int_at(finished, "/result/plan_revisions") == 1);
+  CHECK(number_at(finished, "/result/spend_usd") > 0.03);
+  CHECK(string_at(finished, "/result/files/0").size() > 0);
+
+  // One spec call, one plan call, per step an edit and a step review, and three lenses.
+  CHECK(space.logged("[stage:spec]") == 1);
+  CHECK(space.logged("[stage:plan]") == 1);
+  CHECK(space.logged("[stage:build]") == 2);
+  CHECK(space.logged("[stage:build-review]") == 2);
+  CHECK(space.logged("[stage:review]") == 3);
+  CHECK(space.logged("[stage:build-fix]") == 0);
+  // The worktree and its branch are the run's; the commits carry the step trailers and no sign-off.
+  auto const message = space.git("log -1 --format=%B refs/heads/feat/chain");
+  CHECK(message.contains("Centurion-Step: feat/chain/p1/r1/two"));
+  CHECK_FALSE(message.contains("Signed-off-by"));
+  CHECK(space.git("log --format=%B refs/heads/feat/chain~2").contains("Centurion-Step: feat/chain/spec"));
+  check_no_network_git(space.effects());
+#endif
+}
+
+TEST_CASE("a blocking finding sends the round back to the build, and the second round is clean and done",
+          "[delivery][chain][rework]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("block-once")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const pr_gate = space.only_gate(run, "pr");
+  CHECK(pr_gate.summary_.contains("Verdict: done"));
+
+  auto const finished = space.answer(run, "pr", true);
+  REQUIRE(status_of(finished) == "completed");
+  CHECK(string_at(finished, "/result/verdict") == "done");
+  CHECK(int_at(finished, "/result/rounds") == 2);
+  // Step one's review blocked once and a fix pass answered it; the full review blocked once and a second round built the
+  // rework step, which the plan's checks and a clean review passed.
+  CHECK(space.logged("[stage:build-fix]") == 1);
+  CHECK(space.logged("step-id=rework") >= 2);
+  CHECK(space.logged("[stage:review]") == 6);
+  CHECK(
+      space.git("log --format=%s feat/chain") ==
+      "fix: address the review findings\nfeat: add the second file\nfeat: add the first file\ndocs: add the specification\ninit");
+  CHECK(string_at(finished, "/result/pr_body").contains("- r2/rework: passed, commit "));
+  CHECK(space.git("log -1 --format=%B refs/heads/feat/chain").contains("Centurion-Step: feat/chain/p1/r2/rework"));
+  check_no_network_git(space.effects());
+#endif
+}
+
+TEST_CASE("a plan-scope finding sends the run back through the plan stage and a second plan gate", "[delivery][chain][replan]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("plan-scope-lens-once")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  auto const first = space.only_gate(run, "plan");
+  CHECK(first.summary_.contains("plan revision 1"));
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+
+  // The full review found the plan wrong: the plan stage runs again with the finding, and the person is asked again.
+  auto const second = space.only_gate(run, "plan");
+  CHECK(second.summary_.contains("plan revision 2"));
+  CHECK(space.logged("[stage:plan]") == 2);
+  CHECK(space.logged("Why the plan is being made again") == 1);
+  CHECK(space.logged("The plan misses a requirement") >= 1);
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+
+  CHECK(space.only_gate(run, "pr").summary_.contains("Verdict: done"));
+  auto const finished = space.answer(run, "pr", true);
+  REQUIRE(status_of(finished) == "completed");
+  CHECK(int_at(finished, "/result/rounds") == 2);
+  CHECK(int_at(finished, "/result/plan_revisions") == 2);
+  // The second plan's steps found their files already committed: its commits repeat the tree and add nothing.
+  CHECK(space.git("rev-list --count feat/chain") == "4");
+  CHECK(space.git("log -1 --format=%B refs/heads/feat/chain~0").contains("Centurion-Step: feat/chain/p1/r1/two"));
+  check_no_network_git(space.effects());
+#endif
+}
+
+TEST_CASE("when the rounds run out the chain escalates, and approve presents the branch with the verdict escalated",
+          "[delivery][chain][escalate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("broken-forever")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  // Round 1: step one never passes its check, the build stops, and the plan is made again.
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  CHECK(space.only_gate(run, "plan").summary_.contains("plan revision 2"));
+  // Round 2 ends the same way, and there is no round left.
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const gate = space.only_gate(run, "escalate");
+  CHECK(gate.summary_.contains("The chain stops here"));
+  CHECK(gate.summary_.contains("round 2 of 2 ends with rework_plan"));
+  CHECK(gate.summary_.contains("failed step: one"));
+  CHECK(gate.summary_.contains("failing check: files-exist"));
+
+  REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
+  auto const pr_gate = space.only_gate(run, "pr");
+  CHECK(pr_gate.summary_.contains("Verdict: escalated"));
+  auto const finished = space.answer(run, "pr", true);
+  REQUIRE(status_of(finished) == "completed");
+  CHECK(string_at(finished, "/result/verdict") == "escalated");
+  CHECK(int_at(finished, "/result/rounds") == 2);
+  auto const body = string_at(finished, "/result/pr_body");
+  CHECK(body.starts_with("## Escalated: the chain did not accept this change"));
+  CHECK(body.contains("- failed step: r1/one"));
+  CHECK(body.contains("- failing check: files-exist"));
+  // Only the specification was committed: no step passed.
+  CHECK(space.git("log --format=%s feat/chain") == "docs: add the specification\ninit");
+  check_no_network_git(space.effects());
+#endif
+}
+
+TEST_CASE("a rejected escalation ends the run with its reason", "[delivery][chain][escalate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("broken-forever", R"(,"max_rounds":1)")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  static_cast<void>(space.only_gate(run, "escalate"));
+  auto const ended = space.answer(run, "escalate", false, "not worth a branch");
+  REQUIRE(status_of(ended) == "failed");
+  CHECK(string_at(ended, "/error/code") == "escalation_rejected");
+  CHECK(string_at(ended, "/error/message").contains("not worth a branch"));
+#endif
+}
+
+TEST_CASE("a rejected spec gate ends the run with the reason and commits nothing", "[delivery][chain][gates]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("happy")), "/id");
+  auto const ended = space.answer(run, "spec", false, "the spec misses the error cases");
+  REQUIRE(status_of(ended) == "failed");
+  CHECK(string_at(ended, "/error/code") == "spec_rejected");
+  CHECK(string_at(ended, "/error/message").contains("the spec misses the error cases"));
+  CHECK(space.git("rev-list --count --all") == "1");
+  CHECK(space.logged("[stage:plan]") == 0);
+#endif
+}
+
+TEST_CASE("a rejected plan gate and a rejected pr gate end the run with their reasons", "[delivery][chain][gates]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  {
+    auto const space = chain_bench{};
+    auto const run   = string_at(space.start(conductor_input("happy")), "/id");
+    REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+    auto const ended = space.answer(run, "plan", false, "too many steps");
+    REQUIRE(status_of(ended) == "failed");
+    CHECK(string_at(ended, "/error/code") == "plan_rejected");
+    CHECK(string_at(ended, "/error/message").contains("too many steps"));
+    CHECK(space.logged("[stage:build]") == 0);
+  }
+  {
+    auto const space = chain_bench{};
+    auto const run   = string_at(space.start(conductor_input("happy")), "/id");
+    REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+    REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+    auto const ended = space.answer(run, "pr", false, "needs a squash first");
+    REQUIRE(status_of(ended) == "failed");
+    CHECK(string_at(ended, "/error/code") == "pr_rejected");
+    CHECK(string_at(ended, "/error/message").contains("needs a squash first"));
+    // The branch stays for the person.
+    CHECK(space.git("rev-list --count feat/chain") == "4");
+  }
+#endif
+}
+
+TEST_CASE("a malformed plan stops the run before the plan gate", "[delivery][chain][plan]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("bad-plan")), "/id");
+  auto const ended = space.answer(run, "spec", true);
+  REQUIRE(status_of(ended) == "failed");
+  CHECK(string_at(ended, "/error/code") == "invalid_plan");
+  CHECK(string_at(ended, "/error/message").contains("git"));
+  CHECK(space.pending(run).empty());
+  CHECK(space.logged("[stage:build]") == 0);
+#endif
+}
+
+TEST_CASE("the spend bound escalates before a stage that might not fit, and the engine never fails the run",
+          "[delivery][chain][bounds]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  // Eight build calls at up to 0.5 USD each cannot fit in a budget of 1 USD.
+  auto const input = std::format(R"({{"prompt":"Add two files. @fake:happy","shape":{},"spec_path":"docs/spec.md",)"
+                                 R"("branch":"feat/chain","acceptance_checks":{},"check_programs":["sh"],)"
+                                 R"("budget_usd":1,"max_call_usd":0.5}})",
+                                 shape, both_files);
+  auto const run   = string_at(space.start(input), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  auto const escalated = space.answer(run, "plan", true);
+  REQUIRE(status_of(escalated) == "waiting_user");
+  auto const gate = space.only_gate(run, "escalate");
+  CHECK(gate.summary_.contains("the build stage could cost up to 4 USD"));
+  CHECK(gate.summary_.contains("over the budget of 1 USD"));
+  CHECK(space.logged("[stage:build]") == 0);
+  auto const finished = space.answer(run, "escalate", true);
+  REQUIRE(status_of(finished) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "pr", true)) == "completed");
+#endif
+}
+
+TEST_CASE("the attempt bound escalates before the round that would pass it", "[delivery][chain][bounds]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  // Round 1 reserves 47 of 60 attempts (spec 5, plan 5, build 24, acceptance 1, review 8, decide 4); the rework build needs 16.
+  auto const run = string_at(space.start(conductor_input("block-once", R"(,"attempt_budget":60)")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const gate = space.only_gate(run, "escalate");
+  CHECK(gate.summary_.contains("the build stage needs up to 16 attempts with 47 used, over the 60 the run may use"));
+  CHECK(gate.summary_.contains("The file is wrong"));
+  REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
+  auto const finished = space.answer(run, "pr", true);
+  REQUIRE(status_of(finished) == "completed");
+  CHECK(string_at(finished, "/result/verdict") == "escalated");
+  CHECK(string_at(finished, "/result/pr_body").contains("- open blocking finding [build]: The file is wrong"));
+  CHECK(int_at(finished, "/result/rounds") == 1);
+#endif
+}
+
+TEST_CASE("a steering note reaches the next stage's prompt", "[delivery][chain][steering]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("happy")), "/id");
+  REQUIRE(space.logged("steer the plan toward two small steps") == 0);
+  auto const sent = space.cli({"steer", run, "steer the plan toward two small steps"});
+  INFO(sent.out_ << sent.err_);
+  REQUIRE(sent.code_ == 0);
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  // The conductor drained the note before the plan stage, and the plan prompt carries it.
+  CHECK(space.logged("## Notes from the person steering the run") >= 1);
+  CHECK(space.logged("- steer the plan toward two small steps") >= 1);
+#endif
+}
+
+TEST_CASE("the run continues under serve after a gate, with the commit and the plan stage in the serving runtime",
+          "[delivery][chain][serve]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("happy")), "/id");
+  auto const gate  = space.only_gate(run, "spec");
+  REQUIRE(space.cli({"gate", "approve", run, "--key", "serve-1"}, true).code_ == 0);
+
+  // `serve` opens a runtime from the application's base options, recovers and starts it.
+  auto host = engine::runtime::runtime::open(space.options());
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  REQUIRE(host->start().has_value());
+  auto reached = false;
+  for (auto tries = 0; tries < 600 && !reached; ++tries) {
+    auto const gates = space.pending(run, true);
+    reached          = gates.size() == 1 && gates.front().gate_ == "plan";
+    if (!reached) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    }
+  }
+  static_cast<void>(host->stop());
+  REQUIRE(reached);
+  CHECK(space.git("log --format=%s feat/chain") == "docs: add the specification\ninit");
+  CHECK(gate.summary_.contains("docs/spec.md"));
+#endif
+}
+
+TEST_CASE("the conductor refuses an input outside its bounds before it starts a stage", "[delivery][chain][input]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{};
+  auto const refused = [&](std::string const& input) {
+    auto const ran = space.cli({"--json", "delivery", "start", "centurion-delivery-conductor", "--input", input, "--wait",
+                                "--timeout", "60", "--local", "--key", "bad-" + std::to_string(std::hash<std::string>{}(input))});
+    INFO(ran.out_ << ran.err_);
+    return ran.out_ + ran.err_;
+  };
+  // No acceptance checks, a check that runs git, a program that is not granted, an unknown key and too many rounds.
+  CHECK(refused(conductor_input("happy", "", "[]")).contains("invalid_input"));
+  CHECK(refused(conductor_input("happy", "", R"([{"name":"g","argv":["git","status"]}])")).contains("invalid_input"));
+  CHECK(refused(conductor_input("happy", "", R"([{"name":"g","argv":["make","test"]}])")).contains("invalid_input"));
+  CHECK(refused(conductor_input("happy", R"(,"push":true)")).contains("invalid_input"));
+  CHECK(refused(conductor_input("happy", R"(,"max_rounds":6)")).contains("invalid_input"));
+  CHECK(space.logged("[stage:spec]") == 0);
+  CHECK(space.git("rev-list --count --all") == "1");
+#endif
+}
+
+// The authoring plugin's example of one stage on its own: an agent edit, wf.changes, one gate and the steering drain. It installs
+// with its placeholders filled in, holds at the gate, and finishes with the files the agent changed and the note sent to it.
+TEST_CASE("the hold-for-review example holds at its gate and finishes with the changes and the steering note",
+          "[delivery][example]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  space.install_example("hold-for-review");
+  auto const ran = space.cli({"--json", "delivery", "start", "example-hold-for-review", "--input", R"({"task":"edit-files"})",
+                              "--wait", "--timeout", "60", "--local", "--key", "example-1"});
+  INFO(ran.out_ << ran.err_);
+  auto const waiting = parse(ran.out_);
+  REQUIRE(status_of(waiting) == "waiting_user");
+  auto const run  = string_at(waiting, "/id");
+  auto const gate = space.only_gate(run, "review");
+  CHECK(gate.summary_.contains("The agent changed 3 file(s):"));
+  CHECK(gate.summary_.contains("M NOTES.md"));
+  CHECK(gate.summary_.contains("? NEW.txt"));
+  REQUIRE(space.cli({"steer", run, "keep it small"}).code_ == 0);
+  auto const finished = space.answer(run, "review", true);
+  REQUIRE(status_of(finished) == "completed");
+  CHECK(string_at(finished, "/result/result/files/1") == "M NOTES.md");
+  CHECK(string_at(finished, "/result/result/notes/0") == "keep it small");
+  CHECK(number_at(finished, "/result/result/cost_usd") > 0);
+  // The edit is in the run's worktree: the shared repository holds no commit of it.
+  CHECK(space.git("rev-list --count --all") == "1");
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The conductor's helpers in centurion.delivery, as tables of cases.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+auto cases_of(std::initializer_list<std::string> cases) -> std::string {
+  auto text = std::string{"["};
+  for (auto const& one : cases) {
+    text += (text.size() > 1 ? "," : "") + one;
+  }
+  return text + "]";
+}
+
+auto input_case(std::string_view mutate = "") -> std::string {
+  return std::format(R"({{"a":{}}})", conductor_input("happy", mutate));
+}
+
+} // namespace
+
+TEST_CASE("conductor_input normalizes the defaults and refuses what leaves its bounds", "[delivery][module]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const doc   = space.module(
+      "conductor_input",
+      cases_of({
+          input_case(),
+          input_case(R"(,"max_rounds":5,"fix_rounds":0,"attempt_budget":100,"lenses":["risk"],"block_on_major":true)"),
+          input_case(R"(,"max_rounds":0)"),
+          input_case(R"(,"fix_rounds":4)"),
+          input_case(R"(,"attempt_budget":5000)"),
+          input_case(R"(,"lenses":[])"),
+          input_case(R"(,"lenses":["style"])"),
+          input_case(R"(,"unknown":1)"),
+          input_case(R"(,"max_call_usd":30)"),
+          R"({"a":"not an object"})",
+          std::format(R"({{"a":{}}})",
+                      conductor_input("happy", "", R"([{"name":"a","argv":["sh"]},{"name":"a","argv":["sh"]}])")),
+          std::format(R"({{"a":{}}})", conductor_input("happy", "", R"([{"name":"a","argv":["/bin/sh"]}])")),
+          std::format(R"({{"a":{}}})", conductor_input("happy", "", R"([{"name":"a","argv":["sh"],"extra":1}])")),
+      }));
+  auto const value = [&](int index, std::string_view tail) { return std::format("/result/results/{}/value{}", index, tail); };
+  CHECK(int_at(doc, value(0, "/max_rounds")) == 2);
+  CHECK(int_at(doc, value(0, "/fix_rounds")) == 1);
+  CHECK(int_at(doc, value(0, "/attempt_budget")) == 4096);
+  CHECK(string_at(doc, value(0, "/lenses/2")) == "risk");
+  CHECK(string_at(doc, value(0, "/acceptance_checks/0/name")) == "files-exist");
+  CHECK(int_at(doc, value(1, "/max_rounds")) == 5);
+  CHECK(int_at(doc, value(1, "/fix_rounds")) == 0);
+  CHECK(string_at(doc, value(1, "/lenses/0")) == "risk");
+  for (auto index = 2; index <= 12; ++index) {
+    CAPTURE(index);
+    CHECK_FALSE(has(doc, value(index, "")));
+    CHECK_FALSE(string_at(doc, std::format("/result/results/{}/message", index)).empty());
+  }
+  CHECK(string_at(doc, "/result/results/7/message").contains("unknown input key unknown"));
+  CHECK(string_at(doc, "/result/results/10/message").contains("repeats the name a"));
+  CHECK(string_at(doc, "/result/results/11/message").contains("bare program name"));
+  CHECK(string_at(doc, "/result/results/12/message").contains("unknown key extra"));
+#endif
+}
+
+TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their bounds", "[delivery][module]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const step  = R"({"id":"s","title":"T","instructions":"I","commit":"c","paths":[],"checks":[{"name":"n","argv":["sh"]}]})";
+  auto const bounds =
+      space.module("stage_bounds", cases_of({
+                                       R"({"a":"spec"})",
+                                       R"({"a":"plan"})",
+                                       std::format(R"({{"a":"build","b":{{"steps":[{},{}],"fix_rounds":1}}}})", step, step),
+                                       std::format(R"({{"a":"build","b":{{"steps":[{}],"fix_rounds":0}}}})", step),
+                                       R"({"a":"review","b":{"lenses":3}})",
+                                       R"({"a":"decide"})",
+                                       R"({"a":"acceptance","b":{"acceptance":2}})",
+                                       R"({"a":"unknown"})",
+                                   }));
+  auto const at = [&](int index, std::string_view field) {
+    return int_at(bounds, std::format("/result/results/{}/value/{}", index, field));
+  };
+  CHECK(at(0, "calls") == 1);
+  CHECK(at(0, "attempts") == 5);
+  CHECK(at(2, "calls") == 8);
+  // Per step (1 check + 3) * 2 passes + 2 commit attempts = 10, twice, and 4 for the conductor's own.
+  CHECK(at(2, "attempts") == 24);
+  CHECK(at(3, "calls") == 2);
+  CHECK(at(3, "attempts") == 4 + 6);
+  CHECK(at(4, "children") == 4);
+  CHECK(at(4, "attempts") == 1 + 3 + 4);
+  CHECK(at(5, "children") == 1);
+  CHECK(at(6, "attempts") == 2);
+  CHECK(at(6, "children") == 0);
+  CHECK_FALSE(has(bounds, "/result/results/7/value"));
+
+  auto const rework = space.module(
+      "rework_findings",
+      cases_of({
+          R"({"a":{"reason":"two checks failed","acceptance":[{"name":"build","passed":true},{"name":"test","passed":false,"detail":"exited 1:\nboom"}],"steps":[{"id":"one","passed":false,"failure":"checks_failed","detail":"check c exited 1"}],"blocking":[{"severity":"blocking","scope":"build","title":"Wrong","detail":"D","lens":"risk","path":"a.txt","line":3}]}})",
+          R"({"a":{"reason":"","acceptance":[],"steps":[],"blocking":[]}})",
+          R"({"a":{"acceptance":[{"name":"x","passed":false,"detail":"\u0001\u0002"}]}})",
+      }));
+  CHECK(string_at(rework, "/result/results/0/value/summary") == "two checks failed");
+  CHECK(string_at(rework, "/result/results/0/value/findings/0/title") == "Wrong");
+  CHECK_FALSE(has(rework, "/result/results/0/value/findings/0/lens"));
+  CHECK(string_at(rework, "/result/results/0/value/findings/1/title") == "Acceptance check failed: test");
+  CHECK(string_at(rework, "/result/results/0/value/findings/1/scope") == "build");
+  CHECK(string_at(rework, "/result/results/0/value/findings/2/title") == "Step one failed: checks_failed");
+  CHECK(string_at(rework, "/result/results/0/value/findings/2/scope") == "plan");
+  // Nothing to say still gives one finding, so a rework never starts from nothing.
+  CHECK(string_at(rework, "/result/results/1/value/findings/0/title") == "The round did not pass");
+  CHECK(string_at(rework, "/result/results/2/value/findings/0/detail") == "The check did not pass.");
+
+  auto const cleaned =
+      space.module("clean_text", cases_of({R"({"a":"a\u0000b\u001bc\td\ne","b":100})", R"({"a":"   ","b":10,"c":"x"})",
+                                           std::format(R"({{"a":"{}","b":10}})", std::string(50, 'y'))}));
+  CHECK(string_at(cleaned, "/result/results/0/value") == "abc\td\ne");
+  CHECK(string_at(cleaned, "/result/results/2/value") == std::string(10, 'y'));
+
+  auto const pr = space.module(
+      "render_pr",
+      cases_of({
+          R"({"a":{"prompt":"Fix the thing\nwith details","branch":"b","head":"abc","verdict":"escalated","reason":"out of rounds","rounds":2,"spend_usd":0.1234567,"acceptance":[{"name":"t","passed":false}],"steps":[{"id":"r1/one","passed":false}],"blocking":[{"scope":"plan","title":"Bad plan"}],"files":["a","b"]}})",
+          R"({"a":{"prompt":"Done","branch":"b","head":"abc","verdict":"done","rounds":1,"spend_usd":0,"acceptance":[{"name":"t","passed":true}],"steps":[{"id":"r1/one","passed":true,"commit":"c1"}]}})",
+      }));
+  CHECK(string_at(pr, "/result/results/0/message").starts_with("## Escalated"));
+  CHECK(string_at(pr, "/result/results/0/value") == "Fix the thing");
+  CHECK(string_at(pr, "/result/results/0/message").contains("- failing check: t"));
+  CHECK(string_at(pr, "/result/results/0/message").contains("- open blocking finding [plan]: Bad plan"));
+  CHECK(string_at(pr, "/result/results/0/message").contains("USD): 0.1235"));
+  CHECK_FALSE(string_at(pr, "/result/results/1/message").contains("Escalated"));
+  CHECK(string_at(pr, "/result/results/1/message").contains("- r1/one: passed, commit c1"));
+#endif
+}

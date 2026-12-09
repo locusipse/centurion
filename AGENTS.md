@@ -32,6 +32,7 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/architecture.md`, `docs/cli.md`, `docs/adr/`, `docs/use-cases.md`, `src/examples/`) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
+| Installing and starting the delivery chain: placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](docs/adr/0091-the-delivery-chain.md) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
@@ -55,8 +56,8 @@ Register every new README or spec in this table or from a linked document.
   in the `process` library at build time. `workflow.lua` and `delivery.lua` are
   the `centurion.workflow` and `centurion.delivery` modules, embedded in the
   `host` library (ADR-0088, ADR-0091).
-- `plugins/centurion/delivery/`: the delivery chain's stage bundles (spec, plan,
-  build, review, decide) and their install guide (ADR-0091).
+- `plugins/centurion/delivery/`: the delivery chain's conductor and stage bundles
+  (spec, plan, build, review, decide) and their install guide (ADR-0091).
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: the
   registry of its activities and its runtime options.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command

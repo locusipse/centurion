@@ -188,8 +188,8 @@ flowchart TD
   and registers it as the `centurion.workflow` module. `delivery.lua` is the
   delivery chain's module ([ADR-0091](adr/0091-the-delivery-chain.md) section 4),
   embedded and registered the same way as `centurion.delivery`.
-- `plugins/centurion/delivery/`: the five stage bundles of the delivery chain
-  (spec, plan, build, review, decide), with placeholders for the repository and
+- `plugins/centurion/delivery/`: the conductor and the five stage bundles of the
+  delivery chain (spec, plan, build, review, decide), with placeholders for the repository and
   program paths. They are installed bundles, not embedded code; the host
   provides the module they read.
 - `src/host/`: `centurion.host`.
@@ -424,6 +424,18 @@ budget set per start: `bundle_start::budget_` in-process, the `budget` argument
 of `run.start_bundle` through the daemon, both through the engine's own
 per-start budget. It changes no runtime default and no engine code, so every
 other start keeps the compiled budget.
+
+The delivery conductor (`plugins/centurion/delivery/conductor`, ADR-0091 section 5)
+is the root run of the chain. It is Lua over the workflow library and the host
+module `centurion.delivery`: it starts each stage bundle as one owned child run
+holding only that stage's capabilities (engine ADR-0030), asks the four gates
+with `wf.gate`, reads `wf.changes` before each, drains `wf.steering()` between
+stages, runs the person's acceptance checks and the spec commit through
+`centurion.check@1` and `centurion.commit@1` in the root run's worktree, and
+counts spend (the recorded cost of each stage) and the worst case of attempts and
+child runs against its bounds. It makes no engine call of its own and changes
+no engine behaviour; `workflow.complete` does not end the evaluation, so the chain
+is a function that returns the run's result and the script completes with it.
 
 ## Parked designs
 

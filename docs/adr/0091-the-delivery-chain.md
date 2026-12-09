@@ -32,9 +32,9 @@ No engine change is needed. What the pieces leave open, and this ADR decides:
 
 Sections 2 to 7 describe what steps e2 to e5 build and are updated as each
 lands. Sections 1 to 3 are built (steps e1 and e2), section 4 and the stage
-bundles of section 5 with step e3; the conductor and its gates (section 5) are
-built with step e4. Each step changes this ADR in the commit that changes the
-code.
+bundles of section 5 with step e3, and the conductor and its gates (section 5)
+with step e4; section 7 waits for the first live run (step e5). Each step
+changes this ADR in the commit that changes the code.
 
 ## Decision
 
@@ -313,13 +313,87 @@ reads and a person reads in the history.
 - **Cost.** A stage returns `cost_usd`, the sum of the recorded `cost_usd` of its
   calls, from `wf.agent`'s reply and `wf.parallel`'s `costs`, so the conductor's
   spend replays.
-- **The conductor** (step e4): the root run, started only through `centurion
-  delivery start`, with its input, flow and gates as the design lists them: the
-  gates `spec`, `plan` (again after every re-plan), `escalate` and `pr`; steering
-  drained between stages and passed to the children as `notes`; the comparison of
-  spend and attempts with each stage's worst case before the stage runs. The
-  workflow never pushes: its last gate presents the branch and a PR body.
-  Planned.
+#### The conductor
+
+Built (step e4). `centurion-delivery-conductor@1`
+(`plugins/centurion/delivery/conductor`) is the root run. It is started only
+through `centurion delivery start` (section 2), reads its input with
+`delivery.conductor_input` (an input outside its bounds ends the run with
+`invalid_input` before any stage starts) and holds the union of the stages'
+grants: `agent.run` (models, efforts, the tools Read, Grep, Glob, Edit and Write,
+the per-call ceiling), `process.exec` in the root-run form (git and the check
+programs) and `workspace.changes`.
+
+**Input.** `prompt`, `shape` (`{name, instructions, template}`: only a shape that
+needs no interview, the shape and the prompt together at most 40 KiB),
+`spec_path`, `branch`, `acceptance_checks` (1 to 8 `{name, argv}` the person
+supplies, each `argv[1]` a bare name from `check_programs`, never `git`),
+`check_programs`, `budget_usd` and `max_call_usd`; optionally `repository_note`,
+`max_rounds` (1 to 5, default 2), `fix_rounds` (0 to 3, default 1),
+`attempt_budget` (at most 4096, the attempts the run counts itself against),
+`lenses` (default all three), `block_on_major`, `model`, `effort`,
+`review_model`, `review_effort` and `deadline_ms`.
+
+**Flow.**
+
+1. spec: the spec stage writes the file; `wf.changes`; the `spec` gate. Approve
+   commits it with `centurion.commit@1` (step key `<branch>/spec`); reject ends
+   the run with `spec_rejected`.
+2. plan: the plan stage returns a validated plan (a malformed one ends the run
+   with `invalid_plan`; its worst case must fit the attempts left after the
+   stage and the decide stage); `wf.changes`; the `plan` gate (a digest of at most
+   12 KiB; the full plan is in the history). Reject ends the run with
+   `plan_rejected`. The plan is not committed.
+3. rounds: build, then the acceptance checks on the whole tree (one
+   `centurion.check@1` call each), then review, then decide. The review is
+   skipped when the build did not complete or a step failed after its fix
+   passes, and the verdict is then the conductor's own (`centurion-delivery-conductor@1`,
+   no findings). `decide` returns:
+   - `done`: the `pr` gate with the verdict `done`.
+   - `rework_build`: the next round builds the rework step (section 4) from the
+     findings and the failing acceptance checks.
+   - `rework_plan`: back to the plan stage with the findings (a failed step becomes
+     a plan-scope finding) and through the `plan` gate again; the plan revision
+     numbers the step keys, so a re-plan never repeats a key.
+   - `escalate`: the `escalate` gate. Approve goes to the `pr` gate with the
+     verdict `escalated`; the pull-request body starts with the failing checks,
+     the failed steps and the open blocking findings. Reject ends the run with
+     `escalation_rejected`.
+   A build or review stage that did not complete, and a `decide` stage that did
+   not, escalate; a spec or plan stage that did not complete ends the run with the
+   stage's own code.
+4. `pr`: `wf.changes`, then the gate shows the branch, its head and the title and
+   body of `delivery.render_pr`. Approve completes the run with `{actor, verdict,
+   branch, head, pr_title, pr_body, rounds, plan_revisions, spend_usd, reason?,
+   files}`; reject ends it with `pr_rejected`. The workflow never fetches or
+   pushes, and the effect log of every test shows no git call but
+   `centurion.commit@1`'s fixed argv.
+
+**Bounds, before each stage.** The conductor compares what is left with the
+stage's worst case (`delivery.stage_bounds`) and goes to the `escalate` gate when
+the stage might not fit, so an engine limit never ends the run first.
+
+| Bound | Counted as | Worst case of a stage |
+|---|---|---|
+| Spend | The recorded `cost_usd` each stage returns, so replay repeats it; a stage that failed counts its worst case | Its calls at `max_call_usd` (build: `2 * (1 + fix_rounds)` per step; review: one per lens) |
+| Attempts | The worst case of every stage that ran, against `attempt_budget` | `delivery.step_attempts` per step and `delivery.CONDUCTOR_ATTEMPTS` (4) for the conductor's own snapshots and commit around each stage |
+| Child runs | One per stage and one per lens, against the engine's fixed ceiling of 64 over the tree's life ([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)) | build 1, review `1 + lenses`, decide 1, spec 1, plan 1 |
+
+The worst case of spend is pessimistic on purpose: a build of two steps with one fix
+round is eight calls, 4 USD at 0.5 USD a call, so a small budget escalates before
+the build. The fix is a lower `max_call_usd`, not a higher budget. The attempt count
+reserves each stage's worst case and never gives it back, so a run that rarely
+needs its fix passes escalates earlier than the engine would fail it.
+
+**Steering** is drained before each stage (spec, plan, build, review, decide) and
+the last four notes, each cleaned and cut to 1000 bytes, go into the stage's input as
+`notes`. Signals reach the root run only, so a note is not read between the steps of
+a build (a gap against PRD R59).
+
+**Replay.** `workflow.complete` does not end the evaluation, so every way out of the
+chain is a returned result table and the script completes with it; `wf.fail` does
+not return. A function that called `workflow.complete` in the middle of the script
+would fall through to the code after it.
 
 ### 6. Bounds and the security model
 
@@ -380,3 +454,16 @@ For the owner to decide before this ADR is accepted:
    complete fails the review (and so escalates), and the rework step (one step
    that runs the plan's checks) in place of a re-run of the plan's steps.
 8. That spec also holds `workspace.changes` (section 5).
+9. The acceptance checks are `{name, argv}` and the person's alone (1 to 8,
+   required): a chain with nothing the person can run has no `done` to give.
+10. Approving the `spec` gate commits everything the worktree holds then
+    (`git add -A`), not only the spec file; the gate shows the file list.
+11. The worst cases of spend and attempts are pessimistic and are never given back
+    (section 5, bounds): a small budget escalates before a build that would have
+    fit. The alternative is a stage that stops itself, which needs the remaining
+    budget passed into each stage.
+12. A rejected `pr` gate fails the run (`pr_rejected`) and leaves the branch;
+    the alternative is a completed run with a `rejected` verdict.
+13. The review is skipped when a step failed after its fix passes, and the
+    conductor gives the verdict itself. The alternative is a review of a build
+    that is known to be incomplete.

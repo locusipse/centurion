@@ -83,6 +83,10 @@ Checklist for agent calls in a bundle:
   that use it (spec, plan, build, review, decide) are in
   [`plugins/centurion/delivery/`](../../delivery/README.md), with their install
   guide. [Lua reference](references/lua.md#the-delivery-chains-module-and-stage-bundles).
+- The conductor that runs the stages, with its gates, bounds and security model, is
+  described in the [delivery chain reference](references/delivery-chain.md). Start it only
+  with `centurion delivery start`. The [hold-for-review example](examples/hold-for-review/main.lua)
+  uses `wf.changes`, `wf.gate` and `wf.steering` on their own.
 
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths

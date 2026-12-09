@@ -46,7 +46,7 @@ Status (2026-12-07).
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
-| The delivery chain's module `centurion.delivery` and its five stage bundles: spec, plan, build, review, decide | Built (2026-12-09), proposed in [ADR-0091](adr/0091-the-delivery-chain.md); tested offline with the fake claude, each stage as a child run under the grants the conductor will give it. The conductor (the root run), its gates and the end-to-end chain are the next step. | [The delivery chain](#the-delivery-chain) |
+| The delivery chain: the module `centurion.delivery`, the stage bundles spec, plan, build, review, decide and the conductor with its gates | Built (2026-12-09), proposed in [ADR-0091](adr/0091-the-delivery-chain.md); tested offline end to end with the fake claude: the happy path, rework to the build and to the plan, escalation by rounds, budget and attempts, rejected gates, steering and `serve`. The first live run is step e5. | [The delivery chain](#the-delivery-chain) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
 | Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
@@ -765,7 +765,7 @@ waiting, and the conductor drains it. `wf.changes(label)` gives the person who a
 
 ## The delivery chain
 
-Status: the stage workflows are built; the conductor is not
+Status: the conductor and the stage workflows are built and tested offline; no live run has been made
 ([ADR-0091](adr/0091-the-delivery-chain.md), proposed, holds the contracts, the
 bounds and the reasons). The chain turns a task into a branch of reviewed
 commits and a pull-request body, and a person pushes: no stage pushes.
@@ -778,7 +778,17 @@ commits and a pull-request body, and a person pushes: no stage pushes.
 | `centurion-delivery-build@1` | Per step: an edit, the step's checks, a read-only review of the step, up to `fix_rounds` fix passes, then one commit through `centurion.commit@1`. A step that fails after its fix passes is not committed and the later steps are skipped | Built |
 | `centurion-delivery-review@1` | 1 to 3 read-only lenses at once; the findings are validated and merged into a verdict that names its actor | Built |
 | `centurion-delivery-decide@1` | `decide` as a workflow: `done`, `rework_build`, `rework_plan` or `escalate` | Built |
-| The conductor, the gates `spec`, `plan`, `escalate` and `pr`, the end-to-end chain | The root run, started with `centurion delivery start` | Planned |
+| `centurion-delivery-conductor@1` | The root run, started with `centurion delivery start`: spec, the `spec` gate, plan, the `plan` gate (again after every re-plan), rounds of build, the person's acceptance checks, review and decide, then the `pr` gate; an `escalate` gate when a round or a bound runs out. It completes with `{verdict: done \| escalated, branch, head, pr_title, pr_body, rounds, plan_revisions, spend_usd}` and never pushes | Built |
+
+The conductor's input names the task, a Forma shape's text, the spec path, the branch, 1 to 8 acceptance checks the person
+supplies (they decide `done`), the check programs and the budget; a plain `run start` of it would keep the 30-minute
+default, so it is started with `delivery start`. Approving the `spec` gate commits the specification through
+`centurion.commit@1`; rejecting any gate ends the run with the reason. Before each stage the conductor compares the
+recorded spend and the attempts and child runs it has reserved with the stage's worst case (`delivery.stage_bounds`) and
+goes to the `escalate` gate first when the stage might not fit, so no engine limit ends the run; approving an escalation
+presents the branch as it is with the verdict `escalated` and a pull-request body that starts with what failed. It drains
+`wf.steering()` before each stage and passes the notes to the stage as input; steering reaches the root run only, so it is
+not read between the steps of a build.
 
 The stage bundles are in [`plugins/centurion/delivery/`](../plugins/centurion/delivery/README.md)
 with an install guide that fills in the repository and program paths. A stage

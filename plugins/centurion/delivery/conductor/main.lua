@@ -1,0 +1,576 @@
+-- centurion-delivery-conductor@1 (ADR-0091 section 5): the root run of the delivery chain. It carries a change from a task
+-- to a branch that a person can push, through the stage bundles, with a person at four gates.
+--
+--   1. spec      the spec stage writes the specification; wf.changes; the `spec` gate. Approve commits the specification
+--                (centurion.commit@1); reject ends the run (`spec_rejected`).
+--   2. plan      the plan stage returns a validated plan (a bad plan ends the run with `invalid_plan`); the `plan` gate shows
+--                a digest of at most 12 KiB. Reject ends the run (`plan_rejected`).
+--   3. a round   build (each step: edit, checks, step review, fix passes, commit), then the person's acceptance checks on the
+--                whole tree, then the review (1 to 3 lenses), then the decide stage:
+--                  done          every acceptance check passed and no finding blocks: the `pr` gate
+--                  rework_build  another round builds one step that addresses the findings
+--                  rework_plan   back to the plan stage and through the `plan` gate again
+--                  escalate      the `escalate` gate; approve goes to the `pr` gate with the verdict `escalated`
+--   4. pr        wf.changes, then the `pr` gate presents the branch, its head and the pull request text. Approve completes
+--                the run; reject ends it (`pr_rejected`). The workflow never fetches or pushes: a person pushes.
+--
+-- Before each stage the conductor compares what is left (the budget in USD, the attempts and the owned child runs of the
+-- tree) with that stage's worst case (delivery.stage_bounds) and escalates when the stage might not fit, so an engine limit
+-- never ends the run first. Spend counts the cost recorded in each stage's result, so replay repeats it; the attempts and
+-- the children are counted by the worst case of every stage that ran. It drains wf.steering() before each stage and passes
+-- the notes to the stage as input; steering reaches the root only, so it is not read between the steps of a build.
+--
+-- Input: see delivery.conductor_input. Start it only with `centurion delivery start` (a plain `run start` has the default
+-- 30-minute budget, which no gate wait fits). Completes with {actor, verdict = done | escalated, branch, head, pr_title,
+-- pr_body, rounds, plan_revisions, spend_usd, reason?, files}.
+-- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
+-- run's worktree: git for the commits and the check programs) and workspace.changes. Its children hold less: spec and
+-- review agent.run and workspace.changes, plan agent.run, build all three, decide none. Narrowing drops capabilities and not
+-- limits (engine ADR-0030), so read-only review and git only through centurion.commit@1 are rules of the stage bundles.
+-- Checks run code the agent wrote, on the host: this is not a sandbox.
+
+local wf = require("centurion.workflow")
+local delivery = require("centurion.delivery")
+
+local ACTOR = "centurion-delivery-conductor@1"
+local CHECK_ACTIVITY = "centurion.check@1"
+local COMMIT_ACTIVITY = "centurion.commit@1"
+local GATE_BYTES = 15000
+
+local input, why = delivery.conductor_input(json.decode(workflow.input()))
+if input == nil then
+  return wf.fail("invalid_input", why)
+end
+
+-- What the run has used, and what it shows a person.
+local spend = 0
+local attempts_used = 0
+local children_used = 0
+local stage_number = 0
+local notes = {}
+local round = 0
+local rounds_done = 0 -- rounds whose build was started: what the result reports
+local revision = 0
+local plan = nil
+local plan_text = nil
+local last = { acceptance = {}, steps = {}, blocking = {}, review_summary = nil }
+local history_steps = {}
+
+---------------------------------------------------------------------------------------------------------------------
+-- Calls
+---------------------------------------------------------------------------------------------------------------------
+
+local function decode_cause(error_json)
+  local ok, cause = pcall(json.decode, error_json)
+  if ok and type(cause) == "table" then
+    return cause
+  end
+  return { code = "activity_failed", message = tostring(error_json) }
+end
+
+-- Calls an activity with at most @p attempts attempts. A failure of the call itself, not a failing check, ends the run.
+local function call(key, activity, request, attempts)
+  local body, error_json = workflow.try_activity(key, activity, json.encode(request), {
+    attempt_timeout_ms = 900000,
+    retry = { max_attempts = attempts },
+  })
+  if body == nil then
+    local cause = decode_cause(error_json)
+    return wf.fail(type(cause.code) == "string" and cause.code or "activity_failed",
+      activity .. " failed under " .. key .. ": " .. tostring(cause.message))
+  end
+  return json.decode(body)
+end
+
+-- Runs one stage bundle as a child run holding only @p grants. Returns its status and its result, or the error it failed
+-- with. The group name counts the stages, so replay makes the same names.
+local function run_stage(name, bundle, request, grants)
+  stage_number = stage_number + 1
+  local group = "stage-" .. stage_number .. "-" .. name
+  workflow.children(group, {
+    workflow = bundle,
+    items = { { key = "item-1", input = json.encode(request) } },
+    concurrency = 1,
+    on_failure = "collect_all",
+    grants = grants,
+  })
+  local status, body = workflow.child_result(group, "item-1")
+  local ok, decoded = pcall(json.decode, body)
+  if not ok or type(decoded) ~= "table" then
+    decoded = { code = "unreadable_result", message = "the " .. name .. " stage's result could not be read" }
+  end
+  return status, decoded
+end
+
+-- The steering notes sent since the last drain, with the ones before them: the last four, passed to each stage.
+local function drain_notes()
+  for _, entry in ipairs(wf.steering()) do
+    local text = delivery.note_text(entry.note)
+    if text ~= nil then
+      local kept = {}
+      for index = math.max(1, #notes - 2), #notes do
+        kept[#kept + 1] = notes[index]
+      end
+      kept[#kept + 1] = text
+      notes = kept
+    end
+  end
+  if #notes == 0 then
+    return nil
+  end
+  return json.array(notes)
+end
+
+local function commit_spec()
+  local result = call("commit.spec", COMMIT_ACTIVITY, {
+    message = "docs: add the specification\n\nThe specification at " .. input.spec_path .. ", approved at the spec gate.",
+    step_key = input.branch .. "/spec",
+    branch = input.branch,
+  }, delivery.COMMIT_ATTEMPTS)
+  return result.commit
+end
+
+-- The person's acceptance checks on the whole tree, one attempt each. Returns [{name, passed, detail?}].
+local function run_acceptance()
+  local results = {}
+  for index, check in ipairs(input.acceptance_checks) do
+    local result = call("acceptance.r" .. round .. "." .. index, CHECK_ACTIVITY, { name = check.name, argv = check.argv }, 1)
+    local entry = { name = check.name, passed = result.passed == true }
+    if not entry.passed then
+      local output = delivery.clean_text((result.stderr.text or "") .. (result.stdout.text or ""), 600, "")
+      entry.detail = "exited " .. tostring(result.exit_status) .. (result.timed_out and " (timed out)" or "") ..
+        (output ~= "" and (":\n" .. output) or "")
+    end
+    results[index] = entry
+  end
+  return results
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Gates and the end of the run
+---------------------------------------------------------------------------------------------------------------------
+
+local function failing_text(acceptance, steps, blocking)
+  local lines = {}
+  for _, check in ipairs(acceptance) do
+    if not check.passed then
+      lines[#lines + 1] = "failing check: " .. check.name .. (check.detail ~= nil and (" " .. check.detail) or "")
+    end
+  end
+  for _, step in ipairs(steps) do
+    if not step.passed then
+      lines[#lines + 1] = "failed step: " .. step.id
+    end
+  end
+  if #blocking > 0 then
+    lines[#lines + 1] = "open blocking findings:"
+    lines[#lines + 1] = delivery.render_findings(blocking, 3000)
+  end
+  return table.concat(lines, "\n")
+end
+
+-- Reads the worktree before a gate, so the person sees what changed. Returns the snapshot or nil.
+local function snapshot_for(label)
+  local snapshot = wf.changes(label)
+  return snapshot
+end
+
+local function snapshot_text(snapshot, limit)
+  if snapshot == nil then
+    return "No worktree yet: nothing has been changed."
+  end
+  return delivery.render_snapshot(snapshot, limit)
+end
+
+-- Asks one gate. The text is cleaned and bounded. Returns approved and the reason a person gave.
+local function ask(name, text)
+  local approved, answer = wf.gate(name, delivery.clean_text(delivery.bounded(text, GATE_BYTES), GATE_BYTES))
+  return approved, answer.reason or "no reason given"
+end
+
+local function file_paths(snapshot)
+  local paths = {}
+  if snapshot ~= nil then
+    for index, file in ipairs(snapshot.files) do
+      if index > 64 then
+        break
+      end
+      paths[index] = file.path
+    end
+  end
+  return paths
+end
+
+-- The last gate: the branch, its head and the pull request text. Approve returns the result the run completes with; nothing is
+-- pushed. (workflow.complete does not end the evaluation, so the chain returns its result up to the end of the script.)
+local function present(verdict, reason)
+  wf.phase("Pull request")
+  local snapshot = snapshot_for("before the pr gate")
+  local head = snapshot ~= nil and snapshot.head or nil
+  local title, body = delivery.render_pr({
+    prompt = input.prompt,
+    branch = input.branch,
+    head = head,
+    verdict = verdict,
+    reason = reason,
+    rounds = rounds_done,
+    spend_usd = spend,
+    spec_path = input.spec_path,
+    plan_summary = plan_text,
+    acceptance = last.acceptance,
+    steps = history_steps,
+    blocking = last.blocking,
+    review_summary = last.review_summary,
+    files = file_paths(snapshot),
+  })
+  local approved, answer_reason = ask("pr", "Verdict: " .. verdict .. ". Branch " .. input.branch .. " at " .. tostring(head) ..
+    ". Nothing was pushed: approve to finish the run, then push the branch and open the pull request yourself.\n\nTitle: " ..
+    title .. "\n\n" .. body)
+  if not approved then
+    return wf.fail("pr_rejected", "the pr gate was rejected: " .. answer_reason)
+  end
+  return {
+    actor = ACTOR,
+    verdict = verdict,
+    branch = input.branch,
+    head = head,
+    pr_title = title,
+    pr_body = body,
+    rounds = rounds_done,
+    plan_revisions = revision,
+    spend_usd = spend,
+    reason = reason,
+    files = json.array(file_paths(snapshot)),
+  }
+end
+
+-- Stops the chain short of an accepted change: the `escalate` gate shows why, approve presents the branch as it is with the
+-- verdict `escalated` and returns the result, reject ends the run.
+local function escalate(reason)
+  wf.phase("Escalate")
+  local snapshot = snapshot_for("before the escalate gate")
+  local failing = failing_text(last.acceptance, last.steps, last.blocking)
+  local approved, answer_reason = ask("escalate", "The chain stops here: " .. reason .. "\n\n" ..
+    (failing ~= "" and (failing .. "\n\n") or "") .. "Approve to present the branch as it is, with the verdict escalated. " ..
+    "Reject to end the run.\n\n" .. snapshot_text(snapshot, 6000))
+  if not approved then
+    return wf.fail("escalation_rejected", "the escalate gate was rejected: " .. answer_reason .. " (" .. reason .. ")")
+  end
+  return present("escalated", reason)
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Bounds
+---------------------------------------------------------------------------------------------------------------------
+
+-- An amount of USD for a message: at most four decimals, and no ".0".
+local function usd(value)
+  local rounded = math.floor(value * 10000 + 0.5) / 10000
+  if rounded == math.floor(rounded) then
+    return tostring(math.floor(rounded))
+  end
+  return tostring(rounded)
+end
+
+-- Whether @p bounds fit in what is left. Returns true, or false and the reason.
+local function fits(name, bounds)
+  local worst = spend + bounds.calls * input.max_call_usd
+  if worst > input.budget_usd then
+    return false, "the " .. name .. " stage could cost up to " .. usd(bounds.calls * input.max_call_usd) .. " USD with " ..
+      usd(spend) .. " USD spent, over the budget of " .. usd(input.budget_usd) .. " USD"
+  end
+  if attempts_used + bounds.attempts > input.attempt_budget then
+    return false, "the " .. name .. " stage needs up to " .. bounds.attempts .. " attempts with " .. attempts_used ..
+      " used, over the " .. input.attempt_budget .. " the run may use"
+  end
+  if children_used + bounds.children > delivery.CHILD_CEILING then
+    return false, "the " .. name .. " stage starts up to " .. bounds.children .. " child runs with " .. children_used ..
+      " started, over the engine's ceiling of " .. delivery.CHILD_CEILING
+  end
+  return true
+end
+
+local function reserve(bounds)
+  attempts_used = attempts_used + bounds.attempts
+  children_used = children_used + bounds.children
+end
+
+local function add_spend(body)
+  if type(body.cost_usd) == "number" then
+    spend = spend + body.cost_usd
+  end
+end
+
+-- A stage that did not complete cost an unknown amount: count the most it could have.
+local function add_worst_spend(bounds)
+  spend = spend + bounds.calls * input.max_call_usd
+end
+
+local function step_detail(step)
+  local parts = { "failure: " .. tostring(step.failure) }
+  for _, check in ipairs(step.checks or {}) do
+    if check.passed == false then
+      parts[#parts + 1] = "check " .. check.name .. " exited " .. tostring(check.exit_status) .. (check.detail ~= nil and (": " .. check.detail) or "")
+    end
+  end
+  for _, finding in ipairs(step.findings or {}) do
+    if finding.severity == "blocking" then
+      parts[#parts + 1] = "finding: " .. finding.title
+    end
+  end
+  return table.concat(parts, "\n")
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The chain
+---------------------------------------------------------------------------------------------------------------------
+
+-- The input every stage shares, with @p extra added. The review stage takes no `model` or `effort` (it has review_model and
+-- review_effort), so @p own_models is false for it.
+local function stage_input(extra, own_models)
+  local request = {
+    prompt = input.prompt,
+    spec_path = input.spec_path,
+    model = input.model,
+    effort = input.effort,
+    max_call_usd = input.max_call_usd,
+    deadline_ms = input.deadline_ms,
+    notes = drain_notes(),
+  }
+  if own_models == false then
+    request.model = nil
+    request.effort = nil
+  end
+  for key, value in pairs(extra) do
+    request[key] = value
+  end
+  return request
+end
+
+-- Starts a stage, or escalates when it might not fit. Returns the result of a stage that completed; a stage that did not
+-- ends the run with its own code when @p fatal, and otherwise returns nil and the error. A third value is the result of the
+-- run, when the stage was not started because it might not fit and the person accepted the escalation: the caller returns it.
+local function stage(name, bundle, request, grants, bounds, fatal)
+  local ok, reason = fits(name, bounds)
+  if not ok then
+    return nil, nil, escalate(reason)
+  end
+  reserve(bounds)
+  wf.phase(name)
+  local status, body = run_stage(name, bundle, request, grants)
+  if status == "completed" then
+    add_spend(body)
+    return body
+  end
+  add_worst_spend(bounds)
+  if fatal then
+    return wf.fail(type(body.code) == "string" and body.code or ("stage_" .. tostring(status)),
+      "the " .. name .. " stage ended as " .. tostring(status) .. ": " .. tostring(body.message))
+  end
+  return nil, body
+end
+
+-- The chain: returns what the run completes with. Every way out of it is a return of that table or an end of the run through
+-- wf.fail, which never returns.
+local function chain()
+  -- 1. The specification.
+  local spec, _, early = stage("spec", "centurion-delivery-spec@1", stage_input({
+    shape = input.shape,
+    repository_note = input.repository_note,
+  }), { "agent.run", "workspace.changes" }, delivery.stage_bounds("spec"), true)
+  if early ~= nil then
+    return early
+  end
+  do
+    local snapshot = snapshot_for("before the spec gate")
+    local approved, reason = ask("spec", "Approve the specification at " .. input.spec_path .. "? Approve commits it on branch " ..
+      input.branch .. "; reject ends the run.\n\n" .. delivery.cut(spec.summary, 2000) .. "\n\n" .. snapshot_text(snapshot, 9000))
+    if not approved then
+      return wf.fail("spec_rejected", "the spec gate was rejected: " .. reason)
+    end
+    commit_spec()
+  end
+
+  -- 2. The plan, and again after every rework of the plan. Returns the result of the run when the stage did not fit.
+  local function make_plan(rework)
+    revision = revision + 1
+    local lens_count = #input.lenses
+    local bounds = delivery.stage_bounds("plan")
+    -- The plan must leave room for this stage, the decide stage and its own worst case.
+    local left = input.attempt_budget - attempts_used - bounds.attempts - delivery.stage_bounds("decide").attempts
+    local result, _, final = stage("plan", "centurion-delivery-plan@1", stage_input({
+      check_programs = input.check_programs,
+      attempts_left = math.max(left, 0),
+      fix_rounds = input.fix_rounds,
+      acceptance_count = #input.acceptance_checks,
+      review_lenses = lens_count,
+      rework = rework,
+    }), { "agent.run" }, bounds, true)
+    if final ~= nil then
+      return final
+    end
+    plan = result.plan
+    plan_text = plan.summary
+    local snapshot = snapshot_for("before the plan gate")
+    local approved, reason = ask("plan", "Approve plan revision " .. revision .. " (round " .. (round + 1) .. ")? The build starts on " ..
+      "approval; reject ends the run.\n\n" .. result.digest .. "\n\n" ..
+      (snapshot ~= nil and ("Files changed so far: " .. #snapshot.files) or "No files changed yet."))
+    if not approved then
+      return wf.fail("plan_rejected", "the plan gate was rejected: " .. reason)
+    end
+    return nil
+  end
+
+  local ended = make_plan(nil)
+  if ended ~= nil then
+    return ended
+  end
+
+  -- 3. Rounds: build, the acceptance checks, review, decide.
+  local rework = nil
+  local rework_kind = nil
+  while true do
+    round = round + 1
+    local steps_to_build = plan.steps
+    if rework_kind == "build" then
+      steps_to_build = { delivery.rework_step(plan, rework.findings) }
+    end
+
+    -- Build.
+    local build, build_error, final = stage("build", "centurion-delivery-build@1", stage_input({
+      plan = plan,
+      branch = input.branch,
+      check_programs = input.check_programs,
+      plan_revision = revision,
+      round = round,
+      fix_rounds = input.fix_rounds,
+      rework = rework_kind == "build" and rework or nil,
+      block_on_major = input.block_on_major,
+      review_model = input.review_model,
+      review_effort = input.review_effort,
+    }), { "agent.run", "process.exec", "workspace.changes" },
+      delivery.stage_bounds("build", { steps = steps_to_build, fix_rounds = input.fix_rounds }), false)
+    if final ~= nil then
+      return final
+    end
+    rounds_done = round
+    local incomplete = nil
+    local steps = {}
+    if build == nil then
+      incomplete = "build: " .. tostring(build_error.code) .. ": " .. tostring(build_error.message)
+    else
+      for _, step in ipairs(build.steps) do
+        steps[#steps + 1] = { id = step.id, passed = step.passed, failure = step.failure, checks = step.checks, findings = step.findings }
+        history_steps[#history_steps + 1] = { id = "r" .. round .. "/" .. step.id, passed = step.passed, commit = step.commit }
+      end
+    end
+
+    -- The person's acceptance checks, on the whole tree.
+    local acceptance_bounds = delivery.stage_bounds("acceptance", { acceptance = #input.acceptance_checks })
+    local acceptance_ok, acceptance_reason = fits("acceptance", acceptance_bounds)
+    if not acceptance_ok then
+      last.steps = steps
+      return escalate(acceptance_reason)
+    end
+    reserve(acceptance_bounds)
+    wf.phase("Acceptance")
+    local acceptance = run_acceptance()
+    last.acceptance = acceptance
+    last.steps = steps
+    local acceptance_brief = {}
+    for index, check in ipairs(acceptance) do
+      acceptance_brief[index] = { name = check.name, passed = check.passed }
+    end
+
+    -- The review: skipped when the build did not complete or a step failed, since no review can undo that.
+    local verdict = nil
+    if build ~= nil and build.passed then
+      local review, review_error, review_final = stage("review", "centurion-delivery-review@1", stage_input({
+        plan_summary = plan_text,
+        lenses = input.lenses,
+        round = round,
+        acceptance = json.array(acceptance_brief),
+        review_model = input.review_model,
+        review_effort = input.review_effort,
+      }, false), { "agent.run", "workspace.changes" }, delivery.stage_bounds("review", { lenses = #input.lenses }), false)
+      if review_final ~= nil then
+        return review_final
+      end
+      if review == nil then
+        incomplete = "review: " .. tostring(review_error.code) .. ": " .. tostring(review_error.message)
+      else
+        verdict = review.verdict
+      end
+    elseif build ~= nil then
+      verdict = {
+        actor = ACTOR,
+        summary = "No review: a step failed after its fix passes.",
+        findings = json.array({}),
+        round = round,
+      }
+    end
+    if verdict ~= nil then
+      last.review_summary = verdict.summary
+    end
+
+    -- Decide.
+    local step_brief = {}
+    for index, step in ipairs(steps) do
+      step_brief[index] = { id = step.id, passed = step.passed }
+    end
+    local decide_bounds = delivery.stage_bounds("decide")
+    local decide_ok, decide_reason = fits("decide", decide_bounds)
+    if not decide_ok then
+      return escalate(decide_reason)
+    end
+    reserve(decide_bounds)
+    wf.phase("Decide")
+    drain_notes()
+    local status, decision = run_stage("decide", "centurion-delivery-decide@1", {
+      acceptance = json.array(acceptance_brief),
+      steps = json.array(step_brief),
+      verdict = verdict,
+      incomplete = incomplete,
+      round = round,
+      max_rounds = input.max_rounds,
+      block_on_major = input.block_on_major,
+    }, {})
+    if status ~= "completed" then
+      return escalate("the decide stage ended as " .. tostring(status) .. ": " .. tostring(decision.message))
+    end
+    last.blocking = decision.blocking or {}
+    wf.log("round " .. round .. ": " .. decision.action .. " (" .. tostring(decision.reason) .. ")")
+
+    if decision.action == "done" then
+      return present("done", decision.reason)
+    elseif decision.action == "escalate" then
+      return escalate(decision.reason)
+    end
+
+    -- A rework: the findings that sent the round back, for the build or for the plan.
+    local failed = {}
+    for _, step in ipairs(steps) do
+      if not step.passed then
+        failed[#failed + 1] = { id = step.id, passed = false, failure = step.failure, detail = step_detail(step) }
+      end
+    end
+    rework = delivery.rework_findings({
+      reason = decision.reason,
+      blocking = decision.blocking,
+      acceptance = acceptance,
+      steps = failed,
+    })
+    if decision.action == "rework_build" then
+      rework_kind = "build"
+    else
+      local replanned = make_plan(rework)
+      if replanned ~= nil then
+        return replanned
+      end
+      rework = nil
+      rework_kind = nil
+    end
+  end
+end
+
+return workflow.complete(json.encode(chain()))

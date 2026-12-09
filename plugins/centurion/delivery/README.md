@@ -1,11 +1,17 @@
-# The delivery chain's stage bundles
+# The delivery chain's bundles
 
-Five Centurion bundles carry out the stages of the delivery chain
+Six Centurion bundles carry out the delivery chain
 ([ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
-sections 4 and 5, proposed): `spec`, `plan`, `build`, `review` and `decide`. Each is a directory with a
-`bundle.json` and a `main.lua`, named `centurion-delivery-<stage>@1`, and each reads the host module
-`require("centurion.delivery")` and the workflow library. The conductor (the root run, step e4) starts them as child
-runs with the grants each needs; started alone, each runs under the grants in its own manifest.
+sections 4 and 5, proposed): the `conductor` and the stages `spec`, `plan`, `build`, `review` and `decide`. Each is a
+directory with a `bundle.json` and a `main.lua`, named `centurion-delivery-<name>@1`, and each reads the host module
+`require("centurion.delivery")` and the workflow library. The conductor is the root run: it starts the stages as child
+runs with the grants each needs and asks a person at four gates. A stage started alone runs under the grants in its own
+manifest. [The author reference](../skills/author-workflow/references/delivery-chain.md) walks through installing and
+starting the chain.
+
+| Bundle | Does |
+|---|---|
+| `conductor` | The root run. spec, then the `spec` gate (approve commits the specification), plan, then the `plan` gate, then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It never pushes |
 
 | Stage | Does | Fails with | Grants it needs |
 |---|---|---|---|
@@ -15,7 +21,11 @@ runs with the grants each needs; started alone, each runs under the grants in it
 | `review` | An adversarial review by 1 to 3 lenses at once (child runs of `centurion-agent-call@1`), merged into a verdict that names its actor | `invalid_input`, `workspace_unavailable`, `review_incomplete`, `invalid_findings` | `agent.run` (read tools are the only ones it passes), `workspace.changes` |
 | `decide` | `done`, `rework_build`, `rework_plan` or `escalate`, from the round's data alone | none: input it cannot read is `escalate` | none |
 
-A stage that did not complete is a failed child run: the conductor escalates it. A step that failed after its fix
+The conductor holds the union of the stages' grants (`agent.run` with the tools Read, Grep, Glob, Edit and Write,
+`process.exec` in the root-run form, `workspace.changes`) and gives each child only what its stage needs, as the table
+says. A stage that did not complete is a failed child run: the conductor escalates a build, a review or a decide that
+did not complete, and ends the run with the stage's own code when the spec or the plan stage fails (`invalid_plan`,
+`spec_not_written`). A step that failed after its fix
 passes, and a blocking finding of scope `plan`, are results of the build, not failures: `decide` reads them.
 
 ## Placeholders to fill in
@@ -25,13 +35,13 @@ The manifests hold placeholders, so a bundle cannot be installed before they are
 | Placeholder | Replace it with |
 |---|---|
 | `/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH` | The absolute path of the repository, equal to its own `realpath`, with a `.git` |
-| `/REPLACE/WITH/ABSOLUTE/PATH/TO/git` | The absolute path of `git` (`command -v git`); `build` only |
-| `/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM` | One entry per program a step's check may run, each an absolute path (`/bin/sh`, `/usr/bin/make`); `build` only. A check names a program by its basename, and never git |
+| `/REPLACE/WITH/ABSOLUTE/PATH/TO/git` | The absolute path of `git` (`command -v git`); `conductor` and `build` |
+| `/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM` | One entry per program a check may run, each an absolute path (`/bin/sh`, `/usr/bin/make`); `conductor` and `build`. A check names a program by its basename, and never git |
 
 ```sh
 repo=$(cd /path/to/repo && pwd -P)
 install_dir=$(mktemp -d)
-for stage in spec plan build review decide; do
+for stage in conductor spec plan build review decide; do
   mkdir -p "$install_dir/centurion-delivery-$stage"
   cp "$stage/main.lua" "$install_dir/centurion-delivery-$stage/"
   sed -e "s#/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH#$repo#g" \
@@ -44,9 +54,30 @@ cp ../skills/author-workflow/library/agent-call/* "$install_dir/centurion-agent-
 centurion bundle install "$install_dir"
 ```
 
-Run it from this directory. `review` needs `centurion-agent-call@1` installed beside it. The manifests list the
+Run it from this directory; the `check_programs` the conductor's input names are a subset of those programs'
+basenames. `review` needs `centurion-agent-call@1` installed beside it. The manifests list the
 models `haiku` and `sonnet`, the efforts `low` and `medium`, 0.5 USD and 15 minutes per call: change them to what the
 person allows before installing. The bundle's grant is the most a run may use.
+
+## Start the chain
+
+The conductor runs only through `centurion delivery start`, which gives the run the delivery budget (a 24-hour deadline,
+4096 attempts); `centurion run start` keeps the 30-minute default, which no wait at a gate fits. With the fake claude
+or a real one set in `CENTURION_CLAUDE`:
+
+```sh
+centurion delivery start centurion-delivery-conductor --input "$(cat input.json)" --wait --local
+centurion gate list RUN
+centurion gate approve RUN --gate spec        # then plan, and at the end pr; reject needs --reason
+centurion serve                               # continues a local run after each gate
+```
+
+The input is described by `delivery.conductor_input`: `prompt`, `shape` (`{name, instructions, template}`: a shape that
+needs no interview, the shape and the prompt together at most 40 KiB), `spec_path`, `branch`, `acceptance_checks` (1 to 8
+`{name, argv}`, required: they decide `done`), `check_programs`, `budget_usd`, `max_call_usd`, and optionally
+`repository_note`, `max_rounds` (1 to 5, default 2), `fix_rounds` (0 to 3, default 1), `attempt_budget` (at most 4096),
+`lenses`, `block_on_major`, `model`, `effort`, `review_model`, `review_effort` and `deadline_ms`. An input outside its
+bounds ends the run with `invalid_input` before any stage starts.
 
 ## The security model
 
@@ -55,4 +86,6 @@ person allows before installing. The bundle's grant is the most a run may use.
 - `build` runs the plan's checks on the host, as Centurion's user, with the network on and `HOME` passed. The plan is
   written by a model and approved by a person at a gate, and the checks run code the agent wrote. This is not a
   sandbox. The bundle never pushes; that holds for its own code only.
+- The conductor commits the specification when the person approves the `spec` gate: `git add -A` takes every file in
+  the worktree then, not only `spec_path`, so read the gate's file list. The plan is not committed.
 - Everything the agents write is recorded verbatim in the effect log and the run history, a secret included.

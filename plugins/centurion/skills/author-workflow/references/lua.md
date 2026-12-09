@@ -420,7 +420,16 @@ The five stage bundles are in
 [`plugins/centurion/delivery/`](../../../delivery/README.md) with the
 placeholders to fill in and the grant each stage needs. Read them as examples of
 a stage that fails closed: an input it refuses ends the run with
-`invalid_input`, and each stage names the code it fails with.
+`invalid_input`, and each stage names the code it fails with. The conductor, its
+input and its gates are in the [delivery chain reference](delivery-chain.md).
+
+The conductor's helpers in the module: `delivery.conductor_input(input)` (the
+normalized input with its defaults, or `nil` and a message),
+`delivery.stage_bounds(stage, opts)` (the most calls, attempts and child runs a
+stage uses), `delivery.rework_findings(state)` (the findings that send a round back,
+validated, so a rework never starts from nothing), `delivery.render_pr(state)` (the
+title and the body of the pull request, an escalated one starting with what failed),
+`delivery.clean_text(text, max, fallback?)` and `delivery.note_text(note)`.
 
 ## Run the examples
 

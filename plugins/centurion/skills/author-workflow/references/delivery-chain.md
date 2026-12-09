@@ -1,0 +1,113 @@
+# The delivery chain
+
+The delivery chain turns a task into a branch of reviewed commits and a pull-request text, with a person at four gates.
+It is six installed bundles in [`plugins/centurion/delivery/`](../../../delivery/README.md): the conductor (the root run)
+and the stages spec, plan, build, review and decide. The decisions and their reasons are in
+[ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md) (proposed). The workflow
+never pushes: its last gate presents the branch and the text, and a person pushes.
+
+## Install it
+
+The manifests hold three placeholders. Fill them in with the repository's `realpath` (it must hold a `.git`), the
+absolute path of `git` and one absolute path for each program a check may run.
+
+| Placeholder | Fill in |
+|---|---|
+| `/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH` | `cd repo && pwd -P` |
+| `/REPLACE/WITH/ABSOLUTE/PATH/TO/git` | `command -v git` |
+| `/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM` | `"/bin/sh", "/usr/bin/make"`: one string per program, replacing the quoted placeholder |
+
+The [install guide](../../../delivery/README.md#placeholders-to-fill-in) has the loop. Install `centurion-agent-call@1`
+([`library/agent-call`](../library/agent-call/bundle.json)) beside the review stage. Then check what is installed:
+
+```sh
+centurion --database "$db" bundle list
+```
+
+The manifests allow the models `haiku` and `sonnet`, the efforts `low` and `medium`, 0.5 USD and 15 minutes a call.
+Change them to what the person allows before installing: a bundle's grant is the most a run may use.
+
+## Start it
+
+Always with `centurion delivery start`, which gives the run a 24-hour deadline and 4096 attempts instead of the
+30-minute, 16-attempt default of `run start`. A wait at a gate counts against the deadline. The conductor's input is read
+by `delivery.conductor_input` and refused whole when anything is outside its bounds:
+
+```json
+{
+  "prompt": "Add a --version flag to the tool.",
+  "shape": { "name": "lightweight", "instructions": "One short document.", "template": "# Spec\n" },
+  "spec_path": "docs/specs/version-flag.md",
+  "branch": "feat/version-flag",
+  "acceptance_checks": [ { "name": "tests", "argv": ["make", "test"] } ],
+  "check_programs": ["make", "sh"],
+  "budget_usd": 3.5,
+  "max_call_usd": 0.5,
+  "max_rounds": 2,
+  "fix_rounds": 1
+}
+```
+
+- `acceptance_checks` (1 to 8, required) are the person's: a bare program name from `check_programs`, never `git`. Only
+  they and the review decide `done`.
+- `shape` is the Forma shape's text (its name, its instructions and its template), in the input. Use only a shape that
+  needs no interview: nobody can answer the model's questions.
+- `budget_usd` and `max_call_usd` bound the spend. Before each stage the conductor compares the recorded spend plus the
+  stage's worst case (every call at `max_call_usd`) with the budget, the attempts it may use (`attempt_budget`) and the
+  engine's 64 child runs. A stage that might not fit goes to the `escalate` gate first. The worst case is pessimistic:
+  lower `max_call_usd` if a stage escalates for a budget it would not have spent.
+
+## The gates
+
+| Gate | Shown | Approve | Reject |
+|---|---|---|---|
+| `spec` | The summary and the snapshot (`wf.changes`) after the spec stage | Commits the specification on the branch | Ends the run (`spec_rejected`) |
+| `plan` | A digest of the plan, at most 12 KiB; again after every re-plan | Starts the build | Ends the run (`plan_rejected`) |
+| `escalate` | Why the chain stopped, what failed, what changed | Goes to `pr` with the verdict `escalated` | Ends the run (`escalation_rejected`) |
+| `pr` | The branch, its head and the pull request title and body | Completes the run | Ends the run (`pr_rejected`) |
+
+```sh
+centurion gate list RUN
+centurion gate approve RUN --gate spec
+centurion gate reject RUN --gate plan --reason "too many steps"
+centurion steer RUN "keep each step to one file"    # read before the next stage, passed to it as notes
+centurion serve                                      # continues a local run after each gate
+```
+
+The run completes with `{actor, verdict: done | escalated, branch, head, pr_title, pr_body, rounds, plan_revisions,
+spend_usd, reason?, files}`. A rejected gate fails the run with its reason in the message. Every answer is the person's:
+`by_claimed` is a copy of what the client sent, not an authority, and `centurion interaction answer` can settle a gate
+too (ADR-0089).
+
+## What a round does
+
+1. **Build** runs the plan's steps one at a time: an agent edit, the step's checks, a read-only review of the step, up to
+   `fix_rounds` fix passes, then one commit through `centurion.commit@1`.
+2. **Acceptance** runs the person's checks on the whole tree.
+3. **Review** runs 1 to 3 read-only lenses and merges their findings. It is skipped when a step failed after its fix passes.
+4. **Decide** is `delivery.decide`: `done` when every acceptance check passes and no finding blocks; `rework_build` for a
+   failing check or a blocking finding about the build (the next round builds one step that addresses it);
+   `rework_plan` for a failed step or a blocking finding about the plan (back to the plan stage and its gate); `escalate`
+   for anything it cannot read, a stage that did not complete, or a rework in the last round.
+
+## The security model
+
+- A child holds the capabilities of its stage and the limits of the conductor: narrowing drops capabilities and not
+  limits. That the review and the plan only read, and that git runs only through `centurion.commit@1` (fixed argv, no
+  fetch, push or remote, hooks and fsmonitor off, no sign-off), are rules of the reviewed Lua, not of the engine.
+- Checks run code the agent wrote, on the host, as Centurion's user, with the network on and `HOME` passed. This is not a
+  sandbox, and "never pushes" holds for the workflow's own code only.
+- The branch and its commits land in the shared repository's refs through the worktree's git common directory. The work
+  happens in the run's worktree.
+- The agents' output, a secret included, is recorded verbatim in the effect log and the run history.
+- Gate approval is the owner's: a skill that watches the run relays, and never answers a gate.
+
+## Check a candidate offline
+
+The tests in `src/cmds/centurion/delivery.t.cpp` run the whole chain against the fake `claude`
+(`src/host/testdata/fake-claude`): the task's `@fake:<scenario>` token and each stage's `[stage:<name>]` tag select the
+answer, and `FAKE_CLAUDE_STATE` names a directory outside the worktree for the counters a scenario keeps. Copy that
+shape to check a changed bundle: answer the gates with `centurion gate`, continue the run with `centurion serve` or the
+in-process evaluator, and read the effect log (`centurion run effects`) for any git call other than `centurion.commit@1`'s.
+[`examples/hold-for-review`](../examples/hold-for-review/main.lua) is one stage of this on its own: an edit,
+`wf.changes`, one gate and the steering drain.
