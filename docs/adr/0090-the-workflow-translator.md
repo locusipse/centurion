@@ -289,40 +289,35 @@ the bundle installs. Raising those bounds is a host decision outside this piece.
 Some scripts do not run a fixed fan-out; they dispatch work as an orchestrator: an `async`
 block as the body of a dispatch, an `agentType`, or a model chosen per dispatch. Their
 meaning is a conductor's, not a pipeline's, and they follow R72's later orchestrator item.
-The translator still names their constructs (`unsupported_option:agentType`,
-`dynamic_option:model`), and the catalogue report classes the file as
-`orchestrator_dispatch` and counts it on its own. It is not a failure of the translator
-and it is not counted as a script the translator should have handled. 16 of the 40 files in
-the past catalogue are in this class.
+The translator names their constructs (`unsupported_option:agentType`,
+`dynamic_option:model`) like any other unsupported construct and writes no bundle.
 
-### 11. Catalogue mode and the recorded comparison
+**The translator does not classify them.** There is no `orchestrator_dispatch` class in its
+report, and nothing counts the class on its own. A count of this class exists only as a
+by-hand reading of the past catalogue (16 of the 40 files), not produced by a tool in this
+repository and not reproduced by the rerun of section 12. A class in the report is not built; it is an open point (point 7).
 
-`js2lua.py --catalogue DIR` translates every script under `DIR`, installs each translated
-bundle, and runs a chosen few, so that the catalogue check is repeatable. It is a test tool
-and it runs only where it cannot spend money or touch the operator's data:
+### 11. Catalogue mode and the structural comparison are not built
 
-- It sets `CENTURION_CLAUDE` to the repository's fake `claude` itself. If the variable is
-  already set to anything else, it refuses to run (exit 1) and says so: a real `claude` is
-  never launched by catalogue mode.
-- It creates a temporary database and a temporary `CENTURION_WORKTREES` directory, passes
-  `--database` and `--local` to every `centurion` call, never reads or writes `~/.centurion`,
-  and removes both on exit.
-- Every file ends in one of: translated and installed, a named list of unsupported
-  constructs, or `orchestrator_dispatch`. A crash or an unreadable file is a count that
-  must be 0.
-- The summary counts files and **distinct scripts** (by content hash, because versions of
-  one script repeat), with the orchestrator class on its own line. Counts go in committed
-  documents; names and paths go only in the scratch report.
+Two things were designed for this piece and are **not built**:
 
-R72 asks for a check that runs the translation and the original and compares them. With
-Claude Code's own record of a run, the translator can compare structure: it walks the
-translated run, children included, and the record, and gives each script a verdict.
-`match` means the same phases, the same number of calls in each, the same models, efforts
-and tools, and the same parallel group sizes; `differs` means one of those is different;
-`data_dependent` means the counts depend on data (a loop over an agent's output), so a
-difference is not evidence; `no_record` means there is no record. The comparison does not
-compare prompts or answers. **It is a partial answer to R72**: running the original needs live
-Claude Code and a budget, and stays an open point (point 4).
+- **Catalogue mode.** `js2lua.py --catalogue DIR`, to translate every script under a directory,
+  install each translated bundle and run a chosen few against the fake `claude` in a
+  temporary database, so that the catalogue check is repeatable, is not in `js2lua.py`
+  (`--help` has no such option). The catalogue counts in section 12 were produced by a
+  scratch script outside the repository, with the fake `claude` (ADR-0085's test double), a
+  temporary database and a temporary `CENTURION_WORKTREES`. That script is not part of the
+  piece and the counts are not repeatable from the repository.
+- **The structural comparison.** The verdicts `match`, `differs`, `data_dependent` and
+  `no_record`, from walking a translated run against Claude Code's record of the original,
+  do not exist. Nothing in the translator compares a translation with its original.
+
+R72 asks for a check that runs the translation and the original and compares them. **That
+check is not answered by this piece, in whole or in part.** The unit and run tests of
+section 12 show that a bundle installs and finishes with the fake `claude`; they do not show
+that it does what the original does. Running the original needs live Claude Code and a
+budget (open point 4); the structural comparison would be the part that needs only the
+original's record (open point 7).
 
 ### 12. Verification
 
@@ -332,27 +327,32 @@ included. When the `centurion` binary is built, the same test installs the trans
 bundles with `bundle install`, runs each to `completed` with the fake `claude` (ADR-0085),
 and so covers the three common shapes of R72: fan-out and verify (`review`), sequential
 steps (`sequence`) and plan, build and fix rounds with an early break. The run test is
-required: under `make test-all`, `CENTURION_BIN` names the built binary of the preset and
+required under `make test-all`: `CENTURION_BIN` names the built binary of the preset and
 `CENTURION_REQUIRE_RUN=1` makes a missing binary or a missing fake `claude` a failure, not
-a skip, so the gate covers the run under both the debug and the asan preset.
+a skip. **It runs only in `make test-all`**, never in `make test`, so `make test PRESET=asan`
+(the gate's second command) does not run it. Running it against the asan binary needs
+`make test-all PRESET=asan`; that is a separate command, not part of the gate as written.
 
 The past catalogue (28 workflow scripts, 40 files including versions) was translated for the
-record: 7 translate to a bundle, and the rest yield named lists (chiefly `try_catch`,
-`parallel_item_not_thunk`, `JSON.stringify` with an indent, `new`, and array destructuring).
-After the construct step (g4) 8 translate: no file's list grew, no entry of array spread,
-`JSON.stringify` with an indent, `Object.entries` or `flatMap` remains, and `new` entries fell
-from 13 to 1. **The rerun criterion "fewer `try_catch` entries" was not met.** There are 22
-before and after the try fallback was built. The reason is that every remaining `try` of the
-catalogue is in a script of the orchestrator class (21 entries, which dispatch by
-`agentType`) or declares a `const` in the `try` block (1 entry, in a script that is not of
-that class), and neither shape is the fallback of section 5. The fallback is built and covered by
-the unit tests and a fixture, but the past catalogue holds no script it translates. The
-later steps of this piece change the other counts and the final ones are recorded when the
-piece completes, as counts only.
+record, by a scratch script outside the repository (section 11). At the head of this piece,
+with `--default-model haiku --default-effort low`: **8 of the 40 files translate to a bundle,
+and all 8 install** with `bundle install`; 32 yield a named list of unsupported constructs;
+none crashes and none is unreadable. **The 8 translate only with `--default-model` and
+`--default-effort`:** without them, a run of the same script stops at `implicit_model` or
+`implicit_effort` and none of the 40 translates. The most common entries of the 32 lists are
+`try_catch` (22 entries in 18 files), `parallel_item_not_thunk` (19 entries in 18 files),
+`method:<name>` (14) and `dynamic_option` (11).
+
+**The rerun criterion "fewer `try_catch` entries" was not met.** There were 22 entries before and 22
+after the try fallback was built. The reason is that every remaining `try` of the catalogue is
+in a script of the orchestrator class (21 entries, which dispatch by `agentType`) or declares
+a `const` in the `try` block (1 entry, in a script that is not of that class), and neither
+shape is the fallback of section 5. The fallback is built and covered by the unit tests and a
+fixture, but the past catalogue holds no script it translates.
 
 ## Open points for the owner
 
-This ADR stays proposed. Six points are not decided here.
+This ADR stays proposed. Seven points are not decided here.
 
 1. **Should the meaning-change list block by default?** It does not: `--strict` makes it
    block. A script with `implicit_tools` or `parallel_write` still translates.
@@ -362,13 +362,20 @@ This ADR stays proposed. Six points are not decided here.
 3. **Move helper fan-out into the library.** The prelude duplicates `parallel` for helpers
    and a later library fix does not reach a bundle already generated. A library call for it
    is an ADR-0088 change for piece c, and is the owner's decision.
-4. **R72's check by running the original.** The structural comparison of section 11 is only
-   a partial answer. The full check needs live Claude Code and stays open beyond this piece.
+4. **R72's check by running the original.** It is not answered by this piece (section 11).
+   The full check needs live Claude Code and a budget, and stays open beyond this piece.
 5. **The orchestrator class.** It follows R72's later orchestrator item; what a translator
    for it should produce is not decided.
 6. **The `try_catch` criterion of the catalogue rerun was not met** (section 12: 22 before
    and after). Whether to widen the fallback to a `try` that declares a `const` in its block,
    or to accept the count because the rest is the orchestrator class, is not decided.
+7. **Catalogue mode, the structural comparison and the orchestrator class in the report are
+   not built** (sections 10 and 11). Build them in a later change, or drop them from the
+   design. They are `js2lua.py --catalogue DIR` (a repeatable catalogue run with the fake
+   `claude`, a temporary database and a temporary worktrees directory), the verdicts `match`,
+   `differs`, `data_dependent` and `no_record` from comparing a run with Claude Code's record
+   of the original, and an `orchestrator_dispatch` class that counts the dispatching scripts on
+   their own. Until then the catalogue counts are not repeatable from the repository.
 
 ## Consequences
 

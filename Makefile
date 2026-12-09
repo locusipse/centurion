@@ -37,7 +37,8 @@ test: build
 # Integration suites are labelled "integration"; add their run here once the
 # first suite exists so the full gate covers them. The translator's run test is
 # required here: CENTURION_REQUIRE_RUN=1 makes a missing binary or fake claude a
-# failure, so the gate covers it under every preset (ADR-0090 section 12).
+# failure. It runs only in this target, never in `make test`, so it runs against
+# the asan binary only with `make test-all PRESET=asan` (ADR-0090 section 12).
 test-all: test fmt-check doc-lint
 	scripts/test-codex-guest-login.sh
 	python3 scripts/test-attempt-output.py
