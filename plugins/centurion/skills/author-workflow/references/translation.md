@@ -10,17 +10,30 @@ The bundle uses the [workflow library](lua.md#the-workflow-library) (ADR-0088), 
 
 ```sh
 python3 plugins/centurion/skills/author-workflow/translate/js2lua.py SCRIPT.js \
-  --out DIR --repository /abs/path/to/repository [--name NAME] [--version N] [--json]
+  --out DIR --repository /abs/path/to/repository [--name NAME] [--version N] \
+  [--default-model MODEL] [--default-effort EFFORT] [--strict] [--json]
 ```
 
 - `--repository` is required when the script calls `agent` or `parallel`: the grant names it, and it must be a
   real, non-bare git work tree.
 - `--name` defaults to `meta.name`.
-- `--json` prints the report as JSON.
+- `--name` must be 1 to 64 characters of `a-z`, `0-9` and `-`, starting with a letter; anything else is the
+  unsupported construct `invalid_bundle_name`.
+- `--default-model M` and `--default-effort E` give a call that names no `model` or `effort` that value (see
+  [Model and effort](#model-and-effort)). `E` is one of `low`, `medium`, `high`, `xhigh`, `max`; `M` is 1 to 64
+  characters of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. An invalid value exits 1.
+- `--strict` makes every [meaning change](#what-changes-meaning) block the bundle, like an unsupported construct.
+- `--json` prints the report as JSON: `unsupported`, `meaning_changes`, the call counts and the bundle path.
 
 The exit status is 0 when a bundle was written to `DIR` (`bundle.json` and `main.lua`), 2 when the script has
-constructs the translator does not handle (nothing is written; each one is listed with its line), and 1 when the
-file is not readable JavaScript. The list is the whole answer: the translator never drops a construct silently.
+constructs the translator does not handle, or has a meaning change under `--strict` (nothing is written; each one
+is listed with its line), and 1 when the file is not readable JavaScript or an option is invalid. The list is the
+whole answer: the translator never drops a construct silently.
+
+Text from the script never becomes code in the bundle. A construct name in the report is limited to
+`[A-Za-z0-9_:.-]` and 80 characters (anything else becomes `_`); the `main.lua` header carries only the
+description as one line of printable ASCII and the meaning-change names; a string literal escapes every byte
+outside printable ASCII; and no path appears in `main.lua` (the grant's `repository` is in `bundle.json`).
 
 Install the child bundle first, because `parallel` runs its items through it:
 
@@ -54,8 +67,52 @@ Check with the fake `claude` only (`CENTURION_CLAUDE` set to `src/host/testdata/
 | `.length`, `.map`, `.filter` (also `.filter(Boolean)`), `.find`, `.some`, `.every`, `.forEach`, `.join`, `.concat`, `.includes`, `.push`, `.slice`, `.trim`, `.split`, `.startsWith`, `.endsWith`, `.toLowerCase`, `.toUpperCase` | prelude helpers, emitted only when used |
 
 Literal options set the grant: each call's `model`, `effort`, `tools` and `max_budget_usd`/`deadline_ms` are
-the grant's limits, together with the library defaults for the ones a call omits. The grant always lists
-`tools`; a script that names none gets the read-only set `Read`, `Grep`, `Glob`.
+the grant's limits, together with the library defaults for the budget and the deadline of a call that omits them.
+The grant always lists `tools`; a call that names none gets the read-only set `Read`, `Grep`, `Glob`.
+
+### Model and effort
+
+A call that names no `model` is the unsupported construct `implicit_model`, and one that names no `effort` is
+`implicit_effort`: Claude Code uses the session's value, a bundle needs an explicit one, and a silent default would
+change cost and quality. Name them in the script, or choose them for every such call with `--default-model` and
+`--default-effort`; each use is then listed as the meaning change `default_model:M` or `default_effort:E`, and the
+value is written into the call itself and into the grant. A literal value that the host would refuse is
+`invalid_option_value:model` or `invalid_option_value:effort`.
+
+### Tools
+
+A literal tool must be one of `Read`, `Grep`, `Glob`, `Edit`, `Write`. Any other, `Bash` first among them, is the
+unsupported construct `unsupported_tool:NAME`: the host would refuse the grant. A call with no `tools` gets the
+read-only set and is the meaning change `implicit_tools`.
+
+### Results
+
+`agent()` throws in Claude Code when a call fails; here it returns `nil` and the reply. A result the script does
+not check itself (an `if (!x)`, `x ? …`, `x || …`, `x ?? …`, `x === null` or `x !== null` over its name) gets
+`if x == nil then wf.fail("agent_failed", …) end` after the call, so the run ends with a recorded code where
+JavaScript would have thrown. The same holds for a call whose value is dropped or returned. A result the
+translator cannot follow this way (a call inside an object literal, an argument or an expression-bodied arrow) is
+the meaning change `unchecked_agent_result`.
+
+## What changes meaning
+
+A translation that succeeds can still behave differently. These differences do not block unless `--strict` is given.
+Each is listed with its line in the text report, in `--json` as `meaning_changes`, and, as names only, in the
+`main.lua` header. **Read the list with the grant before you install the bundle.**
+
+| Name | The difference |
+|---|---|
+| `implicit_tools` | The call names no tools: Claude Code gives its agent every tool, the bundle `Read`, `Grep`, `Glob` |
+| `default_model:M`, `default_effort:E` | `--default-model` or `--default-effort` stood in for a value the script left to the session |
+| `prompt_needs_shell` | A heuristic: the literal prompt text asks to run a command, a test, a build, `git` or `npm`, which a read-only file agent cannot do (ADR-0085 refuses `Bash`) |
+| `path_outside_repository` | A heuristic: the literal prompt text names an absolute path, `~/` or `../` outside the grant's repository |
+| `untrusted_input_with_write` | A call that can `Edit` or `Write` has a prompt (or `system`) built from another agent's output, followed through names, templates, concatenation, loops, callbacks and `JSON.stringify` |
+| `parallel_write` | A call inside `parallel` can `Edit` or `Write`; every item shares the root run's one worktree |
+| `unchecked_agent_result` | A result is read where the translator emits no nil check (see [Results](#results)) |
+
+The two prompt heuristics and the untrusted-input check read literal text and syntactic flow only. They have false
+positives and false negatives: a clean list does not prove the same behaviour. **Never give `Edit` or `Write` to a
+call that reads another agent's output**: a prompt that carries it can be injected by whatever it came from.
 
 ## What the translator reports
 
@@ -69,6 +126,8 @@ to write the same thing:
 | `global_call:Promise.all`, `global_call:Promise.resolve` | Concurrency comes only from `parallel` | `parallel(thunks)` |
 | `parallel_item_not_thunk`, `parallel_item_not_agent_call` | A thunk must return its call, and a user function that calls `agent()` cannot run inside one | write the call inline in the arrow |
 | `unsupported_option:agentType`, `unsupported_option:isolation` | The library cannot honour them | remove the option; the call runs the default agent |
+| `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
+| `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name | use `Read`, `Grep`, `Glob`, `Edit`, `Write`; a valid model, effort and name |
 | `dynamic_option:model` (and `effort`, `tools`, `max_budget_usd`, `deadline_ms`) | The grant must be closed and known at install | write the literal value |
 | `null_property:KEY` | A `null` in an object is dropped from a Lua table, and the JSON would lose it | leave the key out, or give it a string or number |
 | `global_call:JSON.stringify` with an indent argument | No pretty-printing in the encoder | `JSON.stringify(x)` |
@@ -76,7 +135,8 @@ to write the same thing:
 | `array_spread`, `array_destructuring`, `array_hole` | Not translated | index the array or use `push` |
 | `regex_literal`, `method:replace`, `method:test`, `method:replaceAll`, `method:flatMap` | No regular expressions in the bundle | `split`/`includes`/`startsWith` |
 | `unknown_identifier:NAME`, `unknown_function:NAME`, `global_value:NAME` | Not a name the library provides | define it in the script or pass it as `args` |
-| `loose_equality` (`==`, `!=`) | Lua and JavaScript compare loose values differently | use `===` and `!==` |
+| `loose_equality`, `loose_inequality` (`==`, `!=`) | Lua and JavaScript compare loose values differently | use `===` and `!==` |
+| `operator:NAME` (for example `operator:or` for `\|`, `operator:xor`, `operator:plus` for a unary `+`) | Not translated; the name spells the operator in words | rewrite with `&&`, `||` and arithmetic |
 | `closure_in_classic_for` | A closure in a C-style `for` with `let` would share the variable | use `for…of` over an array |
 | `parallel_arity`, `agent_arity`, `parallel_option` | Calls with the wrong shape | match the library's signature |
 
@@ -86,7 +146,8 @@ A script with any of these produces no bundle. Fix the script (or port the const
 
 - The engine's bounds are tree-wide (16 calls, 4 live, 30 minutes): count the calls the translator reports
   (`agent_calls`, `parallel_calls` in the JSON report) against them.
-- `parallel` items share the root run's worktree, so a translated `parallel` must use read-only tools.
+- `parallel` items share the root run's worktree, so a translated `parallel` must use read-only tools
+  (`parallel_write` says when it does not).
 - A `js_map`, `filter`, or other helper over a `null` element follows the library's nil slots: check each one.
 - Identifiers that are Lua keywords or collide with the bundle (`end`, `wf`, `args`) are renamed with a `u_`
   prefix; the report does not mention it.

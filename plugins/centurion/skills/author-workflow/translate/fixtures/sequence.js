@@ -13,6 +13,8 @@ for (const repo of repos) {
 }
 phase('Decide')
 const verdict = await agent(`Decide given ${total} notes. ok-verdict`, {
+  model: 'haiku',
+  effort: 'low',
   schema: { type: 'object', required: ['done', 'findings'], properties: { done: { type: 'boolean' }, findings: { type: 'array', items: { type: 'string' } } } },
 })
 const done = verdict && verdict.done ? 'yes' : 'no'

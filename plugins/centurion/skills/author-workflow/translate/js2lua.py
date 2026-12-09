@@ -2,6 +2,7 @@
 """Translate a Claude Code dynamic workflow script into a Centurion bundle (ADR-0090).
 
     js2lua.py SCRIPT.js --out DIR --repository ABSOLUTE_PATH [--name NAME] [--version N] [--json]
+                [--default-model MODEL] [--default-effort EFFORT] [--strict]
 
 The script is JavaScript in the form Claude Code's workflow runner reads: `export const meta`, a body that calls
 `agent()`, `parallel()`, `phase()`, `log()` and reads `args`. The output is a bundle directory (bundle.json and
@@ -9,7 +10,13 @@ main.lua) that requires `centurion.workflow` (ADR-0088) and needs `centurion-age
 
 Nothing is dropped silently. Every construct the translator does not handle is recorded with its line, and when there
 is any, no bundle is written: the exit status is 2 and the report names each construct. A file that is not readable
-JavaScript exits 1. Exit 0 means a bundle was written.
+JavaScript, and an invalid command-line value, exit 1. Exit 0 means a bundle was written.
+
+A translation that succeeds can still mean something different from the script. Each difference is a named "meaning
+change" in the report and in the `main.lua` header (names only); `--strict` makes any of them block like an unsupported
+construct. Text from the script never enters `main.lua` unsanitised (ADR-0090 section 3): construct names are limited
+to `[A-Za-z0-9_:.-]`, header text is one line of printable ASCII, and a Lua string literal escapes every byte outside
+printable ASCII.
 
 Standard library only (ADR-0090 section 1): the tokenizer and the recursive-descent parser below read the subset of
 JavaScript that workflow scripts use.
@@ -54,6 +61,58 @@ DEFAULT_BUDGET_USD = 1
 DEFAULT_DEADLINE_MS = 600000
 DEFAULT_TOOLS = ("Read", "Grep", "Glob")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# The tools ADR-0085 lets the host grant, and the two that change files.
+ALLOWED_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
+WRITE_TOOLS = ("Edit", "Write")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+BUNDLE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_:.\-]")
+NAME_LIMIT = 80
+HEADER_LIMIT = 120
+# Operator names in the report: words, so that the safe character set of a name keeps them readable.
+OPERATOR_WORDS = {"|": "or", "&": "and", "^": "xor", "<": "lt", ">": "gt", "=": "eq", "!": "not", "+": "plus",
+                  "-": "minus", "*": "star", "/": "slash", "%": "mod", "~": "tilde", "?": "q", ".": "dot"}
+
+
+# Heuristics on the literal text of a prompt (ADR-0090 section 8): they have false positives and false negatives.
+SHELL_RE = re.compile(
+    r"\b(?:run|runs|running|execute|executes|invoke)\b[^.\n]{0,40}?\b(?:tests?|test suite|commands?|scripts?|build|"
+    r"linter|compiler|shell|bash|npm|npx|make|git|pytest|cargo)\b"
+    r"|\b(?:npm|npx|pnpm|yarn)\s+(?:run|test|install|ci|build|exec|start)\b"
+    r"|\b(?:pytest|ctest|cmake|docker|kubectl|curl|wget)\b"
+    r"|\b(?:cargo\s+(?:test|build|run|check|clippy)|go\s+(?:test|build|vet|run)|make\s+(?:test|build|check|all|install|lint))\b"
+    r"|\bgit\s+(?:status|diff|log|show|blame|commit|checkout|branch|grep|ls-files|rev-parse|fetch|push|pull|merge|"
+    r"rebase|stash|worktree|add|reset|clone)\b"
+    r"|\b(?:shell|bash|terminal)\s+(?:command|script|session)s?\b|\bcommand[- ]line\b|(?:^|\n)\s*\$ \w",
+    re.IGNORECASE)
+ROOT_DIRS = ("etc", "usr", "var", "tmp", "home", "Users", "opt", "root", "dev", "bin", "sbin", "lib", "private", "mnt",
+             "Volumes", "proc", "sys", "srv", "Library", "Applications")
+ABS_PATH_RE = re.compile(r"(?<![\w.:/~$@-])/((?:[A-Za-z0-9._@+-]+/)*[A-Za-z0-9._@+-]+)")
+HOME_RE = re.compile(r"(?<![\w.:/~-])~/")
+PARENT_RE = re.compile(r"(?<![\w.])\.\./")
+
+
+def safe_name(text) -> str:
+    """A construct name that is safe in the report, in --json and in a comment: only `[A-Za-z0-9_:.-]`, at most 80
+    characters. Every other character, control characters and non-ASCII text included, becomes `_` (ADR-0090 section 3)."""
+    return UNSAFE_NAME_CHARS.sub("_", str(text))[:NAME_LIMIT]
+
+
+def header_text(text: str) -> str:
+    """Script text for one comment line: printable ASCII only, whitespace collapsed, at most 120 characters."""
+    plain = "".join(ch if 32 <= ord(ch) < 127 else " " for ch in text)
+    return " ".join(plain.split())[:HEADER_LIMIT]
+
+
+def operator_name(op: str) -> str:
+    if op == "==":
+        return "loose_equality"
+    if op == "!=":
+        return "loose_inequality"
+    if op.isalpha():
+        return "operator:" + op
+    return "operator:" + "_".join(OPERATOR_WORDS.get(ch, "x") for ch in op)
 
 
 def lua_name(js: str) -> str:
@@ -76,10 +135,12 @@ def lua_quote(text: str) -> str:
             out.append("\\r")
         elif ch == "\t":
             out.append("\\t")
-        elif ord(ch) < 32 or ord(ch) == 127:
-            out.append("\\%d" % ord(ch))
-        else:
+        elif 32 <= ord(ch) < 127:
             out.append(ch)
+        else:
+            # Every byte outside printable ASCII is a three-digit decimal escape, so no script text outside that
+            # range reaches main.lua and a digit after the escape cannot join it.
+            out.extend("\\%03d" % byte for byte in ch.encode("utf-8", "surrogatepass"))
     out.append('"')
     return "".join(out)
 
@@ -185,11 +246,11 @@ def tokenize(src: str, line: int = 1):
             return toks
         ch = src[i]
         start = line
-        if ch.isalpha() or ch in "_$":
+        if (ch.isascii() and ch.isalpha()) or ch in "_$":
             m = ID_RE.match(src, i)
             toks.append(Tok("id", m.group(), start, nl))
             i = m.end()
-        elif ch.isdigit() or (ch == "." and i + 1 < n and src[i + 1].isdigit()):
+        elif ch in "0123456789" or (ch == "." and i + 1 < n and src[i + 1] in "0123456789"):
             m = NUM_RE.match(src, i)
             toks.append(Tok("num", m.group(), start, nl))
             i = m.end()
@@ -643,7 +704,7 @@ class Parser:
             self.next()
             value = self.assignment()
             if tok.value not in ("=", "+=", "-=", "*=", "/=", "%="):
-                self.problem("operator " + tok.value, tok.line)
+                self.problem(operator_name(tok.value), tok.line)
             return {"k": "assign", "op": tok.value, "target": left, "value": value, "line": tok.line}
         return left
 
@@ -670,7 +731,7 @@ class Parser:
                 return left
             self.next()
             if op in UNSUPPORTED_BINARY:
-                self.problem("operator " + op, tok.line)
+                self.problem(operator_name(op), tok.line)
             right = self.binary(prec + 1)
             left = {"k": "bin", "op": op, "l": left, "r": right, "line": tok.line}
 
@@ -679,7 +740,7 @@ class Parser:
         if tok.kind == "punc" and tok.value in ("!", "-", "+", "~"):
             self.next()
             if tok.value in ("+", "~"):
-                self.problem("operator " + tok.value, tok.line)
+                self.problem(operator_name(tok.value), tok.line)
             return {"k": "unary", "op": tok.value, "e": self.unary(), "line": tok.line}
         if tok.kind == "punc" and tok.value in ("++", "--"):
             self.next()
@@ -988,8 +1049,17 @@ JS_METHODS = {"map": "js_map", "filter": "js_filter", "find": "js_find", "some":
 
 
 class Translator:
-    def __init__(self, problems):
+    def __init__(self, problems, repository=None, default_model=None, default_effort=None):
         self.problems = problems
+        self.repository = repository
+        self.default_model = default_model
+        self.default_effort = default_effort
+        self.meaning = []  # (name, line): differences of meaning the translation cannot remove (ADR-0090 section 8)
+        self.tainted = set()  # names that hold another agent's output
+        self.literals = {}  # names of constants that hold literal text, for the prompt heuristics
+        self.parallel_depth = 0
+        self.claimed = set()  # agent calls a statement emitted a nil check for, or the script checks itself
+        self.tails = []  # the statements that follow the one being translated, innermost list last
         self.scopes = []
         self.lines = []
         self.indent = 0
@@ -1011,6 +1081,9 @@ class Translator:
     # bookkeeping
     def problem(self, construct, line):
         self.problems.append((construct, line))
+
+    def meaning_change(self, name, line):
+        self.meaning.append((name, line))
 
     def fresh(self, base):
         self.counter += 1
@@ -1040,8 +1113,7 @@ class Translator:
         names = list(dict.fromkeys(names))
         self.scopes.append(set(names))
         self.top_names = [lua_name(n) for n in names]
-        for st in [s for s in top if s["k"] == "fundecl"] + [s for s in top if s["k"] != "fundecl"]:
-            self.stmt(st, top=True)
+        self.run([s for s in top if s["k"] == "fundecl"] + [s for s in top if s["k"] != "fundecl"], top=True)
         self.emit("return wf.finish(nil)")
         self.scopes.pop()
         return self.lines
@@ -1057,11 +1129,20 @@ class Translator:
         return {}
 
     # statements
+    def run(self, stmts, top=False):
+        """Translates a statement list. While a statement is translated, the statements after it are in `tails`, which
+        is where the script's own check of an agent result is looked for."""
+        for index, st in enumerate(stmts):
+            self.tails.append(stmts[index + 1:])
+            try:
+                self.stmt(st, top)
+            finally:
+                self.tails.pop()
+
     def body(self, stmts):
         self.scopes.append(set(declared_names_list(stmts)))
         self.indent += 1
-        for st in stmts:
-            self.stmt(st)
+        self.run(stmts)
         self.indent -= 1
         self.scopes.pop()
 
@@ -1076,6 +1157,9 @@ class Translator:
         elif k == "fundecl":
             self.fundecl(st, top)
         elif k == "return":
+            if st["expr"] is not None and self.is_agent_statement_call(st["expr"]):
+                self.agent_value(st["expr"], st["line"], returning=True)
+                return
             value = self.expr(st["expr"]) if st["expr"] is not None else "nil"
             if self.func_depth == 0:
                 self.emit(f"do return wf.finish({value}) end")
@@ -1126,12 +1210,20 @@ class Translator:
         for pattern, init in st["decls"]:
             if pattern[0] == "id":
                 name = lua_name(pattern[1])
+                if init is not None and self.is_agent_statement_call(init):
+                    self.agent_assign(pattern[1], init, declare=not top)
+                    self.taint(pattern_names(pattern), init)
+                    continue
                 value = self.expr(init) if init is not None else "nil"
                 self.emit(f"{name} = {value}" if top else f"local {name} = {value}")
+                self.taint(pattern_names(pattern), init)
+                if st["kind"] == "const" and init is not None and init["k"] in ("str", "tmpl"):
+                    self.literals[pattern[1]] = self.literal_text(init)
             elif pattern[0] == "obj":
                 if init is None:
                     self.problem("destructuring_without_value", st["line"])
                     continue
+                self.taint(pattern_names(pattern), init)
                 temp = self.fresh("_d")
                 self.emit(f"local {temp} = {self.expr(init)}")
                 for key, name in pattern[1]:
@@ -1151,6 +1243,7 @@ class Translator:
         if pattern[0] != "id":
             self.problem("destructuring_in_for_of", st["line"])
             return
+        self.taint([pattern[1]], st["iter"])
         it = self.fresh("_it")
         index = self.fresh("_i")
         label = self.fresh("cont")
@@ -1209,6 +1302,9 @@ class Translator:
         while node["k"] == "await":
             node = node["e"]
         k = node["k"]
+        if self.is_agent_statement_call(node):
+            self.agent_value(node, node["line"])
+            return
         if k == "assign":
             self.assign_stmt(node)
         elif k == "update":
@@ -1240,10 +1336,15 @@ class Translator:
                 self.problem("assignment_to_undeclared:" + target["name"], line)
                 return
             name = lua_name(target["name"])
+            if op == "=" and self.is_agent_statement_call(node["value"]):
+                self.agent_assign(target["name"], node["value"], declare=False)
+                self.taint([target["name"]], node["value"])
+                return
             value = self.expr(node["value"])
             if op != "=":
                 value = self.combine(op[:-1], name, value)
             self.emit(f"{name} = {value}")
+            self.taint([target["name"]], node["value"])
         elif target["k"] == "member" and is_simple_path(target["obj"]):
             obj = self.prefix(target["obj"])
             value = self.expr(node["value"])
@@ -1251,12 +1352,125 @@ class Translator:
             if op != "=":
                 value = self.combine(op[:-1], f"{obj}{field}", value)
             self.emit(f"{obj}{field} = {value}")
+            self.taint([path_root(target["obj"])], node["value"])
         elif target["k"] == "index" and op == "=":
             self.emit(f"js_set({self.expr(target['obj'])}, {self.expr(target['idx'])}, "
                       f"{self.expr(node['value'])})")
             self.use("js_set")
         else:
             self.problem("assignment_target", line)
+
+    # agent results: a failed call throws in Claude Code and returns nil here, so a result the script does not check
+    # itself is checked after the call and ends the run through wf.fail (ADR-0090 section 5)
+    def is_agent_statement_call(self, node):
+        return is_agent_call(unwrap_await(node)) and not self.lookup("agent")
+
+    def has_own_check(self, name):
+        return any(checks_name(st, name) for tail in self.tails for st in tail)
+
+    def failure_message(self, reply, line):
+        text = lua_quote(f"agent call at line {line} did not complete: ")
+        return (f"{text} .. {self.use('js_str')}({reply} and {reply}.outcome) .. \": \" .. "
+                f"{self.use('js_str')}({reply} and {reply}.reason)")
+
+    def emit_nil_check(self, value, reply, line):
+        self.emit(f"if {value} == nil then")
+        self.emit(f"  wf.fail(\"agent_failed\", {self.failure_message(reply, line)})")
+        self.emit("end")
+
+    def agent_assign(self, js_name, node, declare):
+        """`x = await agent(...)`: assigns the result, and ends the run when it is nil and the script never checks it."""
+        call = unwrap_await(node)
+        self.claimed.add(id(call))
+        text = self.expr(call)
+        name = lua_name(js_name)
+        if self.has_own_check(js_name):
+            self.emit(f"local {name} = {text}" if declare else f"{name} = {text}")
+            return
+        reply = self.fresh("_r")
+        if declare:
+            self.emit(f"local {name}")
+        self.emit("do")
+        self.indent += 1
+        self.emit(f"local {reply}")
+        self.emit(f"{name}, {reply} = {text}")
+        self.emit_nil_check(name, reply, call["line"])
+        self.indent -= 1
+        self.emit("end")
+
+    def agent_value(self, node, line, returning=False):
+        """An agent call whose value is returned or dropped: the same check, on a temporary."""
+        call = unwrap_await(node)
+        self.claimed.add(id(call))
+        text = self.expr(call)
+        value, reply = self.fresh("_v"), self.fresh("_r")
+        self.emit("do")
+        self.indent += 1
+        self.emit(f"local {value}, {reply} = {text}")
+        self.emit_nil_check(value, reply, call["line"])
+        if returning:
+            self.emit(f"return wf.finish({value})" if self.func_depth == 0 else f"return {value}")
+        self.indent -= 1
+        self.emit("end")
+
+    # untrusted input: another agent's output is untrusted (ADR-0088), followed by name, template, concatenation and
+    # JSON.stringify
+    def refs_taint(self, node):
+        if isinstance(node, dict):
+            if node.get("k") == "id" and node["name"] in self.tainted:
+                return True
+            if node.get("k") == "call" and node["callee"]["k"] == "id" and node["callee"]["name"] in ("agent", "parallel"):
+                return True
+            return any(self.refs_taint(v) for v in node.values())
+        if isinstance(node, (list, tuple)):
+            return any(self.refs_taint(v) for v in node)
+        return False
+
+    def taint(self, names, source):
+        if source is not None and self.refs_taint(source):
+            self.tainted.update(n for n in names if n)
+
+    def literal_text(self, node):
+        """The text a prompt expression holds literally; what the script computes at run time is not known."""
+        if node is None:
+            return ""
+        k = node["k"]
+        if k == "str":
+            return node["value"]
+        if k == "tmpl":
+            return " ".join(part[1] if part[0] == "s" else self.literal_text(part[1]) for part in node["parts"])
+        if k == "bin" and node["op"] == "+":
+            return self.literal_text(node["l"]) + " " + self.literal_text(node["r"])
+        if k == "id":
+            return self.literals.get(node["name"], "")
+        return ""
+
+    def outside_paths(self, text):
+        found = []
+        for match in ABS_PATH_RE.finditer(text):
+            segments = match.group(1).split("/")
+            full = "/" + match.group(1)
+            if len(segments) < 2 and segments[0] not in ROOT_DIRS:
+                continue
+            repository = (self.repository or "").rstrip("/")
+            if repository and (full == repository or full.startswith(repository + "/")):
+                continue
+            found.append(full)
+        return found or HOME_RE.findall(text) or PARENT_RE.findall(text)
+
+    def check_call(self, prompt, info, line):
+        """The meaning changes of one agent call that its options and prompt show (ADR-0090 section 8)."""
+        system = info["system"]
+        text = self.literal_text(prompt) + " " + self.literal_text(system)
+        if SHELL_RE.search(text):
+            self.meaning_change("prompt_needs_shell", line)
+        if self.outside_paths(text):
+            self.meaning_change("path_outside_repository", line)
+        if info["tools"] is not None and set(info["tools"]) & set(WRITE_TOOLS):
+            if self.refs_taint(prompt) or self.refs_taint(system):
+                self.meaning_change("untrusted_input_with_write", line)
+            if self.parallel_depth:
+                self.meaning_change("parallel_write", line)
 
     def combine(self, op, left, right):
         if op == "+":
@@ -1265,8 +1479,7 @@ class Translator:
 
     def function_body(self, stmts):
         self.scopes.append(set(declared_names_list(stmts)))
-        for st in stmts:
-            self.stmt(st)
+        self.run(stmts)
         self.scopes.pop()
 
     def function_text(self, params, emit_body):
@@ -1340,7 +1553,7 @@ class Translator:
                 return f"(not {self.cond(node['e'])})"
             if node["op"] == "-":
                 return f"(-({self.expr(node['e'])}))"
-            self.problem("unary " + node["op"], node["line"])
+            self.problem(operator_name(node["op"]), node["line"])
             return "nil"
         if k == "bin":
             return self.binary(node)
@@ -1425,7 +1638,7 @@ class Translator:
             helper = {"&&": "js_and", "||": "js_or", "??": "js_coalesce"}[op]
             right = self.expr(node["r"])
             return f"{self.use(helper)}({self.expr(node['l'])}, function() return {right} end)"
-        self.problem("operator " + op, node["line"])
+        self.problem(operator_name(op), node["line"])
         return "nil"
 
     def object(self, node):
@@ -1474,7 +1687,7 @@ class Translator:
             if self.lookup(name):
                 return f"{lua_name(name)}({', '.join(self.expr(a) for a in args)})"
             if name == "agent":
-                return self.agent_call(args, line)
+                return self.agent_call(args, line, node)
             if name == "parallel":
                 return self.parallel_call(args, line)
             if name in ("phase", "log") and len(args) == 1:
@@ -1519,6 +1732,8 @@ class Translator:
             if callback["k"] == "id" and callback["name"] == "Boolean" and method == "filter":
                 fn = self.use("js_truthy")
             else:
+                if callback["k"] == "arrow" and self.refs_taint(obj):
+                    self.tainted.update(pattern_names_list(callback["params"]))
                 fn = self.expr(callback)
             return f"{self.use(JS_METHODS[method])}({self.expr(obj)}, {fn})"
         recv = self.expr(obj)
@@ -1532,6 +1747,7 @@ class Translator:
         if method == "includes" and len(args) == 1:
             return f"{self.use('js_includes')}({recv}, {self.expr(args[0])})"
         if method == "push" and len(args) == 1:
+            self.taint([path_root(obj)], args[0])
             return f"{self.use('js_push')}({recv}, {self.expr(args[0])})"
         if method == "slice" and len(args) <= 2:
             starts = [self.expr(a) for a in args] + ["nil"] * (2 - len(args))
@@ -1553,12 +1769,15 @@ class Translator:
         for node in nodes:
             self.expr(node)
 
-    def agent_call(self, args, line):
+    def agent_call(self, args, line, node=None):
         if not args or len(args) > 2:
             self.problem("agent_arity", line)
             return "nil"
+        if id(node) not in self.claimed:
+            self.meaning_change("unchecked_agent_result", line)
         prompt = self.expr(args[0])
-        options = self.options(args[1] if len(args) > 1 else None, line)
+        options, info = self.options(args[1] if len(args) > 1 else None, line)
+        self.check_call(args[0], info, line)
         self.agent_calls += 1
         return f"wf.agent({prompt}, {options})"
 
@@ -1568,66 +1787,88 @@ class Translator:
             self.problem("agent_arity", call["line"])
             return "nil", "nil"
         prompt = self.expr(args[0])
-        options = self.options(args[1] if len(args) > 1 else None, call["line"])
+        options, info = self.options(args[1] if len(args) > 1 else None, call["line"])
+        self.check_call(args[0], info, call["line"])
         self.agent_calls += 1
         return prompt, options
 
     def options(self, node, line):
-        """The call's options as a table, and the limits they need from the grant."""
+        """The call's options as a table, the limits they need from the grant, and what the checks read of them."""
         values = {}
-        if node is None:
-            self.record_grant(values, line)
-            return "nil"
-        if node["k"] != "object" or any(p[0] != "prop" for p in node["props"]):
-            self.problem("dynamic_options", line)
-            return "nil"
-        for prop in node["props"]:
-            key = prop[1]
-            if key in ("agentType", "isolation"):
-                self.problem("unsupported_option:" + key, prop[3])
-            elif key not in AGENT_OPTION_KEYS:
-                self.problem("agent_option:" + key, prop[3])
-            values[key] = prop[2]
-        self.record_grant(values, line)
-        return self.expr(node)
+        info = {"tools": None, "system": None}
+        if node is not None:
+            if node["k"] != "object" or any(p[0] != "prop" for p in node["props"]):
+                self.problem("dynamic_options", line)
+                return "nil", info
+            for prop in node["props"]:
+                key = prop[1]
+                if key in ("agentType", "isolation"):
+                    self.problem("unsupported_option:" + key, prop[3])
+                elif key not in AGENT_OPTION_KEYS:
+                    self.problem("agent_option:" + key, prop[3])
+                values[key] = prop[2]
+        info["tools"] = self.record_grant(values, line)
+        info["system"] = values.get("system")
+        props = list(node["props"]) if node is not None else []
+        # A call the script leaves to the session's model or effort gets the operator's choice, in the call itself, so
+        # the library's own default never stands in for it.
+        for key, value in (("model", self.default_model), ("effort", self.default_effort)):
+            if key not in values and value is not None:
+                props.append(("prop", key, {"k": "str", "value": value, "line": line}, line))
+        if not props:
+            return "nil", info
+        return self.expr({"k": "object", "props": props, "line": line}), info
 
     def record_grant(self, values, line):
-        model = values.get("model")
-        if model is None:
-            self.models.add(DEFAULT_MODEL)
-        elif model["k"] == "str":
-            self.models.add(model["value"])
-        else:
-            self.problem("dynamic_option:model", line)
-        effort = values.get("effort")
-        if effort is None:
-            self.efforts.add(DEFAULT_EFFORT)
-        elif effort["k"] == "str":
-            self.efforts.add(effort["value"])
-        else:
-            self.problem("dynamic_option:effort", line)
+        """Adds the call's literal options to the grant and records what they leave to the session. Returns the call's
+        literal tools, or None."""
+        self.record_choice(values, "model", self.default_model, self.models, lambda v: MODEL_RE.match(v), line)
+        self.record_choice(values, "effort", self.default_effort, self.efforts, lambda v: v in EFFORTS, line)
         tools = values.get("tools")
+        listed = None
         if tools is None:
             self.tools_omitted = True
+            self.meaning_change("implicit_tools", line)
+        elif tools["k"] == "array" and all(item["k"] == "str" for item in tools["items"]):
+            listed = [item["value"] for item in tools["items"]]
+            for tool in listed:
+                if tool in ALLOWED_TOOLS:
+                    self.tools.add(tool)
+                else:
+                    self.problem("unsupported_tool:" + tool, line)
         else:
-            if tools["k"] == "array" and all(item["k"] == "str" for item in tools["items"]):
-                self.tools.update(item["value"] for item in tools["items"])
+            self.problem("dynamic_option:tools", line)
+        self.record_number(values, "max_budget_usd", DEFAULT_BUDGET_USD, self.budgets, float, line)
+        self.record_number(values, "deadline_ms", DEFAULT_DEADLINE_MS, self.deadlines, lambda t: int(float(t)), line)
+        return listed
+
+    def record_choice(self, values, key, default, grant, valid, line):
+        node = values.get(key)
+        if node is None:
+            if default is None:
+                self.problem("implicit_" + key, line)
             else:
-                self.problem("dynamic_option:tools", line)
-        budget = values.get("max_budget_usd")
-        if budget is None:
-            self.budgets.append(DEFAULT_BUDGET_USD)
-        elif budget["k"] == "num":
-            self.budgets.append(float(budget["text"]))
+                grant.add(default)
+                self.meaning_change(f"default_{key}:{default}", line)
+        elif node["k"] == "str":
+            if valid(node["value"]):
+                grant.add(node["value"])
+            else:
+                self.problem("invalid_option_value:" + key, line)
         else:
-            self.problem("dynamic_option:max_budget_usd", line)
-        deadline = values.get("deadline_ms")
-        if deadline is None:
-            self.deadlines.append(DEFAULT_DEADLINE_MS)
-        elif deadline["k"] == "num":
-            self.deadlines.append(int(float(deadline["text"])))
+            self.problem("dynamic_option:" + key, line)
+
+    def record_number(self, values, key, default, bounds, convert, line):
+        node = values.get(key)
+        if node is None:
+            bounds.append(default)
+        elif node["k"] == "num":
+            try:
+                bounds.append(convert(node["text"].replace("_", "")))
+            except (ValueError, OverflowError):
+                self.problem("dynamic_option:" + key, line)
         else:
-            self.problem("dynamic_option:deadline_ms", line)
+            self.problem("dynamic_option:" + key, line)
 
     def parallel_call(self, args, line):
         if not args or len(args) > 2:
@@ -1641,7 +1882,12 @@ class Translator:
                 opts = self.expr(option)
             else:
                 self.problem("parallel_option", line)
-        return f"{self.use('js_parallel')}({self.thunk_list(args[0], line)}, {opts})"
+        self.parallel_depth += 1
+        try:
+            thunks = self.thunk_list(args[0], line)
+        finally:
+            self.parallel_depth -= 1
+        return f"{self.use('js_parallel')}({thunks}, {opts})"
 
     def thunk_list(self, node, line):
         if node["k"] == "array":
@@ -1650,6 +1896,8 @@ class Translator:
                 and len(node["args"]) == 1 and node["args"][0]["k"] == "arrow" \
                 and node["args"][0]["kind"] == "expr":
             arrow = node["args"][0]
+            if self.refs_taint(node["callee"]["obj"]):
+                self.tainted.update(pattern_names_list(arrow["params"]))
             callback = self.function_text(arrow["params"],
                                           lambda: self.emit(f"return {self.thunk_item(arrow['body'])}"))
             return f"{self.use('js_map')}({self.expr(node['callee']['obj'])}, {callback})"
@@ -1672,6 +1920,7 @@ class Translator:
             prompt, options = self.agent_parts(unwrap_await(body["callee"]["obj"]))
             post = body["args"][0]
             if post["k"] == "arrow" and post["kind"] == "expr" and len(post["params"]) <= 1:
+                self.tainted.update(pattern_names_list(post["params"]))  # the call's result
                 post_text = self.function_text(post["params"],
                                                lambda: self.emit(f"return {self.expr(post['body'])}"))
                 return self.function_text([], lambda: self.emit(f"return {prompt}, {options}, {post_text}"))
@@ -1693,6 +1942,42 @@ def pattern_names(pattern):
     if pattern[0] == "obj":
         return [name for _, name in pattern[1]]
     return []
+
+
+def pattern_names_list(patterns):
+    return [name for pattern in patterns for name in pattern_names(pattern)]
+
+
+def path_root(node):
+    """The name at the root of `a.b.c` or `a[0]`, or None."""
+    while node["k"] in ("member", "index"):
+        node = node["obj"]
+    return node["name"] if node["k"] == "id" else None
+
+
+def is_id(node, name):
+    return isinstance(node, dict) and node.get("k") == "id" and node["name"] == name
+
+
+def checks_name(node, name):
+    """Whether the tree checks `name` itself: as a test, under `!`, as the left side of `&&`, `||` or `??`, or against
+    null."""
+    if isinstance(node, (list, tuple)):
+        return any(checks_name(v, name) for v in node)
+    if not isinstance(node, dict):
+        return False
+    k = node.get("k")
+    if k in ("if", "cond", "while") and is_id(node["test"], name):
+        return True
+    if k == "unary" and node["op"] == "!" and is_id(node["e"], name):
+        return True
+    if k == "bin":
+        if node["op"] in ("&&", "||", "??") and is_id(node["l"], name):
+            return True
+        if node["op"] in ("===", "!==") and ((is_id(node["l"], name) and node["r"]["k"] == "null") or
+                                              (is_id(node["r"], name) and node["l"]["k"] == "null")):
+            return True
+    return any(checks_name(v, name) for v in node.values())
 
 
 def declared_names(st):
@@ -1751,35 +2036,69 @@ def number_text(text, line, problem):
         value = float(cleaned)
         return repr(value)
     except ValueError:
-        problem("number " + text, line)
+        problem("number:" + text, line)
         return "nil"
 
 
 # --- Assembly -----------------------------------------------------------------------------------------------------------
 
-def translate(src: str, name: str | None, version: int, repository: str | None):
-    """Translate a script. Returns a dict: `problems` (construct, line), `files` (name to text) when there are none."""
+def named(items):
+    """A `(construct, line)` list with safe names, without repeats (ADR-0090 section 3)."""
+    return list(dict.fromkeys((safe_name(construct), line) for construct, line in items))
+
+
+def header_lines(meta, meaning):
+    description = header_text(meta.get("description") or "")
+    lines = [
+        "-- Generated by plugins/centurion/skills/author-workflow/translate/js2lua.py (ADR-0090) from a Claude Code",
+        f"-- workflow script{': ' + description if description else ''}.",
+        "-- Do not edit by hand: change the script and translate it again.",
+        "-- Install centurion-agent-call@1 (library/agent-call) beside this bundle when it calls parallel.",
+    ]
+    names = list(dict.fromkeys(name for name, _ in meaning))
+    if names:
+        lines.append("-- Meaning changes from the script (read before install), names only:")
+        row = "--"
+        for name in names:
+            if len(row) + len(name) + 2 > 118 and row != "--":
+                lines.append(row)
+                row = "--"
+            row += (" " if row == "--" else ", ") + name
+        lines.append(row)
+    return lines
+
+
+def translate(src: str, name: str | None, version: int, repository: str | None, default_model: str | None = None,
+              default_effort: str | None = None, strict: bool = False):
+    """Translate a script. Returns a dict: `problems` (construct, line), `meaning_changes` (name, line), and `files`
+    (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem."""
     problems: list = []
     try:
         program = parse(src, problems)
     except ParseError as error:
-        return {"ok": False, "error": f"cannot read the script: {error} (line {error.line})", "problems": problems}
-    translator = Translator(problems)
+        return {"ok": False, "error": f"cannot read the script: {error} (line {error.line})", "problems": named(problems),
+                "meaning_changes": []}
+    except (ValueError, IndexError, RecursionError) as error:
+        return {"ok": False, "error": f"cannot read the script: {type(error).__name__}", "problems": named(problems),
+                "meaning_changes": []}
+    translator = Translator(problems, repository, default_model, default_effort)
     body = translator.program(program)
-    if problems:
-        return finish_report(problems, translator)
-
     meta = translator.meta or {}
     bundle_name = name or meta.get("name")
+    if bundle_name and not BUNDLE_NAME_RE.match(bundle_name):
+        problems.append(("invalid_bundle_name", 0))
+    meaning = named(translator.meaning)
+    if problems:
+        return {"ok": False, "error": None, "problems": named(problems), "meaning_changes": meaning,
+                "agent_calls": translator.agent_calls, "parallel_calls": translator.parallel_calls}
     if not bundle_name:
-        return {"ok": False, "error": "the script has no meta.name: pass --name", "problems": problems}
-    header = [
-        f"-- Generated by plugins/centurion/skills/author-workflow/translate/js2lua.py (ADR-0090) from a Claude Code",
-        f"-- workflow script{': ' + meta['description'] if meta.get('description') else ''}.",
-        "-- Do not edit by hand: change the script and translate it again.",
-        "-- Install centurion-agent-call@1 (library/agent-call) beside this bundle when it calls parallel.",
-        "local wf = require(\"centurion.workflow\")",
-    ]
+        return {"ok": False, "error": "the script has no meta.name: pass --name", "problems": [],
+                "meaning_changes": meaning}
+    if strict and meaning:
+        return {"ok": False, "error": None, "problems": [], "meaning_changes": meaning, "blocked_by_strict": True,
+                "agent_calls": translator.agent_calls, "parallel_calls": translator.parallel_calls}
+
+    header = header_lines(meta, meaning) + ["local wf = require(\"centurion.workflow\")"]
     prelude = []
     needed = set()
     pending = list(translator.helpers)
@@ -1811,7 +2130,8 @@ def translate(src: str, name: str | None, version: int, repository: str | None):
     calls = translator.agent_calls + translator.parallel_calls
     if calls:
         if repository is None:
-            return {"ok": False, "error": "the script calls agent or parallel: pass --repository", "problems": []}
+            return {"ok": False, "error": "the script calls agent or parallel: pass --repository", "problems": [],
+                    "meaning_changes": meaning}
         limits = {
             "repository": repository,
             "vendors": ["claude"],
@@ -1821,7 +2141,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None):
             "max_deadline_ms": max(translator.deadlines),
         }
         # The grant must list all seven limits. A call that names no tools uses the read-only set, so the grant
-        # holds it as well (ADR-0090 section 3).
+        # holds it as well (ADR-0090 section 4).
         if translator.tools_omitted:
             translator.tools.update(DEFAULT_TOOLS)
         limits["tools"] = sorted(translator.tools)
@@ -1830,15 +2150,22 @@ def translate(src: str, name: str | None, version: int, repository: str | None):
         "ok": True,
         "name": bundle_name,
         "problems": [],
+        "meaning_changes": meaning,
         "files": {"bundle.json": json.dumps(manifest, indent=2) + "\n", "main.lua": main_text},
         "agent_calls": translator.agent_calls,
         "parallel_calls": translator.parallel_calls,
     }
 
 
-def finish_report(problems, translator):
-    return {"ok": False, "error": None, "problems": problems, "agent_calls": translator.agent_calls,
-            "parallel_calls": translator.parallel_calls}
+def option_error(args) -> str | None:
+    """The first invalid command-line value, as a message, or None (ADR-0090 section 4)."""
+    if args.default_model is not None and not MODEL_RE.match(args.default_model):
+        return "--default-model must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_' and '-'"
+    if args.default_effort is not None and args.default_effort not in EFFORTS:
+        return "--default-effort must be one of " + ", ".join(EFFORTS)
+    if args.version < 1:
+        return "--version must be 1 or more"
+    return None
 
 
 def main(argv=None):
@@ -1848,14 +2175,29 @@ def main(argv=None):
     parser.add_argument("--name", help="bundle name (default: meta.name)")
     parser.add_argument("--version", type=int, default=1)
     parser.add_argument("--repository", help="absolute path of the repository the agent grant names")
+    parser.add_argument("--default-model", help="the model for a call that names none (recorded as default_model:M)")
+    parser.add_argument("--default-effort", help="the effort for a call that names none (recorded as default_effort:E)")
+    parser.add_argument("--strict", action="store_true", help="a meaning change blocks the bundle like an unsupported construct")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
 
-    src = args.script.read_text(encoding="utf-8")
-    result = translate(src, args.name, args.version, args.repository)
-    problems = [{"construct": c, "line": l} for c, l in dict.fromkeys(result.get("problems", []))]
+    message = option_error(args)
+    if message is not None:
+        print(f"error: {message}")
+        return 1
+    try:
+        src = args.script.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"error: cannot read {args.script}: {type(error).__name__}")
+        return 1
+    result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
+                       args.strict)
+    problems = [{"construct": c, "line": l} for c, l in result.get("problems", [])]
+    meaning = [{"construct": c, "line": l} for c, l in result.get("meaning_changes", [])]
+    blocked = bool(result.get("blocked_by_strict"))
     report = {"script": str(args.script), "ok": result["ok"], "error": result.get("error"),
-              "unsupported": problems, "bundle": None}
+              "unsupported": problems, "meaning_changes": meaning, "blocked_by_strict": blocked, "bundle": None,
+              "agent_calls": result.get("agent_calls", 0), "parallel_calls": result.get("parallel_calls", 0)}
     if result["ok"] and args.out is not None:
         args.out.mkdir(parents=True, exist_ok=True)
         for filename, text in result["files"].items():
@@ -1867,13 +2209,16 @@ def main(argv=None):
         if result.get("error"):
             print(f"error: {result['error']}")
         for item in problems:
-            print(f"unsupported: {item['construct']} (line {item['line']})")
+            print(f"unsupported: {item['construct']}" + (f" (line {item['line']})" if item["line"] else ""))
+        for item in meaning:
+            label = "meaning change (blocks under --strict)" if blocked else "meaning change"
+            print(f"{label}: {item['construct']}" + (f" (line {item['line']})" if item["line"] else ""))
         if result["ok"]:
             print(f"translated {args.script.name} as {result['name']}" +
                   (f" into {report['bundle']}" if report["bundle"] else ""))
     if result.get("error") and not problems:
         return 1
-    if problems:
+    if problems or blocked:
         return 2
     return 0
 

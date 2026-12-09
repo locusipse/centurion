@@ -35,11 +35,14 @@ test: build
 	scripts/check-test-discovery.sh $(PRESET)
 
 # Integration suites are labelled "integration"; add their run here once the
-# first suite exists so the full gate covers them.
+# first suite exists so the full gate covers them. The translator's run test is
+# required here: CENTURION_REQUIRE_RUN=1 makes a missing binary or fake claude a
+# failure, so the gate covers it under every preset (ADR-0090 section 12).
 test-all: test fmt-check doc-lint
 	scripts/test-codex-guest-login.sh
 	python3 scripts/test-attempt-output.py
-	python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py
+	CENTURION_BIN=$(CURDIR)/$(BUILD_DIR)/bin/centurion CENTURION_REQUIRE_RUN=1 \
+	  python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py
 
 fmt: $(BUILD_DIR)/build.ninja
 	cmake --build --preset $(PRESET) --target format
