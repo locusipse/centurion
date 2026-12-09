@@ -81,6 +81,12 @@ flowchart TD
 
 ## Code layout
 
+- `src/libs/supervisor/`: `centurion.supervisor`, a library that runs one
+  command in its own process group under a deadline and returns bounded,
+  scrubbed, UTF-8 encoded output
+  ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) section 5).
+  It blocks the calling thread, uses `poll()`, and has no policy, daemon or
+  libuv. Its tests run `src/libs/supervisor/fixture`, a scriptable tool.
 - `src/host/`: `centurion.host`.
 - `src/cmds/centurion/`: the `centurion` binary.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and

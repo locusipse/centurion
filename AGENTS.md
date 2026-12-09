@@ -43,6 +43,9 @@ Register every new README or spec in this table or from a linked document.
 
 ## Layout
 
+- `src/libs/supervisor/`: `centurion.supervisor`, the library that runs one
+  command in its own process group under a deadline (ADR-0087), and its test
+  fixture tool.
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: the
   registry of its activities and its runtime options.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
