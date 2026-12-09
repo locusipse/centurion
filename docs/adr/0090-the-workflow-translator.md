@@ -150,9 +150,9 @@ Three rules refine the options.
   both sides, a `let` or earlier declaration, and a catch block that does not read the
   caught error) is `x = wf.agent(...)` followed by `if x == nil then x = EXPR end`. It is
   recorded as `try_fallback`: in Claude Code the `catch` also takes a refused input or an
-  unknown outcome, which here end the run (ADR-0088 section 4). Every near miss, such as a
-  `finally`, a `try` with two statements, a `catch` that reads the error or assigns another
-  name, stays `try_catch`.
+  unknown outcome, which here end the run (ADR-0088 section 2, "Failures"). Every near
+  miss, such as a `finally`, a `try` with two statements, a `catch` that reads the error
+  or assigns another name, stays `try_catch`.
 - **A read result is checked.** `agent()` throws in Claude Code when a call fails and returns
   `nil, reply` here. When a result is read (indexed, measured, passed to a function, used in a
   template) and the script has no check of its own, the translator emits
@@ -244,7 +244,7 @@ and syntactic flow only. A clean list is not a proof of the same behaviour.
 
 The translated script runs its calls in the order of the source, as the library does. A
 `Promise.all` over agent calls is reported, not run sequentially, so a script never gets a
-concurrency it did not ask for. The engine's tree-wide bounds (ADR-0088 section 7) apply to a
+concurrency it did not ask for. The engine's tree-wide bounds (ADR-0088 section 5) apply to a
 translated script exactly as to a hand-written one, helper fan-out included. The translator
 counts the calls and the report names them as lower bounds: a loop or a data-dependent fan-out
 can pass the 16 attempts and the 30 minutes and end the run as `resource_exhausted`, though
@@ -334,7 +334,7 @@ This ADR stays proposed. Five points are not decided here.
   library contract, so this ADR records no new grant, activity or signal, and needs no
   engine ADR.
 - The unsupported list is the roadmap of the translator: `pipeline` can be added over
-  `parallel` later, as ADR-0088 section 5 says.
+  `parallel` later, as ADR-0088 section 2 says.
 - A translated bundle is only as safe as its grant: the translator widens the grant to the
   literal values of the script, and an operator reviews the grant and the meaning-change list
   before install. Never give `Edit` or `Write` to a call that reads another agent's output.
