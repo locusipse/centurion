@@ -42,6 +42,16 @@ export [[nodiscard]] auto add_agent_activity(engine::extension::registry& regist
 export [[nodiscard]] auto add_workspace_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
+/// The resolver of a root run's worktree, for `process.exec`'s root-run grant (ADR-0091 section 1): the directory
+/// `agent.run` makes or reuses for that root run, from the same settings. It names a path and checks nothing; the
+/// capability checks the path on every call. Pass it to `centurion::process::install` for every runtime that evaluates
+/// runs, with the same @p agent given to `runtime_options`.
+/// @param agent Host settings of `agent.run`, as given to `runtime_options`.
+/// @return A function from a root run's id to its worktree path, or none for an id that is not a UUID or when the
+///         settings name no root.
+export [[nodiscard]] auto worktree_resolver(agent_run::options agent)
+    -> std::function<std::optional<std::filesystem::path>(std::string_view)>;
+
 /// The runtime options a Centurion process opens the engine with.
 /// @param database The SQLite file, or `:memory:`.
 /// @param extensions The registry of activities the runtime serves.

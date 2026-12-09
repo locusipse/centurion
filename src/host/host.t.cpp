@@ -14,6 +14,7 @@ import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
 import centurion.host;
+import centurion.host.agent_run;
 
 namespace {
 
@@ -106,6 +107,19 @@ TEST_CASE("the regular Centurion runtime denies the reserved session grant", "[h
   REQUIRE(options.grant_policy_);
   CHECK_FALSE(options.grant_policy_("local", reserved).has_value());
   CHECK(options.grant_policy_("local", ordinary).has_value());
+}
+
+TEST_CASE("the worktree resolver names the directory agent.run makes for a root run, and only for a UUID", "[host][agent]") {
+  auto settings            = centurion::host::agent_run::options{};
+  settings.worktrees_root_ = "/var/centurion-test/worktrees";
+  auto const resolve       = centurion::host::worktree_resolver(settings);
+  auto const id            = std::string{"01a2595a-7588-7988-8083-c03b5c56b70a"};
+  REQUIRE(resolve(id).has_value());
+  CHECK(*resolve(id) == std::filesystem::path{"/var/centurion-test/worktrees"} / id);
+  CHECK(*resolve(id) == *centurion::host::agent_run::worktree_path(id, settings));
+  CHECK_FALSE(resolve("").has_value());
+  CHECK_FALSE(resolve("../../etc").has_value());
+  CHECK_FALSE(resolve(id + "/x").has_value());
 }
 
 TEST_CASE("the agent activity is registered, authorized and served over the agent.run capability", "[host][agent]") {

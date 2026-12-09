@@ -57,7 +57,7 @@ auto check_result_schema_digest() -> std::string {
   return engine::crypto::sha256_hex(result_schema());
 }
 
-auto install(engine::extension::registry& registry, engine::runtime::runtime_options& options)
+auto install(engine::extension::registry& registry, engine::runtime::runtime_options& options, exec::options exec)
     -> std::expected<void, engine::extension::error> {
   auto const descriptor = engine::extension::activity_descriptor{.namespace_            = "centurion",
                                                                  .name_                 = "check",
@@ -80,7 +80,7 @@ auto install(engine::extension::registry& registry, engine::runtime::runtime_opt
   if (auto authorized = registry.authorize(descriptor.qualified_name(), {std::string{grants::exec_name}}); !authorized) {
     return std::unexpected(std::move(authorized.error()));
   }
-  options.capabilities_.push_back(exec::make_capability());
+  options.capabilities_.push_back(exec::make_capability(std::move(exec)));
   options.capabilities_.push_back(clock::make_capability());
   options.grant_policy_ = [previous = std::move(options.grant_policy_)](
                               std::string_view                                 principal,

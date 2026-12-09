@@ -293,8 +293,9 @@ A call is refused with `program_not_granted` when `argv[0]` is not an exact
 entry or the basename of exactly one entry (a bare name that matches several
 entries is refused too), `cwd_outside_worktree` when `cwd` is absolute or
 leaves the worktree by `..` or a symlink, `env_not_granted` for an input
-variable outside `allow`, and `deadline_over_ceiling` when `deadline_ms`
-exceeds `max_deadline_ms`.
+variable outside `allow`, `deadline_over_ceiling` when `deadline_ms`
+exceeds `max_deadline_ms`, and `worktree_missing` or `worktree_mismatch` with
+the root-run form of `worktree` (below).
 
 Rules for the author and the reviewer:
 
@@ -316,9 +317,19 @@ Rules for the author and the reviewer:
 - **Grants are reviewed before admission.** Put the full `process.exec` block
   in the handoff, with the reason for each program, environment name and
   ceiling. The operator reviews it before the run is admitted.
-- **The worktree is fixed in the bundle.** A grant names one directory. The
-  example uses a placeholder path that the operator replaces; do not invent
-  a path, and report that a per-run worktree is not yet supported.
+- **The worktree is a path the operator fixes, or the run's own.** The
+  string form names one directory; the example uses a placeholder path that
+  the operator replaces. Do not invent a path. To check what an agent edited
+  in the run's worktree, use the object form
+  `"worktree": {"root_run": true, "repository": "/abs/repo"}` with the same
+  repository the bundle's `agent.run` grant names. It has exactly those two
+  keys, and a grant has one `worktree`, string or object. Each call resolves
+  the calling root run's worktree and refuses it unless it is a linked work
+  tree of that repository: `worktree_missing` before the run's first agent
+  call (so check after one), `worktree_mismatch` for anything else, neither
+  retryable. The start does not look for the worktree, which does not exist
+  yet. See [ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+  section 1 (proposed).
 - **A process that calls `setsid` or double-forks escapes** the supervisor's
   process group and can outlive the call. Treat that as a limit of the
   runtime, not something a workflow can fix.

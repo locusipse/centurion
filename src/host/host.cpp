@@ -80,6 +80,10 @@ auto add_workspace_activity(engine::extension::registry& registry) -> std::expec
   return registry.authorize(descriptor.qualified_name(), {std::string{workspace_changes::capability_name}});
 }
 
+auto worktree_resolver(agent_run::options agent) -> std::function<std::optional<std::filesystem::path>(std::string_view)> {
+  return [agent = std::move(agent)](std::string_view root_run_id) { return agent_run::worktree_path(root_run_id, agent); };
+}
+
 auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
                      agent_run::options agent) -> engine::runtime::runtime_options {
   return engine::runtime::runtime_options{

@@ -4,6 +4,7 @@ import std;
 import centurion.cmd.centurion.application;
 import centurion.engine.async;
 import centurion.host;
+import centurion.host.agent_run;
 import centurion.process.install;
 
 /// Builds Centurion's activity registry, adds the agent activity, and the command tree, and runs the command @p argv selects.
@@ -27,10 +28,16 @@ auto main(int argc, char** argv) -> int {
     std::cerr << "error: " << added.error().message() << '\n';
     return 1;
   }
-  auto options = centurion::host::runtime_options(centurion::cmd::centurion::defaults.database_file_, *extensions);
+  // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the
+  // three name one directory (ADR-0091 section 1).
+  auto const agent   = centurion::host::agent_run::options{};
+  auto       options = centurion::host::runtime_options(centurion::cmd::centurion::defaults.database_file_, *extensions, agent);
   {
     // Delivery chain piece b (ADR-0087): `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
-    if (auto installed = centurion::process::install(**extensions, options); !installed) {
+    // These options are the base of every command that evaluates runs: a local start, `serve` and a continuation.
+    auto installed =
+        centurion::process::install(**extensions, options, {.worktree_for_root_run_ = centurion::host::worktree_resolver(agent)});
+    if (!installed) {
       std::cerr << "error: " << installed.error().message() << '\n';
       return 1;
     }

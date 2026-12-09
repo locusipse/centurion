@@ -82,10 +82,54 @@ auto read_env(json::value value) -> std::expected<env_limits, std::string> {
   return result;
 }
 
-auto read_worktree(json::value value) -> std::expected<fs::path, std::string> {
-  if (value.type() == json::value_type::object) {
-    return refusal{"worktree as an object is reserved for a worktree created per root run and is refused in version 1"};
+/// The object form of `worktree` (ADR-0091 section 1): exactly `{"root_run": true, "repository": "/abs/repo"}`. The
+/// repository is checked like `agent.run`'s: an absolute, normalized, real path of a work tree.
+auto read_root_run_worktree(json::value value) -> std::expected<fs::path, std::string> {
+  auto const object = value.get_object();
+  if (!object) {
+    return refusal{"worktree as an object must be {\"root_run\": true, \"repository\": \"/abs/repo\"}"};
   }
+  auto root_run   = false;
+  auto repository = std::optional<std::string>{};
+  for (auto const member : *object) {
+    if (member.key_ == "root_run") {
+      auto const flag = member.value_.get<bool>();
+      if (!flag || !*flag) {
+        return refusal{"worktree {\"root_run\": ...} must be true"};
+      }
+      root_run = true;
+    } else if (member.key_ == "repository") {
+      auto const text = member.value_.get<std::string_view>();
+      if (!text) {
+        return refusal{"worktree.repository must be an absolute path"};
+      }
+      repository = std::string{*text};
+    } else {
+      return refusal{std::format("worktree has the unknown key '{}'", member.key_)};
+    }
+  }
+  if (!root_run) {
+    return refusal{"worktree {\"root_run\": true, ...} must name root_run"};
+  }
+  if (!repository) {
+    return refusal{"worktree {\"root_run\": true} must also name a repository"};
+  }
+  auto const given = fs::path{*repository};
+  if (repository->empty() || repository->contains('\0') || !given.is_absolute() || !given.has_filename() ||
+      given.lexically_normal().native() != given.native() ||
+      std::ranges::any_of(given, [](fs::path const& part) { return part == ".." || part == "."; })) {
+    return refusal{"worktree.repository must be an absolute, normalized path"};
+  }
+  auto error = std::error_code{};
+  auto real  = fs::canonical(given, error);
+  if (error || real.native() != given.native() || !fs::is_directory(real, error) || error || !fs::exists(real / ".git", error) ||
+      error) {
+    return refusal{"worktree.repository does not exist, is not its own real path or is not a non-bare git work tree"};
+  }
+  return real;
+}
+
+auto read_worktree(json::value value) -> std::expected<fs::path, std::string> {
   auto const text = value.get<std::string_view>();
   if (!text || text->empty() || text->contains('\0')) {
     return refusal{"worktree must be an absolute path"};
@@ -196,13 +240,20 @@ auto parse_exec_limits(engine::json::value limits) -> std::expected<exec_limits,
   if (!object) {
     return refusal{"the limits of process.exec must be an object"};
   }
-  auto worktree = std::optional<fs::path>{};
-  auto programs = std::optional<std::vector<program>>{};
-  auto env      = env_limits{};
-  auto deadline = std::optional<std::uint64_t>{};
-  auto output   = std::optional<std::uint64_t>{};
+  auto worktree   = std::optional<fs::path>{};
+  auto repository = std::optional<fs::path>{};
+  auto programs   = std::optional<std::vector<program>>{};
+  auto env        = env_limits{};
+  auto deadline   = std::optional<std::uint64_t>{};
+  auto output     = std::optional<std::uint64_t>{};
   for (auto const member : *object) {
-    if (member.key_ == "worktree") {
+    if (member.key_ == "worktree" && member.value_.type() == json::value_type::object) {
+      auto found = read_root_run_worktree(member.value_);
+      if (!found) {
+        return refusal{std::move(found.error())};
+      }
+      repository = std::move(*found);
+    } else if (member.key_ == "worktree") {
       auto value = read_worktree(member.value_);
       if (!value) {
         return refusal{std::move(value.error())};
@@ -236,14 +287,127 @@ auto parse_exec_limits(engine::json::value limits) -> std::expected<exec_limits,
       return refusal{std::format("the limits have the unknown key '{}'", member.key_)};
     }
   }
-  if (!worktree || !programs || !deadline || !output) {
+  if ((!worktree && !repository) || !programs || !deadline || !output) {
     return refusal{"the limits must give worktree, programs, max_deadline_ms and max_output_bytes"};
   }
-  return exec_limits{.worktree_         = std::move(*worktree),
-                     .programs_         = std::move(*programs),
-                     .env_              = std::move(env),
-                     .max_deadline_     = std::chrono::milliseconds{static_cast<std::int64_t>(*deadline)},
-                     .max_output_bytes_ = static_cast<std::size_t>(*output)};
+  return exec_limits{.worktree_              = worktree ? std::move(*worktree) : fs::path{},
+                     .worktree_per_root_run_ = repository.has_value(),
+                     .repository_            = repository ? std::move(*repository) : fs::path{},
+                     .programs_              = std::move(*programs),
+                     .env_                   = std::move(env),
+                     .max_deadline_          = std::chrono::milliseconds{static_cast<std::int64_t>(*deadline)},
+                     .max_output_bytes_      = static_cast<std::size_t>(*output)};
+}
+
+namespace {
+
+constexpr auto max_git_file_bytes = std::uintmax_t{4096};
+
+/// The text of a small regular file, without a trailing newline, or nothing.
+auto read_small_file(fs::path const& path) -> std::optional<std::string> {
+  auto error  = std::error_code{};
+  auto status = fs::symlink_status(path, error);
+  if (error || !fs::is_regular_file(status) || fs::file_size(path, error) > max_git_file_bytes || error) {
+    return std::nullopt;
+  }
+  auto file = std::ifstream{path, std::ios::binary};
+  auto text = std::string{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+    text.pop_back();
+  }
+  if (text.contains('\0')) {
+    return std::nullopt;
+  }
+  return text;
+}
+
+auto resolve_against(fs::path const& base, std::string_view text) -> std::optional<fs::path> {
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  auto const given = fs::path{text};
+  auto       error = std::error_code{};
+  auto       real  = fs::canonical(given.is_absolute() ? given : base / given, error);
+  if (error) {
+    return std::nullopt;
+  }
+  return real;
+}
+
+/// What a linked work tree's `.git` file leads to.
+struct linked {
+  fs::path admin_;  ///< The admin directory, `<common>/worktrees/<name>`.
+  fs::path common_; ///< The common git directory.
+};
+
+/// Reads `<top>/.git` as a linked work tree's pointer file and checks the admin directory's back pointer.
+auto read_linked(fs::path const& top) -> std::optional<linked> {
+  constexpr auto prefix = std::string_view{"gitdir: "};
+  auto const     dotgit = top / ".git";
+  auto const     text   = read_small_file(dotgit);
+  if (!text || !text->starts_with(prefix)) {
+    return std::nullopt;
+  }
+  auto const admin = resolve_against(top, std::string_view{*text}.substr(prefix.size()));
+  auto       error = std::error_code{};
+  if (!admin || !fs::is_directory(*admin, error) || error) {
+    return std::nullopt;
+  }
+  auto const common_text = read_small_file(*admin / "commondir");
+  auto const back_text   = read_small_file(*admin / "gitdir");
+  if (!common_text || !back_text) {
+    return std::nullopt;
+  }
+  auto const common = resolve_against(*admin, *common_text);
+  auto const back   = resolve_against(*admin, *back_text);
+  if (!common || !back || *back != fs::canonical(dotgit, error) || error) {
+    return std::nullopt;
+  }
+  return linked{.admin_ = *admin, .common_ = *common};
+}
+
+/// The common git directory of a work tree's top: its own `.git` directory, or the one a linked work tree leads to.
+auto common_dir_of(fs::path const& top) -> std::optional<fs::path> {
+  auto       error  = std::error_code{};
+  auto const status = fs::symlink_status(top / ".git", error);
+  if (error) {
+    return std::nullopt;
+  }
+  if (fs::is_directory(status)) {
+    return fs::canonical(top / ".git", error);
+  }
+  auto const found = read_linked(top);
+  return found ? std::optional{found->common_} : std::nullopt;
+}
+
+} // namespace
+
+auto verify_root_run_worktree(exec_limits const& limits, std::filesystem::path const& candidate)
+    -> std::expected<std::filesystem::path, worktree_refusal> {
+  auto const missing = [](std::string message) {
+    return std::unexpected(worktree_refusal{"worktree_missing", std::move(message)});
+  };
+  auto const mismatch = [](std::string message) {
+    return std::unexpected(worktree_refusal{"worktree_mismatch", std::move(message)});
+  };
+  auto       error  = std::error_code{};
+  auto const status = fs::symlink_status(candidate, error);
+  if (error || !fs::exists(status)) {
+    return missing("the root run has no worktree yet");
+  }
+  if (fs::is_symlink(status) || !fs::is_directory(status)) {
+    return mismatch("the root run's worktree is not a real directory");
+  }
+  auto const real = fs::canonical(candidate, error);
+  if (error || real == real.root_path()) {
+    return mismatch("the root run's worktree is not a usable directory");
+  }
+  auto const linked_tree = read_linked(real);
+  auto const wanted      = common_dir_of(limits.repository_);
+  if (!linked_tree || !wanted || linked_tree->common_ != *wanted) {
+    return mismatch("the root run's worktree is not a work tree of the granted repository");
+  }
+  return real;
 }
 
 auto resolve_program(exec_limits const& limits, std::string_view argv0) -> std::expected<std::filesystem::path, std::string> {

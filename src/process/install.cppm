@@ -10,6 +10,7 @@ export module centurion.process.install;
 import std;
 import centurion.engine.extension;
 import centurion.engine.runtime;
+import centurion.process.exec;
 
 namespace centurion::process {
 
@@ -32,8 +33,10 @@ export [[nodiscard]] auto check_result_schema_digest() -> std::string;
 /// `process.exec` and `clock` grant is checked.
 /// @param registry The registry the options serve. It must be the registry in `options.extensions_`.
 /// @param options The runtime composition to extend.
+/// @param exec How `process.exec` is built. A runtime that evaluates runs sets `worktree_for_root_run_` (the host's
+///        `worktree_resolver`), or a grant of `worktree: {"root_run": true, ...}` fails every call (ADR-0091 section 1).
 /// @return Success, or the registry's refusal. On failure the options are unchanged.
-export [[nodiscard]] auto install(engine::extension::registry& registry, engine::runtime::runtime_options& options)
-    -> std::expected<void, engine::extension::error>;
+export [[nodiscard]] auto install(engine::extension::registry& registry, engine::runtime::runtime_options& options,
+                                  exec::options exec = {}) -> std::expected<void, engine::extension::error>;
 
 } // namespace centurion::process

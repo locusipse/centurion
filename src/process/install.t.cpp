@@ -2,6 +2,8 @@
 // digests that make a schema change a new activity version.
 #include <catch2/catch_test_macros.hpp>
 
+#include <unistd.h>
+
 import std;
 import centurion.engine.async;
 import centurion.engine.capability;
@@ -133,6 +135,34 @@ TEST_CASE("the installed policy checks the process grants", "[process][install]"
   auto const clock_bad = std::array{st::capability_grant{.capability_ = "clock", .limits_json_ = R"({"x":1})"}};
   CHECK(options.grant_policy_("local", clock_ok).has_value());
   CHECK_FALSE(options.grant_policy_("local", clock_bad).has_value());
+}
+
+TEST_CASE("the installed policy admits the root-run worktree form without a static path", "[process][install]") {
+  auto registry = std::make_shared<ext::registry>();
+  auto options  = rt::runtime_options{.extensions_ = registry};
+  REQUIRE(centurion::process::install(*registry, options).has_value());
+
+  auto const base = std::filesystem::canonical(std::filesystem::temp_directory_path());
+  auto const repo = base / std::format("centurion-install-policy-{}", ::getpid());
+  std::filesystem::create_directories(repo / ".git");
+  auto const grant = [&](std::string_view worktree) {
+    return exec_grant(
+        std::format(R"({{"worktree":{},"programs":["/bin/sh"],"max_deadline_ms":1000,"max_output_bytes":1024}})", worktree));
+  };
+  auto const object = std::format(R"({{"root_run":true,"repository":"{}"}})", repo.string());
+
+  // The worktree of a root run does not exist when the run starts, and the policy does not ask for it.
+  auto const accepted = std::array{grant(object)};
+  CHECK(options.grant_policy_("local", accepted).has_value());
+  auto const unknown = std::array{grant(std::format(R"({{"root_run":true,"repository":"{}","path":"/tmp"}})", repo.string()))};
+  auto const refused = options.grant_policy_("local", unknown);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().contains("unknown key 'path'"));
+  auto const absent = std::array{grant(R"({"root_run":true,"repository":"/no/such/repository"})")};
+  CHECK_FALSE(options.grant_policy_("local", absent).has_value());
+  auto const no_repository = std::array{grant(R"({"root_run":true})")};
+  CHECK_FALSE(options.grant_policy_("local", no_repository).has_value());
+  std::filesystem::remove_all(repo);
 }
 
 TEST_CASE("the schemas of centurion.check@1 are pinned", "[process][install]") {

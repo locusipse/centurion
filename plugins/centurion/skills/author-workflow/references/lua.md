@@ -55,7 +55,7 @@ Input is a JSON object. Unknown keys are refused with `invalid_input`.
 | Field | Meaning |
 |---|---|
 | `argv` | Required. 1 to 256 strings, no NUL, 256 KiB in total. `argv[0]` is a granted absolute path or a bare name equal to the basename of exactly one granted program. `PATH` is never searched. |
-| `cwd` | Optional. A path relative to the grant's worktree, default `"."`. It must stay inside the worktree. |
+| `cwd` | Optional. A path relative to the grant's worktree, default `"."`. It must stay inside the worktree. With the root-run form of the grant (`"worktree": {"root_run": true, "repository": ...}`) the worktree is the one `centurion.agent@1` made for this run, so a check that runs before the run's first agent call fails with `worktree_missing`. |
 | `env` | Optional. `{NAME: value}` for names the grant's `env.allow` lists, 64 KiB in total. Never put a secret here: the engine records the input verbatim. |
 | `stdin` | Optional. UTF-8, at most 1 MiB. Absent, the program reads `/dev/null`. |
 | `deadline_ms` | Optional. At most the grant's `max_deadline_ms`, which is also the default. |
@@ -83,7 +83,7 @@ workflow decides what that means. Check `passed` (or `timed_out` and
 `exit_status`) before the workflow goes on. A raised failure means the call
 itself could not run: `invalid_input`, `invalid_grant`, `program_not_granted`,
 `cwd_outside_worktree`, `env_not_granted`, `deadline_over_ceiling`,
-`spawn_failed`, `termination_unconfirmed`, `supervisor_error` or `cancelled`.
+`worktree_missing`, `worktree_mismatch`, `spawn_failed`, `termination_unconfirmed`, `supervisor_error` or `cancelled`.
 Every one of them has `retryable = false` except `cancelled`. Use
 `workflow.try_activity` to handle a raised failure as a value.
 
