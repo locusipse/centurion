@@ -334,8 +334,8 @@ ADR holds the contract, the bounds and the reasons.
   vendors, models, efforts, tools, a budget and a deadline ceiling). The
   runtime's grant policy checks them when a root run starts and refuses a
   grant outside the schema with `grant_refused`: a tool other than Read, Grep,
-  Glob, Edit and Write, a relative repository, a budget over 20 USD, a
-  deadline over 1,500,000 ms. It still refuses `session.run`.
+  Glob, Edit and Write, a relative repository, a repository that is not its own real path or not a
+  non-bare git work tree, a budget over 20 USD, a deadline over 1,500,000 ms. It still refuses `session.run`.
 - **Admission.** The capability admits a call only when both the definition
   that makes it and the definition that fixed the grants were installed from
   a bundle (origin `file`). A script run that holds the grant starts and then

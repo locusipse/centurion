@@ -121,7 +121,8 @@ flowchart TD
     `session_run`'s private runtime, which builds its own, never serves it;
     only `main.cpp` adds the activity. `runtime_options` adds the capability
     and a grant policy that checks `agent.run`'s limits against their closed
-    schema and still refuses `session.run`.
+    schema, checks on disk that the granted repository is its own real path
+    and a non-bare work tree, and still refuses `session.run`.
 - **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
   families over those runtime options, plus `version`
   ([spec](spec.md#the-centurion-command)).

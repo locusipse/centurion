@@ -62,8 +62,12 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
             return std::unexpected("session.run is reserved for the Centurion session workflow");
           }
           if (grant.capability_ == agent_contract::capability_name) {
-            if (auto limits = agent_contract::validate_limits(grant.limits_json_); !limits) {
+            auto const limits = agent_contract::validate_limits(grant.limits_json_);
+            if (!limits) {
               return std::unexpected("agent.run limits refused: " + limits.error());
+            }
+            if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
+              return std::unexpected("agent.run limits refused: " + on_disk.error());
             }
           }
         }

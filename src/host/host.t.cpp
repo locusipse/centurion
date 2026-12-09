@@ -129,12 +129,19 @@ TEST_CASE("the regular Centurion runtime checks agent.run's limits against their
   auto const grant = [](std::string limits) {
     return std::array{engine::store::capability_grant{.capability_ = "agent.run", .limits_json_ = std::move(limits)}};
   };
-  auto const closed = [](std::string_view tools, std::string_view budget) {
-    return R"({"repository":"/tmp","vendors":["claude"],"models":["haiku"],"efforts":["low"],"tools":)" + std::string{tools} +
-           R"(,"max_budget_usd":)" + std::string{budget} + R"(,"max_deadline_ms":1200000})";
+  auto const base = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+                    std::format("host-grant-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  std::filesystem::create_directories(base / "work" / ".git");
+  auto const closed = [&](std::string_view tools, std::string_view budget, std::string_view repository = {}) {
+    auto const repo = repository.empty() ? (base / "work").string() : std::string{repository};
+    return R"({"repository":")" + repo + R"(","vendors":["claude"],"models":["haiku"],"efforts":["low"],"tools":)" +
+           std::string{tools} + R"(,"max_budget_usd":)" + std::string{budget} + R"(,"max_deadline_ms":1200000})";
   };
   CHECK(options.grant_policy_("local", grant(closed(R"(["Read","Grep"])", "2"))).has_value());
   CHECK_FALSE(options.grant_policy_("local", grant(closed(R"(["Bash"])", "2"))).has_value());
   CHECK_FALSE(options.grant_policy_("local", grant(closed(R"(["Read"])", "50"))).has_value());
   CHECK_FALSE(options.grant_policy_("local", grant("{}")).has_value());
+  // The repository is checked on disk: it must exist as a non-bare work tree at its own real path.
+  CHECK_FALSE(options.grant_policy_("local", grant(closed(R"(["Read"])", "2", (base / "missing").string()))).has_value());
+  std::filesystem::remove_all(base);
 }
