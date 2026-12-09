@@ -71,6 +71,14 @@
       }
     },
     {
+      "capability": "store.put",
+      "limits": {
+        "records": [
+          "plan"
+        ]
+      }
+    },
+    {
       "capability": "workspace.changes",
       "limits": {
         "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"

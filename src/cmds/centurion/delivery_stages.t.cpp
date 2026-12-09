@@ -621,17 +621,40 @@ TEST_CASE("render_plan, the schemas, merge_findings and the path and branch rule
   }
   auto const big   = "{\"summary\":\"A plan.\",\"steps\":[" + steps + "]}";
   auto const small = plan_of({step_json("one", R"(["a.txt"])", sh_check())});
-  auto const doc   = space.module("render_plan", cases_of({std::format(R"({{"a":{}}})", big), std::format(R"({{"a":{}}})", small),
-                                                           std::format(R"({{"a":{},"b":100}})", small)}));
+  auto const doc =
+      space.module("render_plan", cases_of({std::format(R"({{"a":{}}})", big), std::format(R"({{"a":{}}})", small),
+                                            std::format(R"({{"a":{},"b":100}})", small),
+                                            std::format(R"({{"a":{},"b":12288,"c":{{"run_id":"run-7","revision":3}}}})", big)}));
   auto const rendered = string_at(doc, "/result/results/0/value");
   CHECK(rendered.size() <= 12288);
-  CHECK(rendered.contains("the full plan is in the run history"));
+  // Without a place the plan is recorded, the marker only says that it was cut; with one it names the command that reads it.
+  CHECK(rendered.contains("[plan cut at "));
+  CHECK_FALSE(rendered.contains("centurion plan show"));
+  CHECK_FALSE(rendered.contains("run history"));
+  auto const named = string_at(doc, "/result/results/3/value");
+  CHECK(named.size() <= 12288);
+  CHECK(named.ends_with("; the full plan: centurion plan show run-7 --revision 3]"));
   CHECK(rendered.starts_with("Plan: A plan."));
   auto const short_text = string_at(doc, "/result/results/1/value");
   CHECK(short_text.contains("1. [one] A step"));
   CHECK(short_text.contains("check ok: sh -c true"));
   CHECK_FALSE(short_text.contains("cut"));
   CHECK(string_at(doc, "/result/results/2/value").size() <= 100);
+
+  // The rows Centurion's store keeps: the closed keys of the plan value, in plan order, and nothing the plan stage added.
+  auto const stored = space.module(
+      "store_plan",
+      cases_of(
+          {R"({"a":{"summary":"S","extra":1,"steps":[{"id":"b","title":"B","instructions":"I","commit":"c: b","paths":["x"],"checks":[{"name":"n","argv":["sh"],"more":1}],"more":2},{"id":"a","title":"A","instructions":"J","commit":"c: a","paths":[],"checks":[]}]}})"}));
+  CHECK(string_at(stored, "/result/results/0/value/summary") == "S");
+  CHECK_FALSE(has(stored, "/result/results/0/value/extra"));
+  CHECK(string_at(stored, "/result/results/0/value/steps/0/id") == "b");
+  CHECK(string_at(stored, "/result/results/0/value/steps/1/id") == "a");
+  CHECK(string_at(stored, "/result/results/0/value/steps/0/checks/0/argv/0") == "sh");
+  CHECK_FALSE(has(stored, "/result/results/0/value/steps/0/more"));
+  CHECK_FALSE(has(stored, "/result/results/0/value/steps/0/checks/0/more"));
+  CHECK(has(stored, "/result/results/0/value/steps/1/paths"));
+  CHECK(has(stored, "/result/results/0/value/steps/1/checks"));
 
   auto const sizes = space.cli({"--json", "run", "start", "delivery-module", "--input", R"({"fn":"schemas","cases":[]})",
                                 "--wait", "--timeout", "60", "--local", "--key", "sizes"});

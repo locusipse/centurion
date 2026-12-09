@@ -11,21 +11,21 @@ starting the chain.
 
 | Bundle | Does |
 |---|---|
-| `conductor` | The root run. First it checks that `branch` does not exist yet (`branch_exists`, or `branch_unreadable` when the refs cannot be read, ends the run before any agent call), then spec, then the `spec` gate (approve commits the specification), plan, then the `plan` gate, then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It never pushes |
+| `conductor` | The root run. First it checks that `branch` does not exist yet (`branch_exists`, or `branch_unreadable` when the refs cannot be read, ends the run before any agent call), then spec, then the `spec` gate (approve commits the specification), plan, then it records each plan revision in Centurion's store (`centurion.store@1`; `store_unavailable` or `record_conflict` end the run) and asks the `plan` gate, which names the run and revision and the command that reads the record (`centurion plan show RUN --revision R`), then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It never pushes |
 
 | Stage | Does | Fails with | Grants it needs |
 |---|---|---|---|
 | `spec` | Writes the specification to `spec_path` with Edit and Write, in a shape the input gives, and reads it back with `wf.changes` | `invalid_input`, `agent_<outcome>`, `spec_not_written` | `agent.run` (Read, Grep, Glob, Edit, Write), `workspace.changes` |
-| `plan` | Returns a plan as data (`{summary, steps}`), validated, with a digest of at most 12 KiB for the gate | `invalid_input`, `agent_<outcome>`, `invalid_plan` | `agent.run` (Read, Grep, Glob) |
+| `plan` | Returns a plan as data (`{summary, steps}`), validated, with a digest of at most 12 KiB. The result is history: the conductor records the plan in Centurion's store, and `centurion plan show` reads it there | `invalid_input`, `agent_<outcome>`, `invalid_plan` | `agent.run` (Read, Grep, Glob) |
 | `build` | For each step: an edit, the step's checks, a read-only review of the step, up to `fix_rounds` fix passes, then one commit through `centurion.commit@1` | `invalid_input`, `agent_<outcome>` of a review, `invalid_findings`, `workspace_unavailable`, the failure of a check or commit call | `agent.run` (with Edit and Write), `process.exec` (root-run form: git and the check programs), `workspace.changes` |
 | `review` | An adversarial review by 1 to 3 lenses at once (child runs of `centurion-agent-call@1`), merged into a verdict that names its actor | `invalid_input`, `workspace_unavailable`, `review_incomplete`, `invalid_findings` | `agent.run` (read tools are the only ones it passes), `workspace.changes` |
 | `decide` | `done`, `rework_build`, `rework_plan` or `escalate`, from the round's data alone | none: input it cannot read is `escalate` | none |
 
 The conductor holds the union of the stages' grants (`agent.run` with the tools Read, Grep, Glob, Edit and Write,
-`process.exec` in the root-run form, `workspace.changes`) and gives each child only what its stage needs, as the table
-says. A stage that did not complete is a failed child run: the conductor escalates a build, a review or a decide that
+`process.exec` in the root-run form, `workspace.changes`, and `store.put` with `{"records": ["plan"]}`, which only the conductor holds) and gives each child only what its stage needs, as the table
+says. Centurion's store is a file beside the engine's database (`CENTURION_STORE`, else `<database stem>-store.db`); a run whose store cannot be written ends with `store_unavailable` after the plan stage spent. A stage that did not complete is a failed child run: the conductor escalates a build, a review or a decide that
 did not complete, and ends the run with the stage's own code when the spec or the plan stage fails (`invalid_plan`,
-`spec_not_written`). A step that failed after its fix
+`spec_not_written`). The conductor's own end codes also include `store_unavailable`, `record_conflict`, `branch_exists`, `branch_unreadable`, the path codes and `workspace_unavailable` (see the [spec](../../../docs/spec.md#the-delivery-chain)). A step that failed after its fix
 passes, and a blocking finding of scope `plan`, are results of the build, not failures: `decide` reads them.
 
 ## Placeholders to fill in
@@ -91,5 +91,5 @@ bounds ends the run with `invalid_input` before any stage starts.
 - The conductor commits the specification when the person approves the `spec` gate: `git add -A` takes every file in
   the worktree then, not only `spec_path`, so read the gate's file list: it names every changed path (at most 64 of
   100 bytes each, since the worktree's base; more ends the run with `too_many_paths`, a longer or odd path with
-  `path_not_listable`, a commit that removes a path an earlier chain commit changed, or uncommitted work that undoes one, with `path_dropped`; a worktree git cannot read after a commit ends the run with `workspace_unavailable`). The plan is not committed.
+  `path_not_listable`, a commit that removes a path an earlier chain commit changed, or uncommitted work that undoes one, with `path_dropped`; a worktree git cannot read after a commit ends the run with `workspace_unavailable`). The plan is not committed: it is recorded in Centurion's store, not on the branch.
 - Everything the agents write is recorded verbatim in the effect log and the run history, a secret included.

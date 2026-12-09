@@ -539,9 +539,45 @@ function delivery.validate_plan(plan, opts)
   return normalized
 end
 
+-- The plan as the rows Centurion's store keeps (ADR-0093): `{summary, steps}` with the closed keys of centurion.store@1's
+-- `plan` value, the steps in plan order. It is a pure copy of a validated plan, so a key the plan stage added never reaches
+-- the store.
+function delivery.store_plan(plan)
+  local steps = {}
+  for index, step in ipairs(plan.steps) do
+    local checks = {}
+    for check_index, check in ipairs(step.checks) do
+      local argv = {}
+      for word_index, word in ipairs(check.argv) do
+        argv[word_index] = word
+      end
+      checks[check_index] = { name = check.name, argv = array(argv) }
+    end
+    local paths = {}
+    for path_index, path in ipairs(step.paths) do
+      paths[path_index] = path
+    end
+    steps[index] = {
+      id = step.id,
+      title = step.title,
+      commit = step.commit,
+      instructions = step.instructions,
+      paths = array(paths),
+      checks = array(checks),
+    }
+  end
+  return { summary = plan.summary, steps = array(steps) }
+end
+
+-- The command that reads a recorded plan revision, for a gate or a cut marker (ADR-0093 section 7).
+function delivery.plan_show_command(run_id, revision)
+  return "centurion plan show " .. run_id .. " --revision " .. revision
+end
+
 -- The plan as text for a person at the plan gate, cut to @p limit bytes (default and most 12 KiB). Its text comes from a
--- model: a client treats it as untrusted.
-function delivery.render_plan(plan, limit)
+-- model: a client treats it as untrusted. @p ref, `{run_id, revision}`, is where the plan is recorded in Centurion's store: a
+-- cut plan names the command that reads all of it. Without a ref the marker only says that it was cut.
+function delivery.render_plan(plan, limit, ref)
   limit = math.min(limit or RENDER_PLAN_BYTES, RENDER_PLAN_BYTES)
   local lines = { "Plan: " .. plan.summary, "Steps (" .. #plan.steps .. "):" }
   for index, step in ipairs(plan.steps) do
@@ -559,7 +595,11 @@ function delivery.render_plan(plan, limit)
   if #text <= limit then
     return text
   end
-  local marker = "\n[plan cut at " .. limit .. " of " .. #text .. " bytes; the full plan is in the run history]"
+  local reading = ""
+  if ref ~= nil then
+    reading = "; the full plan: " .. delivery.plan_show_command(ref.run_id, ref.revision)
+  end
+  local marker = "\n[plan cut at " .. limit .. " of " .. #text .. " bytes" .. reading .. "]"
   return delivery.cut(text, limit - #marker) .. marker
 end
 
@@ -1278,6 +1318,9 @@ delivery.CONDUCTOR_ATTEMPTS = CONDUCTOR_ATTEMPTS
 -- before the pr gate (one `centurion.check@1` call each). They happen only at the end of a run, escalate then pr at most, so two
 -- cover every run, and a stage that would leave less than this does not start.
 delivery.PATH_READ_ATTEMPTS = 2
+-- The attempts of one write of a plan revision to Centurion's store (`centurion.store@1`, one attempt: the conductor ends the
+-- run by name when it fails). Every revision reserves it in the plan stage's bounds.
+delivery.STORE_ATTEMPTS = 1
 
 -- @p text cut to @p max bytes (on a character boundary) and then without control characters (a line feed and a tab stay).
 -- Text that is not UTF-8 keeps only its ASCII. Blank text becomes @p fallback (default "(none)"), so the result always passes a
@@ -1405,7 +1448,8 @@ function delivery.stage_bounds(stage, opts)
   if stage == "spec" then
     return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS, children = 1 }
   elseif stage == "plan" then
-    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS, children = 1 }
+    -- The stage's own attempt and the conductor's, and the one that records the plan revision in the store (ADR-0093).
+    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.STORE_ATTEMPTS, children = 1 }
   elseif stage == "build" then
     local calls, attempts = 0, CONDUCTOR_ATTEMPTS
     for _, step in ipairs(opts.steps or {}) do

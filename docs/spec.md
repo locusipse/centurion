@@ -46,7 +46,7 @@ Status (2026-12-07).
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
-| Centurion's own store: the file, its migration series, and the `store.put` capability and `centurion.store@1` activity that write a plan revision to it | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict and the refusals. `centurion plan show` reads a revision back from the store alone. The conductor does not call the activity yet. | [Centurion's store](#centurions-store) |
+| Centurion's own store: the file, its migration series, and the `store.put` capability and `centurion.store@1` activity that write a plan revision to it | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict and the refusals. `centurion plan show` reads a revision back from the store alone. The delivery conductor records each plan revision through the activity before its `plan` gate. | [Centurion's store](#centurions-store) |
 | The delivery chain: the module `centurion.delivery`, the stage bundles spec, plan, build, review, decide and the conductor with its gates | Built (2026-12-09), proposed in [ADR-0091](adr/0091-the-delivery-chain.md); tested offline end to end with the fake claude: the happy path, rework to the build and to the plan, escalation by rounds, budget and attempts, rejected gates, steering and `serve`. One live run reached the `pr` gate at 0.57 USD (ADR-0091 section 7); it also found a defect the offline tests missed, left for its own Red-test commit: a denied read tool fails a review call as `blocked`. | [The delivery chain](#the-delivery-chain) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
@@ -898,11 +898,11 @@ commits and a pull-request body, and a person pushes: no stage pushes.
 |---|---|---|
 | `centurion.delivery` ([`lua/delivery.lua`](../lua/delivery.lua)) | A host module: the plan, findings and verdict schemas (each under 16 KiB), fail-closed validators, `render_plan` (12 KiB), `render_gate` (the question, then every changed path, then the diff cut to what is left), `listing_problem` (a snapshot of more than 64 paths or a path a gate cannot name), `render_pr` (14,000 bytes, every path named), `worst_case_attempts` and `decide` | Built |
 | `centurion-delivery-spec@1` | An agent with Edit and Write writes the specification to `spec_path` in the shape the input gives; it reads the file back with `wf.changes` | Built |
-| `centurion-delivery-plan@1` | A read-only agent returns the plan as JSON data; the stage validates it and ends the run with `invalid_plan` when it fails | Built |
+| `centurion-delivery-plan@1` | A read-only agent returns the plan as JSON data; the stage validates it and ends the run with `invalid_plan` when it fails. The stage's result and its digest are history; the record of the plan is in Centurion's store, written by the conductor | Built |
 | `centurion-delivery-build@1` | Per step: an edit, the step's checks, a read-only review of the step, up to `fix_rounds` fix passes, then one commit through `centurion.commit@1`. A step that fails after its fix passes is not committed and the later steps are skipped | Built |
 | `centurion-delivery-review@1` | 1 to 3 read-only lenses at once; the findings are validated and merged into a verdict that names its actor | Built |
 | `centurion-delivery-decide@1` | `decide` as a workflow: `done`, `rework_build`, `rework_plan` or `escalate` | Built |
-| `centurion-delivery-conductor@1` | The root run, started with `centurion delivery start`: spec, the `spec` gate, plan, the `plan` gate (again after every re-plan), rounds of build, the person's acceptance checks, review and decide, then the `pr` gate; an `escalate` gate when a round or a bound runs out. It completes with `{verdict: done \| escalated, branch, head, pr_title, pr_body, rounds, plan_revisions, spend_usd}` and never pushes | Built |
+| `centurion-delivery-conductor@1` | The root run, started with `centurion delivery start`: spec, the `spec` gate, plan, the plan recorded in Centurion's store, the `plan` gate (again after every re-plan), rounds of build, the person's acceptance checks, review and decide, then the `pr` gate; an `escalate` gate when a round or a bound runs out. It completes with `{verdict: done \| escalated, branch, head, pr_title, pr_body, rounds, plan_revisions, spend_usd}` and never pushes | Built |
 
 The conductor's input names the task, a Forma shape's text, the spec path, the branch, 1 to 8 acceptance checks the person
 supplies (they decide `done`), the check programs and the budget; a plain `run start` of it would keep the 30-minute
@@ -915,6 +915,27 @@ goes to the `escalate` gate first when the stage might not fit, so no engine lim
 presents the branch as it is with the verdict `escalated` and a pull-request body that starts with what failed. It drains
 `wf.steering()` before each stage and passes the notes to the stage as input; steering reaches the root run only, so it is
 not read between the steps of a build.
+
+**The plan's record.** Centurion's store, not the run's history, is the record of the plan
+([ADR-0093](adr/0093-centurions-store-and-the-plan-table.md), proposed). After the plan stage returns a validated plan the
+conductor writes it through `centurion.store@1` under the activity key `plan-r<revision>.store`, with the revision as the
+store key, before it asks the `plan` gate; a re-plan is a new revision. The conductor's bundle declares the grant
+`{"capability": "store.put", "limits": {"records": ["plan"]}}`; a stage child never holds it. Every `plan` gate shows
+the plan digest (cut at 12 KiB, naming `centurion plan show <run> --revision R` when it is cut) and a line
+`Recorded as plan revision R of run <run>: centurion plan show <run> --revision R`, so the person reads the full plan from the
+store with [`plan show`](#plan-show). The plan also sits in the plan stage's result, in the store activity's input and in the
+effect log's call record: those are by-products of the engine, and nothing in Centurion reads them. The write is one attempt
+inside the plan stage's reserved bounds (`delivery.STORE_ATTEMPTS`, 1), so every revision reserves it, and it costs no USD.
+When it fails the run ends after the plan stage spent, before the gate: `record_conflict` for other content under the same
+revision key, and `store_unavailable` for a missing grant, a store that is not configured (`:memory:` without
+`CENTURION_STORE`) or cannot be opened or written, or a store written by a newer Centurion.
+
+**End codes of the conductor.** A run that does not complete ends with one of: `invalid_input`; `branch_exists` or
+`branch_unreadable` (checked before any agent call, so nothing was spent); `spec_rejected`, `plan_rejected`,
+`escalation_rejected` or `pr_rejected` (a gate was rejected); `invalid_plan` or `spec_not_written` (the stage's own
+code); `store_unavailable` or `record_conflict` (the plan could not be recorded); `path_dropped`, `too_many_paths`,
+`path_not_listable`, `type_change` or `workspace_unavailable` (the worktree or the branch cannot be named by a gate); or
+the code of a stage that failed when the spec or the plan stage does.
 
 The stage bundles are in [`plugins/centurion/delivery/`](../plugins/centurion/delivery/README.md)
 with an install guide that fills in the repository and program paths. A stage

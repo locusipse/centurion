@@ -3,8 +3,10 @@
 --
 --   1. spec      the spec stage writes the specification; wf.changes; the `spec` gate. Approve commits the specification
 --                (centurion.commit@1); reject ends the run (`spec_rejected`).
---   2. plan      the plan stage returns a validated plan (a bad plan ends the run with `invalid_plan`); the `plan` gate shows
---                a digest of at most 12 KiB. Reject ends the run (`plan_rejected`).
+--   2. plan      the plan stage returns a validated plan (a bad plan ends the run with `invalid_plan`); the conductor records
+--                it in Centurion's store (centurion.store@1, `store_unavailable` or `record_conflict` when it cannot); the
+--                `plan` gate shows a digest of at most 12 KiB, the run id and the revision, and the command that reads the
+--                record (`centurion plan show`). Reject ends the run (`plan_rejected`).
 --   3. a round   build (each step: edit, checks, step review, fix passes, commit), then the person's acceptance checks on the
 --                whole tree, then the review (1 to 3 lenses), then the decide stage:
 --                  done          every acceptance check passed and no finding blocks: the `pr` gate
@@ -39,7 +41,7 @@
 -- When the worktree holds more, or a longer path, the run ends with `too_many_paths` or `path_not_listable` instead of asking
 -- a gate that hides some, and the branch stays as it is.
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
--- run's worktree: git for the commits and the check programs) and workspace.changes. Its children hold less: spec and
+-- run's worktree: git for the commits and the check programs), workspace.changes and store.put (records: plan). Its children hold less: spec and
 -- review agent.run and workspace.changes, plan agent.run, build all three, decide none. Narrowing drops capabilities and not
 -- limits (engine ADR-0030), so read-only review and git only through centurion.commit@1 are rules of the stage bundles.
 -- Checks run code the agent wrote, on the host: this is not a sandbox.
@@ -50,6 +52,7 @@ local delivery = require("centurion.delivery")
 local ACTOR = "centurion-delivery-conductor@1"
 local CHECK_ACTIVITY = "centurion.check@1"
 local COMMIT_ACTIVITY = "centurion.commit@1"
+local STORE_ACTIVITY = "centurion.store@1"
 local GATE_BYTES = 15000
 
 local input, why = delivery.conductor_input(json.decode(workflow.input()))
@@ -145,6 +148,34 @@ local function commit_spec(base)
     base = base,
   }, delivery.COMMIT_ATTEMPTS)
   return result.commit
+end
+
+-- Records plan revision @p revision in Centurion's store (ADR-0093), under this run: the store is the record of the plan and a
+-- reader reads it with `centurion plan show`; the plan in the stage's result and in this call's input is history, a by-product.
+-- One attempt. A refusal of other content under the same key ends the run `record_conflict`; any other failure (no grant, a
+-- store that cannot be opened or written, or none configured) ends it `store_unavailable`. Either ends the run after the plan
+-- stage spent, and the gate has not been asked. Returns the run id the plan is recorded under.
+local function record_plan(revision, plan)
+  local body, error_json = workflow.try_activity("plan-r" .. revision .. ".store", STORE_ACTIVITY, json.encode({
+    record = "plan",
+    key = tostring(revision),
+    value = delivery.store_plan(plan),
+  }), {
+    attempt_timeout_ms = 60000,
+    retry = { max_attempts = delivery.STORE_ATTEMPTS },
+  })
+  if body == nil then
+    local cause = decode_cause(error_json)
+    local code = cause.code == "record_conflict" and "record_conflict" or "store_unavailable"
+    return wf.fail(code, "plan revision " .. revision .. " could not be recorded in Centurion's store (" ..
+      delivery.cut(tostring(cause.code), 64) .. ": " .. delivery.cut(tostring(cause.message), 300) .. "). The plan stage had " ..
+      "already spent; nothing was built. Branch " .. input.branch .. " holds what was committed.")
+  end
+  local stored = json.decode(body)
+  if type(stored) ~= "table" or type(stored.run_id) ~= "string" or stored.run_id == "" then
+    return wf.fail("store_unavailable", "centurion.store@1 returned no run id for plan revision " .. revision)
+  end
+  return stored.run_id
 end
 
 -- The person's acceptance checks on the whole tree, one attempt each. Returns [{name, passed, detail?}].
@@ -522,9 +553,13 @@ local function chain()
     end
     plan = result.plan
     plan_text = plan.summary
+    -- The record: Centurion's store holds the plan under this run, before a person is asked to approve it.
+    local recorded_as = record_plan(revision, plan)
     local snapshot = snapshot_for("before the plan gate")
     local approved, reason = ask("plan", "Approve plan revision " .. revision .. " (round " .. (round + 1) .. ")? The build starts on " ..
-      "approval; reject ends the run.\n\n" .. result.digest .. "\n\n" ..
+      "approval; reject ends the run.\n\n" .. delivery.render_plan(plan, nil, { run_id = recorded_as, revision = revision }) ..
+      "\n\nRecorded as plan revision " .. revision .. " of run " .. recorded_as .. ": " ..
+      delivery.plan_show_command(recorded_as, revision) .. "\n\n" ..
       (snapshot ~= nil and ("Files changed so far: " .. #snapshot.files) or "No files changed yet."))
     if not approved then
       return wf.fail("plan_rejected", "the plan gate was rejected: " .. reason)

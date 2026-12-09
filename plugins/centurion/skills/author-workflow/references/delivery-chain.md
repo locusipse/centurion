@@ -69,7 +69,7 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
 | Gate | Shown | Approve | Reject |
 |---|---|---|---|
 | `spec` | The summary and the snapshot (`wf.changes`) after the spec stage: every changed path by name, then the diff | Commits the specification on the branch | Ends the run (`spec_rejected`) |
-| `plan` | A digest of the plan, at most 12 KiB; again after every re-plan | Starts the build | Ends the run (`plan_rejected`) |
+| `plan` | A digest of the plan, at most 12 KiB, and the line `Recorded as plan revision R of run RUN: centurion plan show RUN --revision R`; again after every re-plan | Starts the build | Ends the run (`plan_rejected`) |
 | `escalate` | Why the chain stopped, what failed, then every changed path by name and the diff | Goes to `pr` with the verdict `escalated` | Ends the run (`escalation_rejected`) |
 | `pr` | The branch, its head and the pull request title and body, which name every changed path | Completes the run | Ends the run (`pr_rejected`) |
 
@@ -94,6 +94,15 @@ a path an earlier commit changed (`path_dropped`: the branch's history would hol
 with that code instead of asking a gate that hides a path. A worktree git cannot read after the chain committed ends the run
 with `workspace_unavailable` (never a gate that says "No worktree yet"). The branch keeps what was committed. The two reads that name
 the committed paths before the escalate and pr gates count against `attempt_budget`: two attempts are held back from every stage.
+
+The plan is recorded in Centurion's own store, not only in the run: before every `plan` gate the conductor writes the validated
+plan through `centurion.store@1` (the grant `{"capability": "store.put", "limits": {"records": ["plan"]}}` is in the
+conductor's manifest; keep it if you edit the manifest). Read a revision with `centurion plan show RUN --revision R`
+(`--json` for the `centurion.plan.v1` contract). The store is a file beside the engine's database (`CENTURION_STORE`, else
+`<database stem>-store.db`), read with no daemon; the plan in the run's history is a copy that nothing reads. When the plan
+cannot be recorded the run ends before the gate, after the plan stage spent: `store_unavailable` (no grant, no store, a store
+that cannot be opened or written, a store written by a newer centurion) or `record_conflict` (other content under the same
+revision). The write counts as one attempt of the plan stage's reserve.
 
 The run completes with `{actor, verdict: done | escalated, branch, head, pr_title, pr_body, rounds, plan_revisions,
 spend_usd, reason?, files}`. A rejected gate fails the run with its reason in the message. Every answer is the person's:
@@ -120,7 +129,8 @@ too (ADR-0089).
   sandbox, and "never pushes" holds for the workflow's own code only.
 - The branch and its commits land in the shared repository's refs through the worktree's git common directory. The work
   happens in the run's worktree.
-- The agents' output, a secret included, is recorded verbatim in the effect log and the run history.
+- The agents' output, a secret included, is recorded verbatim in the effect log and the run history. The plan is also in
+  Centurion's store, a file of mode 0600 that the engine does not read.
 - Gate approval is the owner's: a skill that watches the run relays, and never answers a gate.
 
 ## Check a candidate offline
