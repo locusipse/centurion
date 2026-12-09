@@ -594,3 +594,44 @@ TEST_CASE("a commit counts the paths since the base, so several commits cannot p
   }
 #endif
 }
+
+TEST_CASE("a commit refuses to drop a path an earlier commit since the base added or changed, and stages nothing", "[commit]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = commit_space{};
+  auto const base  = space.git("rev-parse main");
+  // The first commit adds secret.txt; the second removes it. The net diff since the base would not name secret.txt, though the
+  // branch holds it in history, so no gate and no pull request text would show it: the second commit is refused.
+  auto const added = space.start(
+      steps_of({agent_step(), sh_step(": > secret.txt"), commit_step("run-1/first", "feat: first", "feat/drop", base),
+                sh_step("rm secret.txt; : > keep.txt"), commit_step("run-1/second", "feat: second", "feat/drop", base)}),
+      "drop");
+  CHECK(added.code_ != 0);
+  CHECK((added.out_ + added.err_).contains("path_dropped"));
+  CHECK(space.git("rev-list --count refs/heads/feat/drop") == "2");
+  CHECK(space.git("ls-tree -r --name-only refs/heads/feat/drop").contains("secret.txt"));
+  CHECK_FALSE(space.git("ls-tree -r --name-only refs/heads/feat/drop").contains("keep.txt"));
+
+  // A path the first commit changed and the second returns to its base content is no different since the base: also refused.
+  auto const reverted = space.start(
+      steps_of({agent_step(), sh_step("echo extra >> .gitignore"), commit_step("run-2/first", "feat: first", "feat/revert", base),
+                sh_step("printf 'build.log\\n' > .gitignore"), commit_step("run-2/second", "feat: second", "feat/revert", base)}),
+      "revert");
+  CHECK(reverted.code_ != 0);
+  CHECK((reverted.out_ + reverted.err_).contains("path_dropped"));
+  CHECK(space.git("rev-list --count refs/heads/feat/revert") == "2");
+  for (auto const& entry : fs::directory_iterator{space.worktrees()}) {
+    if (entry.is_directory()) {
+      CHECK(capture("git -C '" + entry.path().string() + "' diff --cached --name-only", space.root()).empty());
+    }
+  }
+
+  // The same commits without a deletion are fine: every path stays in the net diff.
+  auto const kept = space.start(
+      steps_of({agent_step(), sh_step(": > a.txt"), commit_step("run-3/first", "feat: first", "feat/kept", base),
+                sh_step("echo more >> a.txt; : > b.txt"), commit_step("run-3/second", "feat: second", "feat/kept", base)}),
+      "kept");
+  INFO(kept.out_ << kept.err_);
+  CHECK(kept.code_ == 0);
+  CHECK(space.git("rev-list --count refs/heads/feat/kept") == "3");
+#endif
+}

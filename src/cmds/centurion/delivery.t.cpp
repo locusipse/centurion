@@ -825,6 +825,24 @@ TEST_CASE("build commits whose paths together pass what the pr gate lists end th
 #endif
 }
 
+TEST_CASE("a build step that deletes a path an earlier step committed ends the run: the path would be in history and in no gate",
+          "[delivery][chain][paths]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{};
+  auto const started = space.start(conductor_input("build-drop"));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run = string_at(started, "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  // Step one commits one.txt. Step two removes it: the net diff the pr gate and the pull request body list would not name
+  // one.txt, though the branch holds it, so the second commit is refused and the run ends by name.
+  auto const ended = space.answer(run, "plan", true);
+  REQUIRE(status_of(ended) == "failed");
+  CHECK(string_at(ended, "/error/code") == "path_dropped");
+  CHECK(space.git("log --format=%s feat/chain") == "feat: add the first file\ndocs: add the specification\ninit");
+  CHECK(space.pending(run).empty());
+#endif
+}
+
 TEST_CASE("the run continues under serve after a gate, with the commit and the plan stage in the serving runtime",
           "[delivery][chain][serve]") {
 #ifdef CENTURION_IMPULSOR_SESSION

@@ -48,6 +48,7 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 #   spec-many           as happy, with the spec stage writing 65 more files (gen/file-001.txt ...)
 #   wide-escalate       as broken-forever, with the spec stage writing 60 more files whose paths are 100 bytes long
 #   build-wide          as happy, with each step's edit writing 40 more files (bulk/<id>-01.txt ...)
+#   build-drop          as happy, with the second step's edit also deleting the file the first step added (one.txt)
 # A `step-id=<id>` line in a build prompt names the file `<id>.txt` the edit writes, and `spec-path=<path>` names the spec.
 
 emit_text() {
@@ -141,6 +142,9 @@ case "$last" in
     [ "$scenario" = wide-escalate ] && write=no
     if [ "$write" = yes ]; then
       printf 'content of %s\n' "$id" >"$id.txt"
+      if [ "$scenario" = build-drop ] && [ "$id" = two ]; then
+        rm -f one.txt
+      fi
       if [ "$scenario" = build-wide ]; then
         mkdir -p bulk
         i=1
