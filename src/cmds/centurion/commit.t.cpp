@@ -140,6 +140,7 @@ public:
     REQUIRE(made.has_value());
     _registry = std::move(*made);
     REQUIRE(centurion::host::add_agent_activity(*_registry).has_value());
+    REQUIRE(centurion::host::add_workspace_activity(*_registry).has_value());
     auto const agent = settings();
     _options         = centurion::host::runtime_options(_root / "centurion.db", _registry, agent);
     auto installed =
@@ -188,8 +189,9 @@ public:
                       R"("efforts":["low"],"tools":["Read","Grep","Glob"],"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
                       R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
                       R"("programs":[{},"/bin/sh"],"env":{{"pass":["PATH"]}},"max_deadline_ms":60000,)"
-                      R"("max_output_bytes":65536}}}}]}})",
-                      quote(repository().string()), quote(repository().string()), quote(_git)));
+                      R"("max_output_bytes":65536}}}},)"
+                      R"({{"capability":"workspace.changes","limits":{{"repository":{}}}}}]}})",
+                      quote(repository().string()), quote(repository().string()), quote(_git), quote(repository().string())));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
@@ -199,6 +201,13 @@ for index, step in ipairs(input.steps) do
   if step.op == "agent" then
     wf.agent("edit-files", { max_budget_usd = 0.5, deadline_ms = 60000 })
     results[index] = "agent"
+  elseif step.op == "changes" then
+    local snapshot = wf.changes("gate")
+    local paths = {}
+    for _, file in ipairs(snapshot.files) do
+      paths[#paths + 1] = file.status .. " " .. file.path
+    end
+    results[index] = { files = table.concat(paths, "\n") }
   elseif step.op == "sh" then
     results[index] = json.decode(workflow.activity(key, "centurion.check@1",
       json.encode({ name = key, argv = { "/bin/sh", "-c", step.script } })))
@@ -252,6 +261,10 @@ auto commit_step(std::string_view step_key, std::string_view message, std::strin
     request += std::format(R"(,"branch":{})", quote(branch));
   }
   return R"({"op":"commit","request":)" + request + "}}";
+}
+
+auto changes_step() -> std::string {
+  return R"({"op":"changes"})";
 }
 
 auto sh_step(std::string_view script) -> std::string {
@@ -451,5 +464,42 @@ TEST_CASE("a bad input or a branch that exists elsewhere fails the activity and 
   CHECK((key.out_ + key.err_).contains("step_key"));
   CHECK(space.git("branch --list").find("feat/bad") == std::string::npos);
   CHECK(space.git("rev-list --count --all") == "1");
+#endif
+}
+
+TEST_CASE("a tracked symlink is not committed as a plain file and the gate's file list names every path a commit stages",
+          "[commit]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = commit_space{};
+  // A tracked symlink, as a repository's CLAUDE.md -> AGENTS.md is.
+  REQUIRE(shell("cd '" + space.repository().string() +
+                "' && ln -s NOTES.md CLAUDE.md && git add CLAUDE.md && git -c user.name=t "
+                "-c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m link") == 0);
+  REQUIRE(space.git("ls-tree main CLAUDE.md").starts_with("120000 "));
+
+  // The agent writes NEW.txt and nothing else; what the gate shows is the snapshot taken before the commit.
+  auto const ran =
+      space.start(steps_of({agent_step(), changes_step(), commit_step("run-1/one", "feat: one", "feat/link")}), "symlink");
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto const result = parse(ran.out_);
+  REQUIRE(bool_at(result, "/result/results/2/created"));
+  auto const listed = string_at(result, "/result/results/1/files");
+  CHECK(listed.contains("NEW.txt"));
+
+  // The commit changes the paths the gate listed, and no others: the symlink is still a symlink, with no type change.
+  auto const staged = space.git("diff --name-status --no-renames main refs/heads/feat/link");
+  CHECK(staged.find("T\tCLAUDE.md") == std::string::npos);
+  CHECK(staged.find("CLAUDE.md") == std::string::npos);
+  CHECK(space.git("ls-tree refs/heads/feat/link CLAUDE.md").starts_with("120000 "));
+  for (auto at = std::size_t{}; at < staged.size();) {
+    auto const end  = std::min(staged.find('\n', at), staged.size());
+    auto const line = staged.substr(at, end - at);
+    auto const tab  = line.find('\t');
+    REQUIRE(tab != std::string::npos);
+    CAPTURE(line, listed);
+    CHECK(listed.contains(line.substr(tab + 1)));
+    at = end + 1;
+  }
 #endif
 }
