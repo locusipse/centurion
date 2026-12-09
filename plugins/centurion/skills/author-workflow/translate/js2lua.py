@@ -1598,7 +1598,10 @@ class Translator:
         return is_agent_call(unwrap_await(node)) and not self.lookup("agent")
 
     def has_own_check(self, name):
-        return any(checks_name(st, name) for tail in self.tails for st in tail)
+        """Whether the script checks `name` itself before it first reads it. A check after a read comes too late: the
+        read has already failed on a nil result."""
+        stmts = [st for tail in reversed(self.tails) for st in tail]
+        return first_use_of(stmts, name) == "check"
 
     def failure_message(self, reply, line):
         text = lua_quote(f"agent call at line {line} did not complete: ")
@@ -2314,13 +2317,9 @@ def is_id(node, name):
     return isinstance(node, dict) and node.get("k") == "id" and node["name"] == name
 
 
-def checks_name(node, name):
-    """Whether the tree checks `name` itself: as a test, under `!`, as the left side of `&&`, `||` or `??`, or against
+def is_check_node(node, name):
+    """Whether this node itself checks `name`: as a test, under `!`, as the left side of `&&`, `||` or `??`, or against
     null."""
-    if isinstance(node, (list, tuple)):
-        return any(checks_name(v, name) for v in node)
-    if not isinstance(node, dict):
-        return False
     k = node.get("k")
     if k in ("if", "cond", "while") and is_id(node["test"], name):
         return True
@@ -2332,7 +2331,29 @@ def checks_name(node, name):
         if node["op"] in ("===", "!==") and ((is_id(node["l"], name) and node["r"]["k"] == "null") or
                                               (is_id(node["r"], name) and node["l"]["k"] == "null")):
             return True
-    return any(checks_name(v, name) for v in node.values())
+    return False
+
+
+def first_use_of(node, name):
+    """The first use of `name` in the tree, in source order: "check" when a check form tests it, "read" for any other
+    mention, None when it is not mentioned."""
+    if isinstance(node, (list, tuple)):
+        for v in node:
+            found = first_use_of(v, name)
+            if found:
+                return found
+        return None
+    if not isinstance(node, dict):
+        return None
+    if is_check_node(node, name):
+        return "check"
+    if node.get("k") == "id" and node["name"] == name:
+        return "read"
+    for v in node.values():
+        found = first_use_of(v, name)
+        if found:
+            return found
+    return None
 
 
 def mentions_name(node, name):

@@ -179,7 +179,7 @@ Three rules refine the options.
   emit, such as an arrow that is not a thunk, is named too.
 - **A read result is checked.** `agent()` throws in Claude Code when a call fails and returns
   `nil, reply` here. When a result is read (indexed, measured, passed to a function, used in a
-  template) and the script has no check of its own, the translator emits
+  template) and the script has no check of its own before its first read, the translator emits
   `if r == nil then wf.fail("agent_failed", ...) end` after the call, so the run ends with
   a recorded code where JavaScript would have thrown. The message names the outcome and the
   reason of the reply. A result that reaches code the translator cannot follow without a
