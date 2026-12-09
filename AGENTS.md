@@ -107,7 +107,7 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   repository; behaviour to [docs/spec.md](docs/spec.md); construction to
   [docs/architecture.md](docs/architecture.md); decisions to ADRs. A step's
   status flips in products, in a pull request linked to the one here.
-- **Git.** Branch by intent (`feat/`, `fix/`, `docs/`, `chore/`), never commit
+- **Git.** Name branches as the git rules below say, never commit
   to `main`, open draft pull requests; the owner merges. Conventional commit
   subjects, signed off (`git commit -s`). Bug fixes start with a failing test
   committed first, its subject starting `Red test:`
