@@ -193,6 +193,8 @@ flowchart TD
   delivery chain (spec, plan, build, review, decide), with placeholders for the repository and
   program paths. They are installed bundles, not embedded code; the host
   provides the module they read.
+- `src/store/` and `migrations/`: `centurion.store`, Centurion's own SQLite
+  store ([Centurion's store](#centurions-store)).
 - `src/host/`: `centurion.host`.
 - `src/cmds/centurion/`: the `centurion` binary.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
@@ -205,6 +207,49 @@ are created only through `centurion_add_module()` and
 Tests live next to the code as `*.t.cpp` (Catch2). The engine pin, how the
 engine builds as a subproject and the one dependency set are in
 [engine.md](engine.md).
+
+## Centurion's store
+
+[ADR-0084](adr/0084-centurion-keeps-its-own-store.md) and
+[ADR-0093](adr/0093-centurions-store-and-the-plan-table.md) (proposed). The
+engine and Centurion, the application layer, are separate: Centurion's
+application data is recorded in a SQLite file of Centurion's own, and the
+engine's history carries identifiers and opaque payloads only. `centurion.store`
+(`src/store/`) is that file's module. It depends on the engine's SQLite layer
+(`centurion_engine::store_sqlite`) and its JSON library, and on nothing of the
+runtime. It never names an engine table, never attaches the engine's file and
+never calls the engine's migrator.
+
+- **Location.** `store::location(engine_database, CENTURION_STORE)`: the
+  variable when it is set and not empty, otherwise `<stem>-store.db` in the
+  directory of the engine's database. An engine database of `:memory:` with no
+  variable has no store.
+- **Migrations.** The top-level `migrations/` folder holds paired
+  `NNNN_name.up.sql` and `.down.sql` scripts. CMake embeds them in a generated
+  source (`file(GLOB ... CONFIGURE_DEPENDS)` and `file(WRITE)`), so an added or
+  removed script rebuilds the library and an installed binary migrates a store
+  outside the checkout. The engine's migrator applies them under their own
+  version table, `_centurion_migrations`. SQLFluff
+  lints them (`make sql-lint`).
+- **Opening.** A writer pre-creates an absent file at mode 0600, so the `-wal`
+  and `-shm` files inherit it, and a reader never creates one: a missing file
+  means nothing was recorded. Both open through the engine's connection layer (WAL,
+  a busy timeout of 5000 ms, foreign keys) and run the migrator on every open.
+  The migrator reads the applied versions outside its transaction, so two
+  first openers can collide: a failed run is retried once and accepted only
+  when every migration then reads as applied. An applied version this binary
+  does not know, or a script that changed after it was applied, is
+  `version_skew` ("store written by a newer centurion"), and the file is left
+  alone.
+- **Records.** Migration 0001 creates `plans` and `plan_steps`, keyed by the
+  engine's root run id as opaque text. `put_plan` writes a revision in one
+  transaction: absent, it is inserted; with the same digest it is a no-op; with
+  another digest it is `record_conflict`. `get_plan` reads the latest revision
+  or a named one. Each further kind of record needs its own table, migration
+  and ADR.
+
+The capability that writes it from a workflow and the command that reads it
+follow in later steps of ADR-0093.
 
 ## The effect layers in flight
 

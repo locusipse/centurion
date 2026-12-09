@@ -33,6 +33,7 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | Installing and starting the delivery chain: placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](docs/adr/0091-the-delivery-chain.md) |
+| Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record | [Architecture: Centurion's store](docs/architecture.md#centurions-store), [ADR-0084](docs/adr/0084-centurion-keeps-its-own-store.md), [ADR-0093](docs/adr/0093-centurions-store-and-the-plan-table.md) (proposed), [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
@@ -58,6 +59,13 @@ Register every new README or spec in this table or from a linked document.
   `host` library (ADR-0088, ADR-0091).
 - `plugins/centurion/delivery/`: the delivery chain's conductor and stage bundles
   (spec, plan, build, review, decide) and their install guide (ADR-0091).
+- `src/store/`: `centurion.store`, Centurion's own SQLite file (ADR-0084,
+  ADR-0093): its location, its migration series under `_centurion_migrations`
+  and the plan record. It never names an engine table or calls the engine's
+  migrator.
+- `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
+  embedded in `centurion.store` at build time. A shipped script is immutable:
+  a change is the next pair.
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: the
   registry of its activities and its runtime options.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
@@ -141,9 +149,16 @@ For the separate authenticated Codex exec qualification, use the [Codex exec gue
 git submodule update --init extern/centurion-engine extern/impulsor
 make -C extern/impulsor git-setup
 make build                    # PRESET=debug|asan|tsan|release, default debug
-make test-all                 # unit and docs tests, discovery, format check, doc lint
+make test-all                 # unit and docs tests, discovery, format check, doc lint, SQL lint
 make test PRESET=asan
+make sql-lint                 # SQLFluff (sqlite dialect) over migrations/; part of test-all
 ```
+
+The migration tests are the `[store]` cases in `src/store/store.t.cpp`: fresh
+initialization, a repeated and a racing migrate, revert and reapply, a tampered
+applied script and an unknown applied version, and a reader of an unmigrated
+file. They run in both presets. SQLFluff must be installed (`sqlfluff` on the
+`PATH`, or `make sql-lint SQLFLUFF=<path>`).
 
 Run both `make test-all` and `make test PRESET=asan` before reporting work
 done. `make fmt` formats; `make cpp-lint` is advisory. The toolchain is the

@@ -56,8 +56,9 @@ capability and activity surface.
 
 - The module `centurion.store` lives in `src/store/`, a domain layer. Its
   dependencies are `centurion_engine::store_sqlite` and
-  `centurion_engine::json`. It imports nothing from the runtime or from the
-  engine's repository-level modules.
+  `centurion_engine::json`, and `centurion_engine::crypto` privately for the
+  digest. It imports nothing from the runtime or from the engine's
+  repository-level modules.
 - Migrations are a top-level `migrations/` folder of paired
   `NNNN_name.up.sql` and `NNNN_name.down.sql` files.
 - A Centurion-owned CMake generator embeds them: `file(GLOB ...
@@ -86,7 +87,14 @@ timeout of 5000 ms, and foreign keys enabled inside Centurion's file.
   reads the applied versions outside its transaction, so two openers of a
   fresh file can both try version 1 and one fails. A failed `run()` is retried
   once and accepted only when `status()` then shows every migration applied.
-  Migration runs once per process (`std::once_flag`).
+  Switching a fresh file to WAL needs a lock that the busy timeout does not
+  wait for, so an open that fails with "database is locked" is retried for up
+  to a second.
+- **Migration runs on every open, not once per process.** The check on an
+  up-to-date file reads one small table and the digests of the shipped
+  scripts. A once-per-process guard would be wrong for a process that opens
+  more than one store, and for one whose file is deleted and recreated while
+  it runs.
 - **Version skew is its own error.** An applied version this binary does not
   know, or a checksum that does not match, fails with "store written by a newer
   centurion". The binary never edits a store it cannot read.
