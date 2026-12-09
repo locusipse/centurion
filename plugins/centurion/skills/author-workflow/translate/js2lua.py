@@ -954,12 +954,32 @@ HELPERS = {
     "js_sized": (["js_lengths"], "local function js_sized(t, n)\n  js_lengths[t] = n\n  if n == 0 then json.array(t) end\n  return t\nend"),
     "js_len": (["js_lengths"], "local function js_len(v)\n  if type(v) == \"string\" then return #v end\n"
                                "  return js_lengths[v] or #v\nend"),
-    "js_str": ([], "local function js_str(v)\n  if v == nil then return \"null\" end\n"
-                   "  local t = type(v)\n  if t == \"string\" then return v end\n"
-                   "  if t == \"boolean\" then return tostring(v) end\n"
-                   "  if t == \"number\" then\n    if math.type(v) == \"float\" and v == math.floor(v) then\n"
-                   "      return string.format(\"%d\", v)\n    end\n    return tostring(v)\n  end\n"
-                   "  return json.encode(v)\nend"),
+    "js_is_array": (["js_lengths"], """local function js_is_array(v)
+  return type(v) == "table" and (js_lengths[v] ~= nil or v[1] ~= nil
+    or (next(v) == nil and json.encode(v) == "[]"))
+end"""),
+    "js_str": (["js_len", "js_is_array"], """local function js_str(v)
+  if v == nil then return "null" end
+  local t = type(v)
+  if t == "string" then return v end
+  if t == "boolean" then return tostring(v) end
+  if t == "number" then
+    if math.type(v) == "float" and v == math.floor(v) then
+      return string.format("%d", v)
+    end
+    return tostring(v)
+  end
+  if t == "table" then
+    if not js_is_array(v) then return "[object Object]" end
+    local parts = {}
+    for i = 1, js_len(v) do
+      local item = v[i]
+      if item == nil then parts[i] = "" else parts[i] = js_str(item) end
+    end
+    return table.concat(parts, ",")
+  end
+  return tostring(v)
+end"""),
     "js_truthy": ([], "local function js_truthy(v)\n  return v ~= nil and v ~= false and v ~= 0 and v ~= \"\"\nend"),
     "js_add": (["js_str"], "local function js_add(a, b)\n  if type(a) == \"string\" or type(b) == \"string\" then\n"
                            "    return js_str(a) .. js_str(b)\n  end\n  return a + b\nend"),
@@ -1009,10 +1029,6 @@ HELPERS = {
                                          "  local out = {}\n  local m = 0\n"
                                          "  for i = s + 1, math.min(e, n) do\n    m = m + 1\n    out[m] = list[i]\n"
                                          "  end\n  return js_sized(out, m)\nend"),
-    "js_is_array": (["js_lengths"], """local function js_is_array(v)
-  return type(v) == "table" and (js_lengths[v] ~= nil or v[1] ~= nil
-    or (next(v) == nil and json.encode(v) == "[]"))
-end"""),
     "js_spread": (["js_len", "js_sized", "js_is_array"], """local function js_spread(parts)
   local out = {}
   local n = 0

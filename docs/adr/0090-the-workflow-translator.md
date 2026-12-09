@@ -133,8 +133,15 @@ Three rules refine the options.
 - `a && b`, `a || b` and `a ?? b` evaluate `b` in a closure, so a call on the right runs only
   when the value needs it, as in JavaScript.
 - `===` and `!==` are Lua `==` and `~=`. Loose `==` and `!=` are reported.
-- A template literal is `..` over `js_str`, which prints `null` for nil (JavaScript's
-  `undefined` and `null` are one value here).
+- A template literal, `String(x)` and a string `+` are `..` over `js_str`, which prints `null` for
+  nil (JavaScript's `undefined` and `null` are one value here) and follows JavaScript for a
+  table. An array is its items' string forms joined with `,`, so `${['a','b']}` is `a,b`; a hole
+  or a `null` item is the empty string; a nested array flattens through its own string form; an
+  empty array is `''`; any other table is `[object Object]`. It is never JSON, and it never
+  ends the run for a hole. Before this rule a table was written as JSON, which changed the text
+  without a report, and a table with a hole ended the run with a bare `lua_runtime_error`.
+  An object inside an array is `[object Object]` too. The text of an object carries none of its
+  fields, as in JavaScript: a script that wants them writes `JSON.stringify` (`json_format`).
 - `JSON.stringify(x)` and `JSON.stringify(x, null, indent)` are one prelude walker
   (`js_stringify`) that reads each array's length, so a missing item is written as `null` and
   never shortens the array; the plain form and an indent of `0` or `''` are compact, and the

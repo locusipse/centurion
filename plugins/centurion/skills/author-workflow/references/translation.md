@@ -62,7 +62,7 @@ Check with the fake `claude` only (`CENTURION_CLAUDE` set to `src/host/testdata/
 | `throw new Error(msg)` or `throw x` | `wf.fail("script_error", msg)` |
 | `if`, `for…of`, C-style `for`, `while`, `break`, `continue` | Lua loops (`continue` is a `goto`) |
 | `a && b`, `a || b`, `a ?? b`, `c ? a : b`, `===`, `!==`, `+` on strings | the same meaning (right operands are lazy) |
-| templates, `String(x)`, `Boolean(x)`, `JSON.parse(s)` | `..` with `js_str`, `json.decode` |
+| templates, `String(x)`, string `+`, `Boolean(x)`, `JSON.parse(s)` | `..` with `js_str` (an array joins its items' text with `,`, a hole or `null` is empty, an object is `[object Object]`, as JavaScript does), `json.decode` |
 | `JSON.stringify(x)`, `JSON.stringify(x, null, indent)` (a number or a string; `undefined` for the replacer works too) | `js_stringify`: one walker that reads each array's length, compact when the indent is absent, `0` or `''`, JavaScript's layout otherwise, with the encoder's keys and scalars (see [JSON text](#json-text-sets-and-sorting)) |
 | `[a, ...b, c]` | `js_spread` over runs of items and the arrays to spread |
 | `xs.flatMap(f)` | `js_flatMap`: an array a callback returns is flattened one level, any other value is kept |
