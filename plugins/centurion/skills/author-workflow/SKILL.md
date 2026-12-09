@@ -17,12 +17,15 @@ needed to qualify the workflow.
 2. Author fresh Lua for this spec. Use the [Lua authoring reference](references/lua.md)
    and the activity contracts registered by the target host. Keep decisions
    deterministic and route effects through supported activities. Make the
-   workflow succeed only after its required checks pass.
+   workflow succeed only after its required checks pass. Run builds and
+   tests with `centurion.check@1`, as the [Lua reference](references/lua.md#run-a-build-or-test-with-centurioncheck1)
+   describes, and test its `passed` value.
 3. Write the bundle directory or directories. Keep a snapshot of the spec
    and acceptance checks alongside the candidate, with a handoff mapping
    each requirement to the relevant workflow and verification evidence.
    Include the requested grants, budget, and attachment paths in the
-   handoff. Use only fields supported by the target manifest schema.
+   handoff. A `process.exec` grant follows the
+   [grant rules](references/validation.md#grant-process-exec-for-centurioncheck1). Use only fields supported by the target manifest schema.
 4. Check the candidate with the target runtime. Exercise success and the
    relevant failure paths with fakes or a disposable effect-free bundle.
    Report which checks ran, which are outstanding, and what would be
