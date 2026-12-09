@@ -1,6 +1,6 @@
 #!/bin/sh
 # A stand-in for `claude` in offline tests (ADR-0085). The last argument is the prompt, and a marker in it selects the
-# stdout shape: ok-text, ok-schema, ok-review (a review object and a verdict), ok-summary (a schema answer {summary}), ok-big (a 65000-byte answer), schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
+# stdout shape: ok-text, ok-schema, ok-findings (a findings object), ok-verdict (a verdict object; it wins over ok-findings), ok-summary (a schema answer {summary}), ok-big (a 65000-byte answer), schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
 # file, each call appends its working directory, its argument vector and its HOME to it. FAKE_CLAUDE_VERSION replaces the
 # version `--version` prints.
 
@@ -33,8 +33,11 @@ case "$last" in
 *ok-schema*)
   printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"raw result text","structured_output":{"colour":"teal","tags":[],"nested":{}}}\n' "$common"
   ;;
-*ok-review*)
-  printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"raw result text","structured_output":{"done":true,"findings":[{"severity":"minor","title":"a note","detail":"one finding that holds"}]}}\n' "$common"
+*ok-verdict*)
+  printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"raw result text","structured_output":{"done":true,"findings":["ok-verdict note"]}}\n' "$common"
+  ;;
+*ok-findings*)
+  printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"raw result text","structured_output":{"findings":[{"severity":"minor","title":"ok-verdict note","detail":"one finding that holds"}]}}\n' "$common"
   ;;
 *schema-unmet*)
   printf '{"type":"result","subtype":"error_max_structured_output_retries","is_error":true,%s,"permission_denials":[]}\n' "$common"

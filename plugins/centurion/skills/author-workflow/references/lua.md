@@ -175,16 +175,41 @@ the bundle.
 
 | Call | Use |
 |---|---|
-| `wf.agent(prompt, opts)` | One agent call. Returns the text, or the `structured` object when `opts.schema` is given. Raises `{code = "agent_not_completed", outcome}` when the outcome is not `completed`. |
-| `wf.parallel(thunks, opts)` | Runs each thunk's call as a child run and returns the results in order. A thunk is a function that returns the prompt and, optionally, the options. It must not call `wf.agent`. `opts.concurrency` is 1 to 256, default 4. |
+| `wf.agent(prompt, opts)` | One agent call, one attempt. Returns the text, or the `structured` object when `opts.schema` is given, when the outcome is `completed`. For any other outcome it returns `nil` and the reply (`reply.outcome`, `reply.reason`). |
+| `wf.parallel(thunks, opts)` | Runs each thunk's call as a child run and returns `results, failures`. A thunk is a function that returns the prompt and, optionally, the options. It must not call `wf.agent`. `results.n` is the number of thunks and a slot is `nil` when that call's outcome was not `completed`; `failures` lists `{index, outcome, reason}`. `opts.concurrency` is 1 to 256, default 4. |
+| `wf.compact(results)` | The non-nil values of a `parallel` result, in order. |
 | `wf.phase(title)` | Starts a phase. Later call keys carry its number, so the history shows which phase made each call. |
-| `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`. |
+| `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`, or in the failure of `wf.fail`. |
+| `wf.fail(code, message)` | Ends the run as failed with `{code, message, retryable = false, logs, phase}`. |
+
+Read a `parallel` result with `for i = 1, results.n`: a nil slot ends `ipairs`
+and `#` early.
 
 Options for `agent` and `parallel` items are `model` (default `haiku`),
 `effort` (default `low`), `tools`, `system`, `schema`, `max_budget_usd`
-(default 1) and `deadline_ms` (default 600000). Any other key is refused. Each
-must lie within the grant, as the table in the
-[agent activity](#the-agent-activity) section says.
+(default 1) and `deadline_ms` (default 600000). Each must lie within the
+grant, as the table in the [agent activity](#the-agent-activity) section says.
+`label` and `phase` are accepted, logged and never sent. `agentType` and
+`isolation` are refused with `unsupported_option`, and any other key with
+`invalid_options`.
+
+What ends the run, always through `workflow.fail`, so the code and the log
+reach the record: an activity failure of a call (`agent_input_refused`,
+`agent_admission_refused`, `capability_not_granted`, `effect_outcome_unknown`,
+`resource_exhausted`, `attempt_timed_out`), with the cause's code and the call's
+key; a child that settled other than `completed`, as `parallel_child_failed`
+with its item, status and error; and a library refusal (`invalid_options`,
+`unsupported_option`, `invalid_prompt`, `invalid_thunks`, `invalid_phase`,
+`invalid_log`, `agent_in_thunk`). The call itself never raises a Lua error.
+
+The engine bounds the whole run tree, and the library counts none of it: 16
+calls (each `agent` call and each `parallel` item is one), 4 live at once, a
+30-minute deadline (about 2 sequential default calls), 1 MiB of results (an
+item costs its reply plus its value), 1 MiB of inputs (pass paths, not file
+contents) and 64 owned children. Every child shares the run's one worktree, so
+keep `parallel` calls read-only, or write disjoint paths, and keep build and fix
+rounds sequential. A call that takes earlier agent output in its prompt keeps
+read-only tools.
 
 ```lua
 local wf = require("centurion.workflow")
@@ -196,13 +221,16 @@ local reviews = wf.parallel({
 })
 
 wf.phase("Verify")
-local verdict = wf.agent("Keep only the findings that hold: " .. json.encode(reviews), { schema = VERDICT })
+local verdict = wf.agent("Keep only the findings that hold: " .. json.encode(wf.compact(reviews)), { schema = VERDICT })
+if verdict == nil then
+  return wf.fail("verify_not_completed", "the verify call did not complete")
+end
 return wf.finish({ verdict = verdict })
 ```
 
 Keys are fixed by the order of the calls, so replay makes the same calls. A
 child run holds the parent's `agent.run` grant and no more. The engine has no
-log sink, so `wf.log` lines are durable only through the result. The
+log sink, so `wf.log` lines are durable only through the result or the failure. The
 [review example](../examples/review/main.lua) is the full shape: parallel
 reviewers, then one verify call. A thunk describes its call; it does not make
 it, which is why a script that calls `agent` inside `parallel` must be
@@ -260,8 +288,10 @@ bundle as well as its own repository path. Install
 [`library/agent-call`](../library/agent-call/bundle.json) with it, in the same
 directory of bundles, and replace the placeholder in `review/bundle.json` as the
 agent-answer steps below do. Run it against the fake `claude` with
-`{"focus":"ok-review"}`: three reviewers and one verify call complete, and
-`reviewed` is 3.
+`{"focus":"ok-findings"}`: three reviewers and one verify call complete, and
+`reviewed` is 3. A focus without the marker leaves every reviewer's outcome
+`invalid_stdout`, so every slot is nil and the run fails with
+`no_review_completed`.
 
 The [agent-answer](../examples/agent-answer/main.lua) example needs a real
 repository path in its grant. Check a candidate with the repository's fake

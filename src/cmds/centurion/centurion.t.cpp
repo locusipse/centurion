@@ -964,7 +964,8 @@ TEST_CASE("the agent-answer example installs and completes with the fake claude"
 
 // The review example (ADR-0088): parallel reviewers, each a child run of the library's agent-call bundle, then one
 // verify call. It installs with the child bundle and completes against the fake claude; the marker in the focus reaches
-// every prompt, and a focus without it makes every reviewer fail, so parallel raises and the run fails.
+// every reviewer prompt, and a finding's title carries the verify marker. A focus without the marker makes every
+// reviewer's outcome invalid_stdout, a value: every slot is nil and the example ends the run with wf.fail.
 TEST_CASE("the review example fans out child reviewers and verifies through the fake claude",
           "[centurion][agent][example][library]") {
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -993,7 +994,7 @@ TEST_CASE("the review example fans out child reviewers and verifies through the 
   }
 
   bench.install();
-  auto const ran = bench.start("example-review", R"({"focus":"ok-review"})");
+  auto const ran = bench.start("example-review", R"({"focus":"ok-findings"})");
   INFO(ran.out_ << ran.err_);
   auto const doc = parsed(ran);
   REQUIRE(ran.code_ == 0);
@@ -1004,12 +1005,12 @@ TEST_CASE("the review example fans out child reviewers and verifies through the 
   // Three reviewers and one verify call, each one launch of the fake claude.
   CHECK(launches(bench.log_) == 4);
 
-  // A focus without the marker: the reviewers' answers are unreadable, the group settles, and the run fails.
+  // A focus without the marker: the reviewers' answers are unreadable, every slot is nil, and the example fails the run.
   auto const failed = bench.start("example-review", R"({"focus":"no marker here"})");
   INFO(failed.out_ << failed.err_);
   auto const failed_doc = parsed(failed);
   CHECK(text_field(failed_doc, "/status") == "failed");
-  CHECK(text_field(failed_doc, "/error/code") == "lua_runtime_error");
+  CHECK(text_field(failed_doc, "/error/code") == "no_review_completed");
 #endif
 }
 

@@ -305,7 +305,13 @@ its worktree.
   [`lua/workflow.lua`](../lua/workflow.lua) and embedded in the host. It offers
   `agent` (one `centurion.agent@1` call), `parallel` (thunks that each return
   one call, run as child runs of `centurion-agent-call@1` and joined in order),
-  `phase` and `log`, over `lua-5.5-v11`. Its calls, keys and result shape are
+  `compact`, `phase`, `log`, `finish` and `fail`, over `lua-5.5-v11`. An agent
+  outcome that is not `completed` is a value (`agent` returns `nil` and the
+  reply; `parallel` leaves a nil slot and lists a failure); an activity failure,
+  a child that did not complete and a library refusal end the run through
+  `workflow.fail` with the code and the log. The engine's tree-wide bounds
+  apply (16 calls, 30 minutes), and parallel calls share one worktree. Its
+  calls, keys, bounds and result shape are
   in [ADR-0088](adr/0088-the-workflow-library.md); the author's reference is
   the [Lua reference](../plugins/centurion/skills/author-workflow/references/lua.md#the-workflow-library).
 

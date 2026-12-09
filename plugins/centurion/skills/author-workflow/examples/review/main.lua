@@ -53,12 +53,21 @@ end
 wf.phase("Review")
 local reviews = wf.parallel(thunks)
 
+-- A reviewer whose outcome was not completed leaves a nil slot. Read every slot up to n, and keep the concern's name.
 wf.phase("Verify")
 local listed = {}
-for index, review in ipairs(reviews) do
-  for _, finding in ipairs(review.findings) do
-    listed[#listed + 1] = concerns[index] .. " / " .. finding.severity .. ": " .. finding.title .. " - " .. finding.detail
+local reviewed = 0
+for index = 1, reviews.n do
+  local review = reviews[index]
+  if review ~= nil then
+    reviewed = reviewed + 1
+    for _, finding in ipairs(review.findings) do
+      listed[#listed + 1] = concerns[index] .. " / " .. finding.severity .. ": " .. finding.title .. " - " .. finding.detail
+    end
   end
+end
+if reviewed == 0 then
+  return wf.fail("no_review_completed", "no reviewer completed, so there is nothing to verify")
 end
 
 local verdict = { done = true, findings = {} }
@@ -70,6 +79,9 @@ if #listed > 0 then
   verdict = wf.agent("Check each finding below against the files and keep only those that hold. Change nothing. " ..
     "The change is done when no kept finding is blocking. Focus: " .. input.focus .. ". Findings:\n" .. lines,
     { schema = VERDICT, max_budget_usd = limits.max_budget_usd, deadline_ms = limits.deadline_ms })
+  if verdict == nil then
+    return wf.fail("verify_not_completed", "the verify call did not complete")
+  end
 end
 
-return wf.finish({ done = verdict.done, findings = verdict.findings, reviewed = #reviews })
+return wf.finish({ done = verdict.done, findings = verdict.findings, reviewed = reviewed })

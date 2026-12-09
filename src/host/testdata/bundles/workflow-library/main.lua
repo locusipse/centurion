@@ -10,7 +10,7 @@ local LIMITS = { max_budget_usd = 0.5, deadline_ms = 60000 }
 local modes = {}
 
 -- A thunk that raises must not leave the parallel guard set: a later wf.agent still runs.
-function modes.guard_reset()
+modes["guard-reset"] = function()
   local thunks = {
     function()
       error("boom")
@@ -21,7 +21,7 @@ function modes.guard_reset()
   return wf.finish({ parallel_raised = not ok, answer = answer })
 end
 
-local run = modes[(input.mode:gsub("%-", "_"))]
+local run = modes[input.mode]
 if run == nil then
   return workflow.fail(json.encode({ code = "unknown_mode", message = "no such mode: " .. input.mode }))
 end
