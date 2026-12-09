@@ -1187,6 +1187,49 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
 #endif
 }
 
+// The title is the first line of the prompt in at most 72 bytes. A cut falls between words and never inside a character.
+TEST_CASE("the pull request title is cut at a word boundary on a UTF-8 character", "[delivery][module][title]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const state = [](std::string_view prompt) {
+    return std::format(
+        R"({{"a":{{"prompt":{},"branch":"b","head":"abc","verdict":"done","rounds":1,"spend_usd":0,"acceptance":[],"steps":[]}}}})",
+        quote(prompt));
+  };
+  auto const repeat = [](std::string_view unit, int count) {
+    auto text = std::string{};
+    for (auto index = 0; index < count; ++index) {
+      text += unit;
+    }
+    return text;
+  };
+  auto const e_acute = std::string_view{"\xc3\xa9"};
+  auto const titles  = space.module(
+      "render_pr", cases_of({
+                       // 97 bytes; byte 72 falls inside "every".
+                       state("Write a troubleshooting reference for the delivery chain that lists every end code with its cause"),
+                       // 75 bytes: the cut falls just after a word, so the word stays.
+                       state(std::string(35, 'a') + " " + std::string(36, 'b') + " cc"),
+                       // Exactly 72 bytes: nothing is cut.
+                       state(std::string(35, 'a') + " " + std::string(36, 'b')),
+                       // Byte 72 is the middle of a two-byte character of the last word: that word goes, whole.
+                       state(repeat("word ", 13) + "ab" + repeat(e_acute, 4)),
+                       // One word has no boundary: it is cut at 72 bytes, or on the character boundary before it.
+                       state(std::string(100, 'x')),
+                       state("a" + repeat(e_acute, 50)),
+                       // Punctuation the cut leaves at the end goes with it.
+                       state(std::string(66, 'w') + ", abcdefgh"),
+                   }));
+  CHECK(string_at(titles, "/result/results/0/value") == "Write a troubleshooting reference for the delivery chain that lists");
+  CHECK(string_at(titles, "/result/results/1/value") == std::string(35, 'a') + " " + std::string(36, 'b'));
+  CHECK(string_at(titles, "/result/results/2/value") == std::string(35, 'a') + " " + std::string(36, 'b'));
+  CHECK(string_at(titles, "/result/results/3/value") == repeat("word ", 12) + "word");
+  CHECK(string_at(titles, "/result/results/4/value") == std::string(72, 'x'));
+  CHECK(string_at(titles, "/result/results/5/value") == "a" + repeat(e_acute, 35));
+  CHECK(string_at(titles, "/result/results/6/value") == std::string(66, 'w'));
+#endif
+}
+
 TEST_CASE("the paths of a snapshot come before its diff in a gate text, and a snapshot a gate cannot list is named",
           "[delivery][module][paths]") {
 #ifdef CENTURION_IMPULSOR_SESSION
