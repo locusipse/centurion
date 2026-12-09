@@ -6,6 +6,7 @@ import std;
 import centurion.cmd.centurion.application;
 import centurion.engine.activity;
 import centurion.engine.async;
+import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.extension;
 import centurion.engine.json;
@@ -13,6 +14,8 @@ import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.version;
 import centurion.host;
+import centurion.host.agent_capability;
+import centurion.host.agent_run;
 import centurion.host.colours_fixture;
 import centurion.host.live_terminal;
 import centurion.host.live_terminal_socket;
@@ -690,4 +693,425 @@ return workflow.complete(json.encode(tasks))
     CHECK(std::filesystem::is_regular_file(evidence / "positive.db"));
     CHECK(std::filesystem::is_regular_file(evidence / "negative.db"));
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The agent activity `centurion.agent@1` over the `agent.run` capability (ADR-0085), through the general command tree
+// with a fake `claude`. No model is called.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+namespace cap = centurion::engine::capability;
+
+auto write_file(std::filesystem::path const& path, std::string_view text) -> void {
+  std::filesystem::create_directories(path.parent_path());
+  auto out = std::ofstream{path, std::ios::binary};
+  out << text;
+  REQUIRE(out.good());
+}
+
+auto run_shell(std::string const& command) -> int {
+  return std::system(command.c_str());
+}
+
+// How often `claude` was launched: the fake appends one `call` line to its log per launch.
+auto launches(std::filesystem::path const& log) -> std::size_t {
+  auto in    = std::ifstream{log};
+  auto line  = std::string{};
+  auto count = std::size_t{};
+  while (std::getline(in, line)) {
+    count += line == "call" ? 1U : 0U;
+  }
+  return count;
+}
+
+auto log_lines(std::filesystem::path const& log, std::string_view prefix) -> std::vector<std::string> {
+  auto in   = std::ifstream{log};
+  auto line = std::string{};
+  auto out  = std::vector<std::string>{};
+  while (std::getline(in, line)) {
+    if (line.starts_with(prefix)) {
+      out.push_back(line.substr(prefix.size()));
+    }
+  }
+  return out;
+}
+
+// `test.flaky`: fails, retryable, on its first call, then answers `{}`.
+class flaky_capability final : public cap::capability {
+  cap::capability_descriptor _descriptor{.name_                 = "test.flaky",
+                                         .version_              = 1,
+                                         .input_schema_digest_  = "in",
+                                         .output_schema_digest_ = "out",
+                                         .limits_schema_digest_ = "limits",
+                                         .default_              = cap::call_default::run_again,
+                                         .implementation_       = "test"};
+  std::atomic_int            _calls{};
+
+public:
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, engine::json::value, engine::json::value)
+      -> engine::async::task<cap::call_outcome> override {
+    if (_calls++ == 0) {
+      co_return std::unexpected(cap::capability_failure{.code_ = "busy", .message_ = "try again", .retryable_ = true});
+    }
+    co_return cap::capability_result{.value_    = engine::json::document::parse("{}").value(),
+                                     .recorded_ = engine::json::document::parse("{}").value()};
+  }
+};
+
+// `agent.run` that crashes after the real call finishes: its first call launches the fake and then throws, so the call
+// is recorded `started` and never settled, as a process death between the launch and the record would leave it.
+class crash_after_launch final : public cap::capability {
+  std::shared_ptr<cap::capability> _real;
+  std::atomic_int                  _calls{};
+
+public:
+  explicit crash_after_launch(std::shared_ptr<cap::capability> real) : _real(std::move(real)) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _real->descriptor();
+  }
+  auto call(cap::capability_context context, engine::json::value input, engine::json::value limits)
+      -> engine::async::task<cap::call_outcome> override {
+    auto done = co_await _real->call(std::move(context), input, limits);
+    if (_calls++ == 0) {
+      throw std::runtime_error("the process died after the launch");
+    }
+    co_return done;
+  }
+};
+
+// A repository, bundles, a fake claude and Centurion's registry with the agent activity, as the binary builds them.
+struct agent_bench {
+  scratch                                      space_;
+  std::filesystem::path                        repository_;
+  std::filesystem::path                        bundles_ = space_.path_ / "bundles";
+  std::filesystem::path                        log_     = space_.path_ / "fake.log";
+  engine::async::thread_executor               executor_;
+  std::shared_ptr<engine::extension::registry> registry_;
+  engine::runtime::runtime_options             base_;
+
+  agent_bench() {
+    auto error  = std::error_code{};
+    repository_ = std::filesystem::canonical(space_.path_, error) / "repo";
+    REQUIRE(std::filesystem::create_directories(repository_));
+    write_file(repository_ / "NOTES.md", "The colour of the sky in this repo is teal.\n");
+    REQUIRE(run_shell("git init -q -b main '" + repository_.string() + "' && git -C '" + repository_.string() +
+                      "' add -A && git -C '" + repository_.string() +
+                      "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
+    auto made = centurion::host::make_extensions(executor_);
+    REQUIRE(made.has_value());
+    registry_ = std::move(*made);
+    REQUIRE(centurion::host::add_agent_activity(*registry_).has_value());
+    base_ = centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings());
+  }
+
+  auto settings() const -> centurion::host::agent_run::options {
+    auto out            = centurion::host::agent_run::options{};
+    out.claude_         = CENTURION_FAKE_CLAUDE;
+    out.worktrees_root_ = space_.path_ / "state" / "worktrees";
+    out.evidence_root_  = space_.path_ / "state" / "evidence";
+    out.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()}};
+    return out;
+  }
+
+  auto limits(std::string_view models = R"(["haiku"])", std::string_view tools = R"(["Read","Grep","Glob"])") const
+      -> std::string {
+    return R"({"repository":")" + repository_.string() + R"(","vendors":["claude"],"models":)" + std::string{models} +
+           R"(,"efforts":["low"],"tools":)" + std::string{tools} + R"(,"max_budget_usd":0.5,"max_deadline_ms":120000})";
+  }
+
+  auto grants(std::string_view extra = "") const -> std::string {
+    return R"([{"capability":"agent.run","limits":)" + limits() + "}" + std::string{extra} + "]";
+  }
+
+  // Writes a bundle named `name`. `granted` is its manifest's `grants` array, or empty for none.
+  auto bundle(std::string const& name, std::string_view main, std::string const& granted) const -> void {
+    write_file(bundles_ / name / "bundle.json",
+               R"({"schema_version":1,"name":")" + name +
+                   R"(","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",)"
+                   R"("input_contract":{"schema_version":1,"additional_properties":true,"required":{"prompt":"string"}},)"
+                   R"("authorized_principals":["local"])" +
+                   (granted.empty() ? std::string{} : R"(,"grants":)" + granted) + "}");
+    write_file(bundles_ / name / "main.lua", main);
+  }
+
+  // One agent call from the input's prompt, optionally with a schema and another model; the workflow completes with the
+  // activity's whole result.
+  static constexpr std::string_view ask = R"lua(
+local input = json.decode(workflow.input())
+local request = { vendor = "claude", model = input.model or "haiku", effort = "low", max_budget_usd = 0.2,
+                  deadline_ms = 120000, prompt = input.prompt }
+if input.schema then
+  request.schema = { type = "object", properties = { colour = { type = "string" } } }
+end
+local reply = workflow.activity("ask", "centurion.agent@1", json.encode(request),
+  { attempt_timeout_ms = 180000, retry = { max_attempts = 3, initial_ms = 10, jitter = false } })
+return workflow.complete(reply)
+)lua";
+
+  auto install() const -> void {
+    auto const installed = cli({"bundle", "install", bundles_.string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
+  }
+
+  auto cli(std::vector<std::string> words) const -> outcome {
+    words.insert(words.begin(), {"--database", base_.database_.path_});
+    return run_app(base_, std::move(words));
+  }
+
+  auto start(std::string const& name, std::string const& input) const -> outcome {
+    return cli({"--json", "run", "start", name, "--input", input, "--wait", "--timeout", "60", "--local"});
+  }
+
+  auto script(std::string_view source, std::string const& grants) const -> outcome {
+    auto const file = space_.path_ / "script.lua";
+    write_file(file, source);
+    return cli({"--json", "script", "run", file.string(), "--engine-version", "lua-5.5-v7", "--input", R"({"prompt":"ok-text"})",
+                "--grants", grants, "--wait", "--timeout", "60", "--local"});
+  }
+};
+
+auto parsed(outcome const& ran) -> engine::json::document {
+  INFO(ran.out_ << ran.err_);
+  auto result = engine::json::document::parse(ran.out_);
+  REQUIRE(result.has_value());
+  return std::move(*result);
+}
+
+} // namespace
+
+TEST_CASE("an agent call from an installed bundle runs claude in a worktree and returns its schema answer to Lua",
+          "[centurion][agent]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  bench.bundle("agent-ask", agent_bench::ask, bench.grants());
+  bench.install();
+  auto const ran = bench.start("agent-ask", R"({"prompt":"ok-schema","schema":true})");
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/outcome") == "completed");
+  CHECK(text_field(doc, "/result/structured/colour") == "teal");
+  CHECK(text_field(doc, "/result/implementation") == "agent.run/claude-headless@1");
+  CHECK(text_field(doc, "/result/workspace/path").ends_with(text_field(doc, "/id")));
+  CHECK(launches(bench.log_) == 1);
+
+  // The structured answer is the same value after the trip through Lua: empty arrays and objects stay what they were.
+  CHECK(ran.out_.contains(R"("tags":[])"));
+  CHECK(ran.out_.contains(R"("nested":{})"));
+  CHECK_FALSE(ran.out_.contains("credential_expires_at"));
+  CHECK_FALSE(ran.out_.contains("raw result text"));
+
+  // The effect log has one agent.run call, a once call.
+  auto const effects = bench.cli({"--json", "run", "effects", text_field(doc, "/id")});
+  INFO(effects.out_ << effects.err_);
+  REQUIRE(effects.code_ == 0);
+  CHECK(effects.out_.contains(R"("capability":"agent.run")"));
+  CHECK(effects.out_.contains(R"("rule":"once")"));
+  CHECK(effects.out_.contains(R"("implementation":"agent.run/claude-headless@1")"));
+  CHECK(effects.out_.contains(R"("state":"finished")"));
+
+  // Replay re-evaluates the workflow against its history and launches nothing.
+  auto const replayed = bench.cli({"--json", "run", "replay", text_field(doc, "/id")});
+  INFO(replayed.out_ << replayed.err_);
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+  CHECK(launches(bench.log_) == 1);
+#endif
+}
+
+TEST_CASE("an agent answer of the largest size fits the attempt's result reservation", "[centurion][agent]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  bench.bundle("agent-ask", agent_bench::ask, bench.grants());
+  bench.install();
+  auto const ran = bench.start("agent-ask", R"({"prompt":"ok-big"})");
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/outcome") == "completed");
+  CHECK(text_field(doc, "/result/answer").size() == 65000);
+#endif
+}
+
+TEST_CASE("a failed attempt's retry returns the memoized agent call and does not launch claude again", "[centurion][agent]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto       bench = agent_bench{};
+  auto const flaky = std::make_shared<flaky_capability>();
+  bench.base_.capabilities_.push_back(flaky);
+  // A Lua activity that makes the agent call and then a call that fails once, so its second attempt starts from the top.
+  REQUIRE(
+      bench.registry_
+          ->register_lua_activity(engine::extension::activity_descriptor{.namespace_            = "test",
+                                                                         .name_                 = "agent_then_flaky",
+                                                                         .contract_version_     = 1,
+                                                                         .input_schema_digest_  = std::string(64, '0'),
+                                                                         .result_schema_digest_ = std::string(64, '0'),
+                                                                         .result_nullable_      = false,
+                                                                         .effect_ = engine::store::activity_effect::idempotent,
+                                                                         .required_capabilities_   = {"agent.run", "test.flaky"},
+                                                                         .max_concurrent_attempts_ = 1},
+                                  engine::extension::lua_activity_source{
+                                      .surface_ = "lua-5.5-activity-v1",
+                                      .source_  = R"lua(local answer = capability.call("agent.run", input, { unclear = "fail" })
+capability.call("test.flaky", {})
+return answer)lua"})
+          .has_value());
+  REQUIRE(bench.registry_->authorize("test.agent_then_flaky@1", {"agent.run", "test.flaky"}).has_value());
+  bench.bundle("agent-flaky", R"lua(
+local input = json.decode(workflow.input())
+local reply = workflow.activity("ask", "test.agent_then_flaky@1",
+  json.encode({ vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.2, deadline_ms = 120000,
+                prompt = input.prompt }),
+  { attempt_timeout_ms = 180000, retry = { max_attempts = 3, initial_ms = 10, jitter = false } })
+return workflow.complete(reply)
+)lua",
+               bench.grants(R"(,{"capability":"test.flaky"})"));
+  bench.install();
+  auto const ran = bench.start("agent-flaky", R"({"prompt":"ok-text"})");
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/answer") == "the answer");
+  CHECK(launches(bench.log_) == 1);
+  auto const effects = bench.cli({"--json", "run", "effects", text_field(doc, "/id")});
+  INFO(effects.out_ << effects.err_);
+  CHECK(effects.out_.contains(R"("state":"memoized")"));
+#endif
+}
+
+TEST_CASE("an agent call whose outcome is unclear fails and never launches claude twice", "[centurion][agent]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  REQUIRE(bench.base_.capabilities_.size() == 1);
+  bench.base_.capabilities_[0] = std::make_shared<crash_after_launch>(bench.base_.capabilities_[0]);
+  bench.bundle("agent-ask", agent_bench::ask, bench.grants());
+  bench.install();
+  auto const ran = bench.start("agent-ask", R"({"prompt":"ok-text"})");
+  auto const doc = parsed(ran);
+  CHECK(ran.code_ != 0);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(ran.out_.contains("effect_outcome_unknown"));
+  CHECK(launches(bench.log_) == 1);
+#endif
+}
+
+TEST_CASE("an agent call from a script run is refused before claude is launched", "[centurion][agent]") {
+  auto       bench = agent_bench{};
+  auto const ran   = bench.script(R"lua(
+local request = { vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.2, deadline_ms = 120000,
+                  prompt = "ok-text" }
+return workflow.complete(workflow.activity("ask", "centurion.agent@1", json.encode(request)))
+)lua",
+                                  bench.grants());
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ != 0);
+  CHECK(ran.out_.contains("agent_admission_refused"));
+  CHECK_FALSE(std::filesystem::exists(bench.log_));
+}
+
+TEST_CASE("an agent call outside its grant is refused, and a run without the grant never reaches the capability",
+          "[centurion][agent]") {
+  auto bench = agent_bench{};
+  bench.bundle("agent-ask", agent_bench::ask, bench.grants());
+  bench.bundle("agent-ungranted", agent_bench::ask, "");
+  bench.install();
+  SECTION("a model the grant does not name") {
+    auto const ran = bench.start("agent-ask", R"({"prompt":"ok-text","model":"opus"})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("agent_input_refused"));
+    CHECK_FALSE(std::filesystem::exists(bench.log_));
+  }
+  SECTION("no grant at all") {
+    auto const ran = bench.start("agent-ungranted", R"({"prompt":"ok-text"})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("capability_not_granted"));
+    CHECK_FALSE(std::filesystem::exists(bench.log_));
+  }
+}
+
+TEST_CASE("grant limits outside the closed schema, and the reserved session grant, are refused at the start",
+          "[centurion][agent]") {
+  auto       bench = agent_bench{};
+  auto const noop  = std::string_view{R"lua(return workflow.complete("{}"))lua"};
+  auto const with  = [&](std::string const& limits) {
+    return bench.script(noop, R"([{"capability":"agent.run","limits":)" + limits + "}]");
+  };
+  auto const repository = bench.repository_.string();
+  auto const closed     = [&](std::string_view tools, std::string_view repo, std::string_view budget, std::string_view deadline) {
+    return R"({"repository":")" + std::string{repo} + R"(","vendors":["claude"],"models":["haiku"],"efforts":["low"],"tools":)" +
+           std::string{tools} + R"(,"max_budget_usd":)" + std::string{budget} + R"(,"max_deadline_ms":)" + std::string{deadline} +
+           "}";
+  };
+  SECTION("the closed limits pass") {
+    auto const ran = with(closed(R"(["Read"])", repository, "2", "1200000"));
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ == 0);
+  }
+  SECTION("Bash is not a granted tool") {
+    auto const ran = with(closed(R"(["Bash"])", repository, "2", "1200000"));
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  SECTION("a relative repository") {
+    auto const ran = with(closed(R"(["Read"])", "repo", "2", "1200000"));
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  SECTION("a budget over the ceiling") {
+    auto const ran = with(closed(R"(["Read"])", repository, "50", "1200000"));
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  SECTION("a deadline over the ceiling") {
+    auto const ran = with(closed(R"(["Read"])", repository, "2", "3600000"));
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  SECTION("session.run stays reserved") {
+    auto const ran = bench.script(noop, R"([{"capability":"session.run","limits":{}}])");
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  CHECK_FALSE(std::filesystem::exists(bench.log_));
+}
+
+TEST_CASE("a child run shares its root run's worktree", "[centurion][agent]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  bench.bundle("agent-ask", agent_bench::ask, bench.grants());
+  bench.bundle("agent-parent", R"lua(
+local input = json.decode(workflow.input())
+local request = json.encode({ vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.2, deadline_ms = 120000,
+                              prompt = input.prompt })
+local mine = json.decode(workflow.activity("parent", "centurion.agent@1", request, { attempt_timeout_ms = 180000 }))
+local kid = json.decode(workflow.child("kid", "agent-ask", json.encode({ prompt = "ok-text" })))
+return workflow.complete(json.encode({ parent = mine.workspace.path, child = kid.workspace.path,
+                                       parent_commit = mine.workspace.base_commit, child_commit = kid.workspace.base_commit }))
+)lua",
+               bench.grants());
+  bench.install();
+  auto const ran = bench.start("agent-parent", R"({"prompt":"ok-text"})");
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  auto const worktree = text_field(doc, "/result/parent");
+  CHECK(worktree.ends_with(text_field(doc, "/id")));
+  CHECK(text_field(doc, "/result/child") == worktree);
+  CHECK(text_field(doc, "/result/child_commit") == text_field(doc, "/result/parent_commit"));
+  CHECK(launches(bench.log_) == 2);
+  auto const directories = log_lines(bench.log_, "cwd=");
+  REQUIRE(directories.size() == 2);
+  CHECK(directories[0] == directories[1]);
+  CHECK(std::filesystem::equivalent(directories[0], worktree));
+#endif
 }

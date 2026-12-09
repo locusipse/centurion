@@ -6,7 +6,7 @@ import centurion.engine.async;
 import centurion.host;
 import centurion.process.install;
 
-/// Builds Centurion's activity registry and the command tree, and runs the command @p argv selects.
+/// Builds Centurion's activity registry, adds the agent activity, and the command tree, and runs the command @p argv selects.
 /// @param argc Argument count.
 /// @param argv Arguments, including the program name.
 /// @return The command's exit code (the engine's docs/cli.md).
@@ -16,6 +16,10 @@ auto main(int argc, char** argv) -> int {
   auto extensions = centurion::host::make_extensions(executor);
   if (!extensions) {
     std::cerr << "error: " << extensions.error().message() << '\n';
+    return 1;
+  }
+  if (auto added = centurion::host::add_agent_activity(**extensions); !added) {
+    std::cerr << "error: " << added.error().message() << '\n';
     return 1;
   }
   auto options = centurion::host::runtime_options(centurion::cmd::centurion::defaults.database_file_, *extensions);

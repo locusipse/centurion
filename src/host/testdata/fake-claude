@@ -1,6 +1,6 @@
 #!/bin/sh
 # A stand-in for `claude` in offline tests (ADR-0085). The last argument is the prompt, and a marker in it selects the
-# stdout shape: ok-text, ok-schema, schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
+# stdout shape: ok-text, ok-schema, ok-big (a 65000-byte answer), schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
 # file, each call appends its working directory, its argument vector and its HOME to it. FAKE_CLAUDE_VERSION replaces the
 # version `--version` prints.
 
@@ -36,6 +36,9 @@ case "$last" in
   ;;
 *answer-limit*)
   printf '{"type":"result","subtype":"success","is_error":false,%s,"permission_denials":[],"result":"%s"}\n' "$common" "$(head -c 70000 /dev/zero | tr '\0' 'a')"
+  ;;
+*ok-big*)
+  printf '{"type":"result","subtype":"success","is_error":false,%s,"permission_denials":[],"result":"%s"}\n' "$common" "$(head -c 65000 /dev/zero | tr '\0' 'a')"
   ;;
 *ok-text*)
   printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"the answer"}\n' "$common"

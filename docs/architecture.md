@@ -71,7 +71,7 @@ flowchart TD
     of limits and of each call against its grant, the exact `claude -p` argv,
     and the parse of Claude Code's JSON stdout into a bounded outcome and
     answer. It runs no process and builds with or without the Impulsor
-    session library. The capability that applies it comes in a later step.
+    session library.
   - `centurion.host.agent_run` (`src/host/agent_run.cppm`) is the runner of
     one call. It takes an explicit scope (root run id, run and activity ids,
     origin, deadline, cancellation) instead of the engine's capability
@@ -84,7 +84,7 @@ flowchart TD
     explicit environment, a 1 MiB stdout bound, a 32 KiB cast and the smaller
     of the call's and the attempt's deadline, and parses the stdout with
     `agent_contract`. It blocks until the call ends, so its caller runs it on
-    a dedicated thread.
+    a thread of the capability's own pool.
     - The worktree root is `CENTURION_WORKTREES`, else
       `$HOME/.local/state/centurion/worktrees`. The first call of a run tree
       runs `git worktree add --detach <path> HEAD` with
@@ -105,11 +105,30 @@ flowchart TD
       admission it reports `launch_failure` with reason `profile_unavailable`.
     - Tests run it against `src/host/testdata/fake-claude`, a POSIX shell
       stand-in whose prompt marker selects the stdout shape.
+  - `centurion.host.agent_capability` (`src/host/agent_capability.cppm`) is the
+    `agent.run` v1 capability, with default `once`. It admits a call only when
+    `caller_.origin_` and `granted_by_.origin_` are both `file`
+    (`agent_admission_refused` otherwise), validates the grant limits and the
+    call (`agent_input_refused`), adapts the engine's `capability_context`
+    (`root_run_id_`, run and activity ids, deadline, cancellation) to the
+    runner's scope, runs it on a small pool of its own threads so the Lua
+    executor is never blocked, and returns the encoded result as both the value
+    and the recorded form.
+  - `host.cpp` registers `centurion.agent@1` with `add_agent_activity`: a Lua
+    activity (`return capability.call("agent.run", input, { unclear = "fail" })`),
+    idempotent, requiring the `agent.run` grant, with the schema digests of
+    `agent_contract`. `make_extensions` still returns an empty registry, so
+    `session_run`'s private runtime, which builds its own, never serves it;
+    only `main.cpp` adds the activity. `runtime_options` adds the capability
+    and a grant policy that checks `agent.run`'s limits against their closed
+    schema and still refuses `session.run`.
 - **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
   families over those runtime options, plus `version`
   ([spec](spec.md#the-centurion-command)).
 - **Capabilities** are C++ in `src/`, against the engine's interface.
-  `process.exec` and `clock` exist in `src/process/`
+  `agent.run` is in `src/host/`
+  ([ADR-0085](adr/0085-the-agent-activity.md)); `process.exec` and `clock`
+  exist in `src/process/`
   ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
   accepted; [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)).
   They enforce the grant on every call and run the supervisor off the Lua

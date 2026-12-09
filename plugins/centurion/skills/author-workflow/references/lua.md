@@ -28,7 +28,8 @@ Workflows call activities. An activity or its host can invoke capabilities
 under the run's grants. Before authoring an activity call, get the exact
 `type@version`, input and output contracts, retry behavior, and required
 grants from the target host's activity definitions or its maintainer.
-Centurion's default CLI registers one activity, `centurion.check@1`
+Centurion's default CLI registers two activities: `centurion.agent@1`
+(ADR-0085), over the `agent.run` capability, and `centurion.check@1`
 ([below](#run-a-build-or-test-with-centurioncheck1)). A fixture activity or
 a capability name alone does not establish an activity contract.
 
