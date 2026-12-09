@@ -42,7 +42,7 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
   "acceptance_checks": [ { "name": "tests", "argv": ["make", "test"] } ],
   "check_programs": ["make", "sh"],
   "budget_usd": 3.5,
-  "max_call_usd": 0.5,
+  "max_call_usd": 0.3,
   "max_rounds": 2,
   "fix_rounds": 1
 }
@@ -50,6 +50,9 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
 
 - `acceptance_checks` (1 to 8, required) are the person's: a bare program name from `check_programs`, never `git`. Only
   they and the review decide `done`.
+- The example's `budget_usd` 3.5 and `max_call_usd` 0.3 fit a plan of up to two steps by the sizing rule below (8 calls at 0.3
+  USD is 2.4 USD, plus about 0.2 USD for the spec and plan stages). At a `max_call_usd` of 0.5 the same two steps would
+  reserve 4 USD, and the conductor would escalate before the build.
 - `shape` is the Forma shape's text (its name, its instructions and its template), in the input. Use only a shape that
   needs no interview: nobody can answer the model's questions.
 - `budget_usd` and `max_call_usd` bound the spend. Before each stage the conductor compares the recorded spend plus the

@@ -548,7 +548,12 @@ would fall through to the code after it.
 - Anything an agent writes, a secret included, is recorded verbatim by
   `workspace.changes` and in agent output (ADR-0089).
 
-### 7. Facts from the first dogfood run
+### 7. Facts from the dogfood runs
+
+Two sessions ran the chain with a live Claude Code. The first is below; the second
+follows it under "The second dogfood run".
+
+#### The first dogfood run
 
 The run (2026-12-09, step e5) used the debug build of the step e4 commit, a
 scratch `git clone --local` of the branch with its `origin` removed, its own
@@ -670,6 +675,87 @@ calls a step at `max_call_usd`, so at the defaults a two-step plan needs
 The author reference says so. A plan the budget cannot hold escalates before
 the build, which is the safe failure, so the defaults are kept.
 
+#### The second dogfood run
+
+The second session (2026-12-09) used the debug build of `1420df87`, the commit that
+recorded the first run, and so none of the repairs that followed it. Its
+conductor was the scratch copy of the first dogfood's runs 2 to 4 (the gate text
+cleaned with `regex.gsub`). It ran in a scratch `git clone --local` with its `origin`
+removed, its own scratch database and `centurion serve`. Four runs, fifteen live
+calls, 0.9282 USD. With the first dogfood's 1.12 USD the live spend of piece e is
+about 2.05 USD of its 5 USD. The scratch clone and its branches are for deletion
+and were never pushed.
+
+**The task.** The check example of the authoring plugin grants the interpreter
+`/bin/sh`, which its own validation reference tells a reader not to do. The chain
+was asked to grant the narrowest programs instead, to keep the example passing and
+to update the two prose pages and the test that copies the example. No C++ build.
+Settings: `budget_usd` 3.5 down to 3.3, `max_call_usd` 0.4, 0.27, 0.26 and 0.25,
+sonnet at `low` effort for every stage and two lenses (`correctness`, `coverage`).
+Three acceptance checks, all `sh -c`: the example grants no shell, it installs
+and passes with the prebuilt binary, and the page no longer says `/bin/sh` is
+granted. The full record of the answers is the session's `decisions.log`.
+
+| Run | Ended | Spend (USD) | Why |
+|---|---|---|---|
+| 1 | `plan_rejected` at the `plan` gate | 0.1740 | The plan was sound, but its build reserved 4.8 USD (three steps at 0.4 USD) against 3.5 USD, so it would have escalated before the build |
+| 2 | `branch_exists` at `commit.spec` | 0.0887 | Run 1 left `fix/check-example-narrow-grant` in the clone, and the restart spent on the spec stage before the commit refused the name |
+| 3 | `plan_rejected` at the `plan` gate | 0.1560 | A check of step 2 searched for a text the correct change cannot produce (it grepped `/g"` where the change uses another `sed` delimiter), so the right work would have failed it |
+| 4 | completed, verdict `done`, 1 round | 0.5096 | Three steps, no fix pass, every acceptance check passed, no blocking finding |
+
+Run 4 is `01a259db`: ten calls (the spec, the plan, three edits, three step reviews
+and two lenses), 0.0324 to 0.0880 USD each, three commits after the specification,
+head `52670f52`, and a pull request text that lists the checks, the steps with
+their commits and the changed files. The session read the diff and ran the change
+by hand against the vendor test; the C++ test was not compiled. It approved the
+three gates of run 4, the last of which only completes the run: nothing was pushed.
+Every gate answer of the four runs, the two rejections included, was given by the
+session, not the owner (open point 6).
+
+**What failed or surprised, and what happened to each.**
+
+1. **A restart fails after the spec stage has spent** (run 2). Fixed: the
+   conductor reads the repository's refs before any agent call and ends the run
+   with `branch_exists` (section 5, step 0).
+2. **The pull request title was the prompt cut at 72 bytes in the middle of a
+   word** (run 4: "The plugin example plugins/centurion/skills/author-workflow/examples/che").
+   Fixed: `delivery.cut_words` cuts between words and on a UTF-8 character.
+3. **Rejecting the plan gate ends the whole run** (runs 1 and 3: `plan_rejected`).
+   Each rejection threw away the spec, its approval and the money spent on both,
+   and the person had to restart on a new branch (the cause of run 2). A re-plan
+   with the reason as a finding is what the plan stage already does after a
+   `rework_plan` verdict (section 5), so the stage can do it; the conductor does
+   not offer it at the gate. **Open**, and not fixed here: it changes what a rejected gate
+   means (open point 16).
+4. **The plan stage does not test its own checks** (runs 3 and 4). A check can be
+   impossible to pass (run 3) or already true before the change (run 4: the
+   session noted that one check of the plan was vacuous, and approved the plan
+   anyway after verifying the rest). The build then either fails a correct step
+   and spends its fix passes, or passes a step that did nothing. A plan that proves
+   each check against the repository as it is (it must fail now) and against the
+   text the step writes would need an execution the plan stage does not have: it
+   holds no `process.exec`. **Open** (open point 17).
+5. **The symlink type change** (`CLAUDE.md` from a symlink to a plain file, in no
+   gate) happened again in the first commit of every run that committed, as the
+   build predates the fix. Section 3 is the fix.
+
+**A denied read tool still turns a review `blocked`** (the first dogfood's item 1).
+It stays as recorded, and is not a defect of the library or the conductor. The rule
+is ADR-0085 section 3, outcome 3: any entry in `permission_denials` makes the
+outcome `blocked`, and a `blocked` call returns no `answer` or `structured` value
+(only the outcome and the denials). So nothing in the delivery library can use an
+answer a denied call also gave, and a retry would repeat the denial that has no
+known cause (the recording of a headless call is empty). The conductor's reaction,
+to fail the step and escalate, is the safe one. A change would be a change to the
+merged ADR-0085, which the owner decides (open point 18). The second dogfood saw no
+denial: all its reviews ran as sonnet.
+
+**The history.** Commit `5c83186d` (the module and the stage bundles) left the build
+stage's bundle out: the repository's `.gitignore` rule `build/` matched the
+directory `plugins/centurion/delivery/build/`, so `bundle.json` and `main.lua` of the
+`build` stage were never added. `33c7ca6e` anchored the rule (`/build/`) and added
+them, so `5c83186d` alone does not stand: it has no build stage.
+
 ## Alternatives considered
 
 - **A `{"per_run": true}` object with no repository.** Nothing would tie the
@@ -744,3 +830,17 @@ For the owner to decide before this ADR is accepted:
     list the union of the paths of every commit (from the history) at the `pr`
     gate and in the pull request body, which needs a read the conductor has no
     activity for today.
+16. Rejecting the `plan` gate ends the run (`plan_rejected`) and throws away the
+    specification and the spend. The alternative is a re-plan: the rejection's
+    reason becomes a plan-scope finding, the plan stage runs again and the gate is
+    asked again, for at most `max_rounds` plan revisions. The second dogfood hit this
+    twice (section 7).
+17. The plan stage does not test its own checks, so a check can be impossible to
+    pass, or already true before the change (section 7). The alternatives are a
+    read-only `process.exec` for the plan stage, to run each check before and after,
+    or a deterministic step in the conductor that runs each plan check on the
+    unchanged tree and refuses a plan whose check already passes.
+18. A denied read tool turns a whole call `blocked` and drops its answer (ADR-0085
+    section 3, outcome 3). Whether the denial of a read-only tool in a review should
+    fail it is a decision about the merged ADR-0085, not about the delivery chain,
+    which treats `blocked` as a failed step (section 7).
