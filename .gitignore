@@ -20,3 +20,6 @@ doxygen-lint-output/
 /*.db
 /*.db-wal
 /*.db-shm
+
+# Python bytecode of the translator tests
+plugins/centurion/skills/author-workflow/translate/__pycache__/

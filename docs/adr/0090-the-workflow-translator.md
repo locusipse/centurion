@@ -331,14 +331,18 @@ record: 7 translate to a bundle, and the rest yield named lists (chiefly `try_ca
 `parallel_item_not_thunk`, `JSON.stringify` with an indent, `new`, and array destructuring).
 After the construct step (g4) 8 translate: no file's list grew, no entry of array spread,
 `JSON.stringify` with an indent, `Object.entries` or `flatMap` remains, and `new` entries fell
-from 13 to 1. The `try_catch` entries did not fall (22 before and after): no script of the
-catalogue uses the fallback shape, which the unit tests and a fixture cover instead. The later
-steps of this piece change those counts and the final ones are recorded when the piece
-completes, as counts only.
+from 13 to 1. **The rerun criterion "fewer `try_catch` entries" was not met.** There are 22
+before and after the try fallback was built. The reason is that every remaining `try` of the
+catalogue is in a script of the orchestrator class (21 entries, which dispatch by
+`agentType`) or declares a `const` in the `try` block (1 entry, in a script that is not of
+that class), and neither shape is the fallback of section 5. The fallback is built and covered by
+the unit tests and a fixture, but the past catalogue holds no script it translates. The
+later steps of this piece change the other counts and the final ones are recorded when the
+piece completes, as counts only.
 
 ## Open points for the owner
 
-This ADR stays proposed. Five points are not decided here.
+This ADR stays proposed. Six points are not decided here.
 
 1. **Should the meaning-change list block by default?** It does not: `--strict` makes it
    block. A script with `implicit_tools` or `parallel_write` still translates.
@@ -352,6 +356,9 @@ This ADR stays proposed. Five points are not decided here.
    a partial answer. The full check needs live Claude Code and stays open beyond this piece.
 5. **The orchestrator class.** It follows R72's later orchestrator item; what a translator
    for it should produce is not decided.
+6. **The `try_catch` criterion of the catalogue rerun was not met** (section 12: 22 before
+   and after). Whether to widen the fallback to a `try` that declares a `const` in its block,
+   or to accept the count because the rest is the orchestrator class, is not decided.
 
 ## Consequences
 
