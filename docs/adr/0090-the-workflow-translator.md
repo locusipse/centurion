@@ -17,7 +17,7 @@ chain (PRD R72) is the translator from one to the other. The catalogue of past s
 the test: each script must translate to a bundle that installs and validates, or yield a named
 list of constructs it cannot translate.
 
-Three facts shape the design:
+Four facts shape the design:
 
 1. A script is not Lua. Its semantics are JavaScript's: `await` on `agent()`, arrow functions
    that return the call, `.then` on a promise, `async` helpers. Without a parser the
@@ -27,6 +27,13 @@ Three facts shape the design:
    the promise comes from a user function that itself calls `agent()`.
 3. A bundle has no `setmetatable`, and its JSON encoder writes an empty Lua table as `{}`. The
    grant must list all seven limits.
+4. A faithful translation can still mean something different. A call that names no model runs
+   on the session's model in Claude Code and on an explicit one here; a failed call throws
+   there and returns `nil` here; the agent there may run a shell and here it may not
+   ([ADR-0085](0085-the-agent-activity.md)). A script is also input from outside the
+   repository: text it supplies must never become code in the bundle. The translator
+   therefore does two jobs beyond translating: it refuses what it cannot translate, and it
+   reports every change of meaning in a list the operator reads before install.
 
 ## Decision
 
@@ -38,35 +45,89 @@ It imports only the Python standard library, which the repository's scripts alre
 (`scripts/publish-attempt-output.py`). No JavaScript parser is added. A parser such as acorn
 or esprima would need Node.js or a third-party Python package. The convention forbids both
 for this repository (ADR-0058, and the dependency rule in `CLAUDE.md`), and the subset that
-workflow scripts use is small enough to parse directly.
+workflow scripts use is small enough to parse directly. There is one translator and it
+serves Centurion only: no other target and no second implementation.
 
 ### 2. Unsupported constructs are named, never dropped
 
 The parser and the emitter record every construct outside the subset as `(construct, line)`.
 When the list is not empty, no bundle is written, the report names each construct, and the exit
-status is 2. A file that is not readable JavaScript exits 1. Only a script with no recorded
-construct yields a bundle. A construct the translator emits with a different meaning is a bug,
-not a case of the rule: the rule is that such a construct is listed.
+status is 2. A file that is not readable JavaScript, and an invalid command-line value
+(section 4), exit 1. Only a script with no recorded construct yields a bundle. A construct the
+translator emits with a different meaning is a bug, not a case of the rule: the rule is that
+such a construct is listed, either here as unsupported or in the meaning-change list of
+[section 8](#8-the-meaning-change-report).
 
 The subset covers: `export const meta`; `const`, `let`, `var`; function declarations and arrow
 and function expressions; `return`, `if`, `for…of`, C-style `for`, `while`, `break`,
 `continue`, `throw`; template literals, object and array literals (object spread included);
-the operators of [§4](#4-the-expressions); `args`, `agent`, `parallel`, `phase`, `log`; and
-the array and string methods listed in the translator. `try`/`catch`, `pipeline`,
-`Promise.all`, `JSON.stringify` with an indent argument, `Date`, regular expressions, classes,
-`switch`, labels and generators are reported.
+the operators of [section 5](#5-the-expressions); `args`, `agent`, `parallel`, `phase`, `log`;
+the array and string methods listed in the translator; and, from the later steps of this
+piece, array spread, `flatMap`, `new Set` over primitive values, `.sort()`, `JSON.stringify`
+with an indent, `Object.keys` and `Object.entries`, and the `try` fallback of section 5.
+`try`/`catch` in any other shape, `pipeline`, `Promise.all`, `Date`, regular expressions,
+classes, `switch`, labels and generators are reported.
 
-### 3. The grant follows the script's literal options
+### 3. Text from the script never becomes code
+
+The script is untrusted input to the translator, and `main.lua` is code that the host runs
+with the bundle's grant. Four rules keep the first from becoming the second. Each has a test
+that feeds the translator a hostile script.
+
+1. **Construct names.** Every name in the report is built from fixed words and an optional
+   suffix after a colon that comes from the script (an option key, a tool, a method, an
+   identifier). A name is limited to the characters `[A-Za-z0-9_:.-]`: every other character,
+   including every control character, quote, space and non-ASCII character, is replaced by
+   `_`, and a name is cut at 80 characters. A name is therefore safe in the text report, in
+   `--json`, and in the `main.lua` header.
+2. **Header lines.** `main.lua` begins with comment lines. A line that carries script text
+   (`meta.description`, `meta.name`) is one line: every character outside printable ASCII is
+   replaced by a space, the text is cut at 120 characters, and it is written after `-- `.
+   A newline or a line separator in a description cannot start a statement. The header
+   never carries a path.
+3. **Literals and identifiers.** A string from the script is emitted as a Lua string
+   literal with `\`, `"` and every byte outside printable ASCII escaped. An identifier is
+   limited to `[A-Za-z_][A-Za-z0-9_]*` after the existing mapping of `$` and of Lua
+   keywords; a name that cannot be mapped is reported.
+4. **Paths stay in the report.** The script's path, the output directory and the repository
+   path appear in the report and in `bundle.json` (the grant's `repository`), never in
+   `main.lua`.
+
+A bundle name, from `--name` or `meta.name`, is 1 to 64 characters of `a-z`, `0-9` and `-`,
+starting with a letter. A name outside that set is the unsupported construct
+`invalid_bundle_name`; the translator never repairs it.
+
+### 4. The grant follows the script's literal options
 
 The grant's limits are the union of the literal `model`, `effort`, `tools`, `max_budget_usd`
-and `deadline_ms` of every call, with the library's defaults (`haiku`, `low`, 1 USD, 600,000
-ms) for every call that names none. A value that is not a literal is reported
+and `deadline_ms` of every call, with the library's defaults for the budget and the deadline
+(1 USD, 600,000 ms) for every call that names none. A value that is not a literal is reported
 (`dynamic_option:<key>`), because the grant must be closed and known at install. The grant
-always lists all seven limits, since the host requires them: `tools` gets the read-only set
-(`Read`, `Grep`, `Glob`) when a call names none. The repository path is an argument the
-operator supplies; the translator writes no placeholder that would fail install.
+always lists all seven limits, since the host requires them. The repository path is an
+argument the operator supplies; the translator writes no placeholder that would fail install.
 
-### 4. The expressions
+Three rules refine the options.
+
+- **Tools.** A literal tool must be in the set ADR-0085 allows
+  (`Read`, `Grep`, `Glob`, `Edit`, `Write`). Any other, `Bash` first among them, is the
+  unsupported construct `unsupported_tool:<name>`: the host would refuse the grant, so the
+  translator refuses first. A call that names no tools gets the read-only set. In Claude
+  Code the same call may use every tool, so the call is recorded as `implicit_tools` in the
+  meaning-change list.
+- **Model and effort.** A call that names no `model` is the unsupported construct
+  `implicit_model`, and one that names no `effort` is `implicit_effort`: Claude Code picks the
+  session's value, a bundle needs an explicit one, and a silent `haiku` and `low` would change
+  both cost and quality. The operator may choose the value: `--default-model M` and
+  `--default-effort E` give every such call that value, and each use is recorded in the
+  meaning-change list as `default_model:M` or `default_effort:E`. `M` must pass ADR-0085's
+  model rule (1 to 64 characters of `[A-Za-z0-9._-]`) and `E` must be one of `low`, `medium`,
+  `high`, `xhigh`, `max`; a value outside the rule is a command-line error and exits 1. A
+  literal `model` or `effort` that breaks the same rules is the unsupported construct
+  `invalid_option_value:<key>`.
+- **Sandbox.** The grant's `repository` must pass ADR-0085's rule (absolute, a real,
+  non-bare git work tree). It is required whenever the script calls `agent` or `parallel`.
+
+### 5. The expressions
 
 - `await e` is `e`: `agent()` is synchronous in a bundle, so `await` changes nothing.
 - `a && b`, `a || b` and `a ?? b` evaluate `b` in a closure, so a call on the right runs only
@@ -74,63 +135,224 @@ operator supplies; the translator writes no placeholder that would fail install.
 - `===` and `!==` are Lua `==` and `~=`. Loose `==` and `!=` are reported.
 - A template literal is `..` over `js_str`, which prints `null` for nil (JavaScript's
   `undefined` and `null` are one value here).
-- `JSON.stringify(x)` is `json.encode(x)`; `JSON.parse` is `json.decode`.
+- `JSON.stringify(x)` is `json.encode(x)`, with an indent argument of a number or string
+  formatted by the prelude; `JSON.parse` is `json.decode`. Every use is recorded as
+  `json_format` (section 8).
 - An empty array literal is `json.array({})`, so a schema's `required: []` encodes as `[]`.
+- Array spread, `flatMap` and `new Set(...)` over primitive values (strings, numbers,
+  booleans) translate to prelude helpers; a `Set` of any other value, such as an object, is
+  reported (`set_of_non_primitive`). `.sort()` without a comparator sorts strings and
+  numbers as JavaScript does (numbers as strings, by UTF-16 code unit) and is recorded as
+  `string_order` unless every value is known to be ASCII.
+- `Object.keys` and `Object.entries` return the keys sorted, not in insertion order, and are
+  recorded as `key_order`.
+- **The `try` fallback.** `try { x = await agent(...) } catch { x = EXPR }` (the same name on
+  both sides, a `let` or earlier declaration, and a catch block that does not read the
+  caught error) is `x = wf.agent(...)` followed by `if x == nil then x = EXPR end`. It is
+  recorded as `try_fallback`: in Claude Code the `catch` also takes a refused input or an
+  unknown outcome, which here end the run (ADR-0088 section 4). Every near miss, such as a
+  `finally`, a `try` with two statements, a `catch` that reads the error or assigns another
+  name, stays `try_catch`.
+- **A read result is checked.** `agent()` throws in Claude Code when a call fails and returns
+  `nil, reply` here. When a result is read (indexed, measured, passed to a function, used in a
+  template) and the script has no check of its own, the translator emits
+  `if r == nil then wf.fail("agent_failed", ...) end` after the call, so the run ends with
+  a recorded code where JavaScript would have thrown. The message names the outcome and the
+  reason of the reply. A result that reaches code the translator cannot follow without a
+  check, such as a value stored in a table and read in a later function, is recorded as
+  `unchecked_agent_result`.
 
-### 5. parallel items are thunks, and `.then` is a post-processing function
+### 6. parallel items are thunks, and helper fan-out uses child runs
 
 A `parallel` item must be an arrow with no parameters whose body is `agent(...)`, or
 `agent(...).then(f)`. The translator emits `function() return prompt, options, post end`; the
 prelude's `js_parallel` runs the library's `parallel` on the prompt-and-options part, then
 applies `post` to every slot, including a nil one, as JavaScript applies `.then` to a null
 result. `parallel(xs.map(x => () => agent(...)))` is the common form and translates to
-`js_map` over the callback. Any other item, such as a call to a user function that calls
-`agent()`, is reported as `parallel_item_not_thunk`: the library cannot run such a function
-inside a thunk, which is `agent_in_thunk`.
+`js_map` over the callback.
 
-### 6. Lengths, nil slots and the prelude
+An item that calls a top-level helper, such as `xs.map(x => () => review(x))` where
+`review` is a function declaration or a `const` arrow that calls `agent()`, is **helper
+fan-out**. The library cannot run such a function inside a thunk (`agent_in_thunk`), so the
+translator does what the library does for thunks, one level up:
+
+1. It writes a **child bundle** per helper, named `<bundle name>-fn-<helper in kebab case>`
+   (for example `audit-fn-review-file`), under `children/` in the output directory. The name
+   follows the bundle-name rule of section 3 and is checked for collisions with the parent,
+   with `centurion-agent-call` and with the other children; a collision is reported
+   (`child_name_collision`). The child's `main.lua` runs the helper on its input and
+   returns its value through `wf.finish`. Its grant is the parent's.
+2. The parent's prelude starts one child run per item through the engine's child calls
+   ([ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)),
+   with `collect_all`, concurrency 1 to 256 (default 4) and grants narrowed to `agent.run`,
+   exactly as the library's `parallel` does. The group key is `fanout-N`, counted over the
+   parent run, so it never collides with the library's `phase-N.*` keys, and a second run
+   of the same script uses the same keys.
+3. A child that settles other than `completed` ends the parent as `parallel_child_failed`
+   through `wf.fail`.
+4. **The child's logs reach the parent.** Each child's `wf.log` lines are appended to the
+   parent's log, prefixed `fanout-N.item-K: `, in item order. A `phase()` inside a helper is
+   local to the child run and is recorded as `helper_phase_in_child`.
+5. The helper may use only its parameters and top-level `const` values that are literals. A
+   free variable that is mutable (a `let` or `var`, or a `const` that is assigned
+   through) cannot be shared with a child run and is reported
+   (`parallel_helper_free_variable:<name>`).
+
+Any other item is reported as `parallel_item_not_thunk`.
+
+The translator does not change the library. The fan-out code is in the prelude of each
+translated bundle, which duplicates library behaviour until the library takes it in (open
+point 3). The orchestrator-dispatch class of [section 10](#10-out-of-scope-the-orchestrator-dispatch-class)
+is not helper fan-out and is not translated.
+
+### 7. Lengths, nil slots and the prelude
 
 The library returns results with `n` and nil holes. The prelude keeps each sized table's
 length in a registry (`js_lengths`), so `length` and `for…of` over a result with holes are
 right, and no `n` key leaks into a JSON encoding. The registry is an ordinary table because
 bundles have no `setmetatable`. The prelude carries only the helpers a script uses.
 
-### 7. Sequential and parallel behaviour are the library's
+### 8. The meaning-change report
+
+A translation that succeeds can still behave differently from the script. The report lists
+every such difference as a **meaning change**: a name from the table below (built by the
+rule of section 3, with its line). The list appears in the text report, in `--json` as
+`meaning_changes`, and in the `main.lua` header as names only. It does not block: the bundle
+is written and exit status is 0, so the operator can read the list with the grant before
+install. `--strict` makes a non-empty list behave as an unsupported one (exit 2, no bundle).
+
+| Name | The difference |
+|---|---|
+| `implicit_tools` | The call names no tools: Claude Code gives its agent every tool, the bundle `Read`, `Grep`, `Glob` |
+| `default_model:<m>`, `default_effort:<e>` | The operator's `--default-model` or `--default-effort` stood in for a value the script left to the session |
+| `prompt_needs_shell` | The prompt text asks for something a read-only file agent cannot do, such as running a command or a test. A heuristic on literal text: it has false positives and false negatives |
+| `path_outside_repository` | The prompt text names an absolute path or a parent directory outside the grant's repository. A heuristic of the same kind |
+| `untrusted_input_with_write` | A call that can `Edit` or `Write` has a prompt built from another agent's output, which is untrusted input (ADR-0088). The check follows names, templates, concatenation and `JSON.stringify` |
+| `parallel_write` | A call inside `parallel` can `Edit` or `Write`: every child shares the root run's single worktree and the library cannot make the writes disjoint |
+| `unchecked_agent_result` | See section 5: a result is read where the translator emits no nil check |
+| `try_fallback` | See section 5: the `catch` takes fewer failures than in Claude Code |
+| `json_format` | `JSON.stringify` output is the encoder's (escapes, number format, key order), not byte-equal to JavaScript's, and a script that parses the text back or compares it is affected |
+| `key_order` | Object keys come back sorted, not in insertion order (`Object.keys`, `Object.entries`, and the order of keys in encoded objects) |
+| `string_order` | `.sort()` on strings is by byte, which is by code unit only for ASCII |
+| `helper_phase_in_child` | See section 6: a `phase()` in a helper is lost to the parent's phase |
+
+The two heuristics (`prompt_needs_shell`, `path_outside_repository`) and the taint check
+(`untrusted_input_with_write`) are documented as heuristics: they read literal prompt text
+and syntactic flow only. A clean list is not a proof of the same behaviour.
+
+### 9. Sequential and parallel behaviour are the library's
 
 The translated script runs its calls in the order of the source, as the library does. A
 `Promise.all` over agent calls is reported, not run sequentially, so a script never gets a
 concurrency it did not ask for. The engine's tree-wide bounds (ADR-0088 section 7) apply to a
-translated script exactly as to a hand-written one; the translator counts the calls and the
-report names them.
+translated script exactly as to a hand-written one, helper fan-out included. The translator
+counts the calls and the report names them as lower bounds: a loop or a data-dependent fan-out
+can pass the 16 attempts and the 30 minutes and end the run as `resource_exhausted`, though
+the bundle installs. Raising those bounds is a host decision outside this piece.
 
-### 8. Verification
+### 10. Out of scope: the orchestrator-dispatch class
 
-The unit tests (`translate/test_js2lua.py`) check the translated text of three fixtures and
-the named list of a fourth. When the `centurion` binary is built, the same test installs three
-translated bundles with `bundle install`, runs each to `completed` with the fake `claude`
-(ADR-0085), and so covers the `review`, `sequence` and `then-parallel` shapes. The past
-catalogue (28 workflow scripts, 40 files including versions) was translated for the record:
-7 translate to a bundle, and the rest yield named lists (chiefly `try_catch`,
+Some scripts do not run a fixed fan-out; they dispatch work as an orchestrator: an `async`
+block as the body of a dispatch, an `agentType`, or a model chosen per dispatch. Their
+meaning is a conductor's, not a pipeline's, and they follow R72's later orchestrator item.
+The translator still names their constructs (`unsupported_option:agentType`,
+`dynamic_option:model`), and the catalogue report classes the file as
+`orchestrator_dispatch` and counts it on its own. It is not a failure of the translator
+and it is not counted as a script the translator should have handled. 16 of the 40 files in
+the past catalogue are in this class.
+
+### 11. Catalogue mode and the recorded comparison
+
+`js2lua.py --catalogue DIR` translates every script under `DIR`, installs each translated
+bundle, and runs a chosen few, so that the catalogue check is repeatable. It is a test tool
+and it runs only where it cannot spend money or touch the operator's data:
+
+- It sets `CENTURION_CLAUDE` to the repository's fake `claude` itself. If the variable is
+  already set to anything else, it refuses to run (exit 1) and says so: a real `claude` is
+  never launched by catalogue mode.
+- It creates a temporary database and a temporary `CENTURION_WORKTREES` directory, passes
+  `--database` and `--local` to every `centurion` call, never reads or writes `~/.centurion`,
+  and removes both on exit.
+- Every file ends in one of: translated and installed, a named list of unsupported
+  constructs, or `orchestrator_dispatch`. A crash or an unreadable file is a count that
+  must be 0.
+- The summary counts files and **distinct scripts** (by content hash, because versions of
+  one script repeat), with the orchestrator class on its own line. Counts go in committed
+  documents; names and paths go only in the scratch report.
+
+R72 asks for a check that runs the translation and the original and compares them. With
+Claude Code's own record of a run, the translator can compare structure: it walks the
+translated run, children included, and the record, and gives each script a verdict.
+`match` means the same phases, the same number of calls in each, the same models, efforts
+and tools, and the same parallel group sizes; `differs` means one of those is different;
+`data_dependent` means the counts depend on data (a loop over an agent's output), so a
+difference is not evidence; `no_record` means there is no record. The comparison does not
+compare prompts or answers. **It is a partial answer to R72**: running the original needs live
+Claude Code and a budget, and stays an open point (point 4).
+
+### 12. Verification
+
+The unit tests (`translate/test_js2lua.py`) check the translated text of every fixture and
+the named list of the unsupported ones. Each rule above has a test, hostile-script cases
+included. When the `centurion` binary is built, the same test installs the translated
+bundles with `bundle install`, runs each to `completed` with the fake `claude` (ADR-0085),
+and so covers the three common shapes of R72: fan-out and verify (`review`), sequential
+steps (`sequence`) and plan, build and fix rounds with an early break. The run test is
+required: under `make test-all`, `CENTURION_BIN` names the built binary of the preset and
+`CENTURION_REQUIRE_RUN=1` makes a missing binary or a missing fake `claude` a failure, not
+a skip, so the gate covers the run under both the debug and the asan preset.
+
+The past catalogue (28 workflow scripts, 40 files including versions) was translated for the
+record: 7 translate to a bundle, and the rest yield named lists (chiefly `try_catch`,
 `parallel_item_not_thunk`, `JSON.stringify` with an indent, `new`, and array destructuring).
+The later steps of this piece change those counts and the final ones are recorded when the
+piece completes, as counts only.
+
+## Open points for the owner
+
+This ADR stays proposed. Five points are not decided here.
+
+1. **Should the meaning-change list block by default?** It does not: `--strict` makes it
+   block. A script with `implicit_tools` or `parallel_write` still translates.
+2. **The `implicit_tools` default.** A call with no tools gets `Read`, `Grep`, `Glob`.
+   Refusing instead would make every unmarked call explicit but would block most of the past
+   catalogue.
+3. **Move helper fan-out into the library.** The prelude duplicates `parallel` for helpers
+   and a later library fix does not reach a bundle already generated. A library call for it
+   is an ADR-0088 change for piece c, and is the owner's decision.
+4. **R72's check by running the original.** The structural comparison of section 11 is only
+   a partial answer. The full check needs live Claude Code and stays open beyond this piece.
+5. **The orchestrator class.** It follows R72's later orchestrator item; what a translator
+   for it should produce is not decided.
 
 ## Consequences
 
 - Authors can port a proven script without rewriting it: the bundle is the same script with
-  the library's calls, and the translator's list tells them what to change by hand.
+  the library's calls, and the translator's lists tell them what to change by hand and what to
+  read before install.
 - The translator is a tool for authors, not part of the host. It changes no engine, host or
-  library contract, so this ADR records no new grant, activity or signal.
-- The unsupported list is the roadmap of the translator: `try`/`catch` needs an engine
-  decision about failures as values, and `pipeline` can be added over `parallel` later, as
-  ADR-0088 section 5 says.
+  library contract, so this ADR records no new grant, activity or signal, and needs no
+  engine ADR.
+- The unsupported list is the roadmap of the translator: `pipeline` can be added over
+  `parallel` later, as ADR-0088 section 5 says.
 - A translated bundle is only as safe as its grant: the translator widens the grant to the
-  literal values of the script, and an operator reviews the grant before install, as for any
-  hand-written bundle.
+  literal values of the script, and an operator reviews the grant and the meaning-change list
+  before install. Never give `Edit` or `Write` to a call that reads another agent's output.
+- Most past scripts need a shell, git or more than one repository. A faithful translation
+  cannot do that work under ADR-0085 until a check or shell capability exists. That is a
+  product gap, not a translator gap, and `prompt_needs_shell` points at it.
+- The translated share of the catalogue stays low, because the orchestrator class is out of
+  scope and many scripts need a shell.
 
 ## Alternatives considered
 
 - **A JavaScript parser library.** Rejected: it adds a dependency outside the convention (see
-  §1), and its AST would still need the same subset checks.
+  section 1), and its AST would still need the same subset checks.
 - **Running the JavaScript in the engine.** Rejected: the engine never learns JavaScript, and
   the grants and recording would have to move into a new runtime (ADR-0058).
 - **Translating unsupported constructs approximately.** Rejected: a silent change of meaning
   (for example, a `try` that no longer catches) is worse than a named refusal.
+- **Defaulting an unmarked model to `haiku` and `low` without saying so.** Rejected: it
+  changes cost and quality without a record. The operator chooses, or the call is refused.
+- **Escaping script text in the header instead of limiting it.** Rejected: a character set
+  that is checked is simpler to test than an escape that must be complete.
