@@ -1,0 +1,372 @@
+/// @file
+/// @brief The `process.exec` capability.
+module;
+
+#include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
+
+module centurion.process.exec;
+
+import std;
+import centurion.engine.async;
+import centurion.engine.capability;
+import centurion.engine.crypto;
+import centurion.engine.json;
+import centurion.process.grants;
+import centurion.supervisor;
+
+namespace centurion::process::exec {
+namespace {
+
+namespace async = engine::async;
+namespace cap   = engine::capability;
+namespace json  = engine::json;
+namespace fs    = std::filesystem;
+namespace sup   = centurion::supervisor;
+using namespace std::chrono_literals;
+
+constexpr auto max_stdin_bytes = std::size_t{1U << 20U};
+constexpr auto max_argv_count  = std::size_t{256};
+constexpr auto max_argv_bytes  = std::size_t{256U << 10U};
+constexpr auto max_env_bytes   = std::size_t{64U << 10U};
+
+auto fail(std::string code, std::string message) -> cap::capability_failure {
+  return cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false};
+}
+
+/// One open directory, closed when it goes.
+class directory {
+  int _fd{-1};
+
+public:
+  directory() = default;
+  explicit directory(int fd) : _fd(fd) {
+  }
+  directory(directory const&)                    = delete;
+  auto operator=(directory const&) -> directory& = delete;
+  directory(directory&& other) noexcept : _fd(std::exchange(other._fd, -1)) {
+  }
+  auto operator=(directory&& other) noexcept -> directory& {
+    if (this != &other) {
+      if (_fd >= 0) {
+        ::close(_fd);
+      }
+      _fd = std::exchange(other._fd, -1);
+    }
+    return *this;
+  }
+  ~directory() {
+    if (_fd >= 0) {
+      ::close(_fd);
+    }
+  }
+  [[nodiscard]] auto get() const noexcept -> int {
+    return _fd;
+  }
+};
+
+/// What the input asked for, copied out of the input's document.
+struct call_input {
+  std::vector<std::string>                         argv_;
+  std::string                                      cwd_{"."};
+  std::vector<std::pair<std::string, std::string>> env_;
+  std::optional<std::string>                       stdin_;
+  std::optional<std::uint64_t>                     deadline_ms_;
+};
+
+auto read_input(json::value input) -> std::expected<call_input, cap::capability_failure> {
+  auto const bad    = [](std::string message) { return std::unexpected(fail("invalid_input", std::move(message))); };
+  auto const object = input.get_object();
+  if (!object) {
+    return bad("the input of process.exec must be an object");
+  }
+  auto result   = call_input{};
+  auto has_argv = false;
+  for (auto const member : *object) {
+    if (member.key_ == "argv") {
+      auto const array = member.value_.get_array();
+      if (!array || array->size() < 1 || array->size() > max_argv_count) {
+        return bad(std::format("argv must hold 1 to {} strings", max_argv_count));
+      }
+      auto total = std::size_t{};
+      for (auto const item : *array) {
+        auto const text = item.get<std::string_view>();
+        if (!text || text->contains('\0')) {
+          return bad("argv holds a value that is not a string without NUL");
+        }
+        total += text->size();
+        result.argv_.emplace_back(*text);
+      }
+      if (total > max_argv_bytes) {
+        return bad(std::format("argv is longer than {} bytes", max_argv_bytes));
+      }
+      has_argv = true;
+    } else if (member.key_ == "cwd") {
+      auto const text = member.value_.get<std::string_view>();
+      if (!text || text->empty() || text->contains('\0')) {
+        return bad("cwd must be a non-empty relative path");
+      }
+      result.cwd_ = std::string{*text};
+    } else if (member.key_ == "env") {
+      auto const names = member.value_.get_object();
+      if (!names) {
+        return bad("env must be an object of strings");
+      }
+      auto total = std::size_t{};
+      for (auto const entry : *names) {
+        auto const value = entry.value_.get<std::string_view>();
+        if (!value || value->contains('\0') || !grants::valid_env_name(entry.key_)) {
+          return bad("env must map variable names to strings without NUL");
+        }
+        total += entry.key_.size() + value->size();
+        result.env_.emplace_back(std::string{entry.key_}, std::string{*value});
+      }
+      if (total > max_env_bytes) {
+        return bad(std::format("env is longer than {} bytes", max_env_bytes));
+      }
+    } else if (member.key_ == "stdin") {
+      auto const text = member.value_.get<std::string_view>();
+      if (!text || text->size() > max_stdin_bytes) {
+        return bad(std::format("stdin must be a string of at most {} bytes", max_stdin_bytes));
+      }
+      result.stdin_ = std::string{*text};
+    } else if (member.key_ == "deadline_ms") {
+      auto const number = member.value_.get<std::uint64_t>();
+      if (!number || *number < 1) {
+        return bad("deadline_ms must be a positive integer");
+      }
+      result.deadline_ms_ = *number;
+    } else {
+      return bad(std::format("the input has the unknown key '{}'", member.key_));
+    }
+  }
+  if (!has_argv) {
+    return bad("the input must give argv");
+  }
+  return result;
+}
+
+/// Whether @p path lies inside @p root, compared component by component, so `/wt2` is not inside `/wt`.
+auto inside(fs::path const& root, fs::path const& path) -> bool {
+  auto const [root_end, path_end] = std::ranges::mismatch(root, path);
+  static_cast<void>(path_end);
+  return root_end == root.end();
+}
+
+/// Opens the call's working directory for the child to `fchdir` on, after checking it lies inside the worktree.
+auto open_cwd(fs::path const& worktree, std::string_view cwd) -> std::expected<directory, cap::capability_failure> {
+  auto const outside = [&] {
+    return std::unexpected(fail("cwd_outside_worktree", std::format("cwd {} is not inside the worktree", cwd)));
+  };
+  auto const relative = fs::path{cwd};
+  if (relative.is_absolute() || relative.has_root_name() || relative.has_root_directory()) {
+    return outside();
+  }
+  if (*relative.lexically_normal().begin() == "..") {
+    return outside();
+  }
+  auto error    = std::error_code{};
+  auto resolved = fs::canonical(worktree / relative, error);
+  if (error) {
+    return std::unexpected(fail("invalid_input", std::format("cwd {} does not exist", cwd)));
+  }
+  if (!inside(worktree, resolved)) {
+    return outside();
+  }
+  auto const opened = ::open(resolved.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (opened < 0) {
+    return std::unexpected(fail("invalid_input", std::format("cwd {} is not a directory that can be opened", cwd)));
+  }
+  // The child's descriptors 0 to 2 are the pipes: keep this one clear of them.
+  auto const moved = ::fcntl(opened, F_DUPFD_CLOEXEC, 3);
+  ::close(opened);
+  if (moved < 0) {
+    return std::unexpected(fail("supervisor_error", "cannot keep the working directory open"));
+  }
+  return directory{moved};
+}
+
+auto write_stream(json::writer& writer, std::string_view key, sup::stream_text const& stream) -> void {
+  writer.key(key)
+      .begin_object()
+      .key("text")
+      .value(stream.text_)
+      .key("truncated")
+      .value(stream.truncated_)
+      .key("lossy")
+      .value(stream.lossy_)
+      .key("bytes")
+      .value(stream.bytes_)
+      .end_object();
+}
+
+auto make_result(sup::outcome const& outcome) -> cap::call_outcome {
+  auto writer = json::writer{};
+  writer.begin_object().key("exit_status");
+  if (outcome.exit_status_) {
+    writer.value(static_cast<std::int64_t>(*outcome.exit_status_));
+  } else {
+    writer.null();
+  }
+  writer.key("signal");
+  if (outcome.signal_) {
+    writer.value(static_cast<std::int64_t>(*outcome.signal_));
+  } else {
+    writer.null();
+  }
+  writer.key("timed_out").value(outcome.timed_out_);
+  write_stream(writer, "stdout", outcome.stdout_);
+  write_stream(writer, "stderr", outcome.stderr_);
+  writer.end_object();
+  auto text = writer.finish();
+  if (!text) {
+    return std::unexpected(fail("supervisor_error", "could not write the result"));
+  }
+  // The value and the record are the same text: the supervisor scrubbed secrets before anything was encoded.
+  auto value    = json::document::parse(*text);
+  auto recorded = json::document::parse(*text);
+  if (!value || !recorded) {
+    return std::unexpected(fail("supervisor_error", "could not write the result"));
+  }
+  return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
+}
+
+class exec_capability final : public cap::capability {
+  options                    _settings;
+  cap::capability_descriptor _descriptor{
+      .name_                 = std::string{grants::exec_name},
+      .version_              = 1,
+      .input_schema_digest_  = engine::crypto::sha256_hex("process.exec:v1:input argv,cwd,env,stdin,deadline_ms"),
+      .output_schema_digest_ = engine::crypto::sha256_hex("process.exec:v1:output exit_status,signal,timed_out,stdout,stderr"),
+      .limits_schema_digest_ = engine::crypto::sha256_hex(
+          "process.exec:v1:limits worktree,programs,env{allow,pass,secret},max_deadline_ms,max_output_bytes"),
+      .default_        = cap::call_default::once,
+      .implementation_ = "real"};
+
+  /// Everything the call needs before it leaves the home thread.
+  struct prepared {
+    sup::request request_;
+    directory    cwd_; // `request_.cwd_` borrows it
+  };
+
+  [[nodiscard]] auto prepare(cap::capability_context const& context, json::value input, json::value limits) const
+      -> std::expected<prepared, cap::capability_failure> {
+    auto grant = grants::parse_exec_limits(limits);
+    if (!grant) {
+      return std::unexpected(fail("invalid_grant", std::move(grant.error())));
+    }
+    auto call = read_input(input);
+    if (!call) {
+      return std::unexpected(std::move(call.error()));
+    }
+    auto executable = grants::resolve_program(*grant, call->argv_.front());
+    if (!executable) {
+      return std::unexpected(fail("program_not_granted", std::move(executable.error())));
+    }
+    auto environment = std::vector<sup::environment_entry>{};
+    auto secrets     = std::vector<sup::secret>{};
+    for (auto const& name : grant->env_.pass_) {
+      auto const* value = std::getenv(name.c_str());
+      if (value == nullptr) {
+        continue;
+      }
+      environment.push_back({.name_ = name, .value_ = value});
+      if (std::ranges::find(grant->env_.secret_, name) != grant->env_.secret_.end()) {
+        if (std::string_view{value}.size() < grants::min_secret_bytes) {
+          return std::unexpected(fail("invalid_grant", std::format("the value of the secret {} is shorter than {} bytes and "
+                                                                   "cannot be scrubbed from the output",
+                                                                   name, grants::min_secret_bytes)));
+        }
+        secrets.push_back({.name_ = name, .value_ = value});
+      }
+    }
+    for (auto& [name, value] : call->env_) {
+      if (std::ranges::find(grant->env_.allow_, name) == grant->env_.allow_.end()) {
+        return std::unexpected(fail("env_not_granted", std::format("the grant does not allow the input to set {}", name)));
+      }
+      environment.push_back({.name_ = std::move(name), .value_ = std::move(value)});
+    }
+
+    // The deadline in force is the shortest of the input's, the grant's ceiling and the time left in the attempt.
+    auto const ceiling = grant->max_deadline_;
+    auto       wanted  = ceiling;
+    if (call->deadline_ms_) {
+      if (*call->deadline_ms_ > static_cast<std::uint64_t>(ceiling.count())) {
+        return std::unexpected(fail("deadline_over_ceiling", std::format("deadline_ms {} is over the grant's max_deadline_ms {}",
+                                                                         *call->deadline_ms_, ceiling.count())));
+      }
+      wanted = std::chrono::milliseconds{static_cast<std::int64_t>(*call->deadline_ms_)};
+    }
+    if (context.deadline_) {
+      auto const left = std::chrono::ceil<std::chrono::milliseconds>(*context.deadline_ - std::chrono::steady_clock::now());
+      if (left <= 0ms) {
+        return std::unexpected(fail("deadline_over_ceiling", "the attempt's own deadline has passed"));
+      }
+      wanted = std::min(wanted, left);
+    }
+
+    auto cwd = open_cwd(grant->worktree_, call->cwd_);
+    if (!cwd) {
+      return std::unexpected(std::move(cwd.error()));
+    }
+    auto const descriptor = cwd->get();
+    return prepared{.request_ = sup::request{.executable_   = std::move(*executable),
+                                             .argv_         = std::move(call->argv_),
+                                             .cwd_          = descriptor,
+                                             .environment_  = std::move(environment),
+                                             .stdin_        = std::move(call->stdin_),
+                                             .deadline_     = wanted,
+                                             .grace_        = _settings.grace_,
+                                             .output_limit_ = grant->max_output_bytes_,
+                                             .stop_         = context.cancellation_,
+                                             .secrets_      = std::move(secrets)},
+                    .cwd_     = std::move(*cwd)};
+  }
+
+public:
+  explicit exec_capability(options settings) : _settings(settings) {
+  }
+
+  auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+
+  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
+    auto ready = prepare(context, input, limits);
+    if (!ready) {
+      co_return std::unexpected(std::move(ready.error()));
+    }
+    if (context.cancellation_.stop_requested()) {
+      co_return std::unexpected(fail("cancelled", "the call was cancelled before it started"));
+    }
+    // The supervisor blocks. It runs on a thread of this call's own, so the Lua home thread is never held, and the call
+    // returns to its caller's executor before it finishes.
+    auto executor = async::thread_executor{};
+    co_await async::resume_on(executor);
+    auto result = sup::run(ready->request_);
+    co_await async::reschedule();
+
+    if (!result) {
+      auto const code = result.error().code_ == sup::error_code::spawn_failed ? "spawn_failed" : "supervisor_error";
+      co_return std::unexpected(fail(code, std::move(result.error().message_)));
+    }
+    if (result->group_ == sup::confirmation::unconfirmed) {
+      co_return std::unexpected(
+          fail("termination_unconfirmed", "a process of the command's group was still alive after SIGKILL"));
+    }
+    if (result->stopped_) {
+      // A once call that was cancelled may have run: never retryable, so it is never repeated by itself.
+      co_return std::unexpected(fail("cancelled", "the call was cancelled while the command ran"));
+    }
+    co_return make_result(*result);
+  }
+};
+
+} // namespace
+
+auto make_capability(options settings) -> std::shared_ptr<engine::capability::capability> {
+  return std::make_shared<exec_capability>(settings);
+}
+
+} // namespace centurion::process::exec

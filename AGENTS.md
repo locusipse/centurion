@@ -46,6 +46,9 @@ Register every new README or spec in this table or from a linked document.
 - `src/libs/supervisor/`: `centurion.supervisor`, the library that runs one
   command in its own process group under a deadline (ADR-0087), and its test
   fixture tool.
+- `src/process/`: the `process` domain: the `process.exec` and `clock`
+  capabilities and the grant checks that go with them (ADR-0060, ADR-0087).
+  Nothing registers them yet.
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: the
   registry of its activities and its runtime options.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command

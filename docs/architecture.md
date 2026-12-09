@@ -67,9 +67,12 @@ flowchart TD
 - **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
   families over those runtime options, plus `version`
   ([spec](spec.md#the-centurion-command)).
-- **Capabilities** are C++ in `src/`, against the engine's interface. None
-  exists yet ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
-  proposed).
+- **Capabilities** are C++ in `src/`, against the engine's interface.
+  `process.exec` and `clock` exist in `src/process/`
+  ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
+  accepted; [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)).
+  They enforce the grant on every call and run the supervisor off the Lua
+  home thread. No binary registers them yet.
 - **The impulsor library** is a planned dependency. The session capability,
   which runs agent command-line calls in a virtual terminal, is implemented
   here and links impulsor for the terminal machinery: the virtual terminal,
@@ -87,6 +90,10 @@ flowchart TD
   ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) section 5).
   It blocks the calling thread, uses `poll()`, and has no policy, daemon or
   libuv. Its tests run `src/libs/supervisor/fixture`, a scriptable tool.
+- `src/process/`: the `process` domain, with `centurion.process.grants` (the
+  grant limits and their checks), `centurion.process.exec` (the `process.exec`
+  capability) and `centurion.process.clock` (the `clock` capability). It
+  runs the supervisor for each call on a thread executor of its own.
 - `src/host/`: `centurion.host`.
 - `src/cmds/centurion/`: the `centurion` binary.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
@@ -253,7 +260,10 @@ What exists at `b98cb4aa`:
   workspace from arguments, contains neither filesystem nor network access
   (network posture is recorded, not enforced), and classes process runs as
   `idempotent` or `reconcilable` rather than `opaque_effect`. See the
-  [assessment](assessments/2026-12-05-pr-21-process-supervision.md).
+  [assessment](assessments/2026-12-05-pr-21-process-supervision.md). Only its
+  supervisor came back, as the `src/libs/supervisor/` library under
+  [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md), behind the
+  `process.exec` capability in `src/process/`.
 
 What carries over: the tool definition shape (name, version, effect class,
 capability, argument and result schemas, digest); the capability vocabulary and

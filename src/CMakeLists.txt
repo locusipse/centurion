@@ -5,4 +5,6 @@ add_subdirectory(libs/supervisor)
 
 add_subdirectory(host)
 
+add_subdirectory(process)
+
 add_subdirectory(cmds/centurion)
