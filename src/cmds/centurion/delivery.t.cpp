@@ -791,7 +791,7 @@ TEST_CASE("a branch that does not exist does not stop the run, and the probe is 
   auto const started = space.start(conductor_input("happy"));
   REQUIRE(status_of(started) == "waiting_user");
   CHECK(count_of(space.effects(), "branch free") == 1);
-  CHECK(space.git("branch --format=%(refname:short)") == "feat/other\nmain");
+  CHECK(space.git("branch --format='%(refname:short)'") == "feat/other\nmain");
 #endif
 }
 

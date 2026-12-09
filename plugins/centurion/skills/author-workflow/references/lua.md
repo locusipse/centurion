@@ -399,6 +399,10 @@ local approved = wf.gate("build", "Review the change before the merge step")
   agent call has made the worktree yet, and this call does not make one) or
   `git_failed`. A missing grant, a script run or a malformed call ends the run
   (`capability_not_granted`, `workspace_admission_refused`).
+- **A branch probe, for the first call of a run.** A raw `centurion.workspace@1` call with `{label, branch}` (a plain branch
+  name) asks the repository whether that local branch exists and returns `{branch_exists = true | false}`; it reads no
+  worktree, so it works before any agent call made one. `wf.changes` does not send it. The delivery conductor uses it to
+  refuse a branch a rejected run left behind.
 - **Sequential only.** It is refused inside a `parallel` thunk
   (`changes_in_thunk`). It describes the whole shared worktree, so the writes of
   parallel children are mixed in it.

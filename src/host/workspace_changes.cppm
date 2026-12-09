@@ -34,6 +34,8 @@ export inline constexpr std::size_t max_path_bytes = 1'024;
 export inline constexpr std::size_t max_files_bytes = 32'768;
 /// Bytes of a call's label, at most.
 export inline constexpr std::size_t max_label_bytes = 128;
+/// Bytes of a probed branch name, at most.
+export inline constexpr std::size_t max_branch_bytes = 128;
 
 /// The canonical (minified) input schema of `centurion.workspace@1`. Its SHA-256 is the descriptor's input digest.
 /// @return The schema's canonical text.
@@ -65,10 +67,17 @@ export struct limits {
 /// @return The limits, or a fixed reason that never repeats the caller's text.
 export [[nodiscard]] auto validate_limits(std::string_view limits_json) -> std::expected<limits, std::string>;
 
-/// Validates one call's input: exactly `label`, a UTF-8 string of at most 128 bytes without control characters.
+/// Validates one call's input: `label`, a UTF-8 string of at most 128 bytes without control characters, and optionally
+/// `branch`, a plain branch name (a letter or digit first, then letters, digits and `._/-`, at most 128 bytes, no `..`, `//`,
+/// `/.`, no end of `/`, `.` or `.lock`). A call with a branch reads no worktree: it asks whether the repository has that branch.
 /// @param input_json The activity's input object.
 /// @return The label, or a fixed reason.
 export [[nodiscard]] auto validate_input(std::string_view input_json) -> std::expected<std::string, std::string>;
+
+/// The branch a validated input asks about.
+/// @param input_json An input that `validate_input` accepted.
+/// @return The branch, or nothing when the input has none.
+export [[nodiscard]] auto input_branch(std::string_view input_json) -> std::optional<std::string>;
 
 /// One changed file.
 export struct file_change {
@@ -128,5 +137,14 @@ export struct request {
 /// @param where The worktree, the repository and the bounds.
 /// @return The result JSON, at most 65,536 bytes.
 export [[nodiscard]] auto snapshot(request const& where) -> std::string;
+
+/// Whether the granted repository has the local branch @p branch: `{"branch_exists":true}` or `{"branch_exists":false}`. It
+/// runs `git for-each-ref` in the repository with the explicit environment of the snapshot, hooks and the
+/// file-system monitor off, and needs no worktree, so it answers before the first agent call made one. It writes nothing. A
+/// branch that is not plain, a git that fails or does not exist, a cancellation and a passed deadline give `git_failed`.
+/// @param where The repository, the git and the bounds; the worktree is not used.
+/// @param branch A plain branch name.
+/// @return The result JSON.
+export [[nodiscard]] auto branch_exists(request const& where, std::string_view branch) -> std::string;
 
 } // namespace centurion::host::workspace_changes

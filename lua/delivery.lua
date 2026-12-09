@@ -1241,7 +1241,8 @@ end
 -- The most owned child runs a tree may start over its life: the engine's fixed ceiling (engine ADR-0015), which no start
 -- profile changes. The conductor counts its stages and lenses against it.
 delivery.CHILD_CEILING = 64
--- What the conductor itself uses around a stage: a snapshot before a gate, a commit with one retry.
+-- What the conductor itself uses around a stage: a snapshot before a gate, a commit with one retry. The spec stage's fourth is
+-- the read that finds the branch free, which comes first.
 local CONDUCTOR_ATTEMPTS = 4
 delivery.CONDUCTOR_ATTEMPTS = CONDUCTOR_ATTEMPTS
 

@@ -181,8 +181,10 @@ host capability, **`workspace.changes`**, with the contract
 run's existing worktree; it creates none. With no worktree yet it returns
 `{error: "no_worktree"}`. A workflow reaches it through the Lua activity
 `centurion.workspace@1` (idempotent, requiring the `workspace.changes` grant),
-whose input is exactly `{"label": text}`: at most 128 bytes of UTF-8 without
+whose input is `{"label": text}`: at most 128 bytes of UTF-8 without
 control characters, naming the call in the effect record and never reaching git.
+(ADR-0091 section 5 adds an optional `branch` to this input, which asks the
+repository instead of the worktree.)
 The capability defaults to `run_again`, because a read repeats safely.
 
 **Grant.** `workspace.changes` is declared in the bundle manifest with

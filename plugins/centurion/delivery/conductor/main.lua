@@ -14,6 +14,10 @@
 --   4. pr        wf.changes, then the `pr` gate presents the branch, its head and the pull request text. Approve completes
 --                the run; reject ends it (`pr_rejected`). The workflow never fetches or pushes: a person pushes.
 --
+-- Step 0 comes first: one read of the repository's refs (a `workspace.changes` call with the branch, which needs no worktree)
+-- ends the run with `branch_exists` when the branch is already there, before any agent call, so a restart onto the branch of a
+-- rejected or failed run spends nothing.
+--
 -- Before each stage the conductor compares what is left (the budget in USD, the attempts and the owned child runs of the
 -- tree) with that stage's worst case (delivery.stage_bounds) and escalates when the stage might not fit, so an engine limit
 -- never ends the run first. Spend counts the cost recorded in each stage's result, so replay repeats it; the attempts and
@@ -466,6 +470,18 @@ end
 -- The chain: returns what the run completes with. Every way out of it is a return of that table or an end of the run through
 -- wf.fail, which never returns.
 local function chain()
+  -- 0. The branch is free. A rejected or failed run leaves its branch in the repository, and the commit after the spec gate would
+  -- refuse it (`branch_exists`) only after the spec stage had spent. No worktree exists before the first agent call, so this asks
+  -- the repository: one read of its refs, the first thing the run does.
+  local probe = call("branch.free", wf.WORKSPACE_ACTIVITY, { label = "branch free", branch = input.branch }, 1)
+  if probe.error ~= nil then
+    return wf.fail("branch_unreadable", "the repository's branches could not be read (" .. tostring(probe.error) .. ") before any agent call")
+  end
+  if probe.branch_exists then
+    return wf.fail("branch_exists", "branch " .. input.branch .. " already exists in the repository, left by an earlier run or made by " ..
+      "a person. Nothing was spent. Look at what it holds, then delete it or start the run with another branch.")
+  end
+
   -- 1. The specification.
   local spec, _, early = stage("spec", "centurion-delivery-spec@1", stage_input({
     shape = input.shape,

@@ -440,6 +440,22 @@ supplies, each `argv[1]` a bare name from `check_programs`, never `git`),
 
 **Flow.**
 
+0. The branch is free. A rejected or failed run leaves its branch, and a new
+   run on the same name used to learn it only at `commit.spec`, after the spec
+   stage had made a paid call. No worktree exists before the first agent call, so
+   neither `centurion.check@1` (a root-run worktree is `worktree_missing` then)
+   nor the git of `centurion.commit@1` can ask. The first call of the run is
+   therefore `centurion.workspace@1` with `{"label": "branch free", "branch": B}`:
+   `workspace.changes` takes an optional plain `branch` (the rule of
+   `centurion.commit@1`'s `branch`) and, when it is given, answers
+   `{"branch_exists": bool}` from `git for-each-ref refs/heads/<B>` in the granted
+   repository, with the snapshot's explicit environment, hooks and fsmonitor off, and
+   no worktree. A true answer ends the run with `branch_exists`, a failed read with
+   `branch_unreadable`; nothing was spent in either case. This extends the input of
+   ADR-0089 section 7, whose result schema gains `branch_exists`; a call without
+   a branch is unchanged. The read is one attempt, the fourth of the conductor's
+   own that the spec stage's bound already holds. It is a check, not a lock: a
+   branch made after it still fails the commit.
 1. spec: the spec stage writes the file; `wf.changes`; the `spec` gate, whose
    text names every changed path before its diff (section 3: at most 64 paths of
    100 bytes; more ends the run with `too_many_paths` or `path_not_listable`

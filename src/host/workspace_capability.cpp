@@ -74,9 +74,20 @@ public:
       co_return refuse("workspace_input_refused", label.error());
     }
 
+    // A call with a branch asks the repository, not the worktree: no worktree exists before the first agent call.
+    auto const branch   = policy::input_branch(*input_text);
     auto const worktree = agent_run::worktree_path(context.root_run_id_, _settings);
     auto       text     = std::string{};
-    if (!worktree) {
+    if (branch) {
+      co_await async::resume_on(pool());
+      text = policy::branch_exists(
+          policy::request{.worktree_   = {},
+                          .repository_ = granted->repository_,
+                          .git_        = _settings.git_,
+                          .stop_       = context.cancellation_,
+                          .deadline_   = context.deadline_.value_or(std::chrono::steady_clock::time_point::max())},
+          *branch);
+    } else if (!worktree) {
       text = policy::no_worktree_json();
     } else {
       co_await async::resume_on(pool());

@@ -27,9 +27,9 @@ using namespace std::chrono_literals;
 
 // ADR-0089 section 7.
 constexpr auto input_schema = std::string_view{
-    R"({"type":"object","required":["label"],"additionalProperties":false,"properties":{"label":{"type":"string","maxLength":128}}})"};
+    R"({"type":"object","required":["label"],"additionalProperties":false,"properties":{"label":{"type":"string","maxLength":128},"branch":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._/-]*$"}}})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","additionalProperties":false,"properties":{"error":{"enum":["no_worktree","git_failed"]},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"head":{"type":"string","pattern":"^[0-9a-f]{40}$"},"files":{"type":"array","maxItems":256,"items":{"type":"object","required":["path","status","added","removed"],"additionalProperties":false,"properties":{"path":{"type":"string","maxLength":1024},"path_truncated":{"const":true},"status":{"enum":["A","M","D","T","?"]},"added":{"type":"integer","minimum":0},"removed":{"type":"integer","minimum":0}}}},"diff":{"type":"string","maxLength":32768},"truncated":{"type":"boolean"}},"oneOf":[{"required":["error"]},{"required":["base_commit","head","files","diff","truncated"]}]})"};
+    R"({"type":"object","additionalProperties":false,"properties":{"error":{"enum":["no_worktree","git_failed"]},"branch_exists":{"type":"boolean"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"head":{"type":"string","pattern":"^[0-9a-f]{40}$"},"files":{"type":"array","maxItems":256,"items":{"type":"object","required":["path","status","added","removed"],"additionalProperties":false,"properties":{"path":{"type":"string","maxLength":1024},"path_truncated":{"const":true},"status":{"enum":["A","M","D","T","?"]},"added":{"type":"integer","minimum":0},"removed":{"type":"integer","minimum":0}}}},"diff":{"type":"string","maxLength":32768},"truncated":{"type":"boolean"}},"oneOf":[{"required":["error"]},{"required":["branch_exists"]},{"required":["base_commit","head","files","diff","truncated"]}]})"};
 constexpr auto limits_schema = std::string_view{
     R"({"type":"object","required":["repository"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096}}})"};
 
@@ -86,6 +86,22 @@ constexpr auto limits_schema = std::string_view{
     text.remove_prefix(length);
   }
   return true;
+}
+
+// A conservative branch name, as centurion.commit@1 takes one: git accepts more, and a leading '-' or an '@' has no place here.
+[[nodiscard]] auto plain_branch(std::string_view name) -> bool {
+  auto const alphanumeric = [](char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+  };
+  if (name.empty() || name.size() > max_branch_bytes || !alphanumeric(name.front())) {
+    return false;
+  }
+  auto const allowed = [&](char ch) { return alphanumeric(ch) || ch == '.' || ch == '_' || ch == '/' || ch == '-'; };
+  if (!std::ranges::all_of(name, allowed)) {
+    return false;
+  }
+  return !name.contains("..") && !name.contains("//") && !name.contains("/.") && !name.ends_with('/') && !name.ends_with('.') &&
+         !name.ends_with(".lock");
 }
 
 // How many bytes the JSON writer spends on one byte of a string.
@@ -188,9 +204,12 @@ auto validate_input(std::string_view input_json) -> std::expected<std::string, s
   if (!object) {
     return fixed("the input is not one JSON object with unique keys");
   }
+  auto has_branch = false;
   for (auto const entry : *object) {
-    if (entry.key_ != "label") {
-      return fixed("the input must have exactly label");
+    if (entry.key_ == "branch") {
+      has_branch = true;
+    } else if (entry.key_ != "label") {
+      return fixed("the input must have a label and may have a branch");
     }
   }
   auto const label = root.at_key("label").and_then([](json::value v) { return v.get<std::string_view>(); });
@@ -199,7 +218,25 @@ auto validate_input(std::string_view input_json) -> std::expected<std::string, s
       !utf8_valid(*label)) {
     return fixed("label must be a UTF-8 string of at most 128 bytes without control characters");
   }
+  if (has_branch) {
+    auto const branch = root.at_key("branch").and_then([](json::value v) { return v.get<std::string_view>(); });
+    if (!branch || !plain_branch(*branch)) {
+      return fixed("branch must be a plain branch name of at most 128 characters");
+    }
+  }
   return std::string{*label};
+}
+
+auto input_branch(std::string_view input_json) -> std::optional<std::string> {
+  auto const document = json::document::parse(input_json);
+  if (!document) {
+    return std::nullopt;
+  }
+  auto const branch = document->root().at_key("branch").and_then([](json::value v) { return v.get<std::string_view>(); });
+  if (!branch || !plain_branch(*branch)) {
+    return std::nullopt;
+  }
+  return std::string{*branch};
 }
 
 auto sanitize_utf8(std::string_view text) -> std::string {
@@ -679,5 +716,53 @@ auto snapshot(request const& where) -> std::string {
   }
 }
 /// @endcond
+
+auto branch_exists(request const& where, std::string_view branch) -> std::string {
+  try {
+    if (!plain_branch(branch) || (!where.git_.empty() && !where.git_.is_absolute())) {
+      return git_failed_json();
+    }
+    auto const repository = real(where.repository_.string());
+    if (!repository) {
+      return git_failed_json();
+    }
+    auto const git = where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_;
+    // Only the refs are read, in the repository itself: no worktree, no hook, no configuration of the user's.
+    auto const env  = environment{{"PATH", std::string{fixed_path}},
+                                  {"HOME", "/nonexistent"},
+                                  {"LANG", "C"},
+                                  {"LC_ALL", "C"},
+                                  {"GIT_CONFIG_GLOBAL", "/dev/null"},
+                                  {"GIT_CONFIG_NOSYSTEM", "1"},
+                                  {"GIT_OPTIONAL_LOCKS", "0"},
+                                  {"GIT_TERMINAL_PROMPT", "0"}};
+    auto const argv = std::vector<std::string>{git.string(),
+                                               "--no-optional-locks",
+                                               "-c",
+                                               "core.hooksPath=/dev/null",
+                                               "-c",
+                                               "core.fsmonitor=false",
+                                               "-C",
+                                               repository->string(),
+                                               "for-each-ref",
+                                               "--format=%(refname)",
+                                               "refs/heads/" + std::string{branch}};
+    // The pattern also matches the branches below a name of the same path (feat matches feat/chain), so the answer is the exact
+    // line.
+    auto const found = capture(where, argv, env, 65'536);
+    if (!found || found->cut_ || found->code_ != 0) {
+      return git_failed_json();
+    }
+    auto const wanted = "refs/heads/" + std::string{branch};
+    for (auto const line : std::views::split(std::string_view{found->out_}, '\n')) {
+      if (std::string_view{line.begin(), line.end()} == wanted) {
+        return R"({"branch_exists":true})";
+      }
+    }
+    return R"({"branch_exists":false})";
+  } catch (...) {
+    return git_failed_json();
+  }
+}
 
 } // namespace centurion::host::workspace_changes

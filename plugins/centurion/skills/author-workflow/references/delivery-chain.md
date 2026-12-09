@@ -78,6 +78,10 @@ centurion steer RUN "keep each step to one file"    # read before the next stage
 centurion serve                                      # continues a local run after each gate
 ```
 
+The first thing a run does is read the repository's refs. A branch that already exists (a rejected or failed run leaves
+its branch behind) ends the run with `branch_exists` before any agent call, so nothing is spent: look at what the branch
+holds, then delete it or start the run with another `branch`. A read that fails ends it with `branch_unreadable`.
+
 Every path the chain commits is named in a gate you answer and in the pull request body. That holds because a gate
 names at most 64 changed paths of at most 100 bytes each, counted since the worktree's base across all the commits:
 `centurion.commit@1` refuses to stage more (`too_many_paths`, `path_not_listable`) and refuses a commit that removes

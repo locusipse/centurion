@@ -11,7 +11,7 @@ starting the chain.
 
 | Bundle | Does |
 |---|---|
-| `conductor` | The root run. spec, then the `spec` gate (approve commits the specification), plan, then the `plan` gate, then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It never pushes |
+| `conductor` | The root run. First it checks that `branch` does not exist yet (`branch_exists` ends the run before any agent call), then spec, then the `spec` gate (approve commits the specification), plan, then the `plan` gate, then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It never pushes |
 
 | Stage | Does | Fails with | Grants it needs |
 |---|---|---|---|

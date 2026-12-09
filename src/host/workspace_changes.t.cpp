@@ -489,3 +489,68 @@ TEST_CASE("the call input may carry a plain branch name to probe, and nothing el
   CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a","extra":1})"));
   CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a","branch":"b"})"));
 }
+
+TEST_CASE("branch_exists answers from the repository's refs, with no worktree", "[host][workspace][branch]") {
+  auto const tree = bench{};
+  REQUIRE(shell("git -C '" + tree.repository.string() + "' branch feat/chain") == 0);
+  auto request = tree.request();
+  // The worktree is not read: a path that does not exist, or none, changes nothing.
+  request.worktree_ = tree.root() / "worktrees" / "absent";
+  CHECK(snap::branch_exists(request, "feat/chain") == R"({"branch_exists":true})");
+  CHECK(snap::branch_exists(request, "main") == R"({"branch_exists":true})");
+  CHECK(snap::branch_exists(request, "feat/other") == R"({"branch_exists":false})");
+  // Only a local branch counts: the name of a tag, a prefix of a branch and a remote-style name do not.
+  REQUIRE(shell("git -C '" + tree.repository.string() + "' tag v1") == 0);
+  CHECK(snap::branch_exists(request, "v1") == R"({"branch_exists":false})");
+  CHECK(snap::branch_exists(request, "feat") == R"({"branch_exists":false})");
+  CHECK(snap::branch_exists(request, "feat/chai") == R"({"branch_exists":false})");
+  // A refusal says git_failed and never reaches git.
+  CHECK(snap::branch_exists(request, "-d") == R"({"error":"git_failed"})");
+  CHECK(snap::branch_exists(request, "a..b") == R"({"error":"git_failed"})");
+  CHECK(snap::branch_exists(request, "") == R"({"error":"git_failed"})");
+}
+
+TEST_CASE("branch_exists reads nothing it should not: a failing git, a foreign directory, a cancel and a passed deadline",
+          "[host][workspace][branch]") {
+  auto const tree = bench{};
+  SECTION("a git that fails") {
+    auto request = tree.request();
+    request.git_ = "/usr/bin/false";
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a git that does not exist, or is not absolute") {
+    auto request = tree.request();
+    request.git_ = "/no/such/git";
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+    request.git_ = "git";
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a directory that is not a repository") {
+    auto const plain = tree.root() / "plain";
+    std::filesystem::create_directories(plain);
+    auto request        = tree.request();
+    request.repository_ = plain;
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+    request.repository_ = tree.root() / "absent";
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a cancelled read") {
+    auto source = std::stop_source{};
+    source.request_stop();
+    auto request  = tree.request();
+    request.stop_ = source.get_token();
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a deadline that has passed") {
+    auto request      = tree.request();
+    request.deadline_ = std::chrono::steady_clock::now() - std::chrono::seconds{1};
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a hook in the repository is not run") {
+    auto const marker = tree.root() / "hook-ran";
+    write(tree.repository / ".git" / "hooks" / "reference-transaction", "#!/bin/sh\ntouch '" + marker.string() + "'\n");
+    REQUIRE(shell("chmod +x '" + (tree.repository / ".git" / "hooks" / "reference-transaction").string() + "'") == 0);
+    CHECK(snap::branch_exists(tree.request(), "main") == R"({"branch_exists":true})");
+    CHECK_FALSE(std::filesystem::exists(marker));
+  }
+}

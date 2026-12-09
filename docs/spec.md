@@ -461,7 +461,17 @@ section 7 decided (proposed). `centurion.agent@1` is unchanged.
   (absolute, normalized, its own real path, a non-bare work tree) and refused at
   the start with `grant_refused` otherwise. Admission is the same provenance
   rule: only an installed bundle, else `workspace_admission_refused`. The input
-  is exactly `{"label": text}`, at most 128 bytes (`workspace_input_refused`).
+  is `{"label": text}`, at most 128 bytes, and optionally `"branch"`
+  (`workspace_input_refused` for anything else; see the next bullet).
+- **The branch probe.** A call with a `branch` (a plain name of at most 128
+  bytes: a letter or digit first, then letters, digits and `._/-`, no `..`, `//`
+  or `/.`, no end of `/`, `.` or `.lock`) reads no worktree. It asks the granted
+  repository whether it has that local branch, with `git for-each-ref` under the
+  snapshot's explicit environment and with hooks and the file-system monitor off,
+  and returns `{"branch_exists": true}` or `{"branch_exists": false}`
+  (`{"error":"git_failed"}` when git fails or the name is not plain). It answers
+  before the first agent call made a worktree, which is what the delivery
+  conductor needs ([ADR-0091](adr/0091-the-delivery-chain.md) section 5).
 - **Result.** At most 65,536 bytes: `base_commit` (where the worktree began, the
   oldest entry of its HEAD reflog), `head`, `files` (at most 256 of `path`,
   `status` `A`, `M`, `D`, `T` or `?` for an untracked file that is not ignored,
@@ -806,7 +816,9 @@ commits and a pull-request body, and a person pushes: no stage pushes.
 The conductor's input names the task, a Forma shape's text, the spec path, the branch, 1 to 8 acceptance checks the person
 supplies (they decide `done`), the check programs and the budget; a plain `run start` of it would keep the 30-minute
 default, so it is started with `delivery start`. Approving the `spec` gate commits the specification through
-`centurion.commit@1`; rejecting any gate ends the run with the reason. Before each stage the conductor compares the
+`centurion.commit@1`; rejecting any gate ends the run with the reason. The first thing the run does is read the
+repository's refs: a branch that already exists (the leftover of a rejected or failed run) ends it with `branch_exists`
+before any agent call, so a restart spends nothing before it is refused. Before each stage the conductor compares the
 recorded spend and the attempts and child runs it has reserved with the stage's worst case (`delivery.stage_bounds`) and
 goes to the `escalate` gate first when the stage might not fit, so no engine limit ends the run; approving an escalation
 presents the branch as it is with the verdict `escalated` and a pull-request body that starts with what failed. It drains
