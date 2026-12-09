@@ -162,7 +162,7 @@ The migration tests are the `[store]` cases in `src/store/store.t.cpp`: fresh
 initialization, a repeated and a racing migrate, revert and reapply, a tampered
 applied script and an unknown applied version, and a reader of an unmigrated
 file. The `[store]` cases in `src/host/store_capability.t.cpp` cover the
-capability (write, retry past the commit, replay, conflict, refusals, location)
+capability (write, retry past the commit, replay and resume, conflict, refusals, location)
 and the one in `src/cmds/centurion/centurion.t.cpp` checks that `main`'s
 database resolution agrees with the engine's. They run in both presets. SQLFluff must be installed (`sqlfluff` on the
 `PATH`, or `make sql-lint SQLFLUFF=<path>`).

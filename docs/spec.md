@@ -547,8 +547,9 @@ tables are in [architecture](architecture.md#centurions-store).
   that came after the commit finds the record and succeeds with `created: false`.
   A completed run that is replayed or resumed does not call the capability again.
 - **Tests.** `src/host/store_capability.t.cpp`: a write read back through the
-  store module, a retry past the commit (two attempts, one row set), a replay and
-  a restart (the write counter stays), a repeat, a conflict, revisions, the
+  store module, a retry past the commit (two attempts, one row set), the engine's replay
+  of a completed run, and a run resumed after a restart with its write before the
+  suspension (the write counter stays, one row set), a repeat, a conflict, revisions, the
   location from the options and `CENTURION_STORE`, `:memory:`, every refusal of
   origin, grant and input, and a run without the grant. The command-tree tests
   check that the database `main` resolves is the one `bind` gives a handler.

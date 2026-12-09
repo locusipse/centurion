@@ -16,6 +16,7 @@ import centurion.engine.runtime;
 import centurion.engine.scheduler;
 import centurion.engine.store;
 import centurion.engine.store.sqlite;
+import centurion.engine.workflow;
 import centurion.host;
 import centurion.host.store_capability;
 import centurion.store;
@@ -276,19 +277,80 @@ TEST_CASE("a store write that fails after it committed is retried and leaves one
   CHECK(plan->sha256_ == text_at(result, "/replies/0/sha256"));
 }
 
-TEST_CASE("a completed run that is replayed or resumed does not write again", "[host][store]") {
+TEST_CASE("replaying a run re-evaluates it from history and does not write again", "[host][store]") {
   auto       test = bench{};
   auto const run  = test.run(calls_input({put_input(plan_value())}));
   REQUIRE(run.status_ == engine::store::run_status::completed);
   REQUIRE(test.probe_->puts_.load() == 1);
-  auto const recorded = *run.result_json_;
 
-  // The same runtime, asked again, and a runtime opened afresh on the same database (a restarted process).
-  CHECK(test.settle(run.id_).result_json_ == recorded);
-  test.open();
-  CHECK(test.settle(run.id_).result_json_ == recorded);
+  // The engine runs the frozen source against the recorded history: the write is read from the effect it recorded, and the
+  // activity is not called again.
+  auto const replayed = test.runtime_->replay(run.id_);
+  REQUIRE(replayed.has_value());
+  INFO(replayed->detail_);
+  CHECK(replayed->verdict_ == engine::workflow::replay_verdict::consistent);
+  CHECK(replayed->commands_ >= 1);
   CHECK(test.probe_->puts_.load() == 1);
   CHECK(plan_rows(test.store_file()) == 1 * 1000 + 2);
+
+  // The same after a restart: a runtime opened afresh on the same database.
+  test.open();
+  auto const again = test.runtime_->replay(run.id_);
+  REQUIRE(again.has_value());
+  CHECK(again->verdict_ == engine::workflow::replay_verdict::consistent);
+  CHECK(test.probe_->puts_.load() == 1);
+  CHECK(test.settle(run.id_).result_json_ == run.result_json_);
+}
+
+TEST_CASE("a run resumed across a restart after its write does not write again", "[host][store]") {
+  auto test    = bench{};
+  auto started = engine::runtime::start_bundle_run(
+      *test.runtime_,
+      engine::runtime::bundle_start{.name_        = "store-put-wait",
+                                    .input_json_  = std::format(R"({{"call":{}}})",
+                                                                [] {
+                                                                 auto out = json::writer{};
+                                                                 out.value(std::string_view{put_input(plan_value())});
+                                                                 return *out.finish();
+                                                                }()),
+                                    .principal_   = "local",
+                                    .request_key_ = test.runtime_->new_identifier()});
+  REQUIRE(started.has_value());
+  auto const id = started->id_;
+
+  // The write happens, then the run waits for its signal.
+  auto const blocked = test.runtime_->run_until_settled(id, std::chrono::seconds{30});
+  REQUIRE(blocked.has_value());
+  REQUIRE(blocked->outcome_ == engine::scheduler::wait_outcome::blocked);
+  CHECK(test.probe_->puts_.load() == 1);
+  CHECK(plan_rows(test.store_file()) == 1 * 1000 + 2);
+
+  // A runtime opened afresh resumes the run from its history. The suspended run is consistent under replay.
+  test.open();
+  auto const midway = test.runtime_->replay(id);
+  REQUIRE(midway.has_value());
+  INFO(midway->detail_);
+  CHECK(midway->verdict_ == engine::workflow::replay_verdict::consistent);
+  auto const sent = test.runtime_->signal(
+      engine::runtime::signal_send{.run_id_ = id, .name_ = "go", .payload_json_ = R"({"n":1})", .principal_ = "local"});
+  REQUIRE(sent.has_value());
+  auto const run = test.settle(id);
+  INFO(run.error_json_.value_or(""));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+
+  // The resumed evaluation took the write from history: the counter stays at the one write made before the restart.
+  CHECK(test.probe_->puts_.load() == 1);
+  CHECK(plan_rows(test.store_file()) == 1 * 1000 + 2);
+  auto const result = parse(*run.result_json_);
+  CHECK(result.root().at_pointer("/stored/created").and_then([](json::value v) { return v.get<bool>(); }) == true);
+  auto const plan = stored(test.store_file(), id);
+  REQUIRE(plan.has_value());
+  CHECK(plan->sha256_ == text_at(result, "/stored/sha256"));
+
+  auto const final_replay = test.runtime_->replay(id);
+  REQUIRE(final_replay.has_value());
+  CHECK(final_replay->verdict_ == engine::workflow::replay_verdict::consistent);
+  CHECK(test.probe_->puts_.load() == 1);
 }
 
 TEST_CASE("the same record again changes nothing, and other content under the same key is a conflict", "[host][store]") {

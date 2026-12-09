@@ -138,7 +138,7 @@ flowchart TD
     returns, on a two-thread pool made on the first call. It defaults to
     `run_again`, because the same record again is a no-op. Its engine-visible
     names say only store, put and record. A probe (a write counter and a failure
-    after the commit) is the seam for the retry and replay tests.
+    after the commit) is the seam for the retry, replay and resume tests.
   - `host.cpp` registers `centurion.agent@1` with `add_agent_activity`: a Lua
     activity (`return capability.call("agent.run", input, { unclear = "fail" })`),
     idempotent, requiring the `agent.run` grant, with the schema digests of
