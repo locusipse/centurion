@@ -394,6 +394,22 @@ class MeaningTest(unittest.TestCase):
             self.assertNotIn("agent_failed", result["files"]["main.lua"], check)
             self.assertNotIn("unchecked_agent_result", names_of(result["meaning_changes"]), check)
 
+    def test_a_check_that_comes_after_a_read_of_the_result_does_not_count(self):
+        for body in ("log(note.text)\nif (!note) throw new Error('none')\nreturn {}\n",
+                     "const t = note.text\nconst v = note || 'x'\nreturn { t, v }\n",
+                     "return { n: note.items.length, ok: note ? true : false }\n"):
+            result = translate_probe(probe(body))
+            self.assertTrue(result["ok"], (body, result))
+            self.assertRegex(result["files"]["main.lua"], r'if note == nil then\s+wf\.fail\("agent_failed"', body)
+
+    def test_a_check_before_the_first_read_of_the_result_counts(self):
+        for body in ("if (!note) throw new Error('none')\nlog(note.text)\nreturn {}\n",
+                     "const t = note ? note.text : 'x'\nreturn { t }\n",
+                     "const t = note && note.text\nreturn { t }\n"):
+            result = translate_probe(probe(body))
+            self.assertTrue(result["ok"], (body, result))
+            self.assertNotIn("agent_failed", result["files"]["main.lua"], body)
+
     def test_an_unchecked_agent_result_ends_the_run_through_wf_fail(self):
         for body in ("return { count: note.items.length }\n", "return { note }\n", "log(`got ${note}`)\nreturn {}\n",
                      "return {}\n"):
