@@ -32,6 +32,7 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/architecture.md`, `docs/cli.md`, `docs/adr/`, `docs/use-cases.md`, `src/examples/`) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
+| Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py), [ADR-0090](docs/adr/0090-the-workflow-translator.md) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |

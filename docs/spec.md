@@ -314,6 +314,9 @@ its worktree.
   calls, keys, bounds and result shape are
   in [ADR-0088](adr/0088-the-workflow-library.md); the author's reference is
   the [Lua reference](../plugins/centurion/skills/author-workflow/references/lua.md#the-workflow-library).
+- **The workflow translator** turns a Claude Code workflow script into a bundle that uses the library. It
+  names each construct it cannot translate and writes no bundle then; see [ADR-0090](adr/0090-the-workflow-translator.md) and the
+  [translation reference](../plugins/centurion/skills/author-workflow/references/translation.md).
 
 Limits, recorded and not fixed:
 

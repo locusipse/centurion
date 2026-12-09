@@ -224,6 +224,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0085 — The agent activity: headless Claude Code on any prompt in a run's worktree](0085-the-agent-activity.md) (accepted; ratified by the owner)
 - [0087 — The check activity and the process.exec and clock contracts](0087-check-activity-and-process-exec-contract.md) (accepted; ratified by the owner)
 - [0088 — The workflow library: agent, parallel, phase and log over the agent activity and child runs](0088-the-workflow-library.md) (proposed; ratification pending)
+- [0090 — The workflow translator: Claude Code workflow scripts into Centurion bundles](0090-the-workflow-translator.md) (proposed; ratification pending)
 
 
 ### Superseded by centurion-engine

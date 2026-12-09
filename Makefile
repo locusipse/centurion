@@ -39,6 +39,7 @@ test: build
 test-all: test fmt-check doc-lint
 	scripts/test-codex-guest-login.sh
 	python3 scripts/test-attempt-output.py
+	python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py
 
 fmt: $(BUILD_DIR)/build.ninja
 	cmake --build --preset $(PRESET) --target format

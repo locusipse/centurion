@@ -47,6 +47,9 @@ says, and check the candidate with the fake `claude`, never a real one. The
 [Lua reference](references/lua.md#the-workflow-library) and the
 [review example](examples/review/main.lua) show. Install its child bundle,
 [`library/agent-call`](library/agent-call/bundle.json), beside the workflow.
+A Claude Code workflow script (JavaScript) becomes a bundle with the translator,
+[`translate/js2lua.py`](translate/js2lua.py); its [translation reference](references/translation.md)
+lists what translates and what must be ported by hand (ADR-0090).
 
 Checklist for agent calls in a bundle:
 
