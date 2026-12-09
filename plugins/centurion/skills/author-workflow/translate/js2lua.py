@@ -1091,30 +1091,29 @@ end"""),
   local m = 0
   for i = 1, n do
     local v = list[i]
-    if v ~= nil then
-      if type(v) == "table" then
-        wf.fail("sort_of_non_primitive", "sort without a comparator over a value that is not a string, number or boolean")
-      end
-      m = m + 1
-      items[m] = { key = js_str(v), pos = m, value = v }
+    if v == nil or type(v) == "table" then
+      wf.fail("sort_of_non_primitive", "sort without a comparator over a value that is not a string, number or boolean")
     end
+    m = m + 1
+    items[m] = { key = js_str(v), pos = m, value = v }
   end
   table.sort(items, function(a, b)
     if a.key ~= b.key then return a.key < b.key end
     return a.pos < b.pos
   end)
   for i = 1, m do list[i] = items[i].value end
-  for i = m + 1, n do list[i] = nil end
   return list
 end"""),
-    "js_pretty": (["js_len", "js_is_array"], """local function js_pretty(value, indent)
+    "js_stringify": (["js_len", "js_is_array"], """local function js_stringify(value, indent)
   local unit = ""
   if type(indent) == "number" then
     unit = string.rep(" ", math.max(0, math.min(10, math.floor(indent))))
   elseif type(indent) == "string" then
     unit = string.sub(indent, 1, 10)
   end
-  if unit == "" then return json.encode(value) end
+  local compact = unit == ""
+  local nl = compact and "" or "\\n"
+  local colon = compact and ":" or ": "
   local function walk(v, pad)
     if v == nil then return "null" end
     if type(v) ~= "table" then return json.encode(v) end
@@ -1124,16 +1123,16 @@ end"""),
       local n = js_len(v)
       if n == 0 then return "[]" end
       for i = 1, n do parts[i] = inner .. walk(v[i], inner) end
-      return "[\\n" .. table.concat(parts, ",\\n") .. "\\n" .. pad .. "]"
+      return "[" .. nl .. table.concat(parts, "," .. nl) .. nl .. pad .. "]"
     end
     local keys = {}
     for k in pairs(v) do keys[#keys + 1] = k end
     table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
     if #keys == 0 then return "{}" end
     for i = 1, #keys do
-      parts[i] = inner .. json.encode(tostring(keys[i])) .. ": " .. walk(v[keys[i]], inner)
+      parts[i] = inner .. json.encode(tostring(keys[i])) .. colon .. walk(v[keys[i]], inner)
     end
-    return "{\\n" .. table.concat(parts, ",\\n") .. "\\n" .. pad .. "}"
+    return "{" .. nl .. table.concat(parts, "," .. nl) .. nl .. pad .. "}"
   end
   return walk(value, "")
 end"""),
@@ -2054,16 +2053,17 @@ class Translator:
         return "nil"
 
     def stringify(self, args, line):
-        """`JSON.stringify(x)` and `JSON.stringify(x, null, indent)`: the encoder's text, not JavaScript's
-        (ADR-0090 section 8). A replacer function or list is not translated."""
+        """`JSON.stringify(x)` and `JSON.stringify(x, null, indent)`: one walker writes both, reading each array's
+        length, so a missing item is `null` and never ends an array early; the scalars and the keys are the encoder's
+        text, not JavaScript's (ADR-0090 section 8). A replacer function or list is not translated."""
         if len(args) > 1 and args[1]["k"] != "null":
             self.problem("json_replacer", line)
             self.drain(args)
             return "nil"
         self.meaning_change("json_format", line)
         if len(args) == 3:
-            return f"{self.use('js_pretty')}({self.expr(args[0])}, {self.expr(args[2])})"
-        return f"json.encode({self.expr(args[0])})"
+            return f"{self.use('js_stringify')}({self.expr(args[0])}, {self.expr(args[2])})"
+        return f"{self.use('js_stringify')}({self.expr(args[0])})"
 
     def method_call(self, obj, method, args, line):
         if self.is_set_operand(obj):

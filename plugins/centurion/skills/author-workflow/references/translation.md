@@ -62,12 +62,12 @@ Check with the fake `claude` only (`CENTURION_CLAUDE` set to `src/host/testdata/
 | `throw new Error(msg)` or `throw x` | `wf.fail("script_error", msg)` |
 | `if`, `for…of`, C-style `for`, `while`, `break`, `continue` | Lua loops (`continue` is a `goto`) |
 | `a && b`, `a || b`, `a ?? b`, `c ? a : b`, `===`, `!==`, `+` on strings | the same meaning (right operands are lazy) |
-| templates, `JSON.stringify(x)`, `JSON.parse(s)`, `String(x)`, `Boolean(x)` | `..` with `js_str`, `json.encode`, `json.decode` |
-| `JSON.stringify(x, null, indent)` (a number or a string; `undefined` for the replacer works too) | `js_pretty`: JavaScript's layout with the encoder's keys and scalars (see [JSON text](#json-text-sets-and-sorting)) |
+| templates, `String(x)`, `Boolean(x)`, `JSON.parse(s)` | `..` with `js_str`, `json.decode` |
+| `JSON.stringify(x)`, `JSON.stringify(x, null, indent)` (a number or a string; `undefined` for the replacer works too) | `js_stringify`: one walker that reads each array's length, compact when the indent is absent, `0` or `''`, JavaScript's layout otherwise, with the encoder's keys and scalars (see [JSON text](#json-text-sets-and-sorting)) |
 | `[a, ...b, c]` | `js_spread` over runs of items and the arrays to spread |
 | `xs.flatMap(f)` | `js_flatMap`: an array a callback returns is flattened one level, any other value is kept |
 | `new Set(xs)`, `[...s]`, `for (const x of s)`, `s.size`, `s.has(x)`, `s.add(x)` | `js_set_new` (an array without repeats, in insertion order), `js_spread`, `js_len`, `js_includes`, `js_set_add` |
-| `xs.sort()` with no comparator | `js_sort`: in place, by string, stable |
+| `xs.sort()` with no comparator | `js_sort`: in place, by string, stable; a missing item ends the run |
 | `Object.keys(o)`, `Object.entries(o)` | `js_keys`, `js_entries` (pairs are two-item arrays: `e[0]`, `e[1]`) |
 | `let x = null; try { x = await agent(...) } catch { x = EXPR }` | `x = wf.agent(...)`, then `if x == nil then x = EXPR end` (see [The try fallback](#the-try-fallback)) |
 | `typeof x`, `Array.isArray(x)` | `js_typeof`, `type(x) == "table"` |
@@ -84,6 +84,9 @@ so every use is the meaning change `json_format`: object keys are sorted by thei
 a number is written in the encoder's form (`1.5`, `3`), and text outside ASCII is written as it is. An empty array and
 an empty object stay different (`[]` and `{}`), including the empty result of `filter`, `map`, a spread or `flatMap`.
 A replacer (`JSON.stringify(x, f)`) is the unsupported construct `json_replacer`.
+Every form goes through one walker, so an array always keeps all its items: a missing item inside an array is written
+as `null`, as JavaScript writes it, in the compact form and the indented one alike (`JSON.stringify([1, args.missing])`
+is `[1,null]`). A missing property of an object is left out, as JavaScript leaves out `undefined`.
 
 A `Set` is an array without repeats, in insertion order, so it can hold only strings, numbers and booleans:
 
@@ -98,7 +101,8 @@ A `Set` is an array without repeats, in insertion order, so it can hold only str
 `.sort()` with no comparator sorts as JavaScript does (strings by `ToString`, so numbers sort as text, and stably),
 in place. It compares bytes and JavaScript compares UTF-16 code units, which differ only past the first Unicode
 plane; the translator records `string_order` unless the receiver is an array literal of ASCII strings and numbers.
-A value that is not a string, a number or a boolean ends the run through `wf.fail("sort_of_non_primitive")`. A
+A value that is not a string, a number or a boolean, and a missing item (`null` or `undefined`, which JavaScript sorts
+to the end), ends the run through `wf.fail("sort_of_non_primitive")`. A
 comparator is the unsupported construct `method:sort`.
 
 `Object.keys` and `Object.entries` return the keys sorted, not in insertion order (`key_order`). They end the run
@@ -108,7 +112,7 @@ An array spread over a value that is not an array ends the run through `wf.fail(
 JavaScript spreads a string into its characters and throws a `TypeError` for a number or a missing value, so a spread
 whose source may be a string fails here where JavaScript succeeds. The failure is loud. An array literal whose items
 may be missing (a variable, a member, a call) is built with its length, so a leading `null` or `undefined` stays an
-array for `flatMap`, spread, `sort`, `Set` and pretty `JSON.stringify`.
+array for `flatMap`, spread, `sort`, `Set` and `JSON.stringify`.
 
 ### The try fallback
 

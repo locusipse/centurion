@@ -135,8 +135,10 @@ Three rules refine the options.
 - `===` and `!==` are Lua `==` and `~=`. Loose `==` and `!=` are reported.
 - A template literal is `..` over `js_str`, which prints `null` for nil (JavaScript's
   `undefined` and `null` are one value here).
-- `JSON.stringify(x)` is `json.encode(x)`, with an indent argument of a number or string
-  formatted by the prelude; `JSON.parse` is `json.decode`. Every use is recorded as
+- `JSON.stringify(x)` and `JSON.stringify(x, null, indent)` are one prelude walker
+  (`js_stringify`) that reads each array's length, so a missing item is written as `null` and
+  never shortens the array; the plain form and an indent of `0` or `''` are compact, and the
+  scalars and keys are the encoder's. `JSON.parse` is `json.decode`. Every use is recorded as
   `json_format` (section 8).
 - An empty array literal is `json.array({})`, so a schema's `required: []` encodes as `[]`.
 - Array spread (`[a, ...b]`) and `flatMap` (one level of arrays, as JavaScript flattens) translate
@@ -158,7 +160,8 @@ Three rules refine the options.
 - `.sort()` without a comparator sorts in place, stably, by `ToString` as JavaScript does (numbers
   as strings), comparing bytes where JavaScript compares UTF-16 code units. It is recorded as
   `string_order` unless the receiver is an array literal of ASCII strings and numbers. A value that
-  is not a string, a number or a boolean ends the run through `wf.fail("sort_of_non_primitive")`.
+  is not a string, a number or a boolean, and a missing item (JavaScript sorts `undefined` to the
+  end), ends the run through `wf.fail("sort_of_non_primitive")`.
   A comparator is `method:sort`.
 - `JSON.stringify(x, null, indent)` (a number of spaces or a string, as JavaScript reads it)
   writes JavaScript's layout with the encoder's keys and scalars; `[]` and `{}` stay empty. A

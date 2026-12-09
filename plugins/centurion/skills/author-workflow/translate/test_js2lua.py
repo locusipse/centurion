@@ -520,9 +520,9 @@ class StringifyTest(unittest.TestCase):
     """JSON.stringify with an indent (ADR-0090 sections 5 and 8)."""
 
     def test_every_stringify_records_json_format(self):
-        for call, helper in (("JSON.stringify(o)", "json.encode(o)"), ("JSON.stringify(o, null, 2)", "js_pretty(o, 2)"),
-                             ("JSON.stringify(o, undefined, '\\t')", 'js_pretty(o, "\\t")'),
-                             ("JSON.stringify(o, null)", "json.encode(o)")):
+        for call, helper in (("JSON.stringify(o)", "js_stringify(o)"), ("JSON.stringify(o, null, 2)", "js_stringify(o, 2)"),
+                             ("JSON.stringify(o, undefined, '\\t')", 'js_stringify(o, "\\t")'),
+                             ("JSON.stringify(o, null)", "js_stringify(o)")):
             result = translate_script(f"const o = {{ a: [] }}\nreturn {{ text: {call} }}\n")
             self.assertTrue(result["ok"], (call, result))
             self.assertIn(helper, result["files"]["main.lua"], call)
