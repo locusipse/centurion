@@ -74,18 +74,27 @@ are accepted because past scripts pass them; they are logged
 are refused with `unsupported_option`: the library cannot honour them. Any
 other key is refused with `invalid_options`.
 
-**Failures.** Two kinds end the run, and both reach the record with their code:
+**Failures.** Three kinds end the run:
 
 - An activity failure of a call (`agent_input_refused`,
   `agent_admission_refused`, `capability_not_granted`,
-  `effect_outcome_unknown`, `resource_exhausted`, `attempt_timed_out`) ends the
-  run through `workflow.fail` with `{code = <the cause's code>, message, key,
-  cause, retryable = false, logs, phase}`.
+  `effect_outcome_unknown`, `attempt_timed_out`) ends the run through
+  `workflow.fail` with `{code = <the cause's code>, message, key, cause,
+  retryable = false, logs, phase}`.
+- An engine limit does not come back to the library. The attempt ceiling's
+  `resource_exhausted` (the engine's error names a `ceiling`) and
+  `run_deadline_exceeded` are raised by `workflow.try_activity` and not
+  returned (engine ADR-0020 section 4), as are a cancelled or abandoned run. A
+  sequential `agent` call that meets one ends the run with the engine's own
+  error: no key, cause, logs or phase. Inside `parallel` the child fails
+  instead, and the parent ends the run with `parallel_child_failed`, below.
 - A library refusal (`invalid_options`, `unsupported_option`, `invalid_prompt`,
   `invalid_thunks`, `invalid_phase`, `invalid_log`, `agent_in_thunk`) and
   `wf.fail(code, message)` end the run through `workflow.fail` with `{code,
   message, retryable = false, logs, phase}`. The library does not raise a Lua
   error for them, so the code and the log reach the record.
+
+Only the first and third kinds carry the library's logs and phase.
 
 A child that settles with a status other than `completed` (`failed`, `refused`,
 `cancelled`, `nondeterministic`) is an infrastructure failure, not an agent
@@ -114,7 +123,7 @@ the child's input, through `workflow.try_activity`. For any agent outcome it
 completes with `{outcome, value, cost_usd, reason}`: `value` is the answer (or
 the structured object) when the outcome is `completed` and absent otherwise.
 It fails only on an activity failure, through `workflow.fail`, with the cause's
-code. Its source is
+code; an engine limit (above) fails it with the engine's own error. Its source is
 `plugins/centurion/skills/author-workflow/library/agent-call/`. It declares no
 grant: it holds the parent's `agent.run` grant, narrowed to that grant by the
 group (ADR-0030 section 2). Install it beside any bundle that calls `parallel`.
@@ -134,9 +143,9 @@ ADR-0085 section 8). The library counts none of them.
 
 | Bound | Default | What it means for a script |
 |---|---|---|
-| Attempts | 16 | Each `agent` call and each `parallel` item is exactly one attempt (retry is capped at one). A script has at most 16 calls in all. The call that passes the limit fails with `resource_exhausted`. |
+| Attempts | 16 | Each `agent` call and each `parallel` item is exactly one attempt (retry is capped at one). A script has at most 16 calls in all. The call that passes the limit is refused with `resource_exhausted`: a sequential `agent` call ends the run with the engine's error (no library logs or phase), and a `parallel` item fails its child, so the run ends with `parallel_child_failed`. |
 | Live attempts | 4 | At most 4 calls run at once, whatever `concurrency` says. |
-| Run deadline | 30 minutes | No new attempt starts after it. With the default 600,000 ms deadline per call, about 2 sequential calls fit; one 25-minute call uses almost all of it. |
+| Run deadline | 30 minutes | No new attempt starts after it; the call that meets it ends the run with the engine's `run_deadline_exceeded` (inside `parallel`, as `parallel_child_failed`). With the default 600,000 ms deadline per call, about 2 sequential calls fit; one 25-minute call uses almost all of it. |
 | Result bytes | 1 MiB | A `parallel` item costs its reply plus its child's value. |
 | Input bytes | 1 MiB | Every prompt counts. Pass paths, not file contents. |
 | Owned children | 64 | A `parallel` item is one child. |

@@ -193,14 +193,19 @@ grant, as the table in the [agent activity](#the-agent-activity) section says.
 `isolation` are refused with `unsupported_option`, and any other key with
 `invalid_options`.
 
-What ends the run, always through `workflow.fail`, so the code and the log
-reach the record: an activity failure of a call (`agent_input_refused`,
+What ends the run through `workflow.fail`, so the code and the log reach the
+record: an activity failure of a call (`agent_input_refused`,
 `agent_admission_refused`, `capability_not_granted`, `effect_outcome_unknown`,
-`resource_exhausted`, `attempt_timed_out`), with the cause's code and the call's
-key; a child that settled other than `completed`, as `parallel_child_failed`
+`attempt_timed_out`), with the cause's code and the call's key; a child that settled other than `completed`, as `parallel_child_failed`
 with its item, status and error; and a library refusal (`invalid_options`,
 `unsupported_option`, `invalid_prompt`, `invalid_thunks`, `invalid_phase`,
-`invalid_log`, `agent_in_thunk`). The call itself never raises a Lua error.
+`invalid_log`, `agent_in_thunk`). An engine limit ends the run directly with
+the engine's own error and without the library's logs and phase: the attempt
+ceiling's `resource_exhausted` and `run_deadline_exceeded` on a sequential
+`agent` call (inside `parallel` they fail the child, so the run ends with
+`parallel_child_failed`). The library does not raise a Lua error for its own
+refusals; `parallel` only re-raises an error a thunk itself raised, after
+resetting its guard.
 
 The engine bounds the whole run tree, and the library counts none of it: 16
 calls (each `agent` call and each `parallel` item is one), 4 live at once, a

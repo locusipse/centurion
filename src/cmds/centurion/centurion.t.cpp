@@ -1014,9 +1014,9 @@ TEST_CASE("the review example fans out child reviewers and verifies through the 
 #endif
 }
 
-// Red test: a thunk that raises leaves the parallel guard set (ADR-0088). The bundle catches the raise with pcall and then
-// makes an ordinary agent call; the library must have reset its guard, so the call runs and the run completes. Today the
-// guard stays set and the call raises agent_in_thunk, so the run fails with lua_runtime_error.
+// A thunk that raises must not leave the parallel guard set (ADR-0088). The bundle catches the raise with pcall and then
+// makes an ordinary agent call. The library resets its guard and re-raises the thunk's error, so the pcall sees the
+// raise, the later call runs and the run completes.
 TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centurion][agent][library]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
@@ -1047,6 +1047,7 @@ TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centuri
   INFO(ran.out_ << ran.err_);
   auto const doc = parsed(ran);
   CHECK(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("parallel_raised":true)"));
   CHECK(ran.out_.contains(R"("answer":"the answer")"));
   CHECK(launches(bench.log_) == 1);
 #endif
