@@ -118,10 +118,10 @@ grant policy checks them at root start and again on every call.
 
 - `worktree`: required. An absolute path to an existing directory, resolved
   with `realpath` on every call. A grant whose worktree resolves to a
-  filesystem root is refused. The value is a string, or the object
-  `{"root_run": true, "repository": "/abs/repo"}`, which names the worktree of
-  the calling root run, resolved and checked on every call
-  ([ADR-0091](0091-the-delivery-chain.md) section 1).
+  filesystem root is refused. The value is a string. An object form is
+  reserved for a worktree created per root run (ADR-0085, engine ADR-0036)
+  and is refused in version 1. (ADR-0091, proposed, would allow it: see its
+  section 1.)
 - `programs`: required, 1 to 64 entries. Each is an absolute path to an
   existing executable file.
 - `env.allow`: names the call's input may set. `env.pass`: names copied from
@@ -224,9 +224,7 @@ shape.
 `retryable = false`: `invalid_input`, `invalid_grant`,
 `program_not_granted`, `cwd_outside_worktree`, `env_not_granted`,
 `deadline_over_ceiling`, `spawn_failed`, `termination_unconfirmed`,
-`supervisor_error` and `cancelled`. With the root-run worktree form
-(ADR-0091 section 1) a call can also fail `worktree_missing` or
-`worktree_mismatch`, neither retryable.
+`supervisor_error` and `cancelled`.
 
 ### 3. The capability `clock`, version 1
 
@@ -323,9 +321,9 @@ reconciled then.
 ### Not decided here
 
 Replay and recordings (ADR-0060 sections 3 and 4, withdrawn); CPU and memory
-ceilings (ADR-0086); contained execution (ADR-0040). A static grant worktree
-does not compose with per-run worktrees; ADR-0091 section 1 settles the
-grant form that carries one.
+ceilings (ADR-0086); contained execution (ADR-0040); a worktree created per
+root run, and the grant form that would carry it. A static grant worktree
+does not compose with per-run worktrees; a later ADR settles the form.
 
 ## Alternatives considered
 

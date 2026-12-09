@@ -81,6 +81,8 @@ centurion steer RUN "keep each step to one file"    # read before the next stage
 centurion serve                                      # continues a local run after each gate
 ```
 
+With `centurion serve` already running on the same database, start without `--local`: a `--local` start is refused while the daemon holds the database.
+
 The first thing a run does is read the repository's refs. A branch that already exists (a rejected or failed run leaves
 its branch behind) ends the run with `branch_exists` before any agent call, so nothing is spent: look at what the branch
 holds, then delete it or start the run with another `branch`. A read that fails ends it with `branch_unreadable`.

@@ -54,8 +54,14 @@ The `worktree` limit of a `process.exec` grant takes exactly one of two forms.
 The two forms are exclusive: a grant has one `worktree` member, and the engine's
 JSON keeps the last of a repeated key, so a grant cannot give both. An object
 with a string path inside it, or a string form that carries the object's
-members, fails on the unknown key. The earlier text that called the object form
-reserved and refused in version 1 is gone.
+members, fails on the unknown key.
+
+**This amends ADR-0087 section 2 if accepted.** ADR-0087, accepted, reserves the
+object form and refuses it in version 1, and leaves the grant form for a per-run
+worktree to a later ADR. Its text is unchanged; it carries only a pointer to this
+section. Accepting this ADR accepts the object form, the two new error codes
+`worktree_missing` and `worktree_mismatch` (both not retryable), and keeping
+`process.exec` at version 1 with the new form (open point 19).
 
 **The worktree is resolved on every call.** The agent activity makes the root
 run's worktree on its first call, so no path exists when the root starts. For
@@ -756,6 +762,27 @@ directory `plugins/centurion/delivery/build/`, so `bundle.json` and `main.lua` o
 `build` stage were never added. `33c7ca6e` anchored the rule (`/build/`) and added
 them, so `5c83186d` alone does not stand: it has no build stage.
 
+**The live recheck.** After the fixes above, the same task ran again on the tracked
+conductor, unpatched, in a new scratch clone at `c5482b0d`: four runs, 14 calls,
+0.776 USD, which brings piece e's live spend to about 2.83 of its 5 USD. Gate texts
+of 5.5 to 8.6 KB, a 5.3 KB steering note and a 5.1 KB reject reason went through;
+`CLAUDE.md` stayed a symlink in every commit; every committed path appeared in a
+gate's list; a restart on a leftover branch ended with `branch_exists` and spent
+nothing. Run 4 completed with verdict `done`. The session again answered every gate
+(open point 6). Still open from it:
+
+1. **The pull request title is not a title.** Cut between words it is now the
+   prompt's first words ("The plugin example"). A title needs its own source: the
+   spec stage, or the person's input.
+2. **The escalated `pr` body has empty sections.** `## Acceptance checks` and
+   `## Steps` had nothing under them, and the summary was the prompt cut mid-sentence.
+3. **`done` can rest on greps alone.** With no build in the checks, the C++ tests the
+   change edited were never compiled, and the review still said `done` (a case of
+   open point 17).
+4. **The documented start clashes with a running daemon.** `delivery start --local`
+   is refused while `centurion serve` holds the database; without `--local` it works
+   (the README and the reference now say so).
+
 ## Alternatives considered
 
 - **A `{"per_run": true}` object with no repository.** Nothing would tie the
@@ -844,3 +871,7 @@ For the owner to decide before this ADR is accepted:
     section 3, outcome 3). Whether the denial of a read-only tool in a review should
     fail it is a decision about the merged ADR-0085, not about the delivery chain,
     which treats `blocked` as a failed step (section 7).
+19. The object form of the `process.exec` worktree grant (section 1) is accepted by
+    `process.exec` version 1, which ADR-0087 said refuses it, and the limits digest
+    does not change. The alternative is `process.exec` version 2 for the new form,
+    so a version 1 grant keeps meaning exactly what ADR-0087 accepted.

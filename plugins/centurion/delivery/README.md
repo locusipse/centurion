@@ -11,7 +11,7 @@ starting the chain.
 
 | Bundle | Does |
 |---|---|
-| `conductor` | The root run. First it checks that `branch` does not exist yet (`branch_exists` ends the run before any agent call), then spec, then the `spec` gate (approve commits the specification), plan, then the `plan` gate, then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It never pushes |
+| `conductor` | The root run. First it checks that `branch` does not exist yet (`branch_exists`, or `branch_unreadable` when the refs cannot be read, ends the run before any agent call), then spec, then the `spec` gate (approve commits the specification), plan, then the `plan` gate, then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It never pushes |
 
 | Stage | Does | Fails with | Grants it needs |
 |---|---|---|---|
@@ -71,6 +71,8 @@ centurion gate list RUN
 centurion gate approve RUN --gate spec        # then plan, and at the end pr; reject needs --reason
 centurion serve                               # continues a local run after each gate
 ```
+
+With `centurion serve` already running on the same database, start without `--local`: a `--local` start is refused while the daemon holds the database.
 
 The input is described by `delivery.conductor_input`: `prompt`, `shape` (`{name, instructions, template}`: a shape that
 needs no interview, the shape and the prompt together at most 40 KiB), `spec_path`, `branch`, `acceptance_checks` (1 to 8

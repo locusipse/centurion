@@ -818,7 +818,7 @@ supplies (they decide `done`), the check programs and the budget; a plain `run s
 default, so it is started with `delivery start`. Approving the `spec` gate commits the specification through
 `centurion.commit@1`; rejecting any gate ends the run with the reason. The first thing the run does is read the
 repository's refs: a branch that already exists (the leftover of a rejected or failed run) ends it with `branch_exists`
-before any agent call, so a restart spends nothing before it is refused. Before each stage the conductor compares the
+(`branch_unreadable` when the refs cannot be read) before any agent call, so a restart spends nothing before it is refused. Before each stage the conductor compares the
 recorded spend and the attempts and child runs it has reserved with the stage's worst case (`delivery.stage_bounds`) and
 goes to the `escalate` gate first when the stage might not fit, so no engine limit ends the run; approving an escalation
 presents the branch as it is with the verdict `escalated` and a pull-request body that starts with what failed. It drains
