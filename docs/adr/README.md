@@ -226,6 +226,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0088 — The workflow library: agent, parallel, phase and log over the agent activity and child runs](0088-the-workflow-library.md) (proposed; ratification pending)
 - [0089 — Gates, steering and the recorded workspace snapshot](0089-gates-steering-and-the-workspace-snapshot.md) (proposed; ratification pending)
 - [0091 — The delivery chain: conductor, stage workflows and their host contracts](0091-the-delivery-chain.md) (proposed; ratification pending)
+- [0093 — Centurion's store and the plan table](0093-centurions-store-and-the-plan-table.md) (proposed; ratification pending)
 
 
 ### Superseded by centurion-engine

@@ -325,7 +325,12 @@ on the message. What it holds:
   made with one attempt, so the count is a bound and not an estimate. The
   conductor compares it with the attempts the run has left before each stage.
 - **`render_plan`** is the plan as text for the `plan` gate, cut on a character
-  boundary at 12 KiB with a marker that says the full plan is in the history.
+  boundary at 12 KiB with a marker that names where the full plan is: `[plan cut
+  at N of M bytes; the full plan: centurion plan show <run> --revision R]`. The
+  record of the plan is Centurion's store, not the history
+  ([ADR-0093](0093-centurions-store-and-the-plan-table.md), proposed).
+  `delivery.store_plan(plan)` is the pure builder of the value that
+  `centurion.store@1` takes: closed keys, steps in position order.
 - **Findings** `{summary, findings}`: at most 64 findings, each `{severity:
   blocking | major | minor | nit, scope: build | plan, title, detail, path?,
   line?}`. A `path` is held to the plan's path rule. A finding blocks when its
@@ -432,7 +437,23 @@ through `centurion delivery start` (section 2), reads its input with
 `invalid_input` before any stage starts) and holds the union of the stages'
 grants: `agent.run` (models, efforts, the tools Read, Grep, Glob, Edit and Write,
 the per-call ceiling), `process.exec` in the root-run form (git and the check
-programs) and `workspace.changes`.
+programs), `workspace.changes` and `store.put` limited to the record `plan`
+(ADR-0093).
+
+**Recording the plan.** The plan is Centurion's data, so Centurion's store is its
+record ([ADR-0093](0093-centurions-store-and-the-plan-table.md), proposed). After
+the plan stage returns and `validate_plan` passes, `make_plan` calls
+`centurion.store@1` with the activity key `plan-r<revision>.store` and the input
+`{record = "plan", key = tostring(revision), value = delivery.store_plan(plan)}`.
+The write commits before the activity completes, is a no-op when the same
+revision is written again, and is refused as `record_conflict` when a different
+plan comes under the same key. A store that cannot be opened (a disabled store,
+a missing grant) ends the run with `store_unavailable`. Both codes come after
+the plan call spent. The plan also remains in the plan stage's result, in the
+store activity's input and in the call's effect-log input; these are by-products
+and nothing in Centurion reads them. Every `plan` gate adds the line `Recorded as
+plan revision R of run <run id>: centurion plan show <run id> --revision R`, with
+the run identifier taken from the store's result.
 
 **Input.** `prompt`, `shape` (`{name, instructions, template}`: only a shape that
 needs no interview, the shape and the prompt together at most 40 KiB),
@@ -469,9 +490,13 @@ supplies, each `argv[1]` a bare name from `check_programs`, never `git`),
    `<branch>/spec`); reject ends the run with `spec_rejected`.
 2. plan: the plan stage returns a validated plan (a malformed one ends the run
    with `invalid_plan`; its worst case must fit the attempts left after the
-   stage and the decide stage); `wf.changes`; the `plan` gate (a digest of at most
-   12 KiB; the full plan is in the history). Reject ends the run with
-   `plan_rejected`. The plan is not committed.
+   stage and the decide stage); the conductor records the validated revision in
+   Centurion's store through `centurion.store@1` (a store that cannot be written ends
+   the run with `store_unavailable`, a different plan under the same revision with
+   `record_conflict`); `wf.changes`; the `plan` gate (a digest of at most 12 KiB
+   and the line naming the run and revision to read with `centurion plan show`).
+   Reject ends the run with `plan_rejected`. The plan is not committed to the
+   branch.
 3. rounds: build, then the acceptance checks on the whole tree (one
    `centurion.check@1` call each), then review, then decide. The review is
    skipped when the build did not complete or a step failed after its fix
@@ -520,6 +545,11 @@ round is eight calls, 4 USD at 0.5 USD a call, so a small budget escalates befor
 the build. The fix is a lower `max_call_usd`, not a higher budget. The attempt count
 reserves each stage's worst case and never gives it back, so a run that rarely
 needs its fix passes escalates earlier than the engine would fail it.
+
+The plan stage's bound also holds the store write: each plan revision's
+`centurion.store@1` call is one attempt (`STORE_ATTEMPTS = 1`) inside
+`stage_bounds('plan')`, reserved for every revision and never given back, and the
+plan's `attempts_left` accounts for it. The write costs no USD.
 
 The two reads that name the committed paths (section 3), one before the escalate
 gate and one before the `pr` gate, are attempts too, and they come after the last
@@ -875,3 +905,11 @@ For the owner to decide before this ADR is accepted:
     `process.exec` version 1, which ADR-0087 said refuses it, and the limits digest
     does not change. The alternative is `process.exec` version 2 for the new form,
     so a version 1 grant keeps meaning exactly what ADR-0087 accepted.
+20. The pull request body and the review still take `plan_summary` from the
+    conductor's state, not from the store (ADR-0093 open point 6).
+21. The plan's record moved to Centurion's store (section 5,
+    [ADR-0093](0093-centurions-store-and-the-plan-table.md)). Steering notes, gate
+    reasons, review findings and verdicts, decide decisions and the pull request text
+    are still only in the engine's history and effect log; each needs its own record
+    ADR (ADR-0093 section 6), and the owner may judge that not enough for a first
+    merge.
