@@ -281,6 +281,28 @@ public:
     return out;
   }
 
+  /// Removes the `.git` file of every linked worktree of the shared repository: what a run's agents left there can no longer be
+  /// read by git, as when the disk fails or a person deletes it.
+  void break_worktrees() const {
+    auto const listed = git("worktree list --porcelain");
+    auto       lines  = std::istringstream{listed};
+    auto       line   = std::string{};
+    auto       first  = true;
+    while (std::getline(lines, line)) {
+      if (!line.starts_with("worktree ")) {
+        continue;
+      }
+      if (first) {
+        first = false;
+        continue;
+      }
+      auto error = std::error_code{};
+      fs::remove(fs::path{line.substr(9)} / ".git", error);
+      REQUIRE_FALSE(error);
+    }
+    REQUIRE_FALSE(first);
+  }
+
   /// The one pending gate, which must be named @p name.
   [[nodiscard]] auto only_gate(std::string const& run, std::string_view name) const -> gate_row {
     auto const gates = pending(run);
@@ -678,6 +700,69 @@ TEST_CASE("the attempt bound escalates before the round that would pass it", "[d
   CHECK(string_at(finished, "/result/verdict") == "escalated");
   CHECK(string_at(finished, "/result/pr_body").contains("- open blocking finding [build]: The file is wrong"));
   CHECK(int_at(finished, "/result/rounds") == 1);
+#endif
+}
+
+// The conductor reads the worktree before the escalate and pr gates. A reply of git_failed or no_worktree is no snapshot: after
+// the specification was committed it must end the run by name, not render "No worktree yet" and ask a gate that names no path.
+constexpr auto remove_git_then_fail =
+    std::string_view{R"([{"name":"files-exist","argv":["sh","-c","rm -f .git; test -f one.txt"]}])"};
+
+TEST_CASE("a worktree git cannot read before the escalate gate ends the run by name once the spec is committed",
+          "[delivery][chain][paths]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  // The acceptance check removes the worktree's `.git`: the snapshot before the escalate gate replies git_failed.
+  auto const run = string_at(space.start(conductor_input("broken-forever", R"(,"max_rounds":1)", remove_git_then_fail)), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  auto const ended = space.answer(run, "plan", true);
+  REQUIRE(status_of(ended) == "failed");
+  CHECK(string_at(ended, "/error/code") == "workspace_unavailable");
+  CHECK(string_at(ended, "/error/message").contains("git_failed"));
+  CHECK(string_at(ended, "/error/message").contains("feat/chain"));
+  CHECK(space.pending(run).empty());
+  CHECK(space.git("log --format=%s feat/chain") == "docs: add the specification\ninit");
+#endif
+}
+
+TEST_CASE("a worktree git cannot read before the pr gate ends the run by name, with no pull request text that names no path",
+          "[delivery][chain][paths]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("broken-forever", R"(,"max_rounds":1)")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  static_cast<void>(space.only_gate(run, "escalate"));
+  // The person approves the escalation; by then the worktree can no longer be read, so the pr gate would show head none and no
+  // paths.
+  space.break_worktrees();
+  auto const ended = space.answer(run, "escalate", true);
+  REQUIRE(status_of(ended) == "failed");
+  CHECK(string_at(ended, "/error/code") == "workspace_unavailable");
+  CHECK(string_at(ended, "/error/message").contains("before the pr gate"));
+  CHECK(space.pending(run).empty());
+#endif
+}
+
+TEST_CASE("the reads that name the committed paths are held back from the attempt budget, so a run never passes it",
+          "[delivery][chain][bounds]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  // A round reserves 47 attempts (spec 5, plan 5, build 24, acceptance 1, review 8, decide 4). With exactly 47 the run would
+  // reach the pr gate, and the one read that names the committed paths before it would be the 48th attempt. Two reads (the
+  // escalate and the pr gate) are held back, so the decide stage does not fit and the run escalates before it.
+  auto const run = string_at(space.start(conductor_input("happy", R"(,"attempt_budget":47)")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const gate = space.only_gate(run, "escalate");
+  CHECK(gate.summary_.contains("the decide stage needs up to 4 attempts with 43 used and 2 held for reading the committed paths, "
+                               "over the 47 the run may use"));
+  REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
+  auto const finished = space.answer(run, "pr", true);
+  REQUIRE(status_of(finished) == "completed");
+  CHECK(string_at(finished, "/result/verdict") == "escalated");
+  // 43 reserved and two reads: 45 of the 47.
+  CHECK(count_of(space.effects(), "paths committed since the base") <= 2);
 #endif
 }
 
