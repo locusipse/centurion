@@ -443,7 +443,10 @@ normalized input with its defaults, or `nil` and a message),
 `delivery.stage_bounds(stage, opts)` (the most calls, attempts and child runs a
 stage uses), `delivery.rework_findings(state)` (the findings that send a round back,
 validated, so a rework never starts from nothing), `delivery.render_pr(state)` (the
-title and the body of the pull request, an escalated one starting with what failed),
+title and the body of the pull request, an escalated one starting with what failed; the
+title is the prompt's first line cut at 72 bytes between words),
+`delivery.cut_words(text, max)` (cuts to `max` bytes between words on a character boundary
+and drops the spaces, commas, semicolons and colons the cut leaves),
 `delivery.clean_text(text, max, fallback?)` (cuts to `max` bytes first, then drops control
 characters, so it is cheap on any text) and `delivery.note_text(note)`.
 

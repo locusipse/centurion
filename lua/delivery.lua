@@ -159,6 +159,34 @@ function delivery.cut(text, max)
   return string.sub(text, 1, keep)
 end
 
+-- @p text cut to at most @p max bytes between words, on a character boundary: when the cut falls inside a word that word goes
+-- too, and the spaces, commas, semicolons and colons the cut leaves at the end go with it. A text of one word that no space
+-- breaks is cut at @p max like delivery.cut does. Meant for a short line, such as a title.
+function delivery.cut_words(text, max)
+  if #text <= max then
+    return text
+  end
+  local kept = delivery.cut(text, max)
+  if string.byte(text, #kept + 1) ~= 32 then
+    local stop = #kept
+    while stop > 0 and string.byte(kept, stop) ~= 32 do
+      stop = stop - 1
+    end
+    if stop > 0 then
+      kept = string.sub(kept, 1, stop - 1)
+    end
+  end
+  local last = #kept
+  while last > 0 do
+    local byte = string.byte(kept, last)
+    if byte ~= 32 and byte ~= 44 and byte ~= 58 and byte ~= 59 then
+      break
+    end
+    last = last - 1
+  end
+  return string.sub(kept, 1, last)
+end
+
 -- @p text cut to @p max bytes, with a marker that says how long it was when it was cut.
 local function bounded(text, max)
   if #text <= max then
@@ -1435,7 +1463,7 @@ end
 -- The title and body of the pull request the last gate presents, from what the run did. `state`: prompt, branch, head,
 -- verdict ("done" or "escalated"), reason, rounds, spend_usd, spec_path, plan_summary, acceptance ({name, passed}), steps
 -- ({id, passed, commit?}), blocking (open blocking findings), review_summary and files (paths). An escalated body starts
--- with what failed. The body is at most 14000 bytes and the title one line of at most 72. It is untrusted text. The body names
+-- with what failed. The body is at most 14000 bytes and the title one line of at most 72 bytes, cut between words (delivery.cut_words). It is untrusted text. The body names
 -- every path of `files` (the most a gate names: LISTED_PATHS) whatever the other parts hold: the parts before the list are cut
 -- to 4500 bytes and the parts after it to what is left, so only they are cut.
 function delivery.render_pr(state)
@@ -1445,7 +1473,7 @@ function delivery.render_pr(state)
     stop = stop + 1
   end
   first = string.sub(first, 1, stop - 1)
-  local title = delivery.clean_text(delivery.cut(first, 72), 72, "Change by the delivery chain")
+  local title = delivery.clean_text(delivery.cut_words(first, 72), 72, "Change by the delivery chain")
   if regex.find(title, [=[[\t]]=]) then
     title = "Change by the delivery chain"
   end

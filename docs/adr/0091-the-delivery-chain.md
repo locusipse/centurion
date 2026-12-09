@@ -490,7 +490,10 @@ supplies, each `argv[1]` a bare name from `check_programs`, never `git`),
    not, escalate; a spec or plan stage that did not complete ends the run with the
    stage's own code.
 4. `pr`: `wf.changes`, then the gate shows the branch, its head and the title and
-   body of `delivery.render_pr`, which names every changed path (the same limit). Approve completes the run with `{actor, verdict,
+   body of `delivery.render_pr`, which names every changed path (the same limit). The
+   title is the first line of the prompt in at most 72 bytes, cut between words by
+   `delivery.cut_words` (never in the middle of a word or of a UTF-8 character; one word
+   that nothing breaks is cut at 72). Approve completes the run with `{actor, verdict,
    branch, head, pr_title, pr_body, rounds, plan_revisions, spend_usd, reason?,
    files}`; reject ends it with `pr_rejected`. The workflow never fetches or
    pushes, and the effect log of every test shows no git call but
