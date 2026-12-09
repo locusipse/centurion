@@ -260,6 +260,17 @@ on the message. What it holds:
   value has a bound (a task prompt 40 KiB, with the shape together; notes at most
   4 of 1 KiB; `max_call_usd` above 0 and at most 20; `fix_rounds` 0 to 3; a
   program list without `git`).
+- **`clean_text(text, max, fallback?)`** turns any text into text a gate, a
+  pull-request body or a note can carry: cut to `max` bytes on a character
+  boundary, then without control characters (a line feed and a tab stay), and
+  only its ASCII if what was kept is not UTF-8. Blank text becomes `fallback`.
+  It cuts first and cleans in one pass of `regex`, because the engine charges
+  every library call by the size of its string arguments (engine ADR-0007): a
+  loop over the bytes of a text costs the square of its length, and a text over
+  about 4 KB used the whole instruction budget of an evaluation. The cost is
+  linear in `max`, and no byte past `max` is read. Because the cut comes first,
+  control characters inside the first `max` bytes shorten the result.
+  `note_text(note)` is `clean_text(note, 1000, "")` with `nil` for nothing left.
 
 ### 5. The contracts of the stages and the conductor
 
@@ -386,7 +397,7 @@ reserves each stage's worst case and never gives it back, so a run that rarely
 needs its fix passes escalates earlier than the engine would fail it.
 
 **Steering** is drained before each stage (spec, plan, build, review, decide) and
-the last four notes, each cleaned and cut to 1000 bytes, go into the stage's input as
+the last four notes, each cut to 1000 bytes and cleaned, go into the stage's input as
 `notes`. Signals reach the root run only, so a note is not read between the steps of
 a build (a gap against PRD R59).
 
@@ -435,9 +446,9 @@ the build; `review_model` haiku at `low` (runs 1 to 3) and sonnet at `low` (run 
 
 | Run | Reached | Ended | Recorded spend | Why |
 |---|---|---|---|---|
-| 1 | the snapshot before the `spec` gate | `lua_runtime_error` | none (the spec stage used 0.1243) | `delivery.clean_text` ran out of the instruction budget (defect 1) |
+| 1 | the snapshot before the `spec` gate | `lua_runtime_error` | none (the spec stage used 0.1243) | `delivery.clean_text` ran out of the instruction budget; cut first and cleaned in one pass since (section 4) |
 | 2 | the `pr` gate, verdict `escalated` | cancelled by the session at the `pr` gate | 0.1639 | The build's worst case, 4 USD, did not fit the 3.5 USD budget |
-| 3 | the `pr` gate, verdict `escalated` | cancelled by the session at the `pr` gate | 3.3433 | The haiku step review was `blocked` (defect 3) |
+| 3 | the `pr` gate, verdict `escalated` | cancelled by the session at the `pr` gate | 3.3433 | The haiku step review was `blocked` (defect 2) |
 | 4 | the `pr` gate, verdict `done` | left at the `pr` gate for the owner | 0.5659 | Round 1 passed with no fix pass |
 
 Run 1 used a conductor with the unmodified bundle, and failed. Runs 2 to 4 used a
@@ -492,18 +503,7 @@ Run 1 ended before its gate. No gate was rejected and no steering note was sent.
 
 **What failed or surprised.**
 
-1. **`delivery.clean_text` cannot clean a gate's text** (run 1; a defect). It
-   loops `string.byte(text, index)` over the whole text. The engine charges one
-   instruction per 16 bytes of every string argument of every library call
-   (engine ADR-0007), so the loop costs about `bytes * bytes / 16`
-   instructions: a text of about 4000 bytes uses the whole 1,000,000-instruction
-   budget of an evaluation, and the gate texts are up to 15,000 bytes. The
-   conductor's `ask` calls it on every gate text, so a real snapshot fails the
-   run with a bare `lua_runtime_error`. The offline tests use texts of a few
-   hundred bytes and did not see it. The cleaning needs one `regex.gsub` and no
-   loop; the fix is its own Red-test commit, with a test whose gate text is
-   over 8 KiB.
-2. **The worktree and the first commit** (runs 2 to 4; a defect). The agent
+1. **The worktree and the first commit** (runs 2 to 4; a defect). The agent
    activity makes the worktree with `core.symlinks=false`, so a tracked symlink
    (here `CLAUDE.md`) is a plain file there and shows as a type change. The
    snapshot at the `spec` gate does not list it, and `git add -A` in
@@ -511,7 +511,7 @@ Run 1 ended before its gate. No gate was rejected and no steering note was sent.
    `CLAUDE.md` from a symlink to a short plain file. The commit must not include
    what the gate did not show; the fix is its own Red-test commit (a repository
    with a tracked symlink).
-3. **A denied tool turns the whole call `blocked`** (run 3). The haiku step
+2. **A denied tool turns the whole call `blocked`** (run 3). The haiku step
    review, a read-only call with `Read`, `Grep` and `Glob`, was denied one `Grep`
    use and still returned an answer, but ADR-0085's rule that `blocked` beats
    every other outcome made the call fail and the build stage with it
@@ -523,13 +523,13 @@ Run 1 ended before its gate. No gate was rejected and no steering note was sent.
    empty. Whether a lone denial of a read tool should fail a review, and whether
    an escalation should commit or say that the worktree holds uncommitted work,
    are for the owner.
-4. **Escalation before the engine limit works, and is pessimistic** (run 2).
+3. **Escalation before the engine limit works, and is pessimistic** (run 2).
    After 0.1639 USD spent the conductor refused a build of two steps that
    might cost 8 calls at 0.5 USD and went to the `escalate` gate before any
    engine limit. Run 3 recorded 3.3433 USD for a build that spent 0.12 USD,
    because a failed stage counts its worst case (section 5, bounds). Both are as
    designed and are open point 11.
-5. **The escalated pull-request text is thin before a build.** With no round
+4. **The escalated pull-request text is thin before a build.** With no round
    run, "Acceptance checks" and "Steps" are empty headings and the failing list
    says "nothing recorded as failing".
 

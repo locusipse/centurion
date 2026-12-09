@@ -1,7 +1,8 @@
 -- A test bundle for centurion.delivery (ADR-0091 section 4): it calls one function of the module for each case of its input
 -- and completes with what each returned, so a table of cases runs in one run. It needs no capability.
 -- Input: {"fn": "<name>", "cases": [{"a": ..., "b": ...}, ...]}. A case is called as fn(a, b). `fn` is "schemas" for the
--- encoded size of each schema, which takes no cases.
+-- encoded size of each schema, which takes no cases. A case's `raw`, a list of byte values, is appended to its `a` after the
+-- JSON is decoded, so a case can hold text that is not UTF-8.
 
 local delivery = require("centurion.delivery")
 local input = json.decode(workflow.input())
@@ -21,6 +22,11 @@ end
 
 local results = {}
 for index, case in ipairs(input.cases) do
+  if case.raw then
+    for _, byte in ipairs(case.raw) do
+      case.a = case.a .. string.char(byte)
+    end
+  end
   local ok, first, second = pcall(fn, case.a, case.b)
   if not ok then
     results[index] = { raised = tostring(first) }

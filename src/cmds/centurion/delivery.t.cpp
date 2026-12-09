@@ -946,12 +946,15 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
       "clean_text", cases_of({R"({"a":"a\u0000b\u001bc\td\ne","b":100})", R"({"a":"   ","b":10,"c":"x"})",
                               std::format(R"({{"a":"{}","b":10}})", std::string(50, 'y')),
                               std::format(R"({{"a":"{}","b":15000}})", big), std::format(R"({{"a":"{}","b":7999}})", accents),
-                              std::format(R"({{"a":"\u0001{}","b":100}})", std::string(30000, 'z'))}));
+                              std::format(R"({{"a":"\u0001{}","b":100}})", std::string(30000, 'z')),
+                              // Not UTF-8: only the ASCII stays, in a text too long for a loop over its bytes.
+                              std::format(R"({{"a":"{}\u0002y","b":12000,"raw":[255,254,65]}})", std::string(10000, 'q'))}));
   CHECK(string_at(cleaned, "/result/results/0/value") == "abc\td\ne");
   CHECK(string_at(cleaned, "/result/results/2/value") == std::string(10, 'y'));
   CHECK(string_at(cleaned, "/result/results/3/value") == std::string(15000, 'b'));
   CHECK(string_at(cleaned, "/result/results/4/value").size() == 7998);
   CHECK(string_at(cleaned, "/result/results/5/value") == std::string(99, 'z'));
+  CHECK(string_at(cleaned, "/result/results/6/value") == std::string(10000, 'q') + "yA");
 
   auto const pr = space.module(
       "render_pr",

@@ -429,7 +429,8 @@ normalized input with its defaults, or `nil` and a message),
 stage uses), `delivery.rework_findings(state)` (the findings that send a round back,
 validated, so a rework never starts from nothing), `delivery.render_pr(state)` (the
 title and the body of the pull request, an escalated one starting with what failed),
-`delivery.clean_text(text, max, fallback?)` and `delivery.note_text(note)`.
+`delivery.clean_text(text, max, fallback?)` (cuts to `max` bytes first, then drops control
+characters, so it is cheap on any text) and `delivery.note_text(note)`.
 
 ## Run the examples
 

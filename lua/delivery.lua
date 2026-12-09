@@ -1180,22 +1180,26 @@ delivery.CHILD_CEILING = 64
 local CONDUCTOR_ATTEMPTS = 4
 delivery.CONDUCTOR_ATTEMPTS = CONDUCTOR_ATTEMPTS
 
--- @p text without control characters (a line feed and a tab stay), cut to @p max bytes. Text that is not UTF-8 keeps only
--- its ASCII. Blank text becomes @p fallback (default "(none)"), so the result always passes a one-line or multiline text
--- rule that wants at least one character.
+-- @p text cut to @p max bytes (on a character boundary) and then without control characters (a line feed and a tab stay).
+-- Text that is not UTF-8 keeps only its ASCII. Blank text becomes @p fallback (default "(none)"), so the result always passes a
+-- one-line or multiline text rule that wants at least one character.
+-- The engine charges every library call by the size of its string arguments (engine ADR-0007), so a loop over the bytes costs the
+-- square of the length. The text is cut first, so no byte past @p max is read, and cleaned in one pass of RE2: linear in @p max.
 function delivery.clean_text(text, max, fallback)
   if type(text) ~= "string" then
     text = ""
   end
-  local keep_all = utf8.len(text) ~= nil
-  local out = {}
-  for index = 1, #text do
-    local byte = string.byte(text, index)
-    if byte == 9 or byte == 10 or (byte >= 32 and byte ~= 127 and (byte < 128 or keep_all)) then
-      out[#out + 1] = string.char(byte)
+  local cut = delivery.cut(text, max)
+  local cleaned
+  if utf8.len(cut) ~= nil then
+    cleaned = regex.gsub(cut, [=[[\x00-\x08\x0b-\x1f\x7f]+]=], "")
+  else
+    local runs = {}
+    for run in regex.gmatch(cut, [=[[\t\n\x20-\x7e]+]=]) do
+      runs[#runs + 1] = run
     end
+    cleaned = table.concat(runs)
   end
-  local cleaned = delivery.cut(table.concat(out), max)
   if regex.find(cleaned, [[\S]]) == nil then
     return fallback or "(none)"
   end
