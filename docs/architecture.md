@@ -375,6 +375,24 @@ Human gates have engine support: durable pause, resume and cancel; the
 `workflow.interact` call and CLI `interaction list` / `answer`; signals
 (`workflow.receive`, `lua-5.5-v9`); and durable timers (`lua-5.5-v8`).
 
+The `gate` and `steer` commands (`src/cmds/centurion/gates.cpp`,
+[ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md)) are thin over
+what the engine has, and change nothing in it:
+
+- `gate list` and `gate approve|reject` use the daemon's `interaction.list`,
+  `run.get` and `interaction.answer` through `engine::client` when
+  `transport::served_by` finds a daemon, and the runtime's interaction and
+  workflow repositories in-process otherwise. The run tree is found by walking
+  each pending interaction's run up its `parent_run_id`, so the daemon needs no
+  tree operation. An answer carries a request key, so the request ledger holds
+  the principal.
+- `steer` calls `runtime::signal` in this process: the engine has no
+  `run.signal` operation on the wire. Every action reaching a run through the
+  daemon is R76, which this falls short of until the engine adds one.
+- The engine's own `interaction answer` and `run signal` remain: they take any
+  text for any interaction, so they are a way around the gate commands until the
+  engine has a rule about which principal may take which action (R75).
+
 ## Parked designs
 
 Not being built. Ideas recorded so far for **workflows in C++ and other

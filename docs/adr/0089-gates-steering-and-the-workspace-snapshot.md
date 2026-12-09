@@ -109,10 +109,11 @@ an answer cannot land on the next gate if the one it named was settled.
 
 ### 3. Listing across the run tree
 
-`centurion gate list <run> [--json]` lists the pending interactions of the
-run's whole tree: it lists interactions without a run filter and keeps those
-whose root run is the run named, resolved through `run.get`, or reads the
-in-process repository. Each row has the id, the run, the gate name and the
+`centurion --json gate list <run>` (the global `--json` goes before the command
+words) lists the pending interactions of the run's whole tree: it lists
+interactions without a run filter and keeps those whose run is the run named or
+lies below it, found by walking `parent_run_id` through `run.get` (or the
+in-process repository). Each row has the id, the run, the gate name and the
 summary. A pending interaction that is not a gate is marked as such, not
 hidden. `run watch` shows `Awaiting gate <name> (<interaction id>)`.
 

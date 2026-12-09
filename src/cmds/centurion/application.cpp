@@ -171,6 +171,35 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
       !added) {
     return std::unexpected(std::move(added.error()));
   }
+  application.describe({"gate"}, "list and answer the gates a run waits at (ADR-0089)");
+  auto const key = engine::cli::option_spec{.name_ = "key", .help_ = "idempotency key (default: a new one)"};
+  auto const gate_option =
+      engine::cli::option_spec{.name_ = "gate", .help_ = "with a run: the gate's name, to pick one of several"};
+  for (auto command :
+       {engine::cli::command{.path_        = {"gate", "list"},
+                             .help_        = "list the pending gates in a run's tree (--json for JSON)",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .handler_     = engine::commands::bind(base, gate_list)},
+        engine::cli::command{.path_        = {"gate", "approve"},
+                             .help_        = "approve a gate by interaction id, or by run when exactly one gate is pending",
+                             .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
+                             .options_ = {gate_option, {.name_ = "note", .help_ = "an optional note, sent as the reason"}, key},
+                             .handler_ = engine::commands::bind(base, gate_approve)},
+        engine::cli::command{.path_        = {"gate", "reject"},
+                             .help_        = "reject a gate with a reason, addressed as approve is",
+                             .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
+                             .options_ = {gate_option, {.name_ = "reason", .help_ = "why the gate is rejected (required)"}, key},
+                             .handler_ = engine::commands::bind(base, gate_reject)},
+        engine::cli::command{
+            .path_        = {"steer"},
+            .help_        = "send a steering note to a run as the centurion.steer signal",
+            .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}, {.name_ = "note", .help_ = "the note"}},
+            .options_     = {key},
+            .handler_     = engine::commands::bind(base, steer)}}) {
+    if (auto added = application.add(std::move(command)); !added) {
+      return std::unexpected(std::move(added.error()));
+    }
+  }
   auto added =
       application.add(engine::cli::command{.path_    = {"version"},
                                            .help_    = "print the versions this binary was built from",

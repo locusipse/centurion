@@ -63,7 +63,9 @@ Checklist for agent calls in a bundle:
   any answer that is not an approval rejects. It is sequential only, allowed in
   child runs, has no expiry, and needs a run deadline that covers the human
   wait (the default 30 minutes is absolute). `wf.steering()` returns the notes
-  sent to the run; the conductor, the root run, drains it between stages.
+  sent to the run; the conductor, the root run, drains it between stages. A
+  person answers with `centurion gate approve|reject` and steers with
+  `centurion steer`; you and any skill that watches a run never do.
   Details and checks:
   [Lua reference](references/lua.md#gates-and-steering),
   [validation](references/validation.md#check-a-bundle-that-uses-gates-and-steering).

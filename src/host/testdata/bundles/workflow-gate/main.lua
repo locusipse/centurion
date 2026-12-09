@@ -63,6 +63,29 @@ modes["child"] = function()
   return wf.finish({ child_status = status, child = json.decode(body) })
 end
 
+-- Two gates in two child runs at once, in one tree: a run id alone cannot say which to answer.
+modes["children"] = function()
+  workflow.children("phase-0.gate-group", {
+    workflow = "workflow-gate-child@1",
+    items = {
+      { key = "item-1", input = json.encode({ name = "alpha" }) },
+      { key = "item-2", input = json.encode({ name = "beta" }) },
+    },
+    concurrency = 2,
+    on_failure = "collect_all",
+    grants = {},
+  })
+  local _, first = workflow.child_result("phase-0.gate-group", "item-1")
+  local _, second = workflow.child_result("phase-0.gate-group", "item-2")
+  return wf.finish({ alpha = json.decode(first), beta = json.decode(second) })
+end
+
+-- An interaction that is not a gate: a plain question that a gate command must not answer.
+modes["plain"] = function()
+  local text = workflow.interact("phase-0.plain-1", json.encode({ version = 1, type = "question", prompt = "plain question" }))
+  return wf.finish({ text = text })
+end
+
 -- A gate, then an agent call: a run deadline that passed while the gate was open ends the run at the call.
 modes["deadline"] = function()
   local approved = wf.gate("slow", "answer after the run deadline")

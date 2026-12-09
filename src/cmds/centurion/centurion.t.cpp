@@ -13,6 +13,7 @@ import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.engine.transport;
 import centurion.engine.version;
 import centurion.host;
 import centurion.host.agent_capability;
@@ -1528,6 +1529,384 @@ TEST_CASE("a gate held open past the run deadline ends the run at the next agent
   CHECK(text_field(doc, "/status") == "failed");
   CHECK(text_field(doc, "/error/code") == "run_deadline_exceeded");
   CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The gate and steer commands (ADR-0089 sections 2 to 6), on the local path and through an in-test daemon.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// The one pending gate of the principal's runs.
+auto only_gate(agent_bench const& bench) -> pending_question {
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  return questions.front();
+}
+
+} // namespace
+
+TEST_CASE("gate list shows the gates of a run tree and approve by interaction id completes the run",
+          "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"flow"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const gate    = only_gate(bench);
+
+  auto const listed = bench.cli({"--json", "gate", "list", run});
+  INFO(listed.out_ << listed.err_);
+  REQUIRE(listed.code_ == 0);
+  auto const rows = parsed(listed);
+  CHECK(text_field(rows, "/0/id") == gate.id_);
+  CHECK(text_field(rows, "/0/run_id") == run);
+  CHECK(text_field(rows, "/0/gate") == "review");
+  CHECK(text_field(rows, "/0/summary") == "Review the plan before the build step");
+  CHECK_FALSE(rows.root().at_pointer("/1").has_value());
+  auto const text = bench.cli({"gate", "list", run});
+  CHECK(text.out_.contains(gate.id_ + "  run " + run + "  gate review   Review the plan before the build step"));
+
+  auto const approved = bench.cli({"gate", "approve", gate.id_, "--key", "k-1"});
+  INFO(approved.out_ << approved.err_);
+  REQUIRE(approved.code_ == 0);
+  CHECK(approved.out_.contains("approve  answered"));
+  CHECK(approved.out_.contains("is runnable"));
+
+  // The same key and the same answer replay. Another key for the same answer settles nothing and is refused.
+  auto const replayed = bench.cli({"gate", "approve", gate.id_, "--key", "k-1"});
+  INFO(replayed.out_ << replayed.err_);
+  CHECK(replayed.code_ == 0);
+  CHECK(replayed.out_.contains("replayed"));
+  auto const again = bench.cli({"gate", "approve", gate.id_, "--key", "k-2"});
+  CHECK(again.code_ == 1);
+  CHECK(again.err_.contains("already answered"));
+
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "approve");
+  // `by` is the principal, and the answer names the interaction it settled.
+  CHECK(text_field(doc, "/result/result/by_claimed") == "local");
+  CHECK(text_field(doc, "/result/result/interaction_id") == gate.id_);
+  CHECK(bench.cli({"--json", "gate", "list", run}).out_ == "[]\n");
+#endif
+}
+
+TEST_CASE("gate reject carries its reason to the workflow, and approve may carry a note", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"flow"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const gate    = only_gate(bench);
+
+  // A reject needs its reason, and a reason is not empty; nothing is answered by either refusal.
+  CHECK(bench.cli({"gate", "reject", gate.id_}).code_ == 2);
+  CHECK(bench.cli({"gate", "reject", gate.id_, "--reason", ""}).code_ == 2);
+  CHECK(bench.cli({"gate", "approve", gate.id_, "--gate", "Bad Name"}).code_ == 2);
+  CHECK(bench.cli({"gate", "approve", gate.id_, "--gate", "other"}).code_ == 2);
+  CHECK(pending_questions(bench).size() == 1);
+
+  auto const rejected = bench.cli({"--json", "gate", "reject", gate.id_, "--reason", "too risky"});
+  INFO(rejected.out_ << rejected.err_);
+  REQUIRE(rejected.code_ == 0);
+  auto const done = parsed(rejected);
+  CHECK(text_field(done, "/decision") == "reject");
+  CHECK(text_field(done, "/gate") == "review");
+  CHECK(text_field(done, "/id") == gate.id_);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(R"("approved":false)"));
+  CHECK(text_field(doc, "/result/result/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/reason") == "too risky");
+  CHECK(text_field(doc, "/result/result/by_claimed") == "local");
+  CHECK(launches(bench.log_) == 1);
+
+  auto second = agent_bench{};
+  install_gate_test(second);
+  auto const next = text_field(parsed(second.start("workflow-gate", R"({"mode":"flow"})")), "/id");
+  REQUIRE(second.cli({"gate", "approve", next, "--note", "looks fine"}).code_ == 0);
+  auto const noted = parsed(settle(second, next));
+  CHECK(text_field(noted, "/result/result/decision") == "approve");
+  CHECK(text_field(noted, "/result/result/reason") == "looks fine");
+#endif
+}
+
+// A stale id names a settled gate. It is refused and never lands on the gate that came next.
+TEST_CASE("an id for a settled gate is refused and does not answer the next gate", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"steer"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const first   = only_gate(bench);
+  REQUIRE(bench.cli({"gate", "approve", first.id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+
+  auto const second = only_gate(bench);
+  REQUIRE(second.id_ != first.id_);
+  CHECK(second.prompt_ == "[gate two] second stop");
+  auto const same = bench.cli({"gate", "approve", first.id_, "--key", "stale-1"});
+  INFO(same.out_ << same.err_);
+  CHECK(same.code_ == 1);
+  auto const other = bench.cli({"gate", "reject", first.id_, "--reason", "late", "--key", "stale-2"});
+  INFO(other.out_ << other.err_);
+  CHECK(other.code_ == 1);
+  CHECK(only_gate(bench).id_ == second.id_);
+
+  // The run id resolves to the one gate that is pending and says which id it took.
+  auto const byrun = bench.cli({"gate", "approve", run});
+  INFO(byrun.out_ << byrun.err_);
+  REQUIRE(byrun.code_ == 0);
+  CHECK(byrun.out_.contains("resolved gate two to interaction " + second.id_));
+  auto const doc = parsed(settle(bench, run));
+  CHECK(text_field(doc, "/status") == "completed");
+#endif
+}
+
+TEST_CASE("a run id resolves across child runs only when exactly one gate matches", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"children"})"));
+  auto const root    = text_field(waiting, "/id");
+  auto const all     = pending_questions(bench);
+  REQUIRE(all.size() == 2);
+
+  // Two gates in the tree: a bare run id and a name that matches neither are usage errors, and nothing is answered.
+  auto const ambiguous = bench.cli({"gate", "approve", root});
+  INFO(ambiguous.out_ << ambiguous.err_);
+  CHECK(ambiguous.code_ == 2);
+  CHECK(ambiguous.err_.contains(all.front().id_));
+  CHECK(ambiguous.err_.contains(all.back().id_));
+  CHECK(ambiguous.err_.contains("gate alpha"));
+  CHECK(ambiguous.err_.contains("gate beta"));
+  CHECK(bench.cli({"gate", "approve", root, "--gate", "gamma"}).code_ == 2);
+  CHECK(pending_questions(bench).size() == 2);
+  auto const tree = parsed(bench.cli({"--json", "gate", "list", root}));
+  CHECK(text_field(tree, "/0/gate") == "alpha");
+  CHECK(text_field(tree, "/1/gate") == "beta");
+  CHECK(text_field(tree, "/0/run_id") != root);
+
+  auto const named = bench.cli({"gate", "approve", root, "--gate", "alpha"});
+  INFO(named.out_ << named.err_);
+  REQUIRE(named.code_ == 0);
+  CHECK(named.out_.contains("resolved gate alpha to interaction"));
+  auto const left = only_gate(bench);
+  CHECK(left.prompt_.contains("[gate beta]"));
+  // One gate left in the tree: the run id alone resolves it.
+  auto const rest = bench.cli({"gate", "reject", root, "--reason", "no"});
+  INFO(rest.out_ << rest.err_);
+  REQUIRE(rest.code_ == 0);
+  auto const doc = parsed(settle(bench, root));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/alpha/decision") == "approve");
+  CHECK(text_field(doc, "/result/result/beta/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/beta/reason") == "no");
+  // Nothing is pending now.
+  CHECK(bench.cli({"gate", "approve", root}).code_ == 2);
+#endif
+}
+
+TEST_CASE("an interaction that is not a gate is listed as such and never answered by a gate command",
+          "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"plain"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const plain   = only_gate(bench);
+  auto const listed  = parsed(bench.cli({"--json", "gate", "list", run}));
+  CHECK(text_field(listed, "/0/id") == plain.id_);
+  CHECK(listed.root().at_pointer("/0/gate")->type() == engine::json::value_type::null);
+  CHECK(text_field(listed, "/0/prompt") == "plain question");
+  CHECK(bench.cli({"gate", "list", run}).out_.contains("not a gate (question)   plain question"));
+  auto const refused = bench.cli({"gate", "approve", plain.id_});
+  INFO(refused.out_ << refused.err_);
+  CHECK(refused.code_ == 2);
+  CHECK(refused.err_.contains("not a gate"));
+  CHECK(bench.cli({"gate", "approve", run}).code_ == 2);
+  CHECK(only_gate(bench).id_ == plain.id_);
+#endif
+}
+
+TEST_CASE("another principal sees no gate and answers none", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run  = text_field(parsed(bench.start("workflow-gate", R"({"mode":"flow"})")), "/id");
+  auto const gate = only_gate(bench);
+  auto const list = bench.cli({"--principal", "mallory", "gate", "list", run});
+  CHECK(list.code_ == 1);
+  CHECK(list.err_.contains("not found"));
+  CHECK(bench.cli({"--principal", "mallory", "gate", "approve", run}).code_ == 1);
+  auto const by_id = bench.cli({"--principal", "mallory", "gate", "approve", gate.id_});
+  INFO(by_id.out_ << by_id.err_);
+  CHECK(by_id.code_ == 1);
+  CHECK(by_id.err_.contains("does not exist"));
+  CHECK(only_gate(bench).id_ == gate.id_);
+  CHECK(bench.cli({"--principal", "mallory", "steer", run, "hello"}).code_ == 1);
+  CHECK(bench.cli({"gate", "list", "no-such-run"}).code_ == 1);
+#endif
+}
+
+TEST_CASE("steer sends a note the next drain reads, and not one sent after it", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run = text_field(parsed(bench.start("workflow-gate", R"({"mode":"steer"})")), "/id");
+
+  CHECK(bench.cli({"steer", run, ""}).code_ == 2);
+  CHECK(bench.cli({"steer", run, std::string(8 * 1024 + 1, 'x')}).code_ == 2);
+  auto const sent = bench.cli({"--json", "steer", run, "use tabs", "--key", "s-1"});
+  INFO(sent.out_ << sent.err_);
+  REQUIRE(sent.code_ == 0);
+  CHECK(text_field(parsed(sent), "/outcome") == "queued");
+  auto const replayed = bench.cli({"--json", "steer", run, "use tabs", "--key", "s-1"});
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("replayed":true)"));
+  auto const different = bench.cli({"steer", run, "something else", "--key", "s-1"});
+  CHECK(different.code_ == 1);
+
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+  // The first drain has read the note. This one waits for the second drain.
+  REQUIRE(bench.cli({"steer", run, "too late for the first"}).code_ == 0);
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/first/0/note") == "use tabs");
+  CHECK(text_field(doc, "/result/result/first/0/by_claimed") == "local");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/1").has_value());
+  CHECK(text_field(doc, "/result/result/second/0/note") == "too late for the first");
+
+  // An ended run takes no signal.
+  auto const ended = bench.cli({"steer", run, "too late"});
+  INFO(ended.out_ << ended.err_);
+  CHECK(ended.code_ == 1);
+  CHECK(ended.err_.contains("error:"));
+#endif
+}
+
+namespace {
+
+// A directory whose name is short enough for a Unix socket path beside the database.
+struct short_scratch {
+  std::filesystem::path path_ = std::filesystem::temp_directory_path() /
+                                std::format("cg-{}", std::chrono::steady_clock::now().time_since_epoch().count() % 1000000000);
+  short_scratch() {
+    std::filesystem::create_directories(path_);
+  }
+  short_scratch(short_scratch const&)                    = delete;
+  auto operator=(short_scratch const&) -> short_scratch& = delete;
+  ~short_scratch() {
+    auto ignored = std::error_code{};
+    std::filesystem::remove_all(path_, ignored);
+  }
+};
+
+// Waits until @p run is completed, as `run show` reads it while a daemon drives the run.
+auto wait_completed(agent_bench const& bench, std::string const& run) -> outcome {
+  auto shown = outcome{};
+  for (auto tries = 0; tries < 600; ++tries) {
+    shown = bench.cli({"--json", "run", "show", run});
+    if (shown.out_.contains(R"("status":"completed")")) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+  }
+  return shown;
+}
+
+} // namespace
+
+// The same list and approve through a daemon that serves the database, as colours_session.t.cpp serves one in-process.
+TEST_CASE("gate list, approve and watch go through a daemon that serves the database", "[centurion][agent][gate-cli][daemon]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench                  = agent_bench{};
+  auto space                  = short_scratch{};
+  bench.base_.database_.path_ = space.path_ / "c.db";
+  install_gate_test(bench);
+
+  auto lock = engine::transport::daemon_lock::acquire(bench.base_.database_.path_);
+  REQUIRE(lock.has_value());
+  auto host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  auto serving = engine::transport::server::start(*host, *lock, {});
+  REQUIRE(serving.has_value());
+  REQUIRE(host->start().has_value());
+  REQUIRE(engine::transport::served_by(bench.base_.database_.path_).has_value());
+
+  // The commands run as another process would: with their own registry, apart from the one the daemon's runtime serves.
+  auto clients = engine::async::thread_executor{};
+  auto made    = centurion::host::make_extensions(clients);
+  REQUIRE(made.has_value());
+  REQUIRE(centurion::host::add_agent_activity(**made).has_value());
+  auto const client_base = centurion::host::runtime_options(bench.base_.database_.path_, *made, bench.settings());
+  auto const cli         = [&](std::vector<std::string> words) {
+    words.insert(words.begin(), {"--database", bench.base_.database_.path_});
+    return run_app(client_base, std::move(words));
+  };
+
+  auto const started =
+      cli({"--json", "run", "start", "workflow-gate", "--input", R"({"mode":"flow"})", "--wait", "--timeout", "60"});
+  INFO(started.out_ << started.err_);
+  auto const run = text_field(parsed(started), "/id");
+  REQUIRE_FALSE(run.empty());
+  auto const pending = parsed(cli({"--json", "interaction", "list"}));
+  auto const gate    = pending_question{text_field(pending, "/0/id"), text_field(pending, "/0/run_id"),
+                                        text_field(pending, "/0/type"), text_field(pending, "/0/prompt")};
+  REQUIRE_FALSE(gate.id_.empty());
+
+  // The watch shows the gate's name and the id that `gate approve` takes.
+  auto watched = outcome{};
+  auto watcher = std::jthread([&] { watched = cli({"run", "watch", run}); });
+  std::this_thread::sleep_for(std::chrono::milliseconds{1200});
+
+  auto const listed = cli({"--json", "gate", "list", run});
+  INFO(listed.out_ << listed.err_);
+  REQUIRE(listed.code_ == 0);
+  auto const rows = parsed(listed);
+  CHECK(text_field(rows, "/0/id") == gate.id_);
+  CHECK(text_field(rows, "/0/gate") == "review");
+
+  // A note sent in-process while the daemon serves is read by the run's drain after the approval.
+  REQUIRE(cli({"steer", run, "from the cli"}).code_ == 0);
+  auto const approved = cli({"gate", "approve", run, "--key", "d-1"});
+  INFO(approved.out_ << approved.err_);
+  REQUIRE(approved.code_ == 0);
+  CHECK(approved.out_.contains("resolved gate review to interaction " + gate.id_));
+  auto const replayed = cli({"gate", "approve", gate.id_, "--key", "d-1"});
+  INFO(replayed.out_ << replayed.err_);
+  CHECK(replayed.code_ == 0);
+  CHECK(replayed.out_.contains("replayed"));
+  auto const again = cli({"gate", "approve", gate.id_, "--key", "d-2"});
+  CHECK(again.code_ == 1);
+  CHECK(again.err_.contains("already answered"));
+  CHECK(cli({"gate", "reject", gate.id_, "--reason", "late", "--key", "d-3"}).code_ == 1);
+
+  auto const finished = wait_completed(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "approve");
+  CHECK(text_field(doc, "/result/result/by_claimed") == "local");
+  CHECK(text_field(doc, "/result/result/notes/0/note") == "from the cli");
+  watcher.join();
+  INFO(watched.out_ << watched.err_);
+  CHECK(watched.out_.contains("Awaiting gate review (" + gate.id_ + ")   Review the plan before the build step"));
+
+  // A principal that does not own the run is refused through the daemon too.
+  CHECK(cli({"--principal", "mallory", "gate", "list", run}).code_ == 1);
+  serving->stop();
 #endif
 }
 

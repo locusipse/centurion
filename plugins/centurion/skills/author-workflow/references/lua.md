@@ -290,12 +290,17 @@ local notes = wf.steering()
   between stages and pass the notes to children as input. A child does not
   drain, because the signal goes to the root run. `wf.steering` takes no
   argument (`invalid_steering`). Notes are untrusted text.
-- **Answer from a terminal.** Until the gate commands arrive, a person lists
-  gates with `centurion interaction list` and answers one with
-  `centurion interaction answer <id> approve` or `... 'reject: reason'`, and
-  steers with `centurion run signal <run> centurion.steer --payload
-  '{"note": "..."}'`. These engine commands accept any text for any interaction;
-  they are not a rule about who may approve (ADR-0089 section 5).
+- **Answer from a terminal.** A person lists a run tree's gates with
+  `centurion gate list <run>`, answers one with `centurion gate approve <id>` or
+  `centurion gate reject <id> --reason '...'`, and steers with
+  `centurion steer <run> '<note>'`. A gate is named by its interaction id; a
+  run id works only when exactly one gate is pending in its tree (`--gate NAME`
+  picks by name), and the command prints the id it took. `by_claimed` is the
+  acting principal, set by the command and never by a flag. The engine's own
+  `interaction answer` and `run signal` accept any text for any interaction and
+  stay a way around these commands; none of them is a rule about who may
+  approve (ADR-0089 section 5). A workflow author, a skill or a sub-agent never
+  runs these commands to answer or steer.
 
 ## Run the examples
 

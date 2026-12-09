@@ -40,7 +40,7 @@ Status (2026-12-07).
 | Capability | Status | Reference |
 |---|---|---|
 | Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
-| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version` and `run watch` | Done (2026-12-05). It registers `centurion.agent@1` and `agent.run` ([ADR-0085](adr/0085-the-agent-activity.md)), and `centurion.check@1`, `process.exec` and `clock` ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)) (2026-12-08) | [The centurion command](#the-centurion-command) |
+| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version`, `run watch`, `gate` and `steer` | Done (2026-12-05). It registers `centurion.agent@1` and `agent.run` ([ADR-0085](adr/0085-the-agent-activity.md)), and `centurion.check@1`, `process.exec` and `clock` ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)) (2026-12-08) | [The centurion command](#the-centurion-command) |
 | Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md#lua-activities) |
 | Process-execution and clock capabilities, and the `centurion.check@1` activity (Centurion) | Built and registered in the general `centurion` command (2026-12-08): run a granted build or test command in a worktree, with grants checked at start. No replay substitute, no resource ceilings, no contained execution. The contract is ADR-0087, accepted. | [Process execution and the clock](#process-execution-and-the-clock), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (accepted), [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted) |
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
@@ -56,7 +56,7 @@ Status (2026-12-07).
 | PR triage loop | Planned | [PR triage loop](#pr-triage-loop) |
 | Build loop, attachments, archived-run benchmarks | Planned | [Build loop](#build-loop), [Specs, attachments and submission](#specs-attachments-and-submission), [Archived runs and re-runs](#archived-runs-and-re-runs) |
 | Loop authoring skills and agent | Planned; they live in this repository as a plugin folder (decided 2026-12-06) | [Loop authoring skills and agent](#loop-authoring-skills-and-agent); [construction plan](substrate-roadmap.md) step 9 |
-| Human gates: TUI item, CLI approve, reject and list, watching skill | Local TUI item built. `wf.gate` and `wf.steering` built in the library; the `gate` and `steer` commands and the watching skill planned. | [Human gates](#human-gates), [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md) |
+| Human gates: TUI item, CLI approve, reject and list, watching skill | Local TUI item built. `wf.gate` and `wf.steering` built in the library, and the `gate` and `steer` commands built; the watching skill is planned. | [Human gates](#human-gates), [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md) |
 
 The `centurion` binary runs Lua bundles and scripts through the engine's
 commands (`bundle`, `script`, `run`, …), with Centurion's activities
@@ -71,7 +71,7 @@ are in [legacy/](legacy/).
 The `centurion` binary carries the engine's command families
 (`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
 `run`, `interaction`, `serve`) over Centurion's runtime options, so they run
-Centurion's activities. It adds `version` and [`run watch`](#live-view).
+Centurion's activities. It adds `version`, [`run watch`](#live-view) and the [`gate` and `steer` commands](#human-gates).
 
 - The database is `--database`, else `$CENTURION_DATABASE`, else
   `centurion.db`.
@@ -615,13 +615,14 @@ The local TUI displays pending approvals. The engine primitives exist
 ([architecture](architecture.md#engine-constraints)); this is how a gate
 appears to a person.
 
-- A pending-approval item in the TUI.
-- A CLI command to approve or reject a named gate.
-- A CLI command that lists pending gates, with structured output.
+- A pending-approval item in the TUI. `run watch` shows a gate as
+  `Awaiting gate <name> (<interaction id>)` with its summary.
+- CLI commands to list, approve and reject gates, and to steer a run (the
+  table below).
 - A skill that lets a sub-agent watch a run from a Claude Code session and
-  surface gates, failures and budget warnings to the person.
-- The watching skill relays and never approves. Approval comes from a person,
-  and the record says who gave it.
+  surface gates, failures and budget warnings to the person. It is planned.
+- The watching skill relays and never approves or steers. Approval comes from
+  a person, and the record says who gave it.
 - No notifications yet.
 
 **Built in the library.** `wf.gate(name, summary)` records one engine
@@ -634,11 +635,41 @@ checked when an activity is claimed, so a gate-bearing run needs a
 `run_deadline_ms` that covers the human wait; the host's budget profile does
 not yet. A gate is sequential only, allowed in child runs, and refused inside a
 `parallel` thunk. `wf.steering()` reads `centurion.steer` signals without
-waiting, and the conductor drains it. Until the `gate` and `steer` commands
-land, the engine's `interaction answer` and `run signal`, which Centurion
-exposes, answer and steer; they take any text and are no rule about who may
-approve. See [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md)
-(proposed).
+waiting, and the conductor drains it. See
+[ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md) (proposed).
+
+**Built in the CLI.** Global options such as `--json`, `--principal` and
+`--database` come before the command words.
+
+| Command | What it does |
+|---|---|
+| `gate list RUN` | The pending interactions in the run's tree (the run and every descendant): interaction id, run, gate name and summary. An interaction that is not a gate is listed and marked `not a gate`. `--json` gives an array of `{id, run_id, type, gate, summary, prompt}`. |
+| `gate approve TARGET [--gate NAME] [--note TEXT] [--key K]` | Approves one gate. `--note` is sent as the reason. |
+| `gate reject TARGET --reason TEXT [--gate NAME] [--key K]` | Rejects one gate. A reason is required. |
+| `steer RUN NOTE [--key K]` | Sends the note to the run as the `centurion.steer` signal with payload `{note, by}`. |
+
+- **Addressing.** `TARGET` is an interaction id: an id names one interaction,
+  so an answer settles only that gate. A run id is accepted only when exactly
+  one gate is pending in the run's tree (and matches `--gate`, when given); the
+  command prints the id it took before it answers. None or several are a usage
+  error that lists the candidates. An id that names no pending interaction
+  (the gate was settled, or it is not yours) is refused by the engine and never
+  lands on another gate; an answer that repeats one already given under a new
+  key is refused as already answered, and the same key replays. An interaction
+  that is not a gate is refused.
+- **Who acted.** Every mutation sends a request key (`--key`, or a new one), so
+  the engine's request ledger records the principal. `by` in the answer or the
+  note is that principal, never a flag, and the workflow reads it as
+  `by_claimed`: a copy, not an authority, until `centuriond` stamps actors
+  (R74, R75). A principal that does not own the run gets `not_found`.
+- **Transport.** `gate` commands go through the daemon that serves the
+  database when there is one (`engine::client`), and in-process otherwise.
+  `steer` is always in-process through `runtime::signal`, as `run signal` is,
+  because the engine has no `run.signal` operation on the wire. That falls
+  short of R76 until the engine has one (an engine ADR, the owner's call).
+- **A way around.** The engine's `interaction answer` and `run signal`, which
+  Centurion also exposes, answer or steer with any text and no rule about gates.
+  Nothing here enforces who may approve.
 
 ## PR triage loop
 

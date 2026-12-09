@@ -16,15 +16,6 @@ namespace {
 using engine::commands::exit_code;
 using engine::json::value;
 
-// Escape control characters in daemon-supplied text before writing to a terminal.
-auto display(std::string_view text) -> std::string {
-  if (std::ranges::all_of(text, [](char c) { return c >= 32 && c <= 126; })) {
-    return std::string{text};
-  }
-  auto quoted = std::format("{:?}", text);
-  return quoted.substr(1, quoted.size() - 2);
-}
-
 auto field(value object, std::string_view key) -> std::string {
   return object.at_key(key).and_then([](value item) { return item.get<std::string>(); }).value_or("");
 }
@@ -34,11 +25,18 @@ auto summary(value root, std::string const& status) -> std::string {
   out << "Status   " << display(status) << '\n';
   if (auto gates = root.at_key("interactions").and_then([](value v) { return v.get_array(); })) {
     for (auto gate : *gates) {
-      auto type = field(gate, "type");
+      auto type   = field(gate, "type");
+      auto prompt = field(gate, "prompt");
+      if (auto name = type == "question" ? gate_name(prompt) : std::nullopt) {
+        // A gate (ADR-0089): its name and the interaction id that `centurion gate approve|reject` takes.
+        out << "Awaiting gate " << display(*name) << " (" << display(field(gate, "id")) << ")   "
+            << display(prompt.substr(name->size() + 8)) << '\n';
+        continue;
+      }
       out << (type == "approval" ? "Awaiting approval"
               : type == "choice" ? "Awaiting a choice"
                                  : "Awaiting a response")
-          << "   " << display(field(gate, "prompt")) << '\n';
+          << "   " << display(prompt) << '\n';
     }
   }
   if (auto groups = root.at_key("activities").and_then([](value v) { return v.get_array(); })) {

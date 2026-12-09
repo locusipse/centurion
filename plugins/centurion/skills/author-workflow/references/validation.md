@@ -170,20 +170,19 @@ keeps the rules above and adds these:
   (`gate_in_thunk`, `steering_in_thunk`). Gates are allowed in child runs, and
   steering is drained by the conductor, the root run, between stages.
 - **Run it to the gate.** With the fake `claude`, `run start ... --wait --local`
-  returns with the run `waiting_user`. List the question with
-  `centurion --json interaction list`, answer it with `centurion interaction
-  answer ID approve` (or `'reject: reason'`), and run the run again. Exercise an
-  approval, a reject with a reason and a text that is neither, which must
-  reject.
+  returns with the run `waiting_user`. List the gates with
+  `centurion --json gate list RUN`, answer one with `centurion gate approve ID`
+  or `centurion gate reject ID --reason '...'`, and run the run again. Exercise
+  an approval, a reject with a reason and, through `interaction answer`, a text
+  that is neither, which must reject. A stale id for a settled gate is refused.
 - **No expiry, and a deadline that covers the wait.** The library sets no
   expiry. The run deadline is absolute and the next activity after a gate ends
   the run with `run_deadline_exceeded` if it has passed, so state the
   `run_deadline_ms` the workflow needs in the handoff. The default is 30
   minutes.
 - **Read `by_claimed` as a claim.** It is not the actor.
-- **Check steering with a signal.** `centurion run signal RUN centurion.steer
-  --payload '{"note": "..."}'` while the run waits at a gate, then answer the
-  gate: the next `wf.steering()` returns the note, and one sent after the call
+- **Check steering with the command.** `centurion steer RUN 'a note'` while the
+  run waits at a gate, then answer the gate: the next `wf.steering()` returns the note, and one sent after the call
   waits for the next.
 
 ## Hand off for submission

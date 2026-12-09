@@ -4,7 +4,7 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm
-  SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp terminal.cpp watch.cpp
+  SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp gates.cpp terminal.cpp watch.cpp
   DEPS
     centurion::host
     centurion::process
@@ -16,6 +16,7 @@ centurion_add_executable(centurion
     centurion_engine::transport
     centurion_engine::commands
     centurion_engine::runtime
+    centurion_engine::store
     centurion_engine::version
   TEST_DEPS
     centurion_engine::activity

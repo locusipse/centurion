@@ -1,6 +1,6 @@
 /// @file
 /// @brief Assembles the `centurion` command tree: the engine's command families over Centurion's runtime options,
-/// plus `version` and `run watch`.
+/// plus `version`, `run watch`, `gate` and `steer`.
 ///
 /// The engine's families (`db`, `bundle`, `script`, `run`, `interaction`, `serve`; engine ADR-0025 and its
 /// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. The
@@ -27,6 +27,41 @@ export [[nodiscard]] auto version() -> std::string_view;
 /// @param invocation The database, principal and output streams.
 /// @return The run outcome or the connection failure.
 auto watch(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Escapes control characters in text that came from a run, a daemon or a person before it is written to a terminal.
+/// @param text The text.
+/// @return The text, with control and non-ASCII characters escaped.
+auto display(std::string_view text) -> std::string;
+
+/// Returns the gate a question's prompt names: the exact prefix `[gate <name>] ` with a name of 1 to 64 of
+/// `[a-z0-9._-]` (ADR-0089 section 1).
+/// @param prompt The interaction's prompt.
+/// @return The name, a view into @p prompt, or none when the prompt is not a gate's.
+auto gate_name(std::string_view prompt) -> std::optional<std::string_view>;
+
+/// Lists the pending interactions in a run's tree, gates marked (`gate list`, ADR-0089 section 3).
+/// @param args The run.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto gate_list(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Approves one gate by interaction id, or by run when exactly one gate is pending in its tree (ADR-0089 section 2).
+/// @param args The target, `--gate`, `--note` and `--key`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto gate_approve(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Rejects one gate with a reason, addressed as `gate_approve` is.
+/// @param args The target, `--gate`, `--reason` and `--key`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto gate_reject(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Sends a steering note to a run as the `centurion.steer` signal, in-process (ADR-0089 section 4).
+/// @param args The run, the note and `--key`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto steer(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// Builds the command tree.
 /// @param base The runtime composition every command starts from: Centurion's activity registry and worker identity
