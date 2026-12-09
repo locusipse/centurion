@@ -34,6 +34,8 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
+| How-to guides: authoring, watching runs, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
+| What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
 | Dated point-in-time assessments (history) | [docs/assessments/](docs/assessments/) |
@@ -125,7 +127,7 @@ Codex login. It copies only the auth cache into the guest. If there is
 no usable cache, approve the device code in your browser while the
 command runs. The guest's in-memory home loses its login on stop.
 
-For the separate authenticated Codex exec qualification, use the [Codex exec guest procedure](README.md#run-codex-exec-through-impulsor).
+For the separate authenticated Codex exec qualification, use the [Codex exec guest procedure](docs/guides/codex-exec.md).
 
 ## Build and verify
 

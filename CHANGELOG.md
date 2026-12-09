@@ -1,0 +1,72 @@
+# Changelog
+
+What changed in each tagged release of this repository, newest first.
+
+## Unreleased
+
+Centurion rebuilt as a harness substrate on centurion-engine, from the tag
+`legacy/daemon-final` onward.
+
+- The agent activity `centurion.agent@1` over the `agent.run` capability
+  ([ADR-0085](docs/adr/0085-the-agent-activity.md), #83).
+- `process.exec`, `clock` and the `centurion.check@1` activity (ADR-0060,
+  ADR-0087, #85).
+- The workflow authoring skill and agent (#69); preflight of frozen workflow
+  bundles with scoped session replay (#71, #72); installed bundle source
+  through the engine pin (#73).
+- Bounded Impulsor session calls proposed (#42); the Impulsor session
+  library pinned and its native fixture capability exercised (#43); Colours
+  acceptance coverage and receipts (#41, #45, #46, #47, #48).
+- Codex through Impulsor: one authenticated workflow activity (#54), the full
+  Codex exec Colours workflow (#57), interactive Codex with verified turns
+  (#58, #61, #75), a three-way interactive fan-out and join (#67), headless
+  Codex (#77), and `make codex-login` with local login reuse (#52, #59).
+- Usage and cost reported by the vendor recorded in headless session
+  receipts (#60).
+- `run watch` for local workflow runs in the terminal (#44); native live
+  terminals with a read-only feed, TUI access and discovery across local
+  runtimes (#49, #50, #51, #53).
+- Explorer integration: authorizing a live Colours run (#56), retained
+  attempt artifacts (#62), approved stdout and stderr from process workers
+  (#63), retained Colours history served without resuming workflows (#68),
+  and pull-request checks linked to hosted Explorer evidence (#64, #65, #66).
+- Engine pin bumps (#38, #84).
+- Decisions: the session capability links the Impulsor library (#37); whole
+  prompts reach a vendor's agent only through Impulsor (#39); ADR-0060
+  accepted (#81); ADR-0084, Centurion keeps its own store (#78, #79, #80).
+- Docs: `direction.md` split by layer (#35); engine capabilities, Lua
+  activities and the effect log recorded as built (#30, #34); owning product
+  and inbox named (#33); web behaviour routed to Centurion Explorer (#40);
+  verification evidence in the pull request template (#55, #76); branch and
+  default-branch rules (#88, #91).
+
+## legacy/daemon-final (2026-12-05)
+
+The last state of the previous product, the `centuriond` daemon with its
+console, TUI and gRPC contract. Kept as reference only.
+
+- Adopt the substrate direction and retire the old product docs (#22).
+- Assess PR #21 against the substrate direction (#23, #24).
+- Rename planar-impulsor to impulsor (#25).
+
+## v0.1.0-alpha.4 (2026-09-23)
+
+- Let a bundle-admitted run be controlled by its admitter (#20).
+
+## v0.1.0-alpha.3 (2026-09-22)
+
+- Compose an extension registry when serving bundles (#19).
+
+## v0.1.0-alpha.2 (2026-09-22)
+
+- Install workflow bundles from a configured directory (#18).
+
+## v0.1.0-alpha.1 (2026-09-22)
+
+First tagged release of the `centuriond` daemon.
+
+- Library consumption and registered extensions (M1, M2).
+- Headless client, bundle lifecycle and on-demand host ownership (M3, M4.1).
+- Authenticated gRPC transports: in-process, Unix and TLS (M5).
+- Artifact transfer, transport parity and deterministic agent simulator
+  fixtures verified; closing release gates run.

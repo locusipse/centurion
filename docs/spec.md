@@ -350,8 +350,8 @@ ADR holds the contract, the bounds and the reasons.
   launching again. Replay re-evaluates the workflow and launches nothing.
 - **The worktree** is one per root run, shared by its child runs, under
   `CENTURION_WORKTREES` (else `$HOME/.local/state/centurion/worktrees`), and is
-  never removed automatically. The README's
-  [procedure](../README.md#run-the-agent-activity) installs a bundle, runs it,
+  never removed automatically. The agent activity guide's
+  [procedure](guides/agent-activity.md) installs a bundle, runs it,
   reads the effect log, finds the worktree and removes it, and holds the
   documented live smoke command, which has not been run.
 - **Tests.** The command-tree tests run it end to end with

@@ -57,7 +57,7 @@ not piece a of the table above. It is built as
 [ADR-0085](adr/0085-the-agent-activity.md) decided, runs through its own
 `agent.run` capability beside `session.run`, and is described in the
 [spec](spec.md#the-agent-activity) and
-[README](../README.md#run-the-agent-activity). Its live smoke is not run yet.
+[agent activity guide](guides/agent-activity.md). Its live smoke is not run yet.
 The delivery chain's status flips in products, in a pull request linked to the
 one that built it.
 
@@ -123,7 +123,7 @@ evidence directory. The operator signs in inside the guest before the test.
 The command records the database and sanitized casts in the evidence
 directory. Authenticated completion has yet to be verified.
 
-The [Codex exec qualification](../README.md#run-codex-exec-through-impulsor)
+The [Codex exec qualification](guides/codex-exec.md)
 completed the frozen three-task workflow through Impulsor in an authenticated
 guest. The fixture held the exact red and blue notes and the count of two.
 Each task retained a digest-bound metadata recording. The TUI and Explorer
