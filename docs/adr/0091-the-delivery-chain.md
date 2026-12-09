@@ -33,7 +33,7 @@ No engine change is needed. What the pieces leave open, and this ADR decides:
 Sections 2 to 7 describe what steps e2 to e5 build and are updated as each
 lands. Sections 1 to 3 are built (steps e1 and e2), section 4 and the stage
 bundles of section 5 with step e3, and the conductor and its gates (section 5)
-with step e4; section 7 waits for the first live run (step e5). Each step
+with step e4; section 7 records the first live run (step e5). Each step
 changes this ADR in the commit that changes the code.
 
 ## Decision
@@ -410,7 +410,140 @@ would fall through to the code after it.
 
 ### 7. Facts from the first dogfood run
 
-Pending (step e5).
+The run (2026-12-09, step e5) used the debug build of the step e4 commit, a
+scratch `git clone --local` of the branch with its `origin` removed, its own
+scratch database and `CENTURION_WORKTREES`, an explicit `CENTURION_CLAUDE`
+(Claude Code 2.1.340), `centurion serve` on the scratch database and
+`centurion delivery start` through the daemon. Four runs were made. Only the
+last reached the `pr` gate; the first three each ended on a defect or a bound,
+and each is a fact below. No run pushed, and no ref landed in the shared
+centurion clone.
+
+**The task.** A delivery-troubleshooting reference for the delivery chain: a new
+file `plugins/centurion/skills/author-workflow/references/delivery-troubleshooting.md`
+(the failure codes with cause and remedy, what an escalation is, how to read a
+run) and one bullet in the skill's reference list. It does not overlap the
+quickstart that step e4 wrote (`delivery-chain.md`). Shape: Forma `lightweight`,
+as input text. Acceptance checks, all `sh -c`: the file exists with 1500 to
+12000 bytes; the nine end codes appear; its relative links resolve; no
+placeholder text; the skill links it. No C++ build and no submodule.
+
+**Settings.** `budget_usd` 3.5; `max_call_usd` 0.5 (runs 1 and 2) and 0.4 (runs 3
+and 4); `max_rounds` 2 and `fix_rounds` 1 (the defaults); two lenses
+(`correctness`, `coverage`); `model` sonnet at `low` for the spec, the plan and
+the build; `review_model` haiku at `low` (runs 1 to 3) and sonnet at `low` (run 4).
+
+| Run | Reached | Ended | Recorded spend | Why |
+|---|---|---|---|---|
+| 1 | the snapshot before the `spec` gate | `lua_runtime_error` | none (the spec stage used 0.1243) | `delivery.clean_text` ran out of the instruction budget (defect 1) |
+| 2 | the `pr` gate, verdict `escalated` | cancelled by the session at the `pr` gate | 0.1639 | The build's worst case, 4 USD, did not fit the 3.5 USD budget |
+| 3 | the `pr` gate, verdict `escalated` | cancelled by the session at the `pr` gate | 3.3433 | The haiku step review was `blocked` (defect 3) |
+| 4 | the `pr` gate, verdict `done` | left at the `pr` gate for the owner | 0.5659 | Round 1 passed with no fix pass |
+
+Run 1 used a conductor with the unmodified bundle, and failed. Runs 2 to 4 used a
+scratch copy of the conductor whose `ask` cleans the gate text with
+`regex.gsub` instead of `delivery.clean_text`; nothing else differs from the
+tracked bundle, and the tracked bundle is unchanged by this step.
+
+**Run 4 in detail.** The spec stage took 32 s, the plan stage 13 s, the build 55 s,
+the review 15 s and decide under a second. The plan had two steps: write the
+reference, add the bullet. Each step passed its checks and its read-only step
+review at the first pass, so no fix pass ran. The three step checks and five
+acceptance checks passed. The review (two sonnet lenses) found no blocking
+finding: its notes said the checks are structural, and that a claim about
+`centurion run watch` has no source in the files the task allowed. The result
+was `verdict: done`, `rounds: 1`, `head 64fc9b0f`, three commits on the branch
+`docs/delivery-troubleshooting` in the scratch clone (the specification, the
+reference with 64 lines, the bullet) and a pull-request body listing the checks,
+the steps with their commits, the review and the three changed files. The
+`Centurion-Step` trailers, the author `Centurion <centurion@centurion.invalid>`
+and the absence of a `Signed-off-by` line are as section 3 says. The reference
+was read by the session: its table and sections match the sources, and the page
+says that `centurion run watch` follows the run until it ends, which none of
+the files the task named states (the command exists; ADR-0089 says only that it
+shows a waiting gate). The branch is the owner's to read; it is in the scratch
+clone and is not pushed.
+
+**The real cost, from `run effects`.** Fifteen live calls over the four runs, 1.12
+USD in all and at most 0.1243 USD a call (the spec stage of run 1). In run 4 the
+eight calls were: spec 0.1225, plan 0.0459, build 0.1031 and 0.1117 (the two
+edits) and 0.0182 and 0.0333 (the two step reviews), review 0.0564 and 0.0746.
+The total, 0.5657 USD, equals the 0.5659 USD the conductor recorded; the other
+live spend was runs 1 to 3 (0.554 USD). A call used 2 to 11 turns. The ceiling
+a call may spend, 0.4 or 0.5 USD, was three to twenty times what a call used.
+
+**Gate decisions.** The session answered every gate except the last, as
+`centurion gate approve` with a note, after reading the gate's text and the
+snapshot of the worktree. It was an agent session working for the owner (open
+point 6), not the owner: the go-ahead relayed to the session covered the live
+run and its budget and did not say in terms which session may answer which gate,
+so this is for the owner to confirm or undo. The decisions, all approvals:
+
+| Run | Gate | Decision | Basis |
+|---|---|---|---|
+| 2 | `spec`, `plan` | approve | Specification and a two-step plan read; in scope |
+| 2 | `escalate` | approve | To read the `pr` text of an escalated run; the `pr` gate was not answered and the run was cancelled |
+| 3 | `spec`, `plan` | approve | Read; in scope |
+| 3 | `escalate` | approve | As run 2 |
+| 4 | `spec`, `plan` | approve | Read; in scope |
+| 4 | `pr` | not answered | The session stops at the `pr` gate. The run waits for the owner |
+
+Run 1 ended before its gate. No gate was rejected and no steering note was sent.
+
+**What failed or surprised.**
+
+1. **`delivery.clean_text` cannot clean a gate's text** (run 1; a defect). It
+   loops `string.byte(text, index)` over the whole text. The engine charges one
+   instruction per 16 bytes of every string argument of every library call
+   (engine ADR-0007), so the loop costs about `bytes * bytes / 16`
+   instructions: a text of about 4000 bytes uses the whole 1,000,000-instruction
+   budget of an evaluation, and the gate texts are up to 15,000 bytes. The
+   conductor's `ask` calls it on every gate text, so a real snapshot fails the
+   run with a bare `lua_runtime_error`. The offline tests use texts of a few
+   hundred bytes and did not see it. The cleaning needs one `regex.gsub` and no
+   loop; the fix is its own Red-test commit, with a test whose gate text is
+   over 8 KiB.
+2. **The worktree and the first commit** (runs 2 to 4; a defect). The agent
+   activity makes the worktree with `core.symlinks=false`, so a tracked symlink
+   (here `CLAUDE.md`) is a plain file there and shows as a type change. The
+   snapshot at the `spec` gate does not list it, and `git add -A` in
+   `centurion.commit@1` commits it: the first commit of every run changed
+   `CLAUDE.md` from a symlink to a short plain file. The commit must not include
+   what the gate did not show; the fix is its own Red-test commit (a repository
+   with a tracked symlink).
+3. **A denied tool turns the whole call `blocked`** (run 3). The haiku step
+   review, a read-only call with `Read`, `Grep` and `Glob`, was denied one `Grep`
+   use and still returned an answer, but ADR-0085's rule that `blocked` beats
+   every other outcome made the call fail and the build stage with it
+   (`agent_blocked`). The conductor escalated, correctly; the work had passed
+   its checks and was in the worktree but not committed, so the branch the `pr`
+   gate presented lacked it, and the pull-request text said "nothing recorded as
+   failing". Run 4 used sonnet for the review and was denied nothing. Why the
+   `Grep` was denied is not known: the recording (`.cast`) of a headless call is
+   empty. Whether a lone denial of a read tool should fail a review, and whether
+   an escalation should commit or say that the worktree holds uncommitted work,
+   are for the owner.
+4. **Escalation before the engine limit works, and is pessimistic** (run 2).
+   After 0.1639 USD spent the conductor refused a build of two steps that
+   might cost 8 calls at 0.5 USD and went to the `escalate` gate before any
+   engine limit. Run 3 recorded 3.3433 USD for a build that spent 0.12 USD,
+   because a failed stage counts its worst case (section 5, bounds). Both are as
+   designed and are open point 11.
+5. **The escalated pull-request text is thin before a build.** With no round
+   run, "Acceptance checks" and "Steps" are empty headings and the failing list
+   says "nothing recorded as failing".
+
+**Defaults.** `max_rounds` stays 2 and `fix_rounds` stays 1. Run 4 needed one
+round and no fix pass, which does not argue for more of either, and no run
+needed a second round, so there is no evidence to cut `max_rounds`. A fix
+pass is where the chain recovers from a failing check, and no live run failed
+a check, so there is no evidence for cutting `fix_rounds` either. What the runs
+settle is the budget arithmetic: the build reserves `2 * (1 + fix_rounds)`
+calls a step at `max_call_usd`, so at the defaults a two-step plan needs
+`budget_usd >= 8 * max_call_usd` plus what the spec and the plan used (about
+0.16 USD here). 3.5 USD fits at a ceiling of 0.4 USD and not at 0.5 USD.
+The author reference says so. A plan the budget cannot hold escalates before
+the build, which is the safe failure, so the defaults are kept.
 
 ## Alternatives considered
 
@@ -449,7 +582,9 @@ For the owner to decide before this ADR is accepted:
 4. The DCO sign-off: the chain commits without `-s` (section 3), so a repository
    that requires one needs it added by the person who pushes.
 5. `HOME` for checks: the host's, or a scratch one.
-6. Whether a session may approve gates during the dogfood run.
+6. Whether a session may approve gates during the dogfood run. The first run's
+   session did, as section 7 records, reading the go-ahead for the live run as
+   covering it; the owner confirms or undoes that.
 7. The three review lenses and their wording, the rule that a lens that does not
    complete fails the review (and so escalates), and the rework step (one step
    that runs the plan's checks) in place of a re-run of the plan's steps.

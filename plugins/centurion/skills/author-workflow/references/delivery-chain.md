@@ -56,6 +56,10 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
   stage's worst case (every call at `max_call_usd`) with the budget, the attempts it may use (`attempt_budget`) and the
   engine's 64 child runs. A stage that might not fit goes to the `escalate` gate first. The worst case is pessimistic:
   lower `max_call_usd` if a stage escalates for a budget it would not have spent.
+- Size the budget from the build: at the default `fix_rounds` of 1 a step reserves 4 calls, so a plan of `n` steps needs
+  `budget_usd` of about `4 * n * max_call_usd`, plus what the spec and plan stages use. The first live run (ADR-0091
+  section 7) spent 0.02 to 0.12 USD a call with sonnet at `low` effort, a two-step plan with no fix pass spent 0.57 USD
+  in all, and a ceiling of 0.4 USD fit a two-step plan in 3.5 USD where 0.5 USD escalated before the build.
 
 ## The gates
 
