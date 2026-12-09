@@ -140,10 +140,14 @@ local made = json.decode(workflow.activity("commit-step-1", "centurion.commit@1"
 ```
 
 The activity commits everything the worktree holds that git does not ignore
-(`git add -A`), so run the step's checks first. The commit call is `once`: if
+(`git add -A`, with the user's global excludes and attributes files off, as the
+gate's snapshot reads), so run the step's checks first. It refuses, and stages
+nothing, when a tracked path changed type (a symlink replaced by a file or the
+reverse: `type_change`) or when more than 256 paths changed (`too_many_paths`),
+because a gate lists at most 256 paths; a person makes such a commit. The commit call is `once`: if
 its outcome is unclear after a crash the activity parks and a person decides.
 Failures are `{code, message, retryable = false}`: `invalid_input`, `branch_exists`,
-`git_failed`, and the `process.exec` codes. Never call `centurion.check@1` with
+`type_change`, `too_many_paths`, `git_failed`, and the `process.exec` codes. Never call `centurion.check@1` with
 `git` as a program: a check declares its programs safe to repeat.
 
 ## The agent activity

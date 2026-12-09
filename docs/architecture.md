@@ -88,9 +88,10 @@ flowchart TD
     - The worktree root is `CENTURION_WORKTREES`, else
       `$HOME/.local/state/centurion/worktrees`. The first call of a run tree
       runs `git worktree add --detach <path> HEAD` with
-      `core.hooksPath=/dev/null`, `core.symlinks=false` and
-      `core.fsmonitor=false` and an explicit environment, so no repository
-      hook runs and tracked symlinks become plain files. Later calls, child
+      `core.hooksPath=/dev/null` and `core.fsmonitor=false` and an explicit
+      environment, so no repository hook runs; tracked symlinks check out as
+      symlinks, as the repository's own `core.symlinks` says, which every later
+      git call in the worktree reads too. Later calls, child
       runs included, reuse the directory only if it is a work tree of the same
       repository (equal real git common directory). A directory of another
       repository is `worktree_mismatch`, one that is not a work tree

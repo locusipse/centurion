@@ -5,7 +5,8 @@
 /// The snapshot describes the root run's existing worktree: the files that differ from where the worktree began, with
 /// their counts, and one unified diff that includes untracked files that are not ignored. It reads the worktree and
 /// writes nothing in it or in the repository: the diff is built in a private temporary index and object directory. Git
-/// runs with an explicit environment and with hooks, the file-system monitor, symlinks, external diff and textconv off.
+/// runs with an explicit environment and with hooks, the file-system monitor, external diff and textconv off. A symlink is
+/// read as a symlink: the worktree is made with the repository's own `core.symlinks`, and no caller overrides it.
 module;
 
 #include <cstddef>

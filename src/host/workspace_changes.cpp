@@ -535,8 +535,6 @@ auto snapshot(request const& where) -> std::string {
                     "-c",
                     "core.fsmonitor=false",
                     "-c",
-                    "core.symlinks=false",
-                    "-c",
                     "core.attributesFile=/dev/null",
                     "-c",
                     "core.excludesFile=/dev/null",

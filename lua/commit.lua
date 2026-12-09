@@ -1,9 +1,11 @@
 -- centurion.commit@1, a Lua activity over `process.exec` (ADR-0091 section 3): commits the run's worktree once, under a
 -- step key, and says which commit it made. The input is data, never argv. Every git call runs with hooks, the file-system
--- monitor and signing off and with Centurion's own identity, and without -s. It never fetches, pushes or touches a remote.
+-- monitor, signing and the user's global excludes and attributes files off, with Centurion's own identity and without -s.
+-- It never fetches, pushes or touches a remote.
 --
 -- The calls, in order: look the step's trailer up (a commit that carries it is the answer), read the current branch,
--- switch to the branch if it is not the current one, stage everything, see whether anything is staged, commit, read HEAD.
+-- switch to the branch if it is not the current one, stage everything, refuse what a gate could not have shown, see
+-- whether anything is staged, commit, read HEAD.
 -- Every call but the commit is read fresh and may repeat. The commit is a `once` call: if its outcome is unclear after a
 -- failure the activity parks (engine ADR-0031) and a person decides.
 
@@ -11,7 +13,9 @@ local GIT = "git"
 local CONFIG = {
   "-c", "core.hooksPath=/dev/null",
   "-c", "core.fsmonitor=false",
-  "-c", "core.symlinks=false",
+  -- The snapshot a gate shows reads without the user's excludes and attributes; so does the commit.
+  "-c", "core.excludesFile=/dev/null",
+  "-c", "core.attributesFile=/dev/null",
   "-c", "commit.gpgsign=false",
   "-c", "user.name=Centurion",
   "-c", "user.email=centurion@centurion.invalid",
@@ -21,6 +25,8 @@ local MESSAGE_MAX = 16 * 1024
 local STEP_KEY_MAX = 160
 local BRANCH_MAX = 128
 local LOG_LIMIT = "1000"
+-- The most paths a gate's file list holds (workspace_changes max_files). More cannot all be shown, so they are not staged.
+local LISTED_MAX = 256
 
 local function refuse(code, message)
   error({ code = code, message = message, retryable = false }, 0)
@@ -173,6 +179,38 @@ local staged = read({ "add", "-A" })
 if not succeeded(staged) then
   fail_git("add", staged)
 end
+
+-- What is staged must be what a gate showed: a person approving a gate sees a list of at most LISTED_MAX paths. Refuse a
+-- type change (a link made a file or a file made a link: the agent's tools may not have meant it, and a link's content is
+-- its target) and a list the gate would have cut, and leave nothing staged. The activity cannot read the gate's snapshot,
+-- so it checks the staged set against the limits that snapshot has.
+local function unstage_and_refuse(code, message)
+  read({ "reset", "-q" })
+  refuse(code, message)
+end
+
+local typed = read({ "diff", "--cached", "--no-renames", "--name-only", "--diff-filter=T" })
+if not succeeded(typed) then
+  fail_git("diff", typed)
+end
+if typed.stdout.text ~= "" then
+  unstage_and_refuse("type_change", "a tracked path changed type (a symlink became a file or the reverse): " ..
+    string.sub(typed.stdout.text, 1, 200))
+end
+local listed = read({ "diff", "--cached", "--no-renames", "--name-only" })
+if not succeeded(listed) then
+  fail_git("diff", listed)
+end
+local count = 0
+if not listed.stdout.truncated then
+  for _ in regex.gmatch(listed.stdout.text, [[[^\n]+\n]]) do
+    count = count + 1
+  end
+end
+if listed.stdout.truncated or count > LISTED_MAX then
+  unstage_and_refuse("too_many_paths", "more than " .. LISTED_MAX .. " changed paths: a gate lists at most that many")
+end
+
 local diff = read({ "diff", "--cached", "--quiet", "--exit-code" })
 if succeeded(diff) then
   return { step_key = step_key, commit = head(), branch = branch or json.null, created = false }

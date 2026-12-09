@@ -230,7 +230,7 @@ to list the capability; it is read-only and confined to the run's worktree.
 
 **Git hardening.** Git runs with `--no-optional-locks`,
 `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, hooks, fsmonitor,
-symlinks, external diff, textconv and attribute and ignore files off, an empty
+external diff, textconv and attribute and ignore files off, an empty
 `HOME` and an explicit environment. The
 **residual risk**: repository-local git configuration, which an agent cannot
 normally write, can still define filter drivers that a `.gitattributes` in the

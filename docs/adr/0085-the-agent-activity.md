@@ -250,7 +250,9 @@ ADR-0081, or a host allowlist of repository roots, is for the owner (point 2).
   `git -c core.hooksPath=/dev/null -c core.symlinks=false -c
   core.fsmonitor=false -C <repo> worktree add --detach <path> HEAD` with an
   explicit environment. No repository hook runs on the host, and tracked
-  symlinks check out as plain files.
+  symlinks check out as plain files. (ADR-0091 section 3, proposed, drops
+  `core.symlinks=false`: later git calls do not keep a `-c` setting, so they saw
+  every tracked symlink as a type change.)
 - Later calls in the tree, children included, reuse the worktree after
   checking that its git common directory equals the realpath of the
   repository's common directory. `base_commit` is recorded in the result.

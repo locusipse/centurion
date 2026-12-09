@@ -152,30 +152,48 @@ in a test, as the check's are.
 - **Result** `{step_key, commit, branch, created}`: the commit's hash, HEAD's
   branch (`null` when HEAD is detached) and whether a commit carries the step.
 - **Every git call** is `git -c core.hooksPath=/dev/null -c core.fsmonitor=false
-  -c core.symlinks=false -c commit.gpgsign=false -c user.name=Centurion -c
+  -c core.excludesFile=/dev/null -c core.attributesFile=/dev/null -c
+  commit.gpgsign=false -c user.name=Centurion -c
   user.email=centurion@centurion.invalid <subcommand>` through `process.exec`,
   with argv[0] the bare name `git`, so the grant lists exactly one program whose
   basename is `git`. There is no `-s`, no sign-off, no fetch, pull, push, remote
   or clone. The commit is `commit --no-verify --no-gpg-sign -q -F - --trailer
   Centurion-Step=<step_key>`, the message on stdin.
-- **Symlinks stay plain files, in the commit too.** The agent activity makes the
-  worktree with `core.symlinks=false` (ADR-0085 turns symlinks off beside hooks;
-  this ADR keeps that choice, so no tracked symlink leads an agent's tools out
-  of the worktree), and git does not remember the setting, because `-c` on
-  `worktree add` is not written to the configuration. The snapshot a gate shows
-  reads with the setting; a commit without it saw every tracked symlink as a
-  type change and staged it as a plain file, a change no gate listed. The commit
-  passes the same `core.symlinks=false`, so a tracked symlink stays unchanged
-  unless the agent really changes it, and then both the snapshot and the commit
-  show it, as `T` when its type changed. The paths a commit stages are those the
-  gate listed.
+- **Symlinks stay symlinks, and a commit stages no more than a gate can show.**
+  ADR-0085 made the worktree with `git -c core.symlinks=false worktree add`. Git
+  does not keep a `-c` setting, so every later git call in the worktree, without
+  the option, read each tracked symlink (`CLAUDE.md` -> `AGENTS.md` in both live
+  runs) as a type change `T`; `git add -A` in this activity committed it as a
+  plain file, and the snapshot a gate showed, which read with the option, listed
+  nothing for it. The cause is that setting. This ADR drops it: the worktree is
+  made with the repository's own `core.symlinks`, tracked symlinks check out as
+  symlinks, and the snapshot, this activity and any plain git call (a person's
+  `git status` there, a check that runs git) read them the same way. That
+  **changes ADR-0085**, which wrote "symlinks off" beside "hooks off" without
+  giving a reason. A reason such as "no tracked symlink leads an agent's tools out
+  of the worktree" is only this ADR's inference, not recorded in ADR-0085; the
+  agent's tools may now follow a tracked link that points outside the worktree
+  (open point 14).
+  The activity cannot read the gate's snapshot, so it does not stage from its
+  list. It reads with the same git settings as the snapshot where they matter
+  (hooks, fsmonitor, and the user's global excludes and attributes files off;
+  the snapshot also sets `GIT_CONFIG_GLOBAL=/dev/null`, which a `-c` cannot do,
+  so the user's other global configuration still applies to the commit, and
+  `HOME` is passed by the grant), and after `add -A` it refuses and unstages
+  everything when (a) a tracked path changed type (`type_change`; the activity
+  cannot tell whether the agent meant it, and a person makes such a commit), or
+  (b) more than 256 paths are staged or the list is cut (`too_many_paths`; the
+  snapshot lists at most 256 paths). What a gate listed and what a commit stages
+  are the same set under those conditions only: a file the agent changes after
+  the last snapshot (a fix pass) is staged and was not in that snapshot, and the
+  user's global configuration is the residual difference named above.
 - **The steps.** (1) Look the trailer up: `git log -n 1000` with the commit hash
   and its `Centurion-Step` values, one per line. A commit that carries
   `step_key` is the answer: `{commit, created = true}`, whatever the worktree
   holds now. (2) Read HEAD's branch. If `branch` is given and HEAD is not on it,
   `git show-ref` first: a branch that exists is `branch_exists` (never a switch
   to or a reset of someone else's work); otherwise `git switch -c <branch>`. Being
-  on the branch already counts as done. (3) `add -A`, then `diff --cached --quiet`:
+  on the branch already counts as done. (3) `add -A`, the two refusals above, then `diff --cached --quiet`:
   nothing staged is `{commit = HEAD, created = false}`. (4) The commit, a `once`
   call. (5) `rev-parse HEAD`.
 - **Repeats.** Every call but the commit is `fresh` and `again`: it reads the
@@ -513,8 +531,8 @@ so this is for the owner to confirm or undo. The decisions, all approvals:
 Run 1 ended before its gate. No gate was rejected and no steering note was sent.
 
 The first commit of runs 2 to 4 also changed `CLAUDE.md` from a symlink to a plain
-file, which no gate showed. The commit now reads with `core.symlinks=false` like
-the snapshot (section 3).
+file, which no gate showed. The worktree now keeps symlinks as symlinks and the
+commit refuses a type change (section 3).
 
 **What failed or surprised.**
 
@@ -609,3 +627,10 @@ For the owner to decide before this ADR is accepted:
 13. The review is skipped when a step failed after its fix passes, and the
     conductor gives the verdict itself. The alternative is a review of a build
     that is known to be incomplete.
+14. Whether the agent worktree may hold tracked symlinks. Dropping
+    `core.symlinks=false` (section 3) fixes the type change and the unseen commit,
+    but a tracked link that points outside the worktree can now be followed by the
+    agent's tools. ADR-0085 turned symlinks off without a recorded reason; the
+    alternative is to keep them off and persist the setting in the worktree's
+    configuration, which makes a file written over a link stage as a link whose
+    target is the file's whole content.

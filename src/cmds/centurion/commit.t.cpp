@@ -487,6 +487,15 @@ TEST_CASE("a tracked symlink is not committed as a plain file and the gate's fil
   auto const listed = string_at(result, "/result/results/1/files");
   CHECK(listed.contains("NEW.txt"));
 
+  // The worktree holds the link as a link, so plain git there sees nothing changed in it.
+  for (auto const& entry : fs::directory_iterator{space.worktrees()}) {
+    if (entry.is_directory()) {
+      CHECK(fs::is_symlink(fs::symlink_status(entry.path() / "CLAUDE.md")));
+      CHECK(capture("git -C '" + entry.path().string() + "' status --porcelain", space.root()).find("CLAUDE.md") ==
+            std::string::npos);
+    }
+  }
+
   // The commit changes the paths the gate listed, and no others: the symlink is still a symlink, with no type change.
   auto const staged = space.git("diff --name-status --no-renames main refs/heads/feat/link");
   CHECK(staged.find("T\tCLAUDE.md") == std::string::npos);
@@ -501,5 +510,37 @@ TEST_CASE("a tracked symlink is not committed as a plain file and the gate's fil
     CHECK(listed.contains(line.substr(tab + 1)));
     at = end + 1;
   }
+#endif
+}
+
+TEST_CASE("a commit refuses a type change and more paths than a gate lists, and stages nothing", "[commit]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = commit_space{};
+  REQUIRE(shell("cd '" + space.repository().string() +
+                "' && ln -s NOTES.md CLAUDE.md && git add CLAUDE.md && git -c user.name=t "
+                "-c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m link") == 0);
+
+  // The agent writes a file over the tracked link: git sees a type change, and the gate could not tell it from an edit.
+  auto const typed = space.start(steps_of({agent_step(), sh_step("rm CLAUDE.md && printf 'long content\\n' > CLAUDE.md"),
+                                           commit_step("run-1/typed", "feat: typed", "feat/typed")}),
+                                 "typed");
+  CHECK(typed.code_ != 0);
+  CHECK((typed.out_ + typed.err_).contains("type_change"));
+  CHECK(space.git("rev-list --count refs/heads/feat/typed") == "2");
+  for (auto const& entry : fs::directory_iterator{space.worktrees()}) {
+    if (entry.is_directory()) {
+      // Nothing is left staged.
+      CHECK(capture("git -C '" + entry.path().string() + "' diff --cached --name-only", space.root()).empty());
+    }
+  }
+  CHECK(space.git("ls-tree main CLAUDE.md").starts_with("120000 "));
+
+  // 257 new paths are more than a gate lists.
+  auto const many = space.start(steps_of({agent_step(), sh_step("i=0; while [ $i -lt 257 ]; do : > f$i.txt; i=$((i+1)); done"),
+                                          commit_step("run-1/many", "feat: many", "feat/many")}),
+                                "many");
+  CHECK(many.code_ != 0);
+  CHECK((many.out_ + many.err_).contains("too_many_paths"));
+  CHECK(space.git("rev-list --count refs/heads/feat/many") == "2");
 #endif
 }

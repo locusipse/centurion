@@ -337,9 +337,14 @@ its worktree.
   branch, created}`. It commits the whole worktree once per step key, as
   Centurion (`Centurion <centurion@centurion.invalid>`), without a sign-off, and
   adds the trailer `Centurion-Step: <step_key>`. Every git call runs with hooks,
-  the file-system monitor, signing and symlinks off, as the agent's worktree and
-  the gate's snapshot read it, so a tracked symlink is never committed as a plain
-  file and a commit stages only paths a gate listed. A commit that already carries the
+  the file-system monitor, signing and the user's global excludes and attributes
+  files off, as the gate's snapshot reads. The worktree keeps tracked symlinks as
+  symlinks, so a commit does not turn one into a plain file. Before it commits it
+  refuses, and unstages everything, when a tracked path changed type
+  (`type_change`) or more than 256 paths changed (`too_many_paths`, the most a gate
+  lists). The activity cannot read the gate's snapshot, so the staged set is the
+  snapshot's by the same git settings and these two refusals, not by a list passed
+  in; the user's other global git configuration still applies to the commit. A commit that already carries the
   step's trailer is returned as it was made; a clean tree gives
   `created = false` and the HEAD commit; a branch is created with `git switch
   -c` unless HEAD is already on it, and a branch that exists elsewhere fails
@@ -454,7 +459,7 @@ section 7 decided (proposed). `centurion.agent@1` is unchanged.
   directory, with the repository's objects as an alternate, so the worktree's
   index, its mtime and the repository's objects are not written. Git runs with an
   explicit environment, `--no-optional-locks`, `GIT_CONFIG_GLOBAL=/dev/null`,
-  `GIT_CONFIG_NOSYSTEM=1`, an empty `HOME`, and hooks, fsmonitor, symlinks,
+  `GIT_CONFIG_NOSYSTEM=1`, an empty `HOME`, and hooks, fsmonitor,
   external diff, textconv and attribute and ignore files off. A repository-local
   filter driver that the worktree's `.gitattributes` selects is not covered
   (ADR-0089 states the residual risk). The snapshot holds file contents, so a
