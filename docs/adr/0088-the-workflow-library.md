@@ -143,7 +143,7 @@ ADR-0085 section 8). The library counts none of them.
 
 | Bound | Default | What it means for a script |
 |---|---|---|
-| Attempts | 16 | Each `agent` call and each `parallel` item is exactly one attempt (retry is capped at one). A script has at most 16 calls in all. The call that passes the limit is refused with `resource_exhausted`: a sequential `agent` call ends the run with the engine's error (no library logs or phase), and a `parallel` item fails its child, so the run ends with `parallel_child_failed`. |
+| Attempts | 16 | Each `agent` call and each `parallel` item is exactly one attempt (retry is capped at one). A script has at most 16 calls in all. The call that passes the limit is refused with `resource_exhausted` (ceiling `attempt_ceiling`, limit 16): a sequential `agent` call ends the run with the engine's error (no library logs or phase), and a `parallel` item fails its child, so the run ends with `parallel_child_failed`, whose `error` is the engine's refusal. A `parallel` of 17 items launches the fake claude exactly 16 times; which item the engine refuses depends on scheduling (item 17 in the test), so a script must not rely on it. |
 | Live attempts | 4 | At most 4 calls run at once, whatever `concurrency` says. |
 | Run deadline | 30 minutes | No new attempt starts after it; the call that meets it ends the run with the engine's `run_deadline_exceeded` (inside `parallel`, as `parallel_child_failed`). With the default 600,000 ms deadline per call, about 2 sequential calls fit; one 25-minute call uses almost all of it. |
 | Result bytes | 1 MiB | A `parallel` item costs its reply plus its child's value. |
@@ -169,6 +169,22 @@ not. It runs against the fake claude in `CENTURION_EXAMPLES` and
 `CENTURION_AGENT_CALL` through `src/cmds/centurion/centurion.t.cpp`, as does the
 test bundle `src/host/testdata/bundles/workflow-library`, which only the fake
 claude answers.
+
+`src/cmds/centurion/centurion.t.cpp` runs these cases through bundle install and
+`run start --wait --local` against the fake claude: a thunk that raises leaves
+the guard clear; a `parallel` of three items with one `schema_unmet` outcome
+completes with `n = 3`, two compacted values and `failures = [{index = 2,
+outcome = "schema_unmet"}]`; a sequential call with that outcome returns nil
+and the reply; `invalid_options`, `unsupported_option` and `agent_in_thunk`
+each fail the run with the library's code, the log so far and the phase in the
+record, before any launch; `label` and `phase` are logged and never sent; a
+child bundle that is not installed ends the run with `parallel_child_failed`
+and status `refused`; and 17 items end it with `parallel_child_failed` and the
+engine's `resource_exhausted` after exactly 16 launches. The review case reads
+the run's history for the keys `phase-1.parallel-1` and `phase-2.agent-2`, and
+checks that each child holds only the `agent.run` grant when its parent holds
+another as well. An empty `logs` list in a failure record is encoded as `{}`,
+because Lua has one table type.
 
 ## Alternatives considered
 

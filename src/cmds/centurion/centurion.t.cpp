@@ -1,6 +1,7 @@
 // The `centurion` command tree: the engine's command families run Lua workflows that call activities on Centurion's
 // registry (ADR-0058's exit criterion), and `version` prints both versions.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 import std;
 import centurion.cmd.centurion.application;
@@ -984,6 +985,11 @@ TEST_CASE("the review example fans out child reviewers and verifies through the 
   auto const     at          = manifest.find(placeholder);
   REQUIRE(at != std::string::npos);
   manifest.replace(at, placeholder.size(), bench.repository_.string());
+  // A second grant, so the children's narrowing to agent.run shows.
+  constexpr auto opening = std::string_view{R"("grants": [)"};
+  auto const     where   = manifest.find(opening);
+  REQUIRE(where != std::string::npos);
+  manifest.insert(where + opening.size(), R"({"capability": "clock"},)");
   write_file(review / "bundle.json", manifest);
 
   // The child bundle the library's parallel runs, from the authoring plugin.
@@ -1004,6 +1010,28 @@ TEST_CASE("the review example fans out child reviewers and verifies through the 
   CHECK(ran.out_.contains(R"("done":true)"));
   // Three reviewers and one verify call, each one launch of the fake claude.
   CHECK(launches(bench.log_) == 4);
+  // The history names the calls by deterministic keys: the phase number, the call kind and the call's sequence.
+  auto const history = bench.cli({"--json", "run", "history", text_field(doc, "/id")});
+  INFO(history.out_ << history.err_);
+  REQUIRE(history.code_ == 0);
+  CHECK(history.out_.contains(R"("command_key":"phase-1.parallel-1")"));
+  CHECK(history.out_.contains(R"("command_key":"phase-2.agent-2")"));
+
+  // The review bundle also holds a clock grant. Each child holds only the parent's agent.run grant, with its limits.
+  auto host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  auto const& store  = host->workflows();
+  auto const  parent = store.grants(text_field(doc, "/id"));
+  REQUIRE(parent.has_value());
+  CHECK(parent->size() == 2);
+  for (auto const* item : {"item-1", "item-2", "item-3"}) {
+    CAPTURE(item);
+    auto const held = store.grants(owned_child(store, text_field(doc, "/id"), "phase-1.parallel-1", item));
+    REQUIRE(held.has_value());
+    REQUIRE(held->size() == 1);
+    CHECK(held->front().capability_ == "agent.run");
+    CHECK(std::ranges::contains(*parent, held->front()));
+  }
 
   // A focus without the marker: the reviewers' answers are unreadable, every slot is nil, and the example fails the run.
   auto const failed = bench.start("example-review", R"({"focus":"no marker here"})");
@@ -1014,13 +1042,9 @@ TEST_CASE("the review example fans out child reviewers and verifies through the 
 #endif
 }
 
-// A thunk that raises must not leave the parallel guard set (ADR-0088). The bundle catches the raise with pcall and then
-// makes an ordinary agent call. The library resets its guard and re-raises the thunk's error, so the pcall sees the
-// raise, the later call runs and the run completes.
-TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centurion][agent][library]") {
-#ifdef CENTURION_IMPULSOR_SESSION
-  auto bench = agent_bench{};
-
+// Installs the workflow-library test bundle on the bench, with its repository placeholder replaced, and the library's
+// child bundle unless @p with_child is false.
+auto install_library_test(agent_bench const& bench, bool with_child = true) -> void {
   auto const source = std::filesystem::path{CENTURION_WORKFLOW_LIBRARY};
   auto const test   = bench.bundles_ / "workflow-library";
   std::filesystem::create_directories(test);
@@ -1036,13 +1060,23 @@ TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centuri
   manifest.replace(at, placeholder.size(), bench.repository_.string());
   write_file(test / "bundle.json", manifest);
 
-  auto const child = bench.bundles_ / "agent-call";
-  std::filesystem::create_directories(child);
-  for (auto const* file : {"bundle.json", "main.lua"}) {
-    std::filesystem::copy_file(std::filesystem::path{CENTURION_AGENT_CALL} / file, child / file);
+  if (with_child) {
+    auto const child = bench.bundles_ / "agent-call";
+    std::filesystem::create_directories(child);
+    for (auto const* file : {"bundle.json", "main.lua"}) {
+      std::filesystem::copy_file(std::filesystem::path{CENTURION_AGENT_CALL} / file, child / file);
+    }
   }
-
   bench.install();
+}
+
+// A thunk that raises must not leave the parallel guard set (ADR-0088). The bundle catches the raise with pcall and then
+// makes an ordinary agent call. The library resets its guard and re-raises the thunk's error, so the pcall sees the
+// raise, the later call runs and the run completes.
+TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
   auto const ran = bench.start("workflow-library", R"({"mode":"guard-reset"})");
   INFO(ran.out_ << ran.err_);
   auto const doc = parsed(ran);
@@ -1050,6 +1084,116 @@ TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centuri
   CHECK(ran.out_.contains(R"("parallel_raised":true)"));
   CHECK(ran.out_.contains(R"("answer":"the answer")"));
   CHECK(launches(bench.log_) == 1);
+#endif
+}
+
+// An agent outcome that is not completed is a value (ADR-0088 section 2): parallel leaves a nil slot and lists the
+// item, and the run completes. The two other items are unaffected.
+TEST_CASE("a parallel item whose outcome is not completed is a nil slot and a failure value", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"partial"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("n":3)"));
+  CHECK(ran.out_.contains(R"("compact":2)"));
+  CHECK(ran.out_.contains(R"("first":"the answer")"));
+  CHECK(ran.out_.contains(R"("second_is_nil":true)"));
+  CHECK(ran.out_.contains(R"("failures":[{"index":2,"outcome":"schema_unmet")"));
+  CHECK(launches(bench.log_) == 3);
+#endif
+}
+
+TEST_CASE("a sequential agent call whose outcome is not completed returns nil and the reply", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"agent-value"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("answer_is_nil":true)"));
+  CHECK(ran.out_.contains(R"("outcome":"schema_unmet")"));
+  CHECK(launches(bench.log_) == 1);
+#endif
+}
+
+// A library refusal ends the run through workflow.fail: the record carries the library's code, the log so far and the
+// phase, and the fake claude is never launched.
+TEST_CASE("a library refusal fails the run with its code and the log", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const [mode, code] = GENERATE(table<std::string_view, std::string_view>({
+      {"bad-option", "invalid_options"},
+      {"agent-type", "unsupported_option"},
+      {"in-thunk", "agent_in_thunk"},
+  }));
+  CAPTURE(mode, code);
+  auto const ran = bench.start("workflow-library", R"({"mode":")" + std::string{mode} + R"("})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == code);
+  CHECK(text_field(doc, "/error/logs/0") == "before the refusal");
+  CHECK(text_field(doc, "/error/phase") == "start");
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+// label and phase are accepted, logged with the call's key, and never sent to the agent call.
+TEST_CASE("label and phase are accepted and logged", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"label-phase"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains("lone (Alpha)"));
+  CHECK(ran.out_.contains("fanned (Beta)"));
+  CHECK(launches(bench.log_) == 2);
+  auto const args = log_lines(bench.log_, "arg=");
+  CHECK_FALSE(std::ranges::contains(args, "lone"));
+  CHECK_FALSE(std::ranges::contains(args, "Alpha"));
+#endif
+}
+
+// A child that does not complete is an infrastructure failure: with the child bundle not installed the child run is
+// refused, and parallel ends the run with parallel_child_failed, naming the status.
+TEST_CASE("a parallel whose child bundle is not installed fails the run", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench, false);
+  auto const ran = bench.start("workflow-library", R"({"mode":"parallel-one"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == "parallel_child_failed");
+  CHECK(text_field(doc, "/error/status") == "refused");
+  CHECK(text_field(doc, "/error/error/code") == "not_found");
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+// The tree's 16 attempts (ADR-0088 section 5): the 17th item is refused by the engine, so the run ends with
+// parallel_child_failed whose error carries resource_exhausted, and the fake claude launched exactly 16 times. Which
+// item fails depends on scheduling, so none is asserted.
+TEST_CASE("a parallel of 17 items stops at the tree's 16 attempts", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"ceiling"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == "parallel_child_failed");
+  CHECK(text_field(doc, "/error/status") == "failed");
+  CHECK(text_field(doc, "/error/error/code") == "resource_exhausted");
+  CHECK(text_field(doc, "/error/error/ceiling") == "attempt_ceiling");
+  CHECK(launches(bench.log_) == 16);
 #endif
 }
 

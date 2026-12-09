@@ -21,6 +21,90 @@ modes["guard-reset"] = function()
   return wf.finish({ parallel_raised = not ok, answer = answer })
 end
 
+local SCHEMA = { type = "object", properties = { colour = { type = "string" } } }
+
+-- Three items, the middle one a schema_unmet outcome: a value, not a failure. The result keeps n and a nil slot.
+modes["partial"] = function()
+  local thunks = {
+    function()
+      return "ok-text", LIMITS
+    end,
+    function()
+      return "schema-unmet", { schema = SCHEMA, max_budget_usd = LIMITS.max_budget_usd, deadline_ms = LIMITS.deadline_ms }
+    end,
+    function()
+      return "ok-text", LIMITS
+    end,
+  }
+  local results, failures = wf.parallel(thunks)
+  return wf.finish({
+    n = results.n,
+    compact = #wf.compact(results),
+    first = results[1],
+    second_is_nil = results[2] == nil,
+    failures = failures,
+  })
+end
+
+-- A sequential call whose outcome is not completed returns nil and the reply.
+modes["agent-value"] = function()
+  local answer, reply = wf.agent("schema-unmet", { schema = SCHEMA, max_budget_usd = LIMITS.max_budget_usd, deadline_ms = LIMITS.deadline_ms })
+  return wf.finish({ answer_is_nil = answer == nil, outcome = reply.outcome })
+end
+
+-- Library refusals end the run through workflow.fail, with the code and the log in the record.
+modes["bad-option"] = function()
+  wf.log("before the refusal")
+  return wf.agent("ok-text", { bogus = true })
+end
+
+modes["agent-type"] = function()
+  wf.log("before the refusal")
+  return wf.agent("ok-text", { agentType = "explorer" })
+end
+
+modes["in-thunk"] = function()
+  wf.log("before the refusal")
+  return wf.parallel({
+    function()
+      return wf.agent("ok-text", LIMITS)
+    end,
+  })
+end
+
+-- label and phase are metadata: accepted, logged and never sent to the agent call.
+modes["label-phase"] = function()
+  local first = wf.agent("ok-text", { label = "lone", phase = "Alpha", max_budget_usd = 0.5, deadline_ms = 60000 })
+  local results = wf.parallel({
+    function()
+      return "ok-text", { label = "fanned", phase = "Beta", max_budget_usd = 0.5, deadline_ms = 60000 }
+    end,
+  })
+  return wf.finish({ first = first, second = results[1] })
+end
+
+-- One parallel item. With the child bundle not installed the child run is refused.
+modes["parallel-one"] = function()
+  local results = wf.parallel({
+    function()
+      return "ok-text", LIMITS
+    end,
+  })
+  return wf.finish({ answer = results[1] })
+end
+
+-- 17 items against the tree's 16 attempts, at the default concurrency of 4.
+modes["ceiling"] = function()
+  local thunks = {}
+  for index = 1, 17 do
+    thunks[index] = function()
+      return "ok-text", LIMITS
+    end
+  end
+  local results = wf.parallel(thunks, { concurrency = 4 })
+  return wf.finish({ n = results.n })
+end
+
 local run = modes[input.mode]
 if run == nil then
   return workflow.fail(json.encode({ code = "unknown_mode", message = "no such mode: " .. input.mode }))
