@@ -41,7 +41,7 @@ Three facts about the engine decide the route.
    `workflows()` and `attempt_calls_for()`. The engine's commands open the
    runtime per invocation from the base options and apply `--database` there,
    so `make_extensions` never sees the runtime. The route that works is
-   [engine ADR-0031](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0031-lua-activities-over-capabilities.md):
+   [engine ADR-0031](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0031-lua-activities-over-capabilities.md):
    a host-registered Lua activity (effect class idempotent) whose code calls a
    host capability. `capability.call` follows the engine's `once` and
    `unclear` rules.

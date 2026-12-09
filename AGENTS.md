@@ -140,4 +140,4 @@ make test PRESET=asan
 Run both `make test-all` and `make test PRESET=asan` before reporting work
 done. `make fmt` formats; `make cpp-lint` is advisory. The toolchain is the
 engine's: LLVM clang 23+ with its libc++ modules, CMake 4.5+ and Ninja (engine
-[docs/toolchain.md](https://github.com/locusipse/centurion-engine/blob/master/docs/toolchain.md)).
+[docs/toolchain.md](https://github.com/locusipse/centurion-engine/blob/main/docs/toolchain.md)).
