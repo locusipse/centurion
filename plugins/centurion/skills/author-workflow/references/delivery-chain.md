@@ -82,7 +82,9 @@ Every path the chain commits is named in a gate you answer and in the pull reque
 names at most 64 changed paths of at most 100 bytes each, counted since the worktree's base across all the commits:
 `centurion.commit@1` refuses to stage more (`too_many_paths`, `path_not_listable`) and refuses a commit that removes
 a path an earlier commit changed (`path_dropped`: the branch's history would hold a path no gate names), and the run ends
-with that code instead of asking a gate that hides a path. The branch keeps what was committed.
+with that code instead of asking a gate that hides a path. A worktree git cannot read after the chain committed ends the run
+with `workspace_unavailable` (never a gate that says "No worktree yet"). The branch keeps what was committed. The two reads that name
+the committed paths before the escalate and pr gates count against `attempt_budget`: two attempts are held back from every stage.
 
 The run completes with `{actor, verdict: done | escalated, branch, head, pr_title, pr_body, rounds, plan_revisions,
 spend_usd, reason?, files}`. A rejected gate fails the run with its reason in the message. Every answer is the person's:

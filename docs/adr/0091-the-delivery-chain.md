@@ -222,6 +222,12 @@ activity version.
     therefore reads the paths the commits changed (`git diff --name-only <base>
     <head>`, as one `centurion.check@1` call, which only reads) and ends the run
     with `path_dropped`, naming the path, when the snapshot does not list one.
+    That read is one attempt of the run's own count (section 6). The snapshot
+    itself can also come back as nothing (`git_failed`, or `no_worktree`): once
+    the chain has committed, the conductor then ends the run with
+    `workspace_unavailable`, since no gate or pull request text could name the
+    paths of a branch it cannot read. "No worktree yet" is shown only while
+    nothing was committed.
   After `add -A` the activity refuses and unstages everything when (a) a tracked
   path changed type (`type_change`; the activity cannot tell whether the agent
   meant it, and a person makes such a commit), (b) a path cannot be named
@@ -481,7 +487,7 @@ the stage might not fit, so an engine limit never ends the run first.
 | Bound | Counted as | Worst case of a stage |
 |---|---|---|
 | Spend | The recorded `cost_usd` each stage returns, so replay repeats it; a stage that failed counts its worst case | Its calls at `max_call_usd` (build: `2 * (1 + fix_rounds)` per step; review: one per lens) |
-| Attempts | The worst case of every stage that ran, against `attempt_budget` | `delivery.step_attempts` per step and `delivery.CONDUCTOR_ATTEMPTS` (4) for the conductor's own snapshots and commit around each stage |
+| Attempts | The worst case of every stage that ran, against `attempt_budget`, with `delivery.PATH_READ_ATTEMPTS` (2) always held back | `delivery.step_attempts` per step and `delivery.CONDUCTOR_ATTEMPTS` (4) for the conductor's own snapshots and commit around each stage |
 | Child runs | One per stage and one per lens, against the engine's fixed ceiling of 64 over the tree's life ([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)) | build 1, review `1 + lenses`, decide 1, spec 1, plan 1 |
 
 The worst case of spend is pessimistic on purpose: a build of two steps with one fix
@@ -489,6 +495,16 @@ round is eight calls, 4 USD at 0.5 USD a call, so a small budget escalates befor
 the build. The fix is a lower `max_call_usd`, not a higher budget. The attempt count
 reserves each stage's worst case and never gives it back, so a run that rarely
 needs its fix passes escalates earlier than the engine would fail it.
+
+The two reads that name the committed paths (section 3), one before the escalate
+gate and one before the `pr` gate, are attempts too, and they come after the last
+stage's reservation. A run escalates and then presents at most once, so two
+attempts are held back from every stage: a stage does not start when its worst
+case plus the attempts used plus 2 is over `attempt_budget`, and the plan's
+`attempts_left` is lowered by 2. The reads therefore never pass the budget, and a
+run whose budget leaves no room escalates by name before the stage that would
+take it (for example "the decide stage needs up to 4 attempts with 43 used and 2
+held for reading the committed paths, over the 47 the run may use").
 
 **Steering** is drained before each stage (spec, plan, build, review, decide) and
 the last four notes, each cut to 1000 bytes and cleaned, go into the stage's input as

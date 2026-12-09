@@ -355,7 +355,9 @@ its worktree.
   without `base` the paths count from HEAD and nothing is checked against
   earlier commits. The conductor also ends the run with `path_dropped` before the
   escalate and pr gates when uncommitted work undid a path the branch's commits
-  changed, so those gates never omit a committed path. The activity cannot read the gate's
+  changed, so those gates never omit a committed path; a snapshot that cannot be
+  read once the chain has committed ends the run with `workspace_unavailable`, and
+  the two path reads are held back from `attempt_budget`. The activity cannot read the gate's
   snapshot, so the staged set is the snapshot's by the same git settings and
   these refusals, not by a list passed in; the user's other global git
   configuration still applies to the commit. A commit that already carries the

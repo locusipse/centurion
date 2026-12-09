@@ -28,7 +28,10 @@
 -- comes before the diff so only the diff is cut. centurion.commit@1 refuses to stage more than that since the worktree's base,
 -- and a commit that drops a path an earlier commit changed (`path_dropped`), so the net diff the gates list is every path the
 -- branch's commits touched. Before the escalate and pr gates it reads what the commits changed (a read-only check call) and ends
--- the run with `path_dropped` when uncommitted work undid a path the snapshot then does not list.
+-- the run with `path_dropped` when uncommitted work undid a path the snapshot then does not list; those two reads (the escalate
+-- gate's and the pr gate's) are held back from `attempt_budget`, so a stage does not start that would leave less than
+-- delivery.PATH_READ_ATTEMPTS attempts. A worktree that cannot be read after the chain committed ends the run with
+-- `workspace_unavailable`: "No worktree yet" is shown only while nothing was committed.
 -- When the worktree holds more, or a longer path, the run ends with `too_many_paths` or `path_not_listable` instead of asking
 -- a gate that hides some, and the branch stays as it is.
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
@@ -63,6 +66,7 @@ local plan = nil
 local plan_text = nil
 local last = { acceptance = {}, steps = {}, blocking = {}, review_summary = nil }
 local history_steps = {}
+local spec_committed = false
 
 ---------------------------------------------------------------------------------------------------------------------
 -- Calls
@@ -178,9 +182,29 @@ local function failing_text(acceptance, steps, blocking)
   return table.concat(lines, "\n")
 end
 
--- Reads the worktree before a gate, so the person sees what changed. Returns the snapshot or nil.
+-- Whether the branch holds a commit the chain made: the specification's, or a build step's.
+local function anything_committed()
+  if spec_committed then
+    return true
+  end
+  for _, step in ipairs(history_steps) do
+    if step.commit ~= nil then
+      return true
+    end
+  end
+  return false
+end
+
+-- Reads the worktree before a gate, so the person sees what changed. Returns the snapshot, or nil when no agent call made a
+-- worktree yet. Once the chain has committed, a worktree that cannot be read (git_failed or no_worktree) ends the run by name:
+-- no gate or pull request text could then name a path of the branch, and "No worktree yet" would be false.
 local function snapshot_for(label)
-  local snapshot = wf.changes(label)
+  local snapshot, reply = wf.changes(label)
+  if snapshot == nil and anything_committed() then
+    return wf.fail("workspace_unavailable", label .. ": the worktree could not be read (" ..
+      tostring(reply ~= nil and reply.error or "no reply") .. ") after the chain committed on branch " .. input.branch ..
+      ", so no gate or pull request text could name the paths the branch holds. The branch keeps what was committed.")
+  end
   return snapshot
 end
 
@@ -195,6 +219,8 @@ end
 -- no list of the snapshot. centurion.commit@1 refuses a commit that drops such a path, so the only way to it is uncommitted work
 -- (a fix pass that deleted a file, then failed). This reads what the commits since the base changed, from git itself, as a check
 -- that only reads (the grant lists git, and a diff is safe to repeat), and ends the run by name when the gate would not name it.
+-- The read counts one attempt, from the attempts the run holds back (delivery.PATH_READ_ATTEMPTS): at most the escalate gate and then
+-- the pr gate read, so two, and no stage starts that would leave less than that.
 local committed_reads = 0
 
 local function require_committed_named(snapshot, what)
@@ -344,6 +370,12 @@ local function fits(name, bounds)
     return false, "the " .. name .. " stage needs up to " .. bounds.attempts .. " attempts with " .. attempts_used ..
       " used, over the " .. input.attempt_budget .. " the run may use"
   end
+  -- The reads that name the committed paths before the escalate and pr gates are held back, so they never pass the budget.
+  if attempts_used + bounds.attempts + delivery.PATH_READ_ATTEMPTS > input.attempt_budget then
+    return false, "the " .. name .. " stage needs up to " .. bounds.attempts .. " attempts with " .. attempts_used .. " used and " ..
+      delivery.PATH_READ_ATTEMPTS .. " held for reading the committed paths, over the " .. input.attempt_budget ..
+      " the run may use"
+  end
   if children_used + bounds.children > delivery.CHILD_CEILING then
     return false, "the " .. name .. " stage starts up to " .. bounds.children .. " child runs with " .. children_used ..
       " started, over the engine's ceiling of " .. delivery.CHILD_CEILING
@@ -450,6 +482,7 @@ local function chain()
       return wf.fail("spec_rejected", "the spec gate was rejected: " .. reason)
     end
     commit_spec(snapshot ~= nil and snapshot.base_commit or nil)
+    spec_committed = true
   end
 
   -- 2. The plan, and again after every rework of the plan. Returns the result of the run when the stage did not fit.
@@ -458,7 +491,8 @@ local function chain()
     local lens_count = #input.lenses
     local bounds = delivery.stage_bounds("plan")
     -- The plan must leave room for this stage, the decide stage and its own worst case.
-    local left = input.attempt_budget - attempts_used - bounds.attempts - delivery.stage_bounds("decide").attempts
+    local left = input.attempt_budget - attempts_used - bounds.attempts - delivery.stage_bounds("decide").attempts -
+      delivery.PATH_READ_ATTEMPTS
     local result, _, final = stage("plan", "centurion-delivery-plan@1", stage_input({
       check_programs = input.check_programs,
       attempts_left = math.max(left, 0),

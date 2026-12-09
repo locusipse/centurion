@@ -1245,6 +1245,11 @@ delivery.CHILD_CEILING = 64
 local CONDUCTOR_ATTEMPTS = 4
 delivery.CONDUCTOR_ATTEMPTS = CONDUCTOR_ATTEMPTS
 
+-- The attempts the run holds back from every stage's bound: the reads that name the committed paths before the escalate gate and
+-- before the pr gate (one `centurion.check@1` call each). They happen only at the end of a run, escalate then pr at most, so two
+-- cover every run, and a stage that would leave less than this does not start.
+delivery.PATH_READ_ATTEMPTS = 2
+
 -- @p text cut to @p max bytes (on a character boundary) and then without control characters (a line feed and a tab stay).
 -- Text that is not UTF-8 keeps only its ASCII. Blank text becomes @p fallback (default "(none)"), so the result always passes a
 -- one-line or multiline text rule that wants at least one character.
