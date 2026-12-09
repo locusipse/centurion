@@ -32,6 +32,18 @@ needed to qualify the workflow.
    Report which checks ran, which are outstanding, and what would be
    required for authorized submission.
 
+When the workflow needs a model to read or change a repository, use the
+`centurion.agent@1` activity, one headless Claude Code call per activity.
+The [Lua reference](references/lua.md#the-agent-activity)
+has its input and result. It is read-only by default (`Read`, `Grep`,
+`Glob`); `Bash` is refused, and `Edit` and `Write` are opt-in per call and
+must be in the bundle's `agent.run` grant. Decide on the outcome in the
+result, never retry it, and keep secrets out of prompts, which stay in the
+history. Declare the grant and its limits as the
+[validation reference](references/validation.md#grant-the-agent-activity)
+says, and check the candidate with the fake `claude`, never a real one. The
+[agent-answer example](examples/agent-answer/main.lua) is a starting point.
+
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths
 to the bundle, spec snapshot, and handoff plus the check results. Submission

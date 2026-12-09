@@ -40,12 +40,13 @@ Status (2026-12-07).
 | Capability | Status | Reference |
 |---|---|---|
 | Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
-| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version` and `run watch` | Done (2026-12-05). It registers `centurion.check@1`, `process.exec` and `clock` (2026-12-08) | [The centurion command](#the-centurion-command) |
+| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version` and `run watch` | Done (2026-12-05). It registers `centurion.agent@1` and `agent.run` ([ADR-0085](adr/0085-the-agent-activity.md)), and `centurion.check@1`, `process.exec` and `clock` ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)) (2026-12-08) | [The centurion command](#the-centurion-command) |
 | Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md#lua-activities) |
 | Process-execution and clock capabilities, and the `centurion.check@1` activity (Centurion) | Built and registered in the general `centurion` command (2026-12-08): run a granted build or test command in a worktree, with grants checked at start. No replay substitute, no resource ceilings, no contained execution. The contract is ADR-0087, accepted. | [Process execution and the clock](#process-execution-and-the-clock), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (accepted), [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted) |
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
+| The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
-| Backends: headless Claude Code, headless Codex, replay, Anthropic API | Planned; Claude Code and Codex proposed. Replay has no accepted design: [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) withdrew its replay sections | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md) |
+| Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
 | Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity ([architecture](architecture.md#tool-calls-from-the-daemon-era)) |
 | Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
@@ -59,7 +60,7 @@ Status (2026-12-07).
 
 The `centurion` binary runs Lua bundles and scripts through the engine's
 commands (`bundle`, `script`, `run`, …), with Centurion's activities
-registered. No Centurion activity exists yet. `centuriond` is rebuilt on the
+registered: today the agent activity (see [The agent activity](#the-agent-activity)). `centuriond` is rebuilt on the
 engine later. The previous product's code, the old `centuriond` with its
 console, TUI and gRPC contract, is at the tag `legacy/daemon-final`
 ([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)), and its docs
@@ -284,7 +285,7 @@ its worktree.
 - **Vendor agents are refused.** A grant whose entry, or its `realpath`, has a
   path component `claude`, `codex`, `claude-code`, `@anthropic-ai` or
   `@openai`, or a basename starting `claude-` or `codex-`, is refused. Agents
-  run through `session.run`.
+  run through `session.run` or `agent.run`.
 - **Containment.** The command runs in a new process group, with signals
   reset and every other descriptor closed. At the deadline, on cancellation,
   or when the leader exits with group members left, the group gets SIGTERM and
@@ -316,6 +317,50 @@ Limits, recorded and not fixed:
   yet follow a worktree created for each root run.
 - **No ceilings on CPU and memory** (ADR-0086, proposed on its own branch, is
   not implemented) and no replay substitute.
+
+## The agent activity
+
+Status: built, as [ADR-0085](adr/0085-the-agent-activity.md) decided; the
+ADR holds the contract, the bounds and the reasons.
+
+- **What it is.** `centurion.agent@1` is a Lua activity, registered by the
+  `centurion` binary, over the `agent.run` v1 capability. One call runs one
+  headless `claude -p` in the run tree's worktree and returns a bounded result
+  value: the outcome, the answer or the structured answer, the cost and the
+  recording. A non-`completed` outcome is a value; the workflow decides what
+  it means. Its input, result and grant limits are closed schemas
+  (`agent_contract`).
+- **Grant.** A bundle declares `agent.run` with closed limits (repository,
+  vendors, models, efforts, tools, a budget and a deadline ceiling). The
+  runtime's grant policy checks them when a root run starts and refuses a
+  grant outside the schema with `grant_refused`: a tool other than Read, Grep,
+  Glob, Edit and Write, a relative repository, a repository that is not its own real path or not a
+  non-bare git work tree, a budget over 20 USD, a deadline over 1,500,000 ms. It still refuses `session.run`.
+- **Admission.** The capability admits a call only when both the definition
+  that makes it and the definition that fixed the grants were installed from
+  a bundle (origin `file`). A script run that holds the grant starts and then
+  fails at the call with `agent_admission_refused`, before any launch.
+  Origin is provenance, not review: installing a bundle is a local command.
+- **Each call** must lie within the grant (model, effort, tools, budget,
+  deadline), else `agent_input_refused`. A run without the grant fails with
+  `capability_not_granted`. These failures are not retryable.
+- **At most once.** The capability defaults to `once` and the activity's Lua
+  passes `unclear = "fail"`: a retry returns the recorded call, and a call
+  whose outcome is unclear fails with `effect_outcome_unknown` instead of
+  launching again. Replay re-evaluates the workflow and launches nothing.
+- **The worktree** is one per root run, shared by its child runs, under
+  `CENTURION_WORKTREES` (else `$HOME/.local/state/centurion/worktrees`), and is
+  never removed automatically. The README's
+  [procedure](../README.md#run-the-agent-activity) installs a bundle, runs it,
+  reads the effect log, finds the worktree and removes it, and holds the
+  documented live smoke command, which has not been run.
+- **Tests.** The command-tree tests run it end to end with
+  `src/host/testdata/fake-claude`: the schema answer reaching Lua, replay,
+  the memoized retry, the unclear call, a script run refused, a child run in
+  the root's worktree, a call outside its grant refused, refused grant limits,
+  and the largest answer fitting the result reservation. The authoring
+  plugin's [agent-answer example](../plugins/centurion/skills/author-workflow/examples/agent-answer/main.lua)
+  is installed and run the same way.
 
 ## Lua activities and retries
 
@@ -773,6 +818,8 @@ private).
   [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)
   withdrew.
 - **Who may read a run** is deferred until there is a shared server.
+- **The agent activity** (headless Claude Code on any prompt in a run's
+  worktree): accepted: [ADR-0085](adr/0085-the-agent-activity.md).
 
 ## Specialized documents
 
@@ -785,6 +832,8 @@ private).
 - [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md): the
   `centurion.check@1` activity and the exact `process.exec` and `clock`
   contracts (accepted).
+- [ADR-0084](adr/0084-centurion-keeps-its-own-store.md): Centurion keeps its
+  own tables in its own SQLite file (accepted).
 - [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):
   the session capability over the impulsor library.
 - [ADR-0061](adr/0061-lua-evals-beside-the-code.md): the eval file format and

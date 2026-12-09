@@ -50,6 +50,17 @@ and Centurion builds on them after its pin moves.
 | k | `centurion run metrics <run>` | `src/cmds/centurion/` | ADR-0059 §4 |
 | l | The example loop: Claude summarises a diff, Codex lists what the summary missed, Claude revises once; with its eval, case diffs and recordings | the library folder | ADR-0061 |
 
+The agent activity (`centurion.agent@1`, headless Claude Code on any prompt in
+a run's worktree) is piece a of the delivery chain in the products
+[roadmap](https://github.com/locusipse/products/blob/main/centurion/roadmap.md),
+not piece a of the table above. It is built as
+[ADR-0085](adr/0085-the-agent-activity.md) decided, runs through its own
+`agent.run` capability beside `session.run`, and is described in the
+[spec](spec.md#the-agent-activity) and
+[README](../README.md#run-the-agent-activity). Its live smoke is not run yet.
+The delivery chain's status flips in products, in a pull request linked to the
+one that built it.
+
 The example loop is a cross-vendor draft, review and revise. The loop's
 decisions stay in the workflow, and each step is one activity call. It uses
 structured output (`response_schema`) instead of tools, so it needs nothing

@@ -3,15 +3,17 @@
 /// options a Centurion process opens the engine with.
 ///
 /// Model calls and tools are activities registered on the engine's extension registry, native or Lua over native
-/// capabilities; agent loops are Lua workflows that call them (docs/architecture.md). `make_extensions` is where each
-/// activity is registered as the construction plan adds it. Until the first one (step 2) the registry is empty; it is
-/// still passed to the runtime, because a registry turns on the engine's contract-resolving host surfaces.
+/// capabilities; agent loops are Lua workflows that call them (docs/architecture.md). `make_extensions` builds the
+/// registry empty, and `add_agent_activity` adds the agent activity `centurion.agent@1` (ADR-0085), so the Colours runtime, which
+/// builds its own registry from `make_extensions`, never serves it. The registry is passed to the runtime even when empty,
+/// because a registry turns on the engine's contract-resolving host surfaces.
 export module centurion.host;
 
 import std;
 import centurion.engine.async;
 import centurion.engine.extension;
 import centurion.engine.runtime;
+import centurion.host.agent_run;
 
 namespace centurion::host {
 
@@ -24,12 +26,23 @@ export inline constexpr std::string_view worker_id = "centurion";
 export [[nodiscard]] auto make_extensions(engine::async::executor& on)
     -> std::expected<std::shared_ptr<engine::extension::registry>, engine::extension::error>;
 
+/// Registers and authorizes the agent activity `centurion.agent@1` (ADR-0085): a Lua activity over the `agent.run`
+/// capability, which a runtime opened with `runtime_options` serves. The call passes `unclear = "fail"`, so an
+/// unclear once call fails with `effect_outcome_unknown` and never launches twice.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_agent_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
 /// The runtime options a Centurion process opens the engine with.
 /// @param database The SQLite file, or `:memory:`.
 /// @param extensions The registry of activities the runtime serves.
-/// @return The database, registry, worker identity and policy reserving `session.run` for the controlled workflow.
+/// @param agent Host settings of the `agent.run` capability: the `claude` path and the worktrees and evidence roots; an
+///        empty setting resolves from the environment.
+/// @return The database, registry, worker identity, the `agent.run` capability, and a grant policy that reserves
+///         `session.run` for the controlled workflow and checks `agent.run`'s limits against their closed schema.
 export [[nodiscard]] auto runtime_options(std::filesystem::path const&                 database,
-                                          std::shared_ptr<engine::extension::registry> extensions)
+                                          std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {})
     -> engine::runtime::runtime_options;
 
 } // namespace centurion::host

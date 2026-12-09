@@ -27,6 +27,12 @@ target platforms default to this setting. A build that distributes a binary
 linked with the local session library must stage the Impulsor
 `terminal-licenses` component with it.
 
+`session_process::request` has an opt-in `stdout_sink_` for a caller that
+classifies its own stdout, which the agent runner
+([ADR-0085](adr/0085-the-agent-activity.md), proposed) uses: it receives the
+complete captured bytes once and `run` reports only the lifecycle. The Colours
+path leaves it empty, so its receipts still carry no output.
+
 The host tests use synthetic processes to exercise the PTY, private
 headless stdout, and guarded terminal recording. A separate test drives
 the native session activity and checks the retained effect receipt,

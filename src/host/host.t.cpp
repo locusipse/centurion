@@ -6,6 +6,7 @@
 import std;
 import centurion.engine.activity;
 import centurion.engine.async;
+import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.extension;
 import centurion.engine.json;
@@ -105,4 +106,42 @@ TEST_CASE("the regular Centurion runtime denies the reserved session grant", "[h
   REQUIRE(options.grant_policy_);
   CHECK_FALSE(options.grant_policy_("local", reserved).has_value());
   CHECK(options.grant_policy_("local", ordinary).has_value());
+}
+
+TEST_CASE("the agent activity is registered, authorized and served over the agent.run capability", "[host][agent]") {
+  auto executor   = engine::async::thread_executor{};
+  auto extensions = centurion::host::make_extensions(executor);
+  REQUIRE(extensions.has_value());
+  REQUIRE(centurion::host::add_agent_activity(**extensions).has_value());
+  // Registering it twice is refused: the contract is frozen.
+  CHECK_FALSE(centurion::host::add_agent_activity(**extensions).has_value());
+  auto const options = centurion::host::runtime_options(":memory:", *extensions);
+  REQUIRE(options.capabilities_.size() == 1);
+  CHECK(options.capabilities_.front()->descriptor().name_ == "agent.run");
+  CHECK(options.capabilities_.front()->descriptor().default_ == engine::capability::call_default::once);
+  auto host = engine::runtime::runtime::open(options);
+  CHECK(host.has_value());
+}
+
+TEST_CASE("the regular Centurion runtime checks agent.run's limits against their closed schema", "[host][agent]") {
+  auto const options = centurion::host::runtime_options(":memory:", nullptr);
+  REQUIRE(options.grant_policy_);
+  auto const grant = [](std::string limits) {
+    return std::array{engine::store::capability_grant{.capability_ = "agent.run", .limits_json_ = std::move(limits)}};
+  };
+  auto const base = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+                    std::format("host-grant-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  std::filesystem::create_directories(base / "work" / ".git");
+  auto const closed = [&](std::string_view tools, std::string_view budget, std::string_view repository = {}) {
+    auto const repo = repository.empty() ? (base / "work").string() : std::string{repository};
+    return R"({"repository":")" + repo + R"(","vendors":["claude"],"models":["haiku"],"efforts":["low"],"tools":)" +
+           std::string{tools} + R"(,"max_budget_usd":)" + std::string{budget} + R"(,"max_deadline_ms":1200000})";
+  };
+  CHECK(options.grant_policy_("local", grant(closed(R"(["Read","Grep"])", "2"))).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant(closed(R"(["Bash"])", "2"))).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant(closed(R"(["Read"])", "50"))).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant("{}")).has_value());
+  // The repository is checked on disk: it must exist as a non-bare work tree at its own real path.
+  CHECK_FALSE(options.grant_policy_("local", grant(closed(R"(["Read"])", "2", (base / "missing").string()))).has_value());
+  std::filesystem::remove_all(base);
 }

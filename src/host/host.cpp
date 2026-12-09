@@ -4,29 +4,71 @@ module centurion.host;
 
 import std;
 import centurion.engine.async;
+import centurion.engine.crypto;
 import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.host.agent_capability;
+import centurion.host.agent_contract;
+import centurion.host.agent_run;
 
 namespace centurion::host {
 
+namespace {
+
+// The agent activity's code: one once call of the capability that fails, rather than parks, when its outcome is unclear.
+constexpr auto agent_source = std::string_view{R"lua(return capability.call("agent.run", input, { unclear = "fail" }))lua"};
+
+} // namespace
+
 auto make_extensions(engine::async::executor& /*on*/)
     -> std::expected<std::shared_ptr<engine::extension::registry>, engine::extension::error> {
-  // No activity yet: the model-call activity is substrate roadmap step 2, the tool-call activity step 3.
+  // The registry starts empty. `add_agent_activity` adds the agent activity; the model-call activity is substrate
+  // roadmap step 2 and the tool-call activity step 3.
   return std::make_shared<engine::extension::registry>();
 }
 
-auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions)
-    -> engine::runtime::runtime_options {
+auto add_agent_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
+  auto const descriptor =
+      engine::extension::activity_descriptor{.namespace_               = "centurion",
+                                             .name_                    = "agent",
+                                             .contract_version_        = 1,
+                                             .input_schema_digest_     = agent_contract::input_schema_sha256(),
+                                             .result_schema_digest_    = agent_contract::result_schema_sha256(),
+                                             .result_nullable_         = false,
+                                             .effect_                  = engine::store::activity_effect::idempotent,
+                                             .required_capabilities_   = {std::string{agent_contract::capability_name}},
+                                             .max_concurrent_attempts_ = 4};
+  if (auto registered = registry.register_lua_activity(
+          descriptor,
+          engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{agent_source}});
+      !registered) {
+    return registered;
+  }
+  return registry.authorize(descriptor.qualified_name(), {std::string{agent_contract::capability_name}});
+}
+
+auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
+                     agent_run::options agent) -> engine::runtime::runtime_options {
   return engine::runtime::runtime_options{
       .database_     = {.path_ = database.string()},
       .extensions_   = std::move(extensions),
       .worker_id_    = std::string(worker_id),
+      .capabilities_ = {agent_capability::make(std::move(agent))},
       .grant_policy_ = [](std::string_view,
                           std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
         for (auto const& grant : grants) {
           if (grant.capability_ == "session.run") {
             return std::unexpected("session.run is reserved for the Centurion session workflow");
+          }
+          if (grant.capability_ == agent_contract::capability_name) {
+            auto const limits = agent_contract::validate_limits(grant.limits_json_);
+            if (!limits) {
+              return std::unexpected("agent.run limits refused: " + limits.error());
+            }
+            if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
+              return std::unexpected("agent.run limits refused: " + on_disk.error());
+            }
           }
         }
         return {};

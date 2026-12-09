@@ -64,11 +64,72 @@ flowchart TD
   process opens the engine with. A registry is always passed to the runtime,
   even an empty one, because a registry turns on the engine's
   contract-resolving host surfaces.
+  - `centurion.host.agent_contract` (`src/host/agent_contract.cppm`) is the
+    pure contract of the agent activity
+    ([ADR-0085](adr/0085-the-agent-activity.md), accepted): the canonical
+    input, result and grant-limits schemas and their digests, the validation
+    of limits and of each call against its grant, the exact `claude -p` argv,
+    and the parse of Claude Code's JSON stdout into a bounded outcome and
+    answer. It runs no process and builds with or without the Impulsor
+    session library.
+  - `centurion.host.agent_run` (`src/host/agent_run.cppm`) is the runner of
+    one call. It takes an explicit scope (root run id, run and activity ids,
+    origin, deadline, cancellation) instead of the engine's capability
+    context, so it needs nothing the engine pin does not have. `run` admits
+    only origin `file` (a refusal otherwise, before any effect); resolves
+    `claude` (host option, then `CENTURION_CLAUDE`, then `PATH`, always
+    absolute) and requires version 2.1.337 or later; takes an exclusive lock
+    beside the worktree and creates or verifies `<worktrees root>/<root run
+    id>`; then runs one `claude -p` through `session_process::run` with an
+    explicit environment, a 1 MiB stdout bound, a 32 KiB cast and the smaller
+    of the call's and the attempt's deadline, and parses the stdout with
+    `agent_contract`. It blocks until the call ends, so its caller runs it on
+    a thread of the capability's own pool.
+    - The worktree root is `CENTURION_WORKTREES`, else
+      `$HOME/.local/state/centurion/worktrees`. The first call of a run tree
+      runs `git worktree add --detach <path> HEAD` with
+      `core.hooksPath=/dev/null`, `core.symlinks=false` and
+      `core.fsmonitor=false` and an explicit environment, so no repository
+      hook runs and tracked symlinks become plain files. Later calls, child
+      runs included, reuse the directory only if it is a work tree of the same
+      repository (equal real git common directory). A directory of another
+      repository is `worktree_mismatch`, one that is not a work tree
+      `worktree_failed`. Nothing removes a worktree.
+    - The evidence directory is `evidence` beside the worktrees root
+      (`$HOME/.local/state/centurion/evidence`): one cast per call at
+      `<run id>/<activity id>.cast`, with the cast's digest in the result.
+    - Calls to `session_process::run` set its `stdout_sink_` seam to receive
+      the captured stdout bytes and skip its own classification. The Colours
+      path leaves the seam empty and its receipts carry no output.
+    - Without `CENTURION_IMPULSOR_SESSION` the module is a stub: after
+      admission it reports `launch_failure` with reason `profile_unavailable`.
+    - Tests run it against `src/host/testdata/fake-claude`, a POSIX shell
+      stand-in whose prompt marker selects the stdout shape.
+  - `centurion.host.agent_capability` (`src/host/agent_capability.cppm`) is the
+    `agent.run` v1 capability, with default `once`. It admits a call only when
+    `caller_.origin_` and `granted_by_.origin_` are both `file`
+    (`agent_admission_refused` otherwise), validates the grant limits and the
+    call (`agent_input_refused`), adapts the engine's `capability_context`
+    (`root_run_id_`, run and activity ids, deadline, cancellation) to the
+    runner's scope, runs it on a small pool of its own threads so the Lua
+    executor is never blocked, and returns the encoded result as both the value
+    and the recorded form.
+  - `host.cpp` registers `centurion.agent@1` with `add_agent_activity`: a Lua
+    activity (`return capability.call("agent.run", input, { unclear = "fail" })`),
+    idempotent, requiring the `agent.run` grant, with the schema digests of
+    `agent_contract`. `make_extensions` still returns an empty registry, so
+    `session_run`'s private runtime, which builds its own, never serves it;
+    only `main.cpp` adds the activity. `runtime_options` adds the capability
+    and a grant policy that checks `agent.run`'s limits against their closed
+    schema, checks on disk that the granted repository is its own real path
+    and a non-bare work tree, and still refuses `session.run`.
 - **The `centurion` binary** (`src/cmds/centurion/`) adds the engine's command
   families over those runtime options, plus `version`
   ([spec](spec.md#the-centurion-command)).
 - **Capabilities** are C++ in `src/`, against the engine's interface.
-  `process.exec` and `clock` exist in `src/process/`
+  `agent.run` is in `src/host/`
+  ([ADR-0085](adr/0085-the-agent-activity.md)); `process.exec` and `clock`
+  exist in `src/process/`
   ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md),
   accepted; [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)).
   They enforce the grant on every call and run the supervisor off the Lua
@@ -344,6 +405,11 @@ pure.
 - [ADR-0072](adr/0072-whole-prompts-only-through-the-impulsor-capability.md):
   a whole prompt reaches a vendor's agent only through the impulsor-backed
   capability; supersedes ADR-0062.
+- [ADR-0084](adr/0084-centurion-keeps-its-own-store.md): Centurion's own
+  tables live in its own SQLite file and refer to engine objects by id only
+  (accepted).
+- [ADR-0085](adr/0085-the-agent-activity.md): the agent activity, headless
+  Claude Code on any prompt in a run's worktree (accepted).
 - ADRs from the retired daemon product that still bear on this design:
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md),
   [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md).

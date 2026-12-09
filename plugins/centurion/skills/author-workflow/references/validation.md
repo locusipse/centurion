@@ -32,12 +32,83 @@ Use a new database path and unique bundle names for testing. Inspect the
 terminal workflow result and the history. A successful bundle install or
 first-decision check covers only that part of qualification.
 
+## Grant the agent activity
+
+A bundle that calls `centurion.agent@1` declares the `agent.run` capability
+in its manifest `grants`, with closed limits
+([ADR-0085](https://github.com/locusipse/centurion/blob/main/docs/adr/0085-the-agent-activity.md),
+[example](../examples/agent-answer/bundle.json)):
+
+```json
+"grants": [
+  {
+    "capability": "agent.run",
+    "limits": {
+      "repository": "/abs/path/to/repository",
+      "vendors": ["claude"],
+      "models": ["haiku"],
+      "efforts": ["low"],
+      "tools": ["Read", "Grep", "Glob"],
+      "max_budget_usd": 0.5,
+      "max_deadline_ms": 300000
+    }
+  }
+]
+```
+
+| Limit | Rule |
+|---|---|
+| `repository` | Absolute, normalized, equal to its realpath (no symlink in it), and a non-bare git work tree. The repository's operator supplies it; the example holds a placeholder to replace. |
+| `vendors` | `["claude"]`. |
+| `models`, `efforts` | 1 to 16 models; efforts from `low`, `medium`, `high`, `xhigh`, `max`. A call must name one of each. |
+| `tools` | A subset of `Read`, `Grep`, `Glob`, `Edit`, `Write`. Grant the least: `Edit` and `Write` let a call change the worktree. `Bash` and the rest are refused. |
+| `max_budget_usd` | Above 0, at most 20, per call. |
+| `max_deadline_ms` | 1,000 to 1,500,000, per call. |
+
+Choose limits that are no wider than the spec's approved scope and report
+them in the handoff. A grant outside these rules fails the run at its start
+with `grant_refused`, and a call outside the grant fails with
+`agent_input_refused`.
+
+Admission is by origin: a call is admitted only when the workflow that makes
+it and the run whose start fixed the grants both come from an installed
+bundle, so run the workflow through `bundle install` and `run start`, never
+`script run`. A script run that holds the grant starts and then fails at its
+first call with `agent_admission_refused`. Installing a bundle is a local
+command and proves where a workflow came from, not that anyone reviewed it.
+`script check` still checks a script's first decision, but it cannot exercise
+a call.
+
+The refusal codes, none retryable: `agent_input_refused` (the input is
+malformed or outside the grant), `agent_admission_refused` (not an installed
+bundle), `capability_not_granted` (the manifest has no `agent.run` grant) and
+`effect_outcome_unknown` (an earlier call may have launched Claude, and it is
+not launched again). Failures of the call itself, such as a denied tool or a
+missing repository, are not errors but outcomes in the result
+([the activity's result](lua.md#the-agent-activity)).
+
+The target host's budgets bound the whole run, and the command line cannot
+raise them: 16 attempts per root run, no new attempt after 30 minutes, 1 MiB
+of results. The prompt and the answer stay in the history and the effect log.
+Report the number of calls, each call's budget and deadline, and the
+repository in the handoff, and treat the cost estimate as the sum of the
+`max_budget_usd` of the calls.
+
+Check the candidate with the fake `claude`, never a real one: set
+`CENTURION_CLAUDE` to the repository's `src/host/testdata/fake-claude` and
+`CENTURION_WORKTREES` to a directory in the disposable trial, and use a
+temporary git repository as the grant's `repository`. The fake picks its
+answer by a marker in the prompt (see the script's header), so a candidate's
+success and failure paths can be exercised without a model. A live call is the
+operator's decision.
+
 ## Hand off for submission
 
 Preserve the authored Lua, manifest, spec snapshot, acceptance checks, and
 check results. Ordinary bundle installation covers engine definitions. Its
-current manifest schema has no generic submission attachment or budget fields.
-Carry the artifact paths, scope and budget in the handoff to the submitter.
+current manifest schema has grants, but no generic submission attachment or
+budget fields. Carry the artifact paths, scope and budget in the handoff to
+the submitter, and the grants and their limits as the bundle declares them.
 
 The [live admission requirements](https://github.com/locusipse/centurion/blob/main/docs/adr/0067-agent-written-loops-are-checked-and-pinned.md)
 include sandbox validation, a fake dry run, a cost estimate, policy ceilings,

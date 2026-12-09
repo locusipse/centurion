@@ -1,0 +1,20 @@
+/// @file
+/// @brief The `agent.run` capability (ADR-0085 sections 3, 5 and 9): adapts the engine's call context to the agent
+/// runner's scope, admits a call by the provenance of its definitions, validates it against its grant, and returns the
+/// bounded result as both the value and the record.
+export module centurion.host.agent_capability;
+
+import std;
+import centurion.engine.capability;
+import centurion.host.agent_run;
+
+namespace centurion::host::agent_capability {
+
+/// Builds the `agent.run` v1 capability. Its calls default to `once`, so a retry returns the recorded call and an
+/// unclear one is never launched again. A call blocks a worker of the capability's own small pool until the headless
+/// Claude Code call ends, so the engine's Lua executor is never blocked.
+/// @param settings Host settings for the runner: the `claude` path and the worktrees and evidence roots.
+/// @return The capability.
+export [[nodiscard]] auto make(agent_run::options settings = {}) -> std::shared_ptr<engine::capability::capability>;
+
+} // namespace centurion::host::agent_capability
