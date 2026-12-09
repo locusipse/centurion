@@ -63,12 +63,66 @@ Check with the fake `claude` only (`CENTURION_CLAUDE` set to `src/host/testdata/
 | `if`, `for…of`, C-style `for`, `while`, `break`, `continue` | Lua loops (`continue` is a `goto`) |
 | `a && b`, `a || b`, `a ?? b`, `c ? a : b`, `===`, `!==`, `+` on strings | the same meaning (right operands are lazy) |
 | templates, `JSON.stringify(x)`, `JSON.parse(s)`, `String(x)`, `Boolean(x)` | `..` with `js_str`, `json.encode`, `json.decode` |
+| `JSON.stringify(x, null, indent)` (a number or a string; `undefined` for the replacer works too) | `js_pretty`: JavaScript's layout with the encoder's keys and scalars (see [JSON text](#json-text-sets-and-sorting)) |
+| `[a, ...b, c]` | `js_spread` over runs of items and the arrays to spread |
+| `xs.flatMap(f)` | `js_flatMap`: an array a callback returns is flattened one level, any other value is kept |
+| `new Set(xs)`, `[...s]`, `for (const x of s)`, `s.size`, `s.has(x)`, `s.add(x)` | `js_set_new` (an array without repeats, in insertion order), `js_spread`, `js_len`, `js_includes`, `js_set_add` |
+| `xs.sort()` with no comparator | `js_sort`: in place, by string, stable |
+| `Object.keys(o)`, `Object.entries(o)` | `js_keys`, `js_entries` (pairs are two-item arrays: `e[0]`, `e[1]`) |
+| `let x = null; try { x = await agent(...) } catch { x = EXPR }` | `x = wf.agent(...)`, then `if x == nil then x = EXPR end` (see [The try fallback](#the-try-fallback)) |
 | `typeof x`, `Array.isArray(x)` | `js_typeof`, `type(x) == "table"` |
 | `.length`, `.map`, `.filter` (also `.filter(Boolean)`), `.find`, `.some`, `.every`, `.forEach`, `.join`, `.concat`, `.includes`, `.push`, `.slice`, `.trim`, `.split`, `.startsWith`, `.endsWith`, `.toLowerCase`, `.toUpperCase` | prelude helpers, emitted only when used |
 
 Literal options set the grant: each call's `model`, `effort`, `tools` and `max_budget_usd`/`deadline_ms` are
 the grant's limits, together with the library defaults for the budget and the deadline of a call that omits them.
 The grant always lists `tools`; a call that names none gets the read-only set `Read`, `Grep`, `Glob`.
+
+### JSON text, sets and sorting
+
+`JSON.stringify` and the helpers behind it write what the engine's encoder writes ([ADR-0007](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0007-lua-v5-standard-library-and-json.md)),
+so every use is the meaning change `json_format`: object keys are sorted by their bytes and not in insertion order,
+a number is written in the encoder's form (`1.5`, `3`), and text outside ASCII is written as it is. An empty array and
+an empty object stay different (`[]` and `{}`), including the empty result of `filter`, `map`, a spread or `flatMap`.
+A replacer (`JSON.stringify(x, f)`) is the unsupported construct `json_replacer`.
+
+A `Set` is an array without repeats, in insertion order, so it can hold only strings, numbers and booleans:
+
+- A Set is read only through a spread, `for…of`, `.size`, `.has(x)` and `.add(x)`. Any other use of the name, or a
+  `new Set(...)` that is not bound to a name or read at once through one of these, is `set_used_as_value`, because
+  the value would not be a JavaScript `Set` (it would stringify as an array, not as `{}`); any other method is
+  `set_method:NAME`.
+- A source that is known to hold objects, arrays or functions (an array literal of them, or a `map` whose callback
+  returns one) is `set_of_non_primitive`. A source whose values are not known is checked when the run builds the Set,
+  and a value that is not a string, a number or a boolean ends the run through `wf.fail("set_of_non_primitive")`.
+
+`.sort()` with no comparator sorts as JavaScript does (strings by `ToString`, so numbers sort as text, and stably),
+in place. It compares bytes and JavaScript compares UTF-16 code units, which differ only past the first Unicode
+plane; the translator records `string_order` unless the receiver is an array literal of ASCII strings and numbers.
+A value that is not a string, a number or a boolean ends the run through `wf.fail("sort_of_non_primitive")`. A
+comparator is the unsupported construct `method:sort`.
+
+`Object.keys` and `Object.entries` return the keys sorted, not in insertion order (`key_order`). They end the run
+through `wf.fail("object_keys_of_non_object")` for a value that is not a table.
+
+An array spread over a value that is not an array ends the run through `wf.fail("spread_of_non_array")`, where
+JavaScript would throw a `TypeError`.
+
+### The try fallback
+
+`agent()` throws in Claude Code and returns `nil` here, so `try`/`catch` around a call has one translation:
+
+```js
+let note = null
+try { note = await agent(prompt, opts) } catch { note = 'none' }
+```
+
+becomes `note = wf.agent(prompt, opts)` and `if note == nil then note = "none" end`. The shape is exact: one
+assignment of one already declared name to the call in the `try`, and in the `catch` one assignment of the same name to
+an expression that does not read the caught error and does not call `agent` or `parallel`. The translation is the
+meaning change `try_fallback`: the `catch` of Claude Code also takes a refused input and an unknown outcome, which end
+the run here ([ADR-0088](https://github.com/locusipse/centurion/blob/main/docs/adr/0088-the-workflow-library.md)).
+Every other `try`, such as one with a `finally`, a second statement, a `catch` that reads the error or assigns
+another name, or a `const` inside the `try`, is `try_catch`.
 
 ### Model and effort
 
@@ -109,6 +163,10 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `untrusted_input_with_write` | A call that can `Edit` or `Write` has a prompt (or `system`) built from another agent's output, followed through names, templates, concatenation, loops, callbacks and `JSON.stringify` |
 | `parallel_write` | A call inside `parallel` can `Edit` or `Write`; every item shares the root run's one worktree |
 | `unchecked_agent_result` | A result is read where the translator emits no nil check (see [Results](#results)) |
+| `try_fallback` | The `catch` of the [try fallback](#the-try-fallback) takes fewer failures than in Claude Code |
+| `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
+| `key_order` | `Object.keys` and `Object.entries` return the keys sorted, not in insertion order |
+| `string_order` | `.sort()` compares bytes, not UTF-16 code units: the same for ASCII, different past the first Unicode plane |
 
 The two prompt heuristics and the untrusted-input check read literal text and syntactic flow only. They have false
 positives and false negatives: a clean list does not prove the same behaviour. **Never give `Edit` or `Write` to a
@@ -121,7 +179,7 @@ to write the same thing:
 
 | Construct | Why it is reported | Write instead |
 |---|---|---|
-| `try_catch`, `try_finally` | A failed call ends the run (ADR-0088); it does not throw into the script | check the value: `agent` returns `nil` when the outcome is not `completed` |
+| `try_catch` | A failed call ends the run (ADR-0088); it does not throw into the script, so only the [try fallback](#the-try-fallback) translates | check the value: `agent` returns `nil` when the outcome is not `completed` |
 | `pipeline` | No counterpart yet (ADR-0088 section 5) | chain `parallel` calls |
 | `global_call:Promise.all`, `global_call:Promise.resolve` | Concurrency comes only from `parallel` | `parallel(thunks)` |
 | `parallel_item_not_thunk`, `parallel_item_not_agent_call` | A thunk must return its call, and a user function that calls `agent()` cannot run inside one | write the call inline in the arrow |
@@ -130,10 +188,12 @@ to write the same thing:
 | `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name | use `Read`, `Grep`, `Glob`, `Edit`, `Write`; a valid model, effort and name |
 | `dynamic_option:model` (and `effort`, `tools`, `max_budget_usd`, `deadline_ms`) | The grant must be closed and known at install | write the literal value |
 | `null_property:KEY` | A `null` in an object is dropped from a Lua table, and the JSON would lose it | leave the key out, or give it a string or number |
-| `global_call:JSON.stringify` with an indent argument | No pretty-printing in the encoder | `JSON.stringify(x)` |
-| `new_expression`, `new Set(...)` | Only `new Error(msg)` is translated | build the value with the subset |
-| `array_spread`, `array_destructuring`, `array_hole` | Not translated | index the array or use `push` |
-| `regex_literal`, `method:replace`, `method:test`, `method:replaceAll`, `method:flatMap` | No regular expressions in the bundle | `split`/`includes`/`startsWith` |
+| `json_replacer`, `global_call:JSON.stringify` (no argument, or more than three) | Only `JSON.stringify(x)` and `JSON.stringify(x, null, indent)` translate | write the pieces out |
+| `new_expression` | Only `new Error(msg)` and `new Set(...)` are translated | build the value with the subset |
+| `set_used_as_value`, `set_method:NAME`, `set_of_non_primitive` | A Set is read only through the [shapes above](#json-text-sets-and-sorting) and holds only strings, numbers and booleans | read it through one of them, or keep an array |
+| `array_destructuring`, `array_hole`, `spread_argument` | Not translated | index the array or use `push` |
+| `method:sort` (with a comparator), `method:flat`, `global_call:Object.values` | Not translated | `xs.flatMap(x => x)` flattens one level |
+| `regex_literal`, `method:replace`, `method:test`, `method:replaceAll` | No regular expressions in the bundle | `split`/`includes`/`startsWith` |
 | `unknown_identifier:NAME`, `unknown_function:NAME`, `global_value:NAME` | Not a name the library provides | define it in the script or pass it as `args` |
 | `loose_equality`, `loose_inequality` (`==`, `!=`) | Lua and JavaScript compare loose values differently | use `===` and `!==` |
 | `operator:NAME` (for example `operator:or` for `\|`, `operator:xor`, `operator:plus` for a unary `+`) | Not translated; the name spells the operator in words | rewrite with `&&`, `||` and arithmetic |

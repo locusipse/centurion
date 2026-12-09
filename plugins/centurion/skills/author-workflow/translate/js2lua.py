@@ -637,19 +637,22 @@ class Parser:
                 depth -= 1
 
     def try_statement(self):
+        """Parses `try`, `catch` and `finally`. The translator decides whether the shape is the fallback of ADR-0090
+        section 5; any other shape is recorded there as `try_catch`."""
         line = self.expect("try").line
-        self.block()
-        construct = "try_catch"
+        block = self.block()
+        handler = None
+        param = None
         if self.eat("catch"):
             if self.eat("("):
-                self.binding()
+                param = self.binding()
                 self.expect(")")
-            self.block()
+            handler = self.block()
+        has_finally = False
         if self.eat("finally"):
-            construct = "try_finally" if construct == "try_finally" else "try_catch"
+            has_finally = True
             self.block()
-        self.problem(construct, line)
-        return {"k": "unsupported", "line": line}
+        return {"k": "try", "block": block, "handler": handler, "param": param, "finally": has_finally, "line": line}
 
     # expressions
     def expression(self):
@@ -891,8 +894,9 @@ class Parser:
                 continue
             if self.at("..."):
                 tok = self.next()
-                self.problem("array_spread", tok.line)
-            items.append(self.assignment())
+                items.append({"k": "spread", "e": self.assignment(), "line": tok.line})
+            else:
+                items.append(self.assignment())
             if not self.eat(","):
                 break
         self.expect("]")
@@ -947,7 +951,7 @@ def parse(src: str, problems):
 # Prelude helpers, each with the helpers it calls. A helper is emitted only when the script uses it.
 HELPERS = {
     "js_lengths": ([], "local js_lengths = {}"),
-    "js_sized": (["js_lengths"], "local function js_sized(t, n)\n  js_lengths[t] = n\n  return t\nend"),
+    "js_sized": (["js_lengths"], "local function js_sized(t, n)\n  js_lengths[t] = n\n  if n == 0 then json.array(t) end\n  return t\nend"),
     "js_len": (["js_lengths"], "local function js_len(v)\n  if type(v) == \"string\" then return #v end\n"
                                "  return js_lengths[v] or #v\nend"),
     "js_str": ([], "local function js_str(v)\n  if v == nil then return \"null\" end\n"
@@ -1005,6 +1009,158 @@ HELPERS = {
                                          "  local out = {}\n  local m = 0\n"
                                          "  for i = s + 1, math.min(e, n) do\n    m = m + 1\n    out[m] = list[i]\n"
                                          "  end\n  return js_sized(out, m)\nend"),
+    "js_is_array": (["js_lengths"], """local function js_is_array(v)
+  return type(v) == "table" and (js_lengths[v] ~= nil or v[1] ~= nil
+    or (next(v) == nil and json.encode(v) == "[]"))
+end"""),
+    "js_spread": (["js_len", "js_sized", "js_is_array"], """local function js_spread(parts)
+  local out = {}
+  local n = 0
+  for i = 1, #parts do
+    local part = parts[i]
+    local list = part.run
+    if list == nil then
+      list = part.spread
+      if not js_is_array(list) then
+        wf.fail("spread_of_non_array", "an array spread over a value that is not an array")
+      end
+    end
+    for j = 1, js_len(list) do
+      n = n + 1
+      out[n] = list[j]
+    end
+  end
+  return js_sized(out, n)
+end"""),
+    "js_flatMap": (["js_len", "js_sized", "js_is_array"], """local function js_flatMap(list, f)
+  local out = {}
+  local n = 0
+  for i = 1, js_len(list) do
+    local r = f(list[i], i - 1)
+    if js_is_array(r) then
+      for j = 1, js_len(r) do
+        n = n + 1
+        out[n] = r[j]
+      end
+    else
+      n = n + 1
+      out[n] = r
+    end
+  end
+  return js_sized(out, n)
+end"""),
+    "js_set_new": (["js_len", "js_sized", "js_is_array"], """local function js_set_new(list)
+  local out = {}
+  local n = 0
+  if list ~= nil then
+    if not js_is_array(list) then
+      wf.fail("set_of_non_array", "new Set over a value that is not an array")
+    end
+    local seen = {}
+    for i = 1, js_len(list) do
+      local v = list[i]
+      local t = type(v)
+      if (t ~= "string" and t ~= "number" and t ~= "boolean") or v ~= v then
+        wf.fail("set_of_non_primitive", "a Set holds only strings, numbers and booleans")
+      end
+      if not seen[v] then
+        seen[v] = true
+        n = n + 1
+        out[n] = v
+      end
+    end
+  end
+  return js_sized(out, n)
+end"""),
+    "js_set_add": (["js_len", "js_lengths"], """local function js_set_add(set, v)
+  local t = type(v)
+  if (t ~= "string" and t ~= "number" and t ~= "boolean") or v ~= v then
+    wf.fail("set_of_non_primitive", "a Set holds only strings, numbers and booleans")
+  end
+  local n = js_len(set)
+  for i = 1, n do
+    if set[i] == v then return set end
+  end
+  set[n + 1] = v
+  js_lengths[set] = n + 1
+  return set
+end"""),
+    "js_sort": (["js_len", "js_str"], """local function js_sort(list)
+  local n = js_len(list)
+  local items = {}
+  local m = 0
+  for i = 1, n do
+    local v = list[i]
+    if v ~= nil then
+      if type(v) == "table" then
+        wf.fail("sort_of_non_primitive", "sort without a comparator over a value that is not a string, number or boolean")
+      end
+      m = m + 1
+      items[m] = { key = js_str(v), pos = m, value = v }
+    end
+  end
+  table.sort(items, function(a, b)
+    if a.key ~= b.key then return a.key < b.key end
+    return a.pos < b.pos
+  end)
+  for i = 1, m do list[i] = items[i].value end
+  for i = m + 1, n do list[i] = nil end
+  return list
+end"""),
+    "js_pretty": (["js_len", "js_is_array"], """local function js_pretty(value, indent)
+  local unit = ""
+  if type(indent) == "number" then
+    unit = string.rep(" ", math.max(0, math.min(10, math.floor(indent))))
+  elseif type(indent) == "string" then
+    unit = string.sub(indent, 1, 10)
+  end
+  if unit == "" then return json.encode(value) end
+  local function walk(v, pad)
+    if v == nil then return "null" end
+    if type(v) ~= "table" then return json.encode(v) end
+    local inner = pad .. unit
+    local parts = {}
+    if js_is_array(v) then
+      local n = js_len(v)
+      if n == 0 then return "[]" end
+      for i = 1, n do parts[i] = inner .. walk(v[i], inner) end
+      return "[\\n" .. table.concat(parts, ",\\n") .. "\\n" .. pad .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    if #keys == 0 then return "{}" end
+    for i = 1, #keys do
+      parts[i] = inner .. json.encode(tostring(keys[i])) .. ": " .. walk(v[keys[i]], inner)
+    end
+    return "{\\n" .. table.concat(parts, ",\\n") .. "\\n" .. pad .. "}"
+  end
+  return walk(value, "")
+end"""),
+    "js_keys": (["js_len", "js_sized", "js_is_array"], """local function js_keys(obj)
+  if type(obj) ~= "table" then
+    wf.fail("object_keys_of_non_object", "Object.keys or Object.entries over a value that is not an object")
+  end
+  local keys = {}
+  if js_is_array(obj) then
+    for i = 1, js_len(obj) do keys[i] = tostring(i - 1) end
+  else
+    for k in pairs(obj) do keys[#keys + 1] = tostring(k) end
+    table.sort(keys)
+  end
+  return js_sized(keys, #keys)
+end"""),
+    "js_entries": (["js_len", "js_sized", "js_is_array", "js_keys"], """local function js_entries(obj)
+  local keys = js_keys(obj)
+  local indexed = js_is_array(obj)
+  local out = {}
+  for i = 1, js_len(keys) do
+    local v
+    if indexed then v = obj[i] else v = obj[keys[i]] end
+    out[i] = js_sized({ keys[i], v }, 2)
+  end
+  return js_sized(out, js_len(keys))
+end"""),
     "js_trim": ([], "local function js_trim(s)\n"
                     "  return (string.gsub(string.gsub(s, \"^%s+\", \"\"), \"%s+$\", \"\"))\nend"),
     "js_split": ([], "local function js_split(s, sep)\n  if sep == nil then return { s } end\n"
@@ -1045,7 +1201,10 @@ HELPERS = {
 HELPER_ORDER = list(HELPERS)
 
 JS_METHODS = {"map": "js_map", "filter": "js_filter", "find": "js_find", "some": "js_some", "every": "js_every",
-              "forEach": "js_forEach"}
+              "forEach": "js_forEach", "flatMap": "js_flatMap"}
+# The values a Set may hold (ADR-0090 section 5) and the node kinds that are never one.
+SET_VALUE_KINDS = ("str", "num", "bool", "tmpl")
+NON_PRIMITIVE_KINDS = ("object", "array", "arrow", "fnexpr", "new", "regex")
 
 
 class Translator:
@@ -1061,6 +1220,8 @@ class Translator:
         self.claimed = set()  # agent calls a statement emitted a nil check for, or the script checks itself
         self.tails = []  # the statements that follow the one being translated, innermost list last
         self.scopes = []
+        self.tries_seen = set()  # the `try` statements the translator reached, as the others sit in code it does not emit
+        self.set_names = []  # (scope, name) of the variables that hold a `new Set(...)` (ADR-0090 section 5)
         self.lines = []
         self.indent = 0
         self.func_depth = 0
@@ -1127,6 +1288,17 @@ class Translator:
                         values[prop[1]] = prop[2]["value"]
                 return values
         return {}
+
+    def report_unreached_tries(self, tree):
+        """A `try` inside code that is not translated (an arrow that is not a thunk, say) is named like any other."""
+        if isinstance(tree, dict):
+            if tree.get("k") == "try" and id(tree) not in self.tries_seen:
+                self.problem("try_catch", tree["line"])
+            for value in tree.values():
+                self.report_unreached_tries(value)
+        elif isinstance(tree, (list, tuple)):
+            for value in tree:
+                self.report_unreached_tries(value)
 
     # statements
     def run(self, stmts, top=False):
@@ -1197,8 +1369,56 @@ class Translator:
         elif k == "throw":
             self.use("js_error")
             self.emit(f"wf.fail(\"script_error\", {self.throw_message(st['expr'])})")
+        elif k == "try":
+            self.try_stmt(st)
         else:
             self.problem(k, st["line"])
+
+    # try { x = await agent(...) } catch { x = EXPR } (ADR-0090 section 5): the one shape of try that translates
+    def try_fallback_parts(self, st):
+        """The parts of the fallback shape, or None for any other shape (a near miss stays `try_catch`)."""
+        if st["finally"] or st["handler"] is None or len(st["block"]) != 1 or len(st["handler"]) != 1:
+            return None
+        first, second = st["block"][0], st["handler"][0]
+        if first["k"] != "expr" or second["k"] != "expr":
+            return None
+        attempt, fallback = first["expr"], second["expr"]
+        for node in (attempt, fallback):
+            if node["k"] != "assign" or node["op"] != "=" or node["target"]["k"] != "id":
+                return None
+        name = attempt["target"]["name"]
+        if fallback["target"]["name"] != name or not self.lookup(name):
+            return None
+        call = unwrap_await(attempt["value"])
+        if not is_agent_call(call) or self.lookup("agent"):
+            return None
+        param = st["param"]
+        if param is not None and (param[0] != "id" or mentions_name(fallback["value"], param[1])):
+            return None
+        if param is not None and param[1] == name:
+            return None
+        if contains_call_of(fallback["value"], ("agent", "parallel")):
+            return None
+        return name, call, fallback["value"]
+
+    def try_stmt(self, st):
+        self.tries_seen.add(id(st))
+        parts = self.try_fallback_parts(st)
+        if parts is None:
+            self.problem("try_catch", st["line"])
+            return
+        name, call, fallback = parts
+        target = lua_name(name)
+        self.claimed.add(id(call))
+        self.emit(f"{target} = {self.expr(call)}")
+        self.emit(f"if {target} == nil then")
+        self.indent += 1
+        self.emit(f"{target} = {self.expr(fallback)}")
+        self.indent -= 1
+        self.emit("end")
+        self.taint([name], call)
+        self.taint([name], fallback)
+        self.meaning_change("try_fallback", st["line"])
 
     def throw_message(self, expr):
         if expr["k"] == "new" and expr["callee"]["k"] == "id" and expr["callee"]["name"] == "Error":
@@ -1212,6 +1432,11 @@ class Translator:
                 name = lua_name(pattern[1])
                 if init is not None and self.is_agent_statement_call(init):
                     self.agent_assign(pattern[1], init, declare=not top)
+                    self.taint(pattern_names(pattern), init)
+                    continue
+                if init is not None and self.is_set_new(init):
+                    self.emit(f"{name} = {self.set_new(init)}" if top else f"local {name} = {self.set_new(init)}")
+                    self.bind_set(pattern[1])
                     self.taint(pattern_names(pattern), init)
                     continue
                 value = self.expr(init) if init is not None else "nil"
@@ -1249,7 +1474,8 @@ class Translator:
         label = self.fresh("cont")
         self.emit("do")
         self.indent += 1
-        self.emit(f"local {it} = {self.expr(st['iter'])}")
+        iterable = self.set_operand(st["iter"]) if self.is_set_operand(st["iter"]) else self.expr(st["iter"])
+        self.emit(f"local {it} = {iterable}")
         self.emit(f"for {index} = 1, {self.use('js_len')}({it}) do")
         self.indent += 1
         self.emit(f"local {lua_name(pattern[1])} = {it}[{index}]")
@@ -1336,6 +1562,12 @@ class Translator:
                 self.problem("assignment_to_undeclared:" + target["name"], line)
                 return
             name = lua_name(target["name"])
+            if self.is_set(target["name"]):
+                if op == "=" and self.is_set_new(node["value"]):
+                    self.emit(f"{name} = {self.set_new(node['value'])}")
+                else:
+                    self.problem("set_used_as_value", line)
+                return
             if op == "=" and self.is_agent_statement_call(node["value"]):
                 self.agent_assign(target["name"], node["value"], declare=False)
                 self.taint([target["name"]], node["value"])
@@ -1531,6 +1763,8 @@ class Translator:
         if k == "id":
             return self.identifier(node)
         if k == "member":
+            if node["name"] == "size" and self.is_set_operand(node["obj"]):
+                return f"{self.use('js_len')}({self.set_operand(node['obj'])})"
             if node["name"] == "length":
                 return f"{self.use('js_len')}({self.expr(node['obj'])})"
             return f"{self.prefix(node['obj'])}{self.field(node['name'])}"
@@ -1564,6 +1798,8 @@ class Translator:
         if k == "array":
             if not node["items"]:
                 return "json.array({})"
+            if any(item["k"] == "spread" for item in node["items"]):
+                return self.spread_array(node)
             return "{" + ", ".join(self.expr(item) for item in node["items"]) + "}"
         if k == "object":
             return self.object(node)
@@ -1577,6 +1813,8 @@ class Translator:
     def identifier(self, node):
         name = node["name"]
         if self.lookup(name):
+            if self.is_set(name):
+                self.problem("set_used_as_value", node["line"])
             return lua_name(name)
         if name == "args":
             return "args"
@@ -1674,8 +1912,84 @@ class Translator:
         if callee["k"] == "id" and callee["name"] == "Error":
             args = node["args"]
             return f"{self.use('js_error')}({self.expr(args[0]) if args else lua_quote('error')})"
+        if self.is_set_new(node):
+            # A Set is a value only where `is_set_operand` reads it: a spread, a for-of, `.size`, `.has`, `.add`
+            self.problem("set_used_as_value", node["line"])
+            self.drain(node["args"])
+            return "nil"
         self.problem("new_expression", node["line"])
         return "nil"
+
+    # Set: a de-duplicated array of strings, numbers and booleans, in insertion order (ADR-0090 section 5)
+    def is_set_new(self, node):
+        return (node["k"] == "new" and node["callee"]["k"] == "id" and node["callee"]["name"] == "Set"
+                and not self.lookup("Set") and len(node["args"]) <= 1)
+
+    def set_scope(self, name):
+        return next((scope for scope in reversed(self.scopes) if name in scope), None)
+
+    def bind_set(self, name):
+        scope = self.set_scope(name)
+        if scope is not None:
+            self.set_names.append((scope, name))
+
+    def is_set(self, name):
+        scope = self.set_scope(name)
+        return scope is not None and any(s is scope and n == name for s, n in self.set_names)
+
+    def is_set_operand(self, node):
+        return (node["k"] == "id" and self.is_set(node["name"])) or self.is_set_new(node)
+
+    def set_operand(self, node):
+        if node["k"] == "id":
+            return lua_name(node["name"])
+        return self.set_new(node)
+
+    def maybe_non_primitive(self, node):
+        """Whether a Set's source is known to hold something other than strings, numbers and booleans: an array
+        literal with an object, array or function in it, or a `map` whose callback returns one. Any other source is
+        checked when the run has its values."""
+        k = node["k"]
+        if k == "array":
+            return any(item["k"] in NON_PRIMITIVE_KINDS for item in node["items"])
+        if k == "call" and node["callee"]["k"] == "member":
+            method, obj = node["callee"]["name"], node["callee"]["obj"]
+            if method == "map" and node["args"] and node["args"][0]["k"] == "arrow" \
+                    and node["args"][0]["kind"] == "expr":
+                return node["args"][0]["body"]["k"] in NON_PRIMITIVE_KINDS
+            if method in ("filter", "slice", "sort", "concat"):
+                return self.maybe_non_primitive(obj)
+        return False
+
+    def set_new(self, node):
+        args = node["args"]
+        if not args:
+            return f"{self.use('js_set_new')}()"
+        source = args[0]
+        if self.is_set_operand(source):
+            return f"{self.use('js_set_new')}({self.set_operand(source)})"
+        if self.maybe_non_primitive(source):
+            self.problem("set_of_non_primitive", node["line"])
+            return "nil"
+        return f"{self.use('js_set_new')}({self.expr(source)})"
+
+    def spread_array(self, node):
+        """`[a, ...b, c]` as the parts of `js_spread`: a run of items, or one array to spread."""
+        parts = []
+        run = []
+        for item in node["items"]:
+            if item["k"] == "spread":
+                if run:
+                    parts.append("{run = {" + ", ".join(run) + "}}")
+                    run = []
+                source = item["e"]
+                text = self.set_operand(source) if self.is_set_operand(source) else self.expr(source)
+                parts.append("{spread = " + text + "}")
+            else:
+                run.append(self.expr(item))
+        if run:
+            parts.append("{run = {" + ", ".join(run) + "}}")
+        return f"{self.use('js_spread')}({{{', '.join(parts)}}})"
 
     # calls
     def call(self, node):
@@ -1713,8 +2027,11 @@ class Translator:
             obj = callee["obj"]
             method = callee["name"]
             if obj["k"] == "id" and not self.lookup(obj["name"]):
-                if obj["name"] == "JSON" and method == "stringify" and len(args) == 1:
-                    return f"json.encode({self.expr(args[0])})"
+                if obj["name"] == "JSON" and method == "stringify" and 1 <= len(args) <= 3:
+                    return self.stringify(args, line)
+                if obj["name"] == "Object" and method in ("keys", "entries") and len(args) == 1:
+                    self.meaning_change("key_order", line)
+                    return f"{self.use('js_' + method)}({self.expr(args[0])})"
                 if obj["name"] == "Array" and method == "isArray" and len(args) == 1:
                     return f"(type({self.expr(args[0])}) == \"table\")"
                 if obj["name"] == "JSON" and method == "parse" and len(args) == 1:
@@ -1726,7 +2043,25 @@ class Translator:
         self.problem("call_of_expression", line)
         return "nil"
 
+    def stringify(self, args, line):
+        """`JSON.stringify(x)` and `JSON.stringify(x, null, indent)`: the encoder's text, not JavaScript's
+        (ADR-0090 section 8). A replacer function or list is not translated."""
+        if len(args) > 1 and args[1]["k"] != "null":
+            self.problem("json_replacer", line)
+            self.drain(args)
+            return "nil"
+        self.meaning_change("json_format", line)
+        if len(args) == 3:
+            return f"{self.use('js_pretty')}({self.expr(args[0])}, {self.expr(args[2])})"
+        return f"json.encode({self.expr(args[0])})"
+
     def method_call(self, obj, method, args, line):
+        if self.is_set_operand(obj):
+            return self.set_method(obj, method, args, line)
+        if method == "sort" and not args:
+            if not ascii_literal_list(obj):
+                self.meaning_change("string_order", line)
+            return f"{self.use('js_sort')}({self.expr(obj)})"
         if method in JS_METHODS and len(args) == 1:
             callback = args[0]
             if callback["k"] == "id" and callback["name"] == "Boolean" and method == "filter":
@@ -1761,6 +2096,16 @@ class Translator:
         if method in ("toLowerCase", "toUpperCase") and not args:
             return f"string.{'lower' if method == 'toLowerCase' else 'upper'}({recv})"
         self.problem(f"method:{method}", line)
+        self.drain(args)
+        return "nil"
+
+    def set_method(self, obj, method, args, line):
+        target = self.set_operand(obj)
+        if method == "has" and len(args) == 1:
+            return f"{self.use('js_includes')}({target}, {self.expr(args[0])})"
+        if method == "add" and len(args) == 1:
+            return f"{self.use('js_set_add')}({target}, {self.expr(args[0])})"
+        self.problem(f"set_method:{method}", line)
         self.drain(args)
         return "nil"
 
@@ -1980,6 +2325,28 @@ def checks_name(node, name):
     return any(checks_name(v, name) for v in node.values())
 
 
+def mentions_name(node, name):
+    """Whether the tree has an identifier called `name`."""
+    if isinstance(node, dict):
+        if node.get("k") == "id" and node["name"] == name:
+            return True
+        return any(mentions_name(v, name) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(mentions_name(v, name) for v in node)
+    return False
+
+
+def contains_call_of(node, names):
+    """Whether the tree calls one of the named functions."""
+    if isinstance(node, dict):
+        if node.get("k") == "call" and node["callee"]["k"] == "id" and node["callee"]["name"] in names:
+            return True
+        return any(contains_call_of(v, names) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(contains_call_of(v, names) for v in node)
+    return False
+
+
 def declared_names(st):
     if st["k"] == "var":
         names = []
@@ -1996,6 +2363,13 @@ def declared_names_list(stmts):
     for st in stmts:
         names.extend(declared_names(st))
     return names
+
+
+def ascii_literal_list(node):
+    """An array literal of strings and numbers that are all ASCII: its default sort is by code unit."""
+    if node["k"] != "array" or any(item["k"] not in ("str", "num") for item in node["items"]):
+        return False
+    return all(item["k"] == "num" or item["value"].isascii() for item in node["items"])
 
 
 def contains_function(node):
@@ -2083,6 +2457,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
                 "meaning_changes": []}
     translator = Translator(problems, repository, default_model, default_effort)
     body = translator.program(program)
+    translator.report_unreached_tries(program)
     meta = translator.meta or {}
     bundle_name = name or meta.get("name")
     if bundle_name and not BUNDLE_NAME_RE.match(bundle_name):

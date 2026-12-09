@@ -1,0 +1,16 @@
+export const meta = { name: 'edges-js', description: 'Empty arrays and objects, integers, non-ASCII text and sort order' }
+const empty = JSON.stringify({ list: [], map: {}, nested: [[], {}] }, null, 2)
+const numbers = JSON.stringify({ int: 3, big: 1000000, frac: 1.5, neg: -2 }, null, 1)
+const text = JSON.stringify({ s: 'café 中' }, null, 2)
+const tabbed = JSON.stringify([1, { a: 1 }], null, '\t')
+const compact = JSON.stringify({ a: [1] }, null, 0)
+const words = ['b', 'é', 'a', 'Z', '10', '9'].sort()
+const numbersSorted = [10, 9, 1, 100].sort()
+const astral = ['Ａ', '😀'].sort()
+const flat = [[], [1], 2, [[3]]].flatMap(x => x)
+const none = JSON.stringify([...[], ...[]])
+const filtered = JSON.stringify([1, 2].filter(x => x > 5))
+const mixed = new Set([1, '1', 1.0, 'a', 'a', true, true])
+const keys = Object.keys({ b: 1, a: 2, c: 3 })
+const entries = Object.entries({ b: 1, a: [2] })
+return { empty, numbers, text, tabbed, compact, words, numbersSorted, astral, flat: JSON.stringify(flat), none, filtered, size: mixed.size, keys, first: entries[0][0], second: entries[0][1][0] }

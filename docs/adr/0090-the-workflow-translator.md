@@ -62,9 +62,9 @@ The subset covers: `export const meta`; `const`, `let`, `var`; function declarat
 and function expressions; `return`, `if`, `for…of`, C-style `for`, `while`, `break`,
 `continue`, `throw`; template literals, object and array literals (object spread included);
 the operators of [section 5](#5-the-expressions); `args`, `agent`, `parallel`, `phase`, `log`;
-the array and string methods listed in the translator; and, from the later steps of this
-piece, array spread, `flatMap`, `new Set` over primitive values, `.sort()`, `JSON.stringify`
-with an indent, `Object.keys` and `Object.entries`, and the `try` fallback of section 5.
+the array and string methods listed in the translator; array spread, `flatMap`,
+`new Set` over primitive values, `.sort()`, `JSON.stringify` with an indent, `Object.keys`
+and `Object.entries`, and the `try` fallback of section 5.
 `try`/`catch` in any other shape, `pipeline`, `Promise.all`, `Date`, regular expressions,
 classes, `switch`, labels and generators are reported.
 
@@ -139,20 +139,38 @@ Three rules refine the options.
   formatted by the prelude; `JSON.parse` is `json.decode`. Every use is recorded as
   `json_format` (section 8).
 - An empty array literal is `json.array({})`, so a schema's `required: []` encodes as `[]`.
-- Array spread, `flatMap` and `new Set(...)` over primitive values (strings, numbers,
-  booleans) translate to prelude helpers; a `Set` of any other value, such as an object, is
-  reported (`set_of_non_primitive`). `.sort()` without a comparator sorts strings and
-  numbers as JavaScript does (numbers as strings, by UTF-16 code unit) and is recorded as
-  `string_order` unless every value is known to be ASCII.
+- Array spread (`[a, ...b]`) and `flatMap` (one level of arrays, as JavaScript flattens) translate
+  to prelude helpers. A spread over a value that is not an array ends the run through
+  `wf.fail("spread_of_non_array")`, where JavaScript throws. A helper that returns an empty array
+  returns one that encodes as `[]`, so an empty array and an empty object stay different. Spread in
+  a call's arguments stays `spread_argument`.
+- **Sets.** A `Set` is an array without repeats, in insertion order, over strings, numbers and
+  booleans. It is read only through a spread, `for…of`, `.size`, `.has(x)` and `.add(x)`. Any
+  other use of its name, or a `new Set(...)` outside those shapes, is `set_used_as_value` (the
+  value would not be a `Set`: it would encode as an array, not as `{}`), and any other method is
+  `set_method:<name>`. A source known to hold objects, arrays or functions (an array literal of
+  them, or a `map` whose callback returns one) is reported (`set_of_non_primitive`); a source whose
+  values are not known is checked when the Set is built, and such a value ends the run through
+  `wf.fail("set_of_non_primitive")`.
+- `.sort()` without a comparator sorts in place, stably, by `ToString` as JavaScript does (numbers
+  as strings), comparing bytes where JavaScript compares UTF-16 code units. It is recorded as
+  `string_order` unless the receiver is an array literal of ASCII strings and numbers. A value that
+  is not a string, a number or a boolean ends the run through `wf.fail("sort_of_non_primitive")`.
+  A comparator is `method:sort`.
+- `JSON.stringify(x, null, indent)` (a number of spaces or a string, as JavaScript reads it)
+  writes JavaScript's layout with the encoder's keys and scalars; `[]` and `{}` stay empty. A
+  replacer is `json_replacer`.
 - `Object.keys` and `Object.entries` return the keys sorted, not in insertion order, and are
-  recorded as `key_order`.
+  recorded as `key_order`. An entry is a two-item array.
 - **The `try` fallback.** `try { x = await agent(...) } catch { x = EXPR }` (the same name on
-  both sides, a `let` or earlier declaration, and a catch block that does not read the
-  caught error) is `x = wf.agent(...)` followed by `if x == nil then x = EXPR end`. It is
+  both sides, a `let` or earlier declaration, a catch block that does not read the
+  caught error, and an `EXPR` that calls neither `agent` nor `parallel`) is `x = wf.agent(...)`
+  followed by `if x == nil then x = EXPR end`. It is
   recorded as `try_fallback`: in Claude Code the `catch` also takes a refused input or an
   unknown outcome, which here end the run (ADR-0088 section 2, "Failures"). Every near
   miss, such as a `finally`, a `try` with two statements, a `catch` that reads the error
-  or assigns another name, stays `try_catch`.
+  or assigns another name, stays `try_catch`. A `try` inside code the translator does not
+  emit, such as an arrow that is not a thunk, is named too.
 - **A read result is checked.** `agent()` throws in Claude Code when a call fails and returns
   `nil, reply` here. When a result is read (indexed, measured, passed to a function, used in a
   template) and the script has no check of its own, the translator emits
@@ -231,9 +249,9 @@ install. `--strict` makes a non-empty list behave as an unsupported one (exit 2,
 | `parallel_write` | A call inside `parallel` can `Edit` or `Write`: every child shares the root run's single worktree and the library cannot make the writes disjoint |
 | `unchecked_agent_result` | See section 5: a result is read where the translator emits no nil check |
 | `try_fallback` | See section 5: the `catch` takes fewer failures than in Claude Code |
-| `json_format` | `JSON.stringify` output is the encoder's (escapes, number format, key order), not byte-equal to JavaScript's, and a script that parses the text back or compares it is affected |
-| `key_order` | Object keys come back sorted, not in insertion order (`Object.keys`, `Object.entries`, and the order of keys in encoded objects) |
-| `string_order` | `.sort()` on strings is by byte, which is by code unit only for ASCII |
+| `json_format` | `JSON.stringify` output, with or without an indent, is the encoder's (escapes, number format, key order), not byte-equal to JavaScript's, and a script that parses the text back or compares it is affected |
+| `key_order` | Object keys come back sorted, not in insertion order (`Object.keys`, `Object.entries`) |
+| `string_order` | `.sort()` on strings is by byte, which differs from the UTF-16 code-unit order only when the text has characters past the first Unicode plane |
 | `helper_phase_in_child` | See section 6: a `phase()` in a helper is lost to the parent's phase |
 
 The two heuristics (`prompt_needs_shell`, `path_outside_repository`) and the taint check
@@ -305,8 +323,12 @@ a skip, so the gate covers the run under both the debug and the asan preset.
 The past catalogue (28 workflow scripts, 40 files including versions) was translated for the
 record: 7 translate to a bundle, and the rest yield named lists (chiefly `try_catch`,
 `parallel_item_not_thunk`, `JSON.stringify` with an indent, `new`, and array destructuring).
-The later steps of this piece change those counts and the final ones are recorded when the
-piece completes, as counts only.
+After the construct step (g4) 8 translate: no file's list grew, no entry of array spread,
+`JSON.stringify` with an indent, `Object.entries` or `flatMap` remains, and `new` entries fell
+from 13 to 1. The `try_catch` entries did not fall (22 before and after): no script of the
+catalogue uses the fallback shape, which the unit tests and a fixture cover instead. The later
+steps of this piece change those counts and the final ones are recorded when the piece
+completes, as counts only.
 
 ## Open points for the owner
 
