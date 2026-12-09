@@ -838,6 +838,8 @@ TEST_CASE("a build step that deletes a path an earlier step committed ends the r
   auto const ended = space.answer(run, "plan", true);
   REQUIRE(status_of(ended) == "failed");
   CHECK(string_at(ended, "/error/code") == "path_dropped");
+  // The error names the path, and the run ends before the escalate gate shows a list without it.
+  CHECK(string_at(ended, "/error/message").contains("one.txt"));
   CHECK(space.git("log --format=%s feat/chain") == "feat: add the first file\ndocs: add the specification\ninit");
   CHECK(space.pending(run).empty());
 #endif

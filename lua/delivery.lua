@@ -1187,6 +1187,15 @@ function delivery.listing_problem(snapshot)
   return nil
 end
 
+-- The names `git ... --name-only` printed, one per non-empty line of @p text.
+function delivery.name_lines(text)
+  local names = {}
+  for name in regex.gmatch(text, [[([^\n]+)\n]]) do
+    names[#names + 1] = name
+  end
+  return names
+end
+
 -- The files and diff of a workspace snapshot (wf.changes) as text for a prompt, at most @p limit bytes (default 40 KiB). The
 -- first LISTED_PATHS files come first and the diff after them; the diff is cut at 32 KiB by the snapshot, so the text says so.
 -- A prompt is no gate: use render_gate for the text a person answers.

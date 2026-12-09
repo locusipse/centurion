@@ -89,5 +89,5 @@ bounds ends the run with `invalid_input` before any stage starts.
 - The conductor commits the specification when the person approves the `spec` gate: `git add -A` takes every file in
   the worktree then, not only `spec_path`, so read the gate's file list: it names every changed path (at most 64 of
   100 bytes each, since the worktree's base; more ends the run with `too_many_paths`, a longer or odd path with
-  `path_not_listable`). The plan is not committed.
+  `path_not_listable`, a commit that removes a path an earlier chain commit changed, or uncommitted work that undoes one, with `path_dropped`). The plan is not committed.
 - Everything the agents write is recorded verbatim in the effect log and the run history, a secret included.

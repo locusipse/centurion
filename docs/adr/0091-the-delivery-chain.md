@@ -140,7 +140,11 @@ Built (step e2). A Lua activity (`lua/commit.lua`, surface
 and authorized capability `process.exec`, at most one attempt at a time (the
 steps share one worktree and one index), 64 MiB of Lua memory. The input and
 result schemas have `additionalProperties: false`, and their digests are pinned
-in a test, as the check's are.
+in a test, as the check's are. The input gained the optional `base` while this
+ADR is still proposed and unmerged, so the activity stays at version 1 and its
+input schema digest changed in place: only local test and dogfood runs have
+recorded the earlier digest. A change after this ADR is accepted is a new
+activity version.
 
 - **Input** `{message, step_key, branch?, base?}`, never argv. `message` is 1 to 16 384
   bytes, not blank, and may not hold a line that starts with `Centurion-Step:`
@@ -184,20 +188,46 @@ in a test, as the check's are.
   `delivery.t.cpp` hold the two pairs together):
   - **at most 64 paths**, each **at most 100 bytes** and with no control
     character, so a gate's list (a line of at most 130 bytes each, under 8 KiB) fits
-    the 15,000-byte gate text with room for the question. The snapshot itself
-    lists up to 256 files and 32 KiB, so a list within these limits is its whole
-    list. A path of 101 bytes is cut in the snapshot, and a path git has to quote
-    (a control character, a quote, a backslash) is shown differently from what it
-    is, so the activity refuses it as `path_not_listable`;
+    the 15,000-byte gate text with room for the question. The 100 bytes are
+    Centurion's own choice for that fit, not the snapshot's limit: the snapshot
+    (`max_path_bytes` in `src/host/workspace_changes.cppm`) cuts a path only at
+    1,024 bytes and lists up to 256 files and 32 KiB. A path of 101 to 1,024 bytes
+    is whole in the snapshot and is refused all the same, by `listing_problem` and
+    by the activity, as `path_not_listable`; so is a path git has to quote (a
+    control character, a quote, a backslash), which a gate text would show
+    differently from what it is. A snapshot within the limits is the whole list;
   - the count is of the paths changed **since the worktree's base**, not of one
-    commit: the build passes `base` (the snapshot's `base_commit`), so the second
-    of several build commits, which has no gate before it, is refused
-    (`too_many_paths`) when the sum of all of them would pass what the `pr` gate
-    names. The spec commit counts from HEAD, the same set at that point.
+    commit: the spec commit and the build's commits all pass `base` (the
+    snapshot's `base_commit`; the conductor passes `snapshot.base_commit` to the
+    spec commit as well), so the second of several build commits, which has no gate
+    before it, is refused (`too_many_paths`) when the sum of all of them would pass
+    what the `pr` gate names;
+  - **the net diff is the union.** The `pr` gate and the pull request text list the
+    snapshot, which is the net diff since the base, while the branch holds every
+    path any commit touched. They are the same set only if no commit drops a path
+    an earlier one changed. The activity therefore reads the paths touched since
+    the base (`git log --name-only --no-renames <base>..HEAD`) and the staged set
+    (`git diff --cached --name-only HEAD`) and refuses the commit with
+    `path_dropped` when one of them is not in the net diff (`git diff --cached
+    --name-only <base>`): a file a later step deletes, or returns to its base
+    content, would stay in the branch's history and in no gate. A step that must
+    remove what an earlier chain commit added is therefore refused and the run
+    ends with `path_dropped`; a person makes that commit (open point 15). With
+    this rule the counted set, the gate's list and the pull request's list are one
+    set. Without `base` the paths count from HEAD and this is not checked, which
+    holds only for the first commit of a worktree. Uncommitted work can still
+    undo a committed path (a fix pass deletes a file an earlier step committed,
+    then fails): the snapshot, which reads the worktree, no longer names it though
+    the branch holds it. Before the escalate gate and the `pr` gate the conductor
+    therefore reads the paths the commits changed (`git diff --name-only <base>
+    <head>`, as one `centurion.check@1` call, which only reads) and ends the run
+    with `path_dropped`, naming the path, when the snapshot does not list one.
   After `add -A` the activity refuses and unstages everything when (a) a tracked
   path changed type (`type_change`; the activity cannot tell whether the agent
   meant it, and a person makes such a commit), (b) a path cannot be named
-  (`path_not_listable`), or (c) more than 64 paths changed (`too_many_paths`).
+  (`path_not_listable`), (c) more than 64 paths changed (`too_many_paths`), or
+  (d) a path an earlier commit since the base changed would no longer be named
+  (`path_dropped`).
   The conductor shows the path list before the diff in every gate that shows the
   worktree (`delivery.render_gate`): the diff is cut first, then the question; the
   path list is never cut. When the snapshot holds more than 64 paths, or one it
@@ -431,7 +461,9 @@ supplies, each `argv[1]` a bare name from `check_programs`, never `git`),
      `escalation_rejected`. The gate names every changed path before its diff;
      a worktree whose paths it cannot name ends the run with `too_many_paths` or
      `path_not_listable` (section 3), which is also how a build whose commits
-     together pass 64 paths ends.
+     together pass 64 paths ends; a build commit that drops a path an earlier
+     commit changed, or uncommitted work that undoes a committed path, ends it
+     with `path_dropped`.
    A build or review stage that did not complete, and a `decide` stage that did
    not, escalate; a spec or plan stage that did not complete ends the run with the
    stage's own code.
@@ -671,4 +703,9 @@ For the owner to decide before this ADR is accepted:
     by what fits in one gate text of 15,000 bytes; a larger change ends the run
     and the branch keeps what was committed. The alternative is a paged list
     (several gates, or a file the person opens), since the engine's 16 KiB
-    interaction prompt holds no more in one text.
+    interaction prompt holds no more in one text. A commit that would remove or
+    revert a path an earlier chain commit changed is refused (`path_dropped`), so
+    a fix step cannot delete a file an earlier step added; the alternative is to
+    list the union of the paths of every commit (from the history) at the `pr`
+    gate and in the pull request body, which needs a read the conductor has no
+    activity for today.

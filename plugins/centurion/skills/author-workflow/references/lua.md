@@ -147,11 +147,14 @@ reverse: `type_change`), when a changed path is longer than 100 bytes or needs
 quoting (`path_not_listable`) or when more than 64 paths changed (`too_many_paths`),
 because the delivery gates name at most 64 paths of 100 bytes; a person makes such a
 commit. An optional `base` (the snapshot's `base_commit`) counts the paths since that
-commit, as the build does, so a run of commits stays within one gate's list. The commit call is `once`: if
+commit, as the build does, so a run of commits stays within one gate's list; with it a commit that would
+remove, or return to its base content, a path an earlier commit since the base changed is refused
+(`path_dropped`), because no gate would name that path. The commit call is `once`: if
 its outcome is unclear after a crash the activity parks and a person decides.
 Failures are `{code, message, retryable = false}`: `invalid_input`, `branch_exists`,
-`type_change`, `path_not_listable`, `too_many_paths`, `git_failed`, and the `process.exec` codes. Never call `centurion.check@1` with
-`git` as a program: a check declares its programs safe to repeat.
+`type_change`, `path_not_listable`, `too_many_paths`, `path_dropped`, `git_failed`, and the `process.exec` codes. Never call `centurion.check@1` with
+`git` as a program: a check declares its programs safe to repeat, which a commit is not (the delivery conductor's one use is a
+read-only `git diff --name-only`, to name the committed paths at a gate).
 
 ## The agent activity
 

@@ -343,11 +343,19 @@ its worktree.
   refuses, and unstages everything, when a tracked path changed type
   (`type_change`), when a changed path is longer than 100 bytes or needs quoting
   (`path_not_listable`) or when more than 64 paths changed (`too_many_paths`):
-  64 paths of 100 bytes is what the conductor's gates name, so every path a
-  commit stages is named in a gate and in the pull request text. With `base`
-  (the snapshot's `base_commit`, a 40-digit hash) the paths are counted since
-  that commit, so the build's commits together stay within the pr gate's list;
-  without it they are counted from HEAD. The activity cannot read the gate's
+  64 paths of 100 bytes is what the conductor's gates name (the snapshot cuts a
+  path only at 1,024 bytes; 100 is Centurion's own limit for the gate text), so
+  every path a commit stages is named in a gate and in the pull request text.
+  With `base` (the snapshot's `base_commit`, a 40-digit hash; the spec commit and
+  the build's commits pass it) the paths are counted since that commit, so the
+  build's commits together stay within the pr gate's list, and a commit after
+  which a path an earlier commit since the base changed is no longer in the net
+  diff (deleted, or back to its base content) is refused as `path_dropped`, so
+  the net diff the gates list is every path the branch's commits touched;
+  without `base` the paths count from HEAD and nothing is checked against
+  earlier commits. The conductor also ends the run with `path_dropped` before the
+  escalate and pr gates when uncommitted work undid a path the branch's commits
+  changed, so those gates never omit a committed path. The activity cannot read the gate's
   snapshot, so the staged set is the snapshot's by the same git settings and
   these refusals, not by a list passed in; the user's other global git
   configuration still applies to the commit. A commit that already carries the

@@ -25,7 +25,10 @@
 -- pr_body, rounds, plan_revisions, spend_usd, reason?, files}.
 -- Every path the chain commits is named in a gate the person answers before the pull request and in the pull request text
 -- (ADR-0091 section 3): a gate names at most delivery.LISTED_PATHS paths of delivery.LISTED_PATH_BYTES bytes, and the path list
--- comes before the diff so only the diff is cut. centurion.commit@1 refuses to stage more than that since the worktree's base.
+-- comes before the diff so only the diff is cut. centurion.commit@1 refuses to stage more than that since the worktree's base,
+-- and a commit that drops a path an earlier commit changed (`path_dropped`), so the net diff the gates list is every path the
+-- branch's commits touched. Before the escalate and pr gates it reads what the commits changed (a read-only check call) and ends
+-- the run with `path_dropped` when uncommitted work undid a path the snapshot then does not list.
 -- When the worktree holds more, or a longer path, the run ends with `too_many_paths` or `path_not_listable` instead of asking
 -- a gate that hides some, and the branch stays as it is.
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
@@ -187,8 +190,45 @@ local function ask(name, text)
   return approved, answer.reason or "no reason given"
 end
 
--- Ends the run, by name, when @p snapshot holds a path a gate cannot name (delivery.listing_problem). The branch keeps what was
--- committed; nothing is pushed.
+-- The branch's committed paths against the paths a gate names. The snapshot lists the worktree against the base, and the person
+-- pushes the branch: a path a commit changed that the uncommitted worktree has since deleted or reverted is in the branch and in
+-- no list of the snapshot. centurion.commit@1 refuses a commit that drops such a path, so the only way to it is uncommitted work
+-- (a fix pass that deleted a file, then failed). This reads what the commits since the base changed, from git itself, as a check
+-- that only reads (the grant lists git, and a diff is safe to repeat), and ends the run by name when the gate would not name it.
+local committed_reads = 0
+
+local function require_committed_named(snapshot, what)
+  if snapshot.head == snapshot.base_commit then
+    return
+  end
+  committed_reads = committed_reads + 1
+  attempts_used = attempts_used + 1
+  local result = call("committed." .. committed_reads, CHECK_ACTIVITY, {
+    name = "paths committed since the base",
+    argv = {
+      "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false",
+      "diff", "--no-renames", "--name-only", snapshot.base_commit, snapshot.head,
+    },
+  }, 1)
+  if not result.passed or result.stdout.truncated then
+    return wf.fail(result.passed and "too_many_paths" or "git_failed", "before " .. what .. ": the paths committed on branch " ..
+      input.branch .. " could not be read in full")
+  end
+  local named = {}
+  for _, file in ipairs(snapshot.files) do
+    named[file.path] = true
+  end
+  for _, path in ipairs(delivery.name_lines(result.stdout.text)) do
+    if not named[path] then
+      return wf.fail("path_dropped", "before " .. what .. ": branch " .. input.branch .. " holds a change to " ..
+        delivery.cut(path, 100) .. " that the worktree no longer has (uncommitted work removes or reverts it), so no gate or " ..
+        "pull request text would name it. The branch keeps what was committed.")
+    end
+  end
+end
+
+-- Ends the run, by name, when @p snapshot holds a path a gate cannot name (delivery.listing_problem), or when the branch holds a
+-- committed path that the snapshot does not list. The branch keeps what was committed; nothing is pushed.
 local function require_listable(snapshot, what)
   if snapshot == nil then
     return
@@ -197,6 +237,7 @@ local function require_listable(snapshot, what)
   if code ~= nil then
     return wf.fail(code, "before " .. what .. ": " .. message .. ". Branch " .. input.branch .. " holds what was committed.")
   end
+  require_committed_named(snapshot, what)
 end
 
 -- Asks a gate that shows the worktree: @p before, then the name of every changed path, then the diff cut to what is left.

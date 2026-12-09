@@ -20,7 +20,9 @@
 -- Grants: agent.run (Read, Grep, Glob, Edit, Write), process.exec (the root run's worktree: git for the commit and the
 -- check programs) and workspace.changes. Prompts carry [stage:build], [stage:build-fix] or [stage:build-review].
 -- Git runs only through centurion.commit@1, which counts the paths changed since the worktree's base (the snapshot's
--- base_commit) and refuses more than a gate names (delivery.LISTED_PATHS): the step then fails with `too_many_paths`. Checks run code the agent wrote, on the host: this is not a sandbox.
+-- base_commit) and refuses more than a gate names (delivery.LISTED_PATHS): the step then fails with `too_many_paths`, or with
+-- `path_dropped` when its commit would remove a path an earlier commit changed. Checks run code the agent wrote, on the host:
+-- this is not a sandbox.
 
 local wf = require("centurion.workflow")
 local delivery = require("centurion.delivery")

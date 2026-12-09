@@ -5,8 +5,8 @@
 --
 -- The calls, in order: look the step's trailer up (a commit that carries it is the answer), read the current branch,
 -- switch to the branch if it is not the current one, stage everything, refuse what a gate could not have shown (a type
--- change, a path a gate cannot name, more than LISTED_PATHS paths changed since the base), see whether anything is staged,
--- commit, read HEAD.
+-- change, a path a gate cannot name, more than LISTED_PATHS paths changed since the base, a path an earlier commit since the
+-- base changed that the net diff would no longer name), see whether anything is staged, commit, read HEAD.
 -- Every call but the commit is read fresh and may repeat. The commit is a `once` call: if its outcome is unclear after a
 -- failure the activity parks (engine ADR-0031) and a person decides.
 
@@ -75,8 +75,9 @@ check_step_key(input.step_key)
 if input.branch ~= nil then
   check_branch(input.branch)
 end
--- The commit the changed paths are counted from: the base of the worktree, as a gate's snapshot names it. Without it the
--- paths are counted from HEAD, which is the same set for the first commit of a worktree.
+-- The commit the changed paths are counted from: the base of the worktree, as a gate's snapshot names it (the spec commit and
+-- the build's commits all pass it). Without it the paths are counted from HEAD, which is the same set only for the first
+-- commit of a worktree, and a path an earlier commit changed is not checked.
 if input.base ~= nil and (type(input.base) ~= "string" or regex.find(input.base, [[^[0-9a-f]{40}$]]) == nil) then
   refuse("invalid_input", "base must be a 40-digit lowercase hex commit")
 end
@@ -230,6 +231,37 @@ end
 if count > LISTED_PATHS then
   unstage_and_refuse("too_many_paths", "more than " .. LISTED_PATHS .. " changed paths" ..
     (input.base ~= nil and " since the base" or "") .. ": a gate lists at most that many")
+end
+
+-- The pull request's list is the net diff since the base, and the branch holds every commit since it. A path an earlier commit
+-- touched that the net diff no longer names (deleted, or returned to its base content) would be in the history the person
+-- pushes and in no gate and no pull request text, so a commit after which that is the case is refused. With this check the net
+-- diff the gates list is the union of the paths the commits touched, and the count above is a count of that union.
+if input.base ~= nil then
+  local net = {}
+  for name in regex.gmatch(listed.stdout.text, [[([^\n]+)\n]]) do
+    net[name] = true
+  end
+  local function refuse_dropped(args, what)
+    local result = read(args)
+    if not succeeded(result) then
+      fail_git(what, result)
+    end
+    if result.stdout.truncated then
+      unstage_and_refuse("too_many_paths", "the paths changed since the base do not fit one read: a gate lists at most " ..
+        LISTED_PATHS)
+    end
+    for name in regex.gmatch(result.stdout.text, [[([^\n]+)\n]]) do
+      if not net[name] then
+        unstage_and_refuse("path_dropped", "this commit would remove or revert " .. string.sub(name, 1, 120) ..
+          ", which a commit since the base changed: it would stay in the branch's history and no gate or pull request text " ..
+          "would name it")
+      end
+    end
+  end
+  refuse_dropped({ "-c", "core.quotePath=false", "log", "--no-renames", "--name-only", "--format=", input.base .. "..HEAD" },
+    "log")
+  refuse_dropped({ "-c", "core.quotePath=false", "diff", "--cached", "--no-renames", "--name-only", "HEAD" }, "diff")
 end
 
 local diff = read({ "diff", "--cached", "--quiet", "--exit-code" })
