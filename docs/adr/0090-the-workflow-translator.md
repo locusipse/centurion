@@ -184,7 +184,10 @@ Three rules refine the options.
   a recorded code where JavaScript would have thrown. The message names the outcome and the
   reason of the reply. A result that reaches code the translator cannot follow without a
   check, such as a value stored in a table and read in a later function, is recorded as
-  `unchecked_agent_result`.
+  `unchecked_agent_result`. A check counts if a check form over the name comes before the first
+  read. Known limit: the translator does not test that the check guards the read, so one under an
+  unrelated condition (`if (flag) { if (!note) throw } log(note.text)`) or one that does not guard
+  (`const bad = !note; log(note.text)`) still suppresses the emitted check.
 
 ### 6. parallel items are thunks, and helper fan-out uses child runs
 

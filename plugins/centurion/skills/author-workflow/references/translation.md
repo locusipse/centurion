@@ -149,7 +149,8 @@ read-only set and is the meaning change `implicit_tools`.
 ### Results
 
 `agent()` throws in Claude Code when a call fails; here it returns `nil` and the reply. A result the script does
-not check itself (an `if (!x)`, `x ? …`, `x || …`, `x ?? …`, `x === null` or `x !== null` over its name) gets
+not check itself before its first read (an `if (!x)`, `x ? …`, `x || …`, `x ?? …`, `x === null` or
+`x !== null` over its name; a check after a read comes too late) gets
 `if x == nil then wf.fail("agent_failed", …) end` after the call, so the run ends with a recorded code where
 JavaScript would have thrown. The same holds for a call whose value is dropped or returned. A result the
 translator cannot follow this way (a call inside an object literal, an argument or an expression-bodied arrow) is
