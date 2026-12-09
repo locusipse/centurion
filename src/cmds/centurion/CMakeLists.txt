@@ -4,10 +4,11 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm
-  SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp delivery_start.cpp gates.cpp terminal.cpp watch.cpp
+  SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp delivery_start.cpp gates.cpp plan.cpp terminal.cpp watch.cpp
   DEPS
     centurion::host
     centurion::process
+    centurion::store
     centurion_engine::async
     centurion_engine::cli
     centurion_engine::client
@@ -22,7 +23,8 @@ centurion_add_executable(centurion
     centurion_engine::activity
     centurion_engine::capability
     centurion_engine::extension
-    centurion_engine::store)
+    centurion_engine::store
+    centurion_engine::store_sqlite)
 
 foreach(target centurion centurion_tests)
   if(TARGET ${target})

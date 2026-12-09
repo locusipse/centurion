@@ -265,7 +265,11 @@ that opens it, under its own version table, `_centurion_migrations`. A database
 of `:memory:` has no store unless `CENTURION_STORE` names one. Back up both files
 together. The `centurion.store@1` activity, over the `store.put` capability,
 writes a plan revision to it; a bundle that calls it declares
-`{"capability": "store.put", "limits": {"records": ["plan"]}}`. The
+`{"capability": "store.put", "limits": {"records": ["plan"]}}`.
+`centurion plan show RUN [--revision N] [--json]` prints a recorded revision from
+the store alone, with no daemon and no engine database; `--json` is the
+`centurion.plan.v1` contract (exit 1: nothing recorded or no store configured; 2:
+store written by a newer Centurion). The
 [spec](docs/spec.md#centurions-store) has the contract, and
 [ADR-0093](docs/adr/0093-centurions-store-and-the-plan-table.md) (proposed) the
 decision.

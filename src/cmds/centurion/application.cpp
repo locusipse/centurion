@@ -222,6 +222,16 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
       return std::unexpected(std::move(added.error()));
     }
   }
+  application.describe({"plan"}, "read the plans Centurion has recorded (ADR-0093)");
+  if (auto added = application.add(
+          engine::cli::command{.path_ = {"plan", "show"},
+                               .help_ = "show a recorded plan revision from Centurion's store (--json for centurion.plan.v1)",
+                               .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+                               .options_     = {{.name_ = "revision", .help_ = "the revision to show (default: the latest)"}},
+                               .handler_     = engine::commands::bind(base, plan_show)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   application.describe({"delivery"}, "start runs of the delivery chain (ADR-0091)");
   if (auto added = application.add(engine::cli::command{
           .path_        = {"delivery", "start"},

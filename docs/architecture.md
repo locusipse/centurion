@@ -272,7 +272,14 @@ never calls the engine's migrator.
   its own. The environment variable `CENTURION_STORE` is read when
   `runtime_options` builds the capability.
 
-The command that reads it follows in a later step of ADR-0093.
+- **Reading.** `centurion plan show` (`src/cmds/centurion/plan.cpp`) reads a
+  revision for people, gates and Explorer. It applies `store::location` to the
+  database path its handler receives and to `CENTURION_STORE`, opens the store
+  with `open_reader` and prints through `display()`, or as the
+  `centurion.plan.v1` JSON ([spec](spec.md#plan-show)). It never opens the
+  engine's database or contacts a daemon, so daemon mode and local mode read the
+  same file. `main.cpp` and the handler both start from the engine's database
+  rule; a test checks that they agree.
 
 ## The effect layers in flight
 

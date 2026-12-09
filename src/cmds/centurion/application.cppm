@@ -1,6 +1,6 @@
 /// @file
 /// @brief Assembles the `centurion` command tree: the engine's command families over Centurion's runtime options,
-/// plus `version`, `run watch`, `gate` and `steer`.
+/// plus `version`, `run watch`, `gate`, `steer`, `delivery start` and `plan show`.
 ///
 /// The engine's families (`db`, `bundle`, `script`, `run`, `interaction`, `serve`; engine ADR-0025 and its
 /// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. The
@@ -82,6 +82,14 @@ export [[nodiscard]] auto delivery_budget() -> engine::runtime::run_budget;
 /// @param invocation The database, principal and output streams.
 /// @return The exit code, as `run start` gives it.
 auto delivery_start(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Shows a plan revision recorded in Centurion's store (`plan show`, ADR-0093 section 7). It reads the store alone: no
+/// daemon, no engine database.
+/// @param args The run, and `--revision` (default: the latest).
+/// @param invocation The database (which locates the store), `--json` and the output streams.
+/// @return 0, 1 when no store is configured or nothing is recorded, 2 for a bad `--revision` or a store written by a
+///         newer Centurion.
+auto plan_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// Builds the command tree.
 /// @param base The runtime composition every command starts from: Centurion's activity registry and worker identity

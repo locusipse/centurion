@@ -46,7 +46,7 @@ Status (2026-12-07).
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
-| Centurion's own store: the file, its migration series, and the `store.put` capability and `centurion.store@1` activity that write a plan revision to it | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict and the refusals. The conductor does not call it yet, and `centurion plan show` is the next step. | [Centurion's store](#centurions-store) |
+| Centurion's own store: the file, its migration series, and the `store.put` capability and `centurion.store@1` activity that write a plan revision to it | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict and the refusals. `centurion plan show` reads a revision back from the store alone. The conductor does not call the activity yet. | [Centurion's store](#centurions-store) |
 | The delivery chain: the module `centurion.delivery`, the stage bundles spec, plan, build, review, decide and the conductor with its gates | Built (2026-12-09), proposed in [ADR-0091](adr/0091-the-delivery-chain.md); tested offline end to end with the fake claude: the happy path, rework to the build and to the plan, escalation by rounds, budget and attempts, rejected gates, steering and `serve`. One live run reached the `pr` gate at 0.57 USD (ADR-0091 section 7); it also found a defect the offline tests missed, left for its own Red-test commit: a denied read tool fails a review call as `blocked`. | [The delivery chain](#the-delivery-chain) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
@@ -74,8 +74,8 @@ are in [legacy/](legacy/).
 The `centurion` binary carries the engine's command families
 (`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
 `run`, `interaction`, `serve`) over Centurion's runtime options, so they run
-Centurion's activities. It adds `version`, [`run watch`](#live-view), the [`gate` and `steer` commands](#human-gates) and
-[`delivery start`](#the-delivery-start).
+Centurion's activities. It adds `version`, [`run watch`](#live-view), the [`gate` and `steer` commands](#human-gates),
+[`delivery start`](#the-delivery-start) and [`plan show`](#plan-show).
 
 - The database is `--database`, else `$CENTURION_DATABASE`, else
   `centurion.db`. Centurion's own [store](#centurions-store) is a second file:
@@ -553,6 +553,43 @@ tables are in [architecture](architecture.md#centurions-store).
   location from the options and `CENTURION_STORE`, `:memory:`, every refusal of
   origin, grant and input, and a run without the grant. The command-tree tests
   check that the database `main` resolves is the one `bind` gives a handler.
+
+### Plan show
+
+`centurion plan show RUN [--revision N] [--json]`
+([ADR-0093](adr/0093-centurions-store-and-the-plan-table.md) section 7,
+proposed) prints a plan revision that `centurion.store@1` recorded. `RUN` is the
+root run's identifier, the one the store keys its rows by.
+
+- **It reads the store and nothing else.** It opens the file that
+  `$CENTURION_STORE`, else the file beside the database that `--database` or
+  `$CENTURION_DATABASE` names (see [the centurion command](#the-centurion-command)), through the store's reader. It never opens the engine's
+  database and never contacts a daemon, so it answers the same with
+  `centurion serve` running or stopped, and it creates no file. Without
+  `--revision` it shows the latest revision; `N` is a whole number from 1.
+- **Text.** The revision, the run, the time and the writing run, the digest, the
+  summary, then each step in position order: id, title, commit message, paths,
+  checks and instructions. Text from the store goes through the same escaping as
+  the gate commands, so a control character never reaches the terminal.
+- **`--json` is a contract.** One object, `{"format": "centurion.plan.v1",
+  "run_id", "revision", "writer_run_id", "summary", "sha256", "recorded_at_ms",
+  "steps": [{"id", "title", "commit", "paths": [...], "checks": [{"name",
+  "argv": [...]}], "instructions"}]}`, with the steps in position order and
+  `recorded_at_ms` in milliseconds since the epoch. A change to a key or a
+  meaning is a new `format` value and an ADR; a reader checks `format`.
+- **Exit codes.** 0 shown. 1 with `no plan recorded for RUN` (and `at revision N`
+  when one was named) when the file or the row is absent; 1 with `no store
+  configured` for an in-memory database with no `CENTURION_STORE`; 1 when the
+  file cannot be opened or read. 2 for a bad `--revision` and for a store
+  written by a newer Centurion (`store written by a newer centurion`).
+- **Version skew.** Opening the store runs its migrator, because the engine's
+  SQLite layer has no read-only open, so an older binary than the one that wrote
+  the file refuses it rather than reading it.
+- **Tests.** `src/cmds/centurion/plan.t.cpp`: the text and the latest and a named
+  revision, the JSON shape, a missing file, an unknown run and revision, an
+  existing file that was never migrated, `CENTURION_STORE`, `:memory:`, a bad
+  `--revision`, control characters, a read while another connection holds a write
+  transaction, and version skew.
 
 ## Lua activities and retries
 

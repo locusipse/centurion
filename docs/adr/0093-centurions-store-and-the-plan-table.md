@@ -221,8 +221,9 @@ the same way in daemon mode and local mode. It never contacts the daemon or
 the engine. Without `--revision` it shows the latest. Its output is the
 summary and the steps; with `--json` it is the documented shape
 `{"format": "centurion.plan.v1", run_id, revision, writer_run_id, summary,
-sha256, recorded_at_ms, steps: [...]}`. That shape is a contract: a change to
-it is a new format value and an ADR.
+sha256, recorded_at_ms, steps: [...]}`, each step `{id, title, commit, paths,
+checks: [{name, argv}], instructions}` in position order. That shape is a
+contract: a change to it is a new format value and an ADR.
 
 Exit codes: 1 with "no plan recorded for RUN" for a missing file or row; 1
 with "no store configured" for a disabled store; 2 for version skew.

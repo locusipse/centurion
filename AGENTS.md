@@ -74,7 +74,8 @@ Register every new README or spec in this table or from a linked document.
   name the same file.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
   families over Centurion's runtime options, plus `run watch`, `gate`, `steer`,
-  `delivery start` (the delivery budget, ADR-0091) and `version`.
+  `delivery start` (the delivery budget, ADR-0091), `plan show` (reads the
+  store alone, ADR-0093) and `version`.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
   lint, as in impulsor. `extern/centurion-engine/`: the engine.
 
