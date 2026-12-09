@@ -59,6 +59,14 @@ Checklist for agent calls in a bundle:
   read-only or write disjoint paths.
 - Count the calls against the tree-wide 16, and check with the checks in
   [library bundles](references/validation.md#check-a-bundle-that-uses-the-workflow-library).
+- `wf.gate(name, summary)` stops for a person and returns `approved, answer`;
+  any answer that is not an approval rejects. It is sequential only, allowed in
+  child runs, has no expiry, and needs a run deadline that covers the human
+  wait (the default 30 minutes is absolute). `wf.steering()` returns the notes
+  sent to the run; the conductor, the root run, drains it between stages.
+  Details and checks:
+  [Lua reference](references/lua.md#gates-and-steering),
+  [validation](references/validation.md#check-a-bundle-that-uses-gates-and-steering).
 
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths

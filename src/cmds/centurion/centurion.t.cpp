@@ -1197,6 +1197,326 @@ TEST_CASE("a parallel of 17 items stops at the tree's 16 attempts", "[centurion]
 #endif
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Gates and steering in the workflow library (ADR-0089): wf.gate, wf.steering, answered through the engine commands.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Installs the workflow-gate test bundle and the child bundle its `child` mode starts, with the repository placeholder
+// of the first replaced, and the library's own child bundle.
+auto install_gate_test(agent_bench const& bench) -> void {
+  auto const source = std::filesystem::path{CENTURION_WORKFLOW_GATE};
+  auto const test   = bench.bundles_ / "workflow-gate";
+  std::filesystem::create_directories(test);
+  std::filesystem::copy_file(source / "main.lua", test / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  write_file(test / "bundle.json", manifest);
+
+  auto const child = bench.bundles_ / "workflow-gate-child";
+  std::filesystem::create_directories(child);
+  for (auto const* file : {"bundle.json", "main.lua"}) {
+    std::filesystem::copy_file(std::filesystem::path{CENTURION_WORKFLOW_GATE_CHILD} / file, child / file);
+  }
+  bench.install();
+}
+
+struct pending_question {
+  std::string id_;
+  std::string run_id_;
+  std::string type_;
+  std::string prompt_;
+};
+
+// The pending interactions of the principal's runs, oldest first, through `interaction list --json`.
+auto pending_questions(agent_bench const& bench) -> std::vector<pending_question> {
+  auto const listed = bench.cli({"--json", "interaction", "list"});
+  INFO(listed.out_ << listed.err_);
+  REQUIRE(listed.code_ == 0);
+  auto const doc   = parsed(listed);
+  auto       found = std::vector<pending_question>{};
+  auto const array = doc.root().get_array();
+  REQUIRE(array.has_value());
+  for (auto const item : *array) {
+    auto const text = [&](std::string_view key) {
+      return item.at_key(key).and_then([](engine::json::value v) { return v.get<std::string>(); }).value_or("");
+    };
+    found.push_back({text("id"), text("run_id"), text("type"), text("prompt")});
+  }
+  return found;
+}
+
+// Answers one interaction with @p text, as `interaction answer` does, under the request key @p key.
+auto answer_question(agent_bench const& bench, std::string const& id, std::string const& text, std::string const& key = "a-1")
+    -> outcome {
+  return bench.cli({"interaction", "answer", id, text, "--key", key});
+}
+
+// Sends the steering signal to @p run through `run signal`, the path `centurion steer` takes (ADR-0089 section 4).
+auto send_steering(agent_bench const& bench, std::string const& run, std::string const& payload, std::string const& key) -> void {
+  auto const sent = bench.cli({"run", "signal", run, "centurion.steer", "--payload", payload, "--key", key});
+  INFO(sent.out_ << sent.err_);
+  REQUIRE(sent.code_ == 0);
+}
+
+// Runs a run that an answer or a signal made runnable until it settles again, and shows it.
+auto settle(agent_bench const& bench, std::string const& run) -> outcome {
+  {
+    auto host = engine::runtime::runtime::open(bench.base_);
+    REQUIRE(host.has_value());
+    REQUIRE(host->recover().has_value());
+    auto const waited = host->run_until_settled(run, std::chrono::seconds{60});
+    REQUIRE(waited.has_value());
+  }
+  return bench.cli({"--json", "run", "show", run});
+}
+
+auto history_of(agent_bench const& bench, std::string const& run) -> std::string {
+  auto const history = bench.cli({"--json", "run", "history", run});
+  INFO(history.out_ << history.err_);
+  REQUIRE(history.code_ == 0);
+  return history.out_;
+}
+
+} // namespace
+
+// A gate is one question interaction under a deterministic key. The run waits in waiting_user and holds no activity,
+// so no worker and no lease; an answer through the engine's own command resumes it, and replay makes the same calls.
+TEST_CASE("a gate waits for an answer, records one question and resumes the run on approve",
+          "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const ran = bench.start("workflow-gate", R"({"mode":"flow"})");
+  INFO(ran.out_ << ran.err_);
+  auto const waiting = parsed(ran);
+  CHECK(ran.code_ != 0);
+  CHECK(text_field(waiting, "/status") == "waiting_user");
+  auto const run = text_field(waiting, "/id");
+  CHECK(launches(bench.log_) == 1);
+
+  // One pending question, named by its prompt, and nothing pending that a worker would hold.
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  CHECK(questions.front().run_id_ == run);
+  CHECK(questions.front().type_ == "question");
+  CHECK(questions.front().prompt_ == "[gate review] Review the plan before the build step");
+  auto const shown = bench.cli({"run", "show", run});
+  INFO(shown.out_ << shown.err_);
+  CHECK(shown.out_.contains("waiting_user"));
+  CHECK_FALSE(shown.out_.contains("pending:"));
+
+  // The keys: the phase number, the call kind and the call's place in the run.
+  auto const before = history_of(bench, run);
+  CHECK(before.contains(R"("command_key":"phase-1.agent-1")"));
+  CHECK(before.contains(R"("command_key":"phase-2.gate-2")"));
+
+  auto const answered = answer_question(bench, questions.front().id_, "approve");
+  INFO(answered.out_ << answered.err_);
+  REQUIRE(answered.code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(R"("approved":true)"));
+  CHECK(text_field(doc, "/result/result/decision") == "approve");
+  CHECK(text_field(doc, "/result/result/built") == "the answer");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/notes/0").has_value());
+  CHECK(text_field(doc, "/result/phase") == "Build");
+  CHECK(launches(bench.log_) == 2);
+  CHECK(pending_questions(bench).empty());
+
+  // Replay re-evaluates against the history: the same keys, the same results, and no launch.
+  auto const replayed = bench.cli({"--json", "run", "replay", run});
+  INFO(replayed.out_ << replayed.err_);
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+  CHECK(launches(bench.log_) == 2);
+  CHECK(history_of(bench, run).contains(R"("command_key":"phase-3.agent-3")"));
+#endif
+}
+
+// The answer grammar fails closed (ADR-0089 section 1): only an approval approves, and a typo rejects.
+TEST_CASE("a gate reads the answer text and anything but an approval is a reject", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  // The answer's text, whether it approves, its reason and the sender it claims; "" when the answer gives none.
+  auto const [text, approved, reason, by] = GENERATE(table<std::string_view, bool, std::string_view, std::string_view>({
+      {"approve", true, "", ""},
+      {R"({"decision":"approve","by":"mn","interaction_id":"i-1"})", true, "", "mn"},
+      {R"({"decision":"reject","reason":"too risky","by":"mn","interaction_id":"i-1"})", false, "too risky", "mn"},
+      {"reject: not yet", false, "not yet", ""},
+      {"reject", false, "", ""},
+      {"go ahead", false, "go ahead", ""},
+      {"Approve", false, "Approve", ""},
+      {R"({"decision":"maybe"})", false, R"({"decision":"maybe"})", ""},
+      {"{not json", false, "{not json", ""},
+  }));
+  CAPTURE(text, approved, reason, by);
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"flow"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const pending = pending_questions(bench);
+  REQUIRE(pending.size() == 1);
+  REQUIRE(answer_question(bench, pending.front().id_, std::string{text}).code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(approved ? R"("approved":true)" : R"("approved":false)"));
+  CHECK(text_field(doc, "/result/result/decision") == (approved ? "approve" : "reject"));
+  if (reason.empty()) {
+    CHECK_FALSE(finished.out_.contains(R"("reason")"));
+  } else {
+    CHECK(text_field(doc, "/result/result/reason") == reason);
+  }
+  if (!by.empty()) {
+    CHECK(text_field(doc, "/result/result/by_claimed") == by);
+  }
+  // The build call runs only after an approval: the plan call, and the build call when approved.
+  CHECK(launches(bench.log_) == (approved ? 2U : 1U));
+#endif
+}
+
+TEST_CASE("a gate or steering refusal fails the run with its code and the log", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const [mode, code] = GENERATE(table<std::string_view, std::string_view>({
+      {"bad-name", "invalid_gate"},
+      {"long-name", "invalid_gate"},
+      {"bad-summary", "invalid_gate"},
+      {"gate-in-thunk", "gate_in_thunk"},
+      {"steering-in-thunk", "steering_in_thunk"},
+      {"bad-steering", "invalid_steering"},
+  }));
+  CAPTURE(mode, code);
+  auto const ran = bench.start("workflow-gate", R"({"mode":")" + std::string{mode} + R"("})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == code);
+  CHECK(text_field(doc, "/error/logs/0") == "before the refusal");
+  CHECK(text_field(doc, "/error/phase") == "start");
+  CHECK(launches(bench.log_) == 0);
+  CHECK(pending_questions(bench).empty());
+#endif
+}
+
+// Steering reads the notes queued so far, under keys from the run's counter. A note sent while the first gate is open is
+// read by the first drain; one sent after that drain waits for the second.
+TEST_CASE("steering returns the notes queued before the drain and holds later ones for the next",
+          "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"steer"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run = text_field(waiting, "/id");
+
+  // Two notes while the first gate is open: a note with its sender, and a bare string.
+  send_steering(bench, run, R"({"note":"use tabs","by":"mn"})", "s-1");
+  send_steering(bench, run, R"("keep it short")", "s-2");
+  auto first = pending_questions(bench);
+  REQUIRE(first.size() == 1);
+  CHECK(first.front().prompt_ == "[gate one] first stop");
+  REQUIRE(answer_question(bench, first.front().id_, "approve", "a-1").code_ == 0);
+  auto const between = settle(bench, run);
+  INFO(between.out_ << between.err_);
+  CHECK(text_field(parsed(between), "/status") == "waiting_user");
+
+  // The first drain returned both notes, then found the inbox empty.
+  auto const drained = history_of(bench, run);
+  CHECK(drained.contains(R"("command_key":"phase-0.steer-2")"));
+  CHECK(drained.contains(R"("command_key":"phase-0.steer-3")"));
+  CHECK(drained.contains(R"("command_key":"phase-0.steer-4")"));
+  CHECK_FALSE(drained.contains(R"("command_key":"phase-0.steer-5")"));
+
+  // A note sent after the drain is not in the first result. It waits for the second drain.
+  send_steering(bench, run, R"({"note":"too late for the first"})", "s-3");
+  auto second = pending_questions(bench);
+  REQUIRE(second.size() == 1);
+  CHECK(second.front().prompt_ == "[gate two] second stop");
+  REQUIRE(answer_question(bench, second.front().id_, "approve", "a-2").code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/first/0/note") == "use tabs");
+  CHECK(text_field(doc, "/result/result/first/0/by_claimed") == "mn");
+  CHECK(text_field(doc, "/result/result/first/1/note") == "keep it short");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/2").has_value());
+  CHECK(text_field(doc, "/result/result/second/0/note") == "too late for the first");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/second/1").has_value());
+
+  auto const replayed = bench.cli({"--json", "run", "replay", run});
+  INFO(replayed.out_ << replayed.err_);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+#endif
+}
+
+// A gate in a child run is found in the run tree and answered by its interaction id; the parent reads the child's result.
+TEST_CASE("a gate in a child run waits there and the answer reaches the parent", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const ran = bench.start("workflow-gate", R"({"mode":"child"})");
+  INFO(ran.out_ << ran.err_);
+  auto const waiting = parsed(ran);
+  CHECK(ran.code_ != 0);
+  auto const root = text_field(waiting, "/id");
+
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  CHECK(questions.front().run_id_ != root);
+  CHECK(questions.front().prompt_ == "[gate child-check] child run asks: proceed?");
+  REQUIRE(answer_question(bench, questions.front().id_, "reject: child says no").code_ == 0);
+
+  auto const finished = settle(bench, root);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/child_status") == "completed");
+  CHECK(text_field(doc, "/result/result/child/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/child/reason") == "child says no");
+  CHECK(finished.out_.contains(R"("approved":false)"));
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+// The deadline precondition (ADR-0089 section 1): the run deadline is absolute and checked when an activity is claimed.
+// A gate held open past it lets the run continue, and the next agent call ends it. A gate-bearing run needs a
+// run_deadline_ms that covers the human wait.
+TEST_CASE("a gate held open past the run deadline ends the run at the next agent call", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench                        = agent_bench{};
+  bench.base_.budget_.run_deadline_ = std::chrono::milliseconds{1000};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"deadline"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run = text_field(waiting, "/id");
+  std::this_thread::sleep_for(std::chrono::milliseconds{1300});
+
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  REQUIRE(answer_question(bench, questions.front().id_, "approve").code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == "run_deadline_exceeded");
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
 TEST_CASE("an agent answer of the largest size fits the attempt's result reservation", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};

@@ -153,10 +153,37 @@ keeps every rule of the previous section and adds these:
   partial failure (some slots `nil`), a call whose outcome is not
   `completed`, and a missing child bundle. Expect `workflow.fail` codes from
   the library (`invalid_options`, `unsupported_option`, `agent_in_thunk`,
-  `parallel_child_failed`) in the run's recorded error with the logs. An
+  `gate_in_thunk`, `invalid_gate`, `parallel_child_failed`) in the run's recorded error with the logs. An
   engine limit, such as `resource_exhausted` at the 17th call, ends the run
   with the engine's own error and no library logs; with `parallel` it
   arrives as `parallel_child_failed`.
+
+## Check a bundle that uses gates and steering
+
+A bundle that calls `wf.gate` or `wf.steering`
+([Lua reference](lua.md#gates-and-steering),
+[ADR-0089](https://github.com/locusipse/centurion/blob/main/docs/adr/0089-gates-steering-and-the-workspace-snapshot.md))
+keeps the rules above and adds these:
+
+- **Sequential only.** Neither call runs inside a `parallel` thunk
+  (`gate_in_thunk`, `steering_in_thunk`). Gates are allowed in child runs, and
+  steering is drained by the conductor, the root run, between stages.
+- **Run it to the gate.** With the fake `claude`, `run start ... --wait --local`
+  returns with the run `waiting_user`. List the question with
+  `centurion --json interaction list`, answer it with `centurion interaction
+  answer ID approve` (or `'reject: reason'`), and run the run again. Exercise an
+  approval, a reject with a reason and a text that is neither, which must
+  reject.
+- **No expiry, and a deadline that covers the wait.** The library sets no
+  expiry. The run deadline is absolute and the next activity after a gate ends
+  the run with `run_deadline_exceeded` if it has passed, so state the
+  `run_deadline_ms` the workflow needs in the handoff. The default is 30
+  minutes.
+- **Read `by_claimed` as a claim.** It is not the actor.
+- **Check steering with a signal.** `centurion run signal RUN centurion.steer
+  --payload '{"note": "..."}'` while the run waits at a gate, then answer the
+  gate: the next `wf.steering()` returns the note, and one sent after the call
+  waits for the next.
 
 ## Hand off for submission
 

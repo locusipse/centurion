@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "workflow-gate-child",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": true,
+    "required": {}
+  },
+  "authorized_principals": [
+    "local"
+  ]
+}

@@ -56,7 +56,7 @@ Status (2026-12-07).
 | PR triage loop | Planned | [PR triage loop](#pr-triage-loop) |
 | Build loop, attachments, archived-run benchmarks | Planned | [Build loop](#build-loop), [Specs, attachments and submission](#specs-attachments-and-submission), [Archived runs and re-runs](#archived-runs-and-re-runs) |
 | Loop authoring skills and agent | Planned; they live in this repository as a plugin folder (decided 2026-12-06) | [Loop authoring skills and agent](#loop-authoring-skills-and-agent); [construction plan](substrate-roadmap.md) step 9 |
-| Human gates: TUI item, CLI approve, reject and list, watching skill | Local TUI item built. Watching skill planned. | [Human gates](#human-gates); engine primitives exist |
+| Human gates: TUI item, CLI approve, reject and list, watching skill | Local TUI item built. `wf.gate` and `wf.steering` built in the library; the `gate` and `steer` commands and the watching skill planned. | [Human gates](#human-gates), [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md) |
 
 The `centurion` binary runs Lua bundles and scripts through the engine's
 commands (`bundle`, `script`, `run`, …), with Centurion's activities
@@ -623,6 +623,22 @@ appears to a person.
 - The watching skill relays and never approves. Approval comes from a person,
   and the record says who gave it.
 - No notifications yet.
+
+**Built in the library.** `wf.gate(name, summary)` records one engine
+`question` interaction (`[gate <name>] <summary>`) under the key
+`phase-N.gate-M` and returns `approved, answer`. The answer fails closed: a
+JSON object with a decision, `approve`, `reject` or `reject: <reason>`, and any
+other text is a reject. There is no expiry, because the engine ends an expired
+interaction with a bare `interaction_expired`. The run deadline is absolute and
+checked when an activity is claimed, so a gate-bearing run needs a
+`run_deadline_ms` that covers the human wait; the host's budget profile does
+not yet. A gate is sequential only, allowed in child runs, and refused inside a
+`parallel` thunk. `wf.steering()` reads `centurion.steer` signals without
+waiting, and the conductor drains it. Until the `gate` and `steer` commands
+land, the engine's `interaction answer` and `run signal`, which Centurion
+exposes, answer and steer; they take any text and are no rule about who may
+approve. See [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md)
+(proposed).
 
 ## PR triage loop
 

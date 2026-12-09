@@ -5,6 +5,8 @@
 --   local results = wf.parallel({ function() return "Review A", { schema = S } end, ... })
 --   wf.phase("Verify")
 --   wf.log("two reviewers returned")
+--   local approved, answer = wf.gate("review", "Review the change before the merge step")
+--   local notes = wf.steering()
 --
 -- The host embeds this module, so a bundle reads it with require("centurion.workflow") and no copy is needed. It
 -- needs `lua-5.5-v11` (require and child grants) and an `agent.run` grant in the bundle's manifest. Every call that
@@ -16,12 +18,18 @@
 -- complete) and a refused call end the run through workflow.fail, with the code, the logs and the phase in its record.
 -- Bounds (16 attempts, 4 live, 30 minutes, 1 MiB of results and of inputs, 64 owned children) are the engine's, tree
 -- wide; this module counts none of them (ADR-0088 section 7).
+--
+-- A gate (wf.gate) is one engine `question` interaction that a person answers; the run waits in `waiting_user` and holds
+-- no worker and no lease. Steering (wf.steering) reads the `centurion.steer` signals sent to the run. Both are
+-- sequential calls with keys from the same counter, refused inside a parallel thunk, and allowed in a child run
+-- (ADR-0089).
 
 local wf = {}
 
 -- The activity every agent call uses, and the bundle `parallel` runs once per item. It is installed beside the bundle
 -- that calls parallel: `plugins/centurion/skills/author-workflow/library/agent-call`.
 wf.AGENT_ACTIVITY = "centurion.agent@1"
+wf.STEER_SIGNAL = STEER_SIGNAL
 wf.CHILD_BUNDLE = "centurion-agent-call@1"
 
 -- Defaults for an agent call. A bundle's grant must allow them, or the call passes its own values.
@@ -32,6 +40,12 @@ wf.DEFAULT_DEADLINE_MS = 600000
 
 -- The attempt's timeout is the call's deadline plus this margin (centurion ADR-0085).
 local ATTEMPT_MARGIN_MS = 60000
+
+-- Gates and steering (ADR-0089).
+local GATE_NAME_MAX_BYTES = 64
+local GATE_PROMPT_MAX_BYTES = 16 * 1024 -- the engine's bound on an interaction prompt
+local STEER_SIGNAL = "centurion.steer"
+local STEER_NOTES_PER_DRAIN = 32
 local MAX_CONCURRENCY = 256
 local DEFAULT_CONCURRENCY = 4
 
@@ -232,6 +246,154 @@ function wf.agent(prompt, opts)
   local key = "phase-" .. phase_index .. ".agent-" .. sequence
   log_metadata(key, checked)
   return call_agent(key, request)
+end
+
+-- True when @p name is 1 to 64 bytes of [a-z0-9._-]. The sandbox has no string patterns, so it reads the bytes.
+local function valid_gate_name(name)
+  if type(name) ~= "string" or #name < 1 or #name > GATE_NAME_MAX_BYTES then
+    return false
+  end
+  for index = 1, #name do
+    local byte = string.byte(name, index)
+    local lower = byte >= 97 and byte <= 122
+    local digit = byte >= 48 and byte <= 57
+    local mark = byte == 46 or byte == 95 or byte == 45
+    if not (lower or digit or mark) then
+      return false
+    end
+  end
+  return true
+end
+
+-- @p text without the spaces, tabs and line breaks around it.
+local function trim(text)
+  local first = 1
+  local last = #text
+  local function blank(byte)
+    return byte == 32 or byte == 9 or byte == 10 or byte == 13
+  end
+  while first <= last and blank(string.byte(text, first)) do
+    first = first + 1
+  end
+  while last >= first and blank(string.byte(text, last)) do
+    last = last - 1
+  end
+  return string.sub(text, first, last)
+end
+
+local function text_or_nil(value)
+  if type(value) == "string" and value ~= "" then
+    return value
+  end
+  return nil
+end
+
+-- The answer an interaction's text means. It fails closed: only `approve`, `{"decision": "approve"}` or a JSON object
+-- naming approve approves; `reject`, `reject: <reason>`, a JSON reject, a malformed object and any other text reject, and
+-- the text is the reason of a reject that is neither of the first two. A typo can stop a run and cannot approve one.
+local function parse_gate_answer(text)
+  local trimmed = trim(text)
+  if string.sub(trimmed, 1, 1) == "{" then
+    local ok, document = pcall(json.decode, trimmed)
+    if ok and type(document) == "table" and (document.decision == "approve" or document.decision == "reject") then
+      return {
+        decision = document.decision,
+        reason = text_or_nil(document.reason),
+        by_claimed = text_or_nil(document.by),
+        interaction_id = text_or_nil(document.interaction_id),
+      }
+    end
+    return { decision = "reject", reason = text }
+  end
+  if trimmed == "approve" then
+    return { decision = "approve" }
+  end
+  if trimmed == "reject" then
+    return { decision = "reject" }
+  end
+  if string.sub(trimmed, 1, 7) == "reject:" then
+    return { decision = "reject", reason = text_or_nil(trim(string.sub(trimmed, 8))) }
+  end
+  return { decision = "reject", reason = text }
+end
+
+-- The note a steering signal carries: {note, by_claimed}. A payload that is not {note, by} is kept as its JSON text.
+local function steering_note(payload)
+  local ok, document = pcall(json.decode, payload)
+  if ok and type(document) == "string" then
+    return { note = document }
+  end
+  if ok and type(document) == "table" and type(document.note) == "string" then
+    return { note = document.note, by_claimed = text_or_nil(document.by) }
+  end
+  return { note = payload }
+end
+
+-- Waits for a person to answer. It records one engine `question` interaction under the key phase-N.gate-M, with the
+-- prompt `[gate <name>] <summary>`, and the run waits in waiting_user, holding no worker and no lease. It returns
+-- `approved, answer` with `answer` = {decision = "approve" | "reject", reason, by_claimed, interaction_id}; `reason`,
+-- `by_claimed` and `interaction_id` are nil when the answer gave none. The answer text is read as ADR-0089 section 1
+-- says, and anything but an approval is a reject. `by_claimed` is what the answerer's client sent: a copy, not an
+-- authority.
+--
+-- There is no expiry. The run deadline is absolute and is checked when an activity is claimed, so a run that waits at a
+-- gate needs a run_deadline_ms that covers the wait, or its next activity ends it with run_deadline_exceeded.
+-- Sequential only: refused inside a parallel thunk. Allowed in a child run.
+-- @param name 1 to 64 characters of a-z, 0-9, '.', '_' and '-'.
+-- @param summary What the person is asked to decide. It may quote agent output, so a client treats it as untrusted text.
+function wf.gate(name, summary)
+  if collecting then
+    refuse("gate_in_thunk", "gate() cannot run inside a parallel thunk: gates are sequential")
+  end
+  if not valid_gate_name(name) then
+    refuse("invalid_gate", "gate name must be 1 to 64 characters of a-z, 0-9, '.', '_' and '-'")
+  end
+  if type(summary) ~= "string" or summary == "" or utf8.len(summary) == nil then
+    refuse("invalid_gate", "gate summary must be a non-empty UTF-8 string")
+  end
+  local prompt = "[gate " .. name .. "] " .. summary
+  if #prompt > GATE_PROMPT_MAX_BYTES then
+    refuse("invalid_gate", "gate prompt is longer than " .. GATE_PROMPT_MAX_BYTES .. " bytes")
+  end
+  sequence = sequence + 1
+  local key = "phase-" .. phase_index .. ".gate-" .. sequence
+  local response = workflow.interact(key, json.encode({ version = 1, type = "question", prompt = prompt }))
+  local ok, text = pcall(json.decode, response)
+  if not ok or type(text) ~= "string" then
+    text = response
+  end
+  local answer = parse_gate_answer(text)
+  wf.log("gate " .. name .. " (" .. key .. "): " .. answer.decision)
+  return answer.decision == "approve", answer
+end
+
+-- The notes sent to this run with `centurion steer` since the last call, oldest first: a list of {note, by_claimed}.
+-- It reads the `centurion.steer` inbox with a receive that does not wait, under the keys phase-N.steer-M, until the
+-- inbox is empty or 32 notes were read; a note sent after the call returned waits for the next call, and so does the
+-- 33rd. `by_claimed` is what the sender's client sent, a copy and not an authority. The conductor (the root run) calls
+-- this between stages and passes the notes to its children as input; a child does not drain.
+-- Sequential only: refused inside a parallel thunk. Takes no argument.
+function wf.steering(...)
+  if collecting then
+    refuse("steering_in_thunk", "steering() cannot run inside a parallel thunk: read the notes before it")
+  end
+  if select("#", ...) ~= 0 then
+    refuse("invalid_steering", "steering takes no arguments")
+  end
+  local notes = {}
+  while #notes < STEER_NOTES_PER_DRAIN do
+    sequence = sequence + 1
+    local key = "phase-" .. phase_index .. ".steer-" .. sequence
+    local payload = workflow.receive(key, STEER_SIGNAL, { timeout_ms = 0 })
+    if payload == nil then
+      break
+    end
+    notes[#notes + 1] = steering_note(payload)
+  end
+  if #notes > 0 then
+    wf.log("steering: " .. #notes .. " note(s) read")
+  end
+  return notes
 end
 
 -- The body of a child run: one centurion.agent@1 call whose request is the child's input. It completes with

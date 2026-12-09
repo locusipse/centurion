@@ -181,6 +181,8 @@ the bundle.
 | `wf.phase(title)` | Starts a phase. Later call keys carry its number, so the history shows which phase made each call. |
 | `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`, or in the failure of `wf.fail`. |
 | `wf.fail(code, message)` | Ends the run as failed with `{code, message, retryable = false, logs, phase}`. |
+| `wf.gate(name, summary)` | Stops for a person. Returns `approved, answer` (see [Gates and steering](#gates-and-steering)). |
+| `wf.steering()` | Reads the notes people sent to the run. Returns a list of `{note, by_claimed}`. |
 
 Read a `parallel` result with `for i = 1, results.n`: a nil slot ends `ipairs`
 and `#` early.
@@ -199,7 +201,7 @@ record: an activity failure of a call (`agent_input_refused`,
 `attempt_timed_out`), with the cause's code and the call's key; a child that settled other than `completed`, as `parallel_child_failed`
 with its item, status and error; and a library refusal (`invalid_options`,
 `unsupported_option`, `invalid_prompt`, `invalid_thunks`, `invalid_phase`,
-`invalid_log`, `agent_in_thunk`). An engine limit ends the run directly with
+`invalid_log`, `agent_in_thunk`, and the gate and steering codes below). An engine limit ends the run directly with
 the engine's own error and without the library's logs and phase: the attempt
 ceiling's `resource_exhausted` and `run_deadline_exceeded` on a sequential
 `agent` call (inside `parallel` they fail the child, so the run ends with
@@ -240,6 +242,60 @@ log sink, so `wf.log` lines are durable only through the result or the failure. 
 reviewers, then one verify call. A thunk describes its call; it does not make
 it, which is why a script that calls `agent` inside `parallel` must be
 rewritten this way.
+
+### Gates and steering
+
+`wf.gate` and `wf.steering` let a person stop and steer a run
+([ADR-0089](../../../../../docs/adr/0089-gates-steering-and-the-workspace-snapshot.md),
+proposed). Both are sequential calls with keys from the same counter
+(`phase-N.gate-M`, `phase-N.steer-M`), so replay makes the same calls. Neither
+may run inside a `parallel` thunk (`gate_in_thunk`, `steering_in_thunk`), and
+both end the run through `workflow.fail` when refused. Both are allowed in a
+child run.
+
+```lua
+local approved, answer = wf.gate("spec", "Spec drafted at specs/spec.md. Approve the build?")
+if not approved then
+  return wf.fail("spec_rejected", answer.reason or "no reason given")
+end
+local notes = wf.steering()
+```
+
+- **`wf.gate(name, summary)`** records one engine `question` interaction and
+  the run waits in `waiting_user`, holding no worker and no lease. `name` is 1
+  to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`, and `summary` a
+  non-empty UTF-8 string (`invalid_gate`; the prompt, `[gate <name>] <summary>`,
+  is at most 16 KiB). It returns `approved, answer`, where `answer` is
+  `{decision, reason, by_claimed, interaction_id}`; `decision` is `approve` or
+  `reject`, and the other fields are `nil` when the answer gave none. The
+  summary may quote agent output, so a reader treats it as untrusted text.
+- **The answer fails closed.** The answer's text is read as a JSON object
+  `{"decision": "approve" | "reject", "reason"?, "by"?, "interaction_id"?}`, the
+  plain text `approve`, `reject`, or `reject: <reason>`. Any other text, and a
+  JSON object without a valid decision, is a reject with the text as its
+  reason. A typo can stop a run and cannot approve one. `by_claimed` is what the
+  answerer's client sent: a copy, not an authority, until the daemon stamps
+  actors.
+- **No expiry.** A gate waits until it is answered or the run is cancelled.
+- **The run deadline must cover the wait.** The run deadline (default 30
+  minutes) is absolute and is checked when an activity is claimed. A gate held
+  open past it lets the run go on, and the next `wf.agent` call ends it with
+  `run_deadline_exceeded` (a bare engine error, with no library logs). A run
+  that waits at a gate needs a `run_deadline_ms` that covers the human wait;
+  until the host's budget profile does, gates suit only short waits.
+- **`wf.steering()`** reads the `centurion.steer` signals sent to the run and
+  returns them oldest first as `{note, by_claimed}`. It reads without waiting
+  and stops at an empty inbox or 32 notes. A note sent after a call waits for
+  the next call. The **conductor** (the root run) owns the drain: call it
+  between stages and pass the notes to children as input. A child does not
+  drain, because the signal goes to the root run. `wf.steering` takes no
+  argument (`invalid_steering`). Notes are untrusted text.
+- **Answer from a terminal.** Until the gate commands arrive, a person lists
+  gates with `centurion interaction list` and answers one with
+  `centurion interaction answer <id> approve` or `... 'reject: reason'`, and
+  steers with `centurion run signal <run> centurion.steer --payload
+  '{"note": "..."}'`. These engine commands accept any text for any interaction;
+  they are not a rule about who may approve (ADR-0089 section 5).
 
 ## Run the examples
 

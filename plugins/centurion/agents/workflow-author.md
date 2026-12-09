@@ -43,3 +43,15 @@ library defaults (`haiku`, `low`, 1 USD, 600000 ms) or pass values inside it.
 Keep `parallel` calls read-only, read their results to `results.n` and report
 the number of calls against the tree-wide limit of 16. Run the checks in the
 [validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-uses-the-workflow-library).
+
+To stop for a person, use `wf.gate(name, summary)`; to read what a person sent
+while the run goes, use `wf.steering()`
+([Lua reference](../skills/author-workflow/references/lua.md#gates-and-steering)).
+Both are sequential only (never in a `parallel` thunk) and gates are allowed in
+child runs. A gate has no expiry and any answer that is not an approval
+rejects, so handle `approved == false`. The run deadline is absolute: a gate
+held past it ends the run at the next agent call, so state the
+`run_deadline_ms` the workflow needs in the handoff. The conductor (the root
+run) drains steering between stages and passes the notes to its children. Never
+answer a gate or send steering yourself, and check these calls with the checks
+in the [validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-uses-gates-and-steering).

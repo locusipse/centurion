@@ -1,0 +1,118 @@
+-- The workflow library's gate and steering test bundle (ADR-0089): one main.lua, and the input's mode selects the case.
+-- Every agent call passes limits inside the bench grant (max_budget_usd 0.5, max_deadline_ms 120000).
+-- Input: {"mode": "..."}. It runs against the fake claude, whose marker in a prompt selects the answer.
+
+local wf = require("centurion.workflow")
+local input = json.decode(workflow.input())
+
+local LIMITS = { max_budget_usd = 0.5, deadline_ms = 60000 }
+
+local modes = {}
+
+-- agent, gate, agent, steering: the shape of a conductor that asks before it builds.
+modes["flow"] = function()
+  wf.phase("Plan")
+  local planned = wf.agent("ok-text", LIMITS)
+  wf.phase("Review")
+  local approved, answer = wf.gate("review", "Review the plan before the build step")
+  if not approved then
+    return wf.finish({
+      planned = planned,
+      approved = false,
+      decision = answer.decision,
+      reason = answer.reason,
+      by_claimed = answer.by_claimed,
+      interaction_id = answer.interaction_id,
+    })
+  end
+  wf.phase("Build")
+  local built = wf.agent("ok-text", LIMITS)
+  local notes = wf.steering()
+  return wf.finish({
+    planned = planned,
+    built = built,
+    approved = true,
+    decision = answer.decision,
+    reason = answer.reason,
+    by_claimed = answer.by_claimed,
+    interaction_id = answer.interaction_id,
+    notes = notes,
+  })
+end
+
+-- Two gates, a drain after each: a note sent while the first gate is open is read by the first drain, and a note sent
+-- after it waits for the second.
+modes["steer"] = function()
+  wf.gate("one", "first stop")
+  local first = wf.steering()
+  wf.gate("two", "second stop")
+  local second = wf.steering()
+  return wf.finish({ first = first, second = second })
+end
+
+-- A gate inside a child run: the child bundle holds the gate, and the parent reads its decision.
+modes["child"] = function()
+  workflow.children("phase-0.gate-group", {
+    workflow = "workflow-gate-child@1",
+    items = { { key = "item-1", input = json.encode({ name = "child-check" }) } },
+    concurrency = 1,
+    on_failure = "collect_all",
+    grants = {},
+  })
+  local status, body = workflow.child_result("phase-0.gate-group", "item-1")
+  return wf.finish({ child_status = status, child = json.decode(body) })
+end
+
+-- A gate, then an agent call: a run deadline that passed while the gate was open ends the run at the call.
+modes["deadline"] = function()
+  local approved = wf.gate("slow", "answer after the run deadline")
+  local answer = wf.agent("ok-text", LIMITS)
+  return wf.finish({ approved = approved, answer = answer })
+end
+
+-- Library refusals end the run through workflow.fail, with the code and the log in the record.
+modes["bad-name"] = function()
+  wf.log("before the refusal")
+  return wf.gate("Bad Name", "summary")
+end
+
+modes["long-name"] = function()
+  wf.log("before the refusal")
+  return wf.gate(string.rep("a", 65), "summary")
+end
+
+modes["bad-summary"] = function()
+  wf.log("before the refusal")
+  return wf.gate("fine", "")
+end
+
+modes["gate-in-thunk"] = function()
+  wf.log("before the refusal")
+  return wf.parallel({
+    function()
+      wf.gate("inside", "never asked")
+      return "ok-text", LIMITS
+    end,
+  })
+end
+
+modes["steering-in-thunk"] = function()
+  wf.log("before the refusal")
+  return wf.parallel({
+    function()
+      wf.steering()
+      return "ok-text", LIMITS
+    end,
+  })
+end
+
+modes["bad-steering"] = function()
+  wf.log("before the refusal")
+  return wf.steering({ limit = 1 })
+end
+
+local run = modes[input.mode]
+if run == nil then
+  return workflow.fail(json.encode({ code = "unknown_mode", message = "no such mode: " .. input.mode }))
+end
+return run()
