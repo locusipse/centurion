@@ -48,6 +48,18 @@ says, and check the candidate with the fake `claude`, never a real one. The
 [review example](examples/review/main.lua) show. Install its child bundle,
 [`library/agent-call`](library/agent-call/bundle.json), beside the workflow.
 
+Checklist for agent calls in a bundle:
+
+- Use `require("centurion.workflow")` for agent calls, not a direct
+  `workflow.activity` call, unless the call needs the raw reply.
+- `wf.agent(prompt, opts)` returns the answer, or `nil` and the reply when the
+  outcome is not `completed`; test for `nil`.
+- `wf.parallel(thunks)` takes thunks that return a prompt and options, reads
+  to `results.n` with nil slots, and returns `failures`; its items are
+  read-only or write disjoint paths.
+- Count the calls against the tree-wide 16, and check with the checks in
+  [library bundles](references/validation.md#check-a-bundle-that-uses-the-workflow-library).
+
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths
 to the bundle, spec snapshot, and handoff plus the check results. Submission

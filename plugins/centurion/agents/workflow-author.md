@@ -29,3 +29,17 @@ as the validation reference says, with the narrowest limits the spec's scope
 allows, and check it only with the repository's fake `claude`
 (`src/host/testdata/fake-claude`). Never launch the real `claude` or `codex`;
 a live call is the operator's decision.
+
+For agent calls and fan-out, use the workflow library, `require("centurion.workflow")`
+([Lua reference](../skills/author-workflow/references/lua.md#the-workflow-library)).
+`wf.parallel` takes thunks, functions that return a prompt and an options
+table and never call `wf.agent`. The options are `model`, `effort`, `tools`,
+`system`, `schema`, `max_budget_usd` and `deadline_ms`, which go to the call,
+and `label` and `phase`, which are only logged. `agentType` and `isolation`
+are refused with `unsupported_option`, and any other key with `invalid_options`.
+Install the child bundle `library/agent-call` (`centurion-agent-call@1`) in the
+trial database beside the workflow, and make the `agent.run` grant cover the
+library defaults (`haiku`, `low`, 1 USD, 600000 ms) or pass values inside it.
+Keep `parallel` calls read-only, read their results to `results.n` and report
+the number of calls against the tree-wide limit of 16. Run the checks in the
+[validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-uses-the-workflow-library).

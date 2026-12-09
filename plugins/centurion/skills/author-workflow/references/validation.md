@@ -102,6 +102,62 @@ answer by a marker in the prompt (see the script's header), so a candidate's
 success and failure paths can be exercised without a model. A live call is the
 operator's decision.
 
+## Check a bundle that uses the workflow library
+
+A bundle that calls `require("centurion.workflow")` (the
+[library](lua.md#the-workflow-library),
+[ADR-0088](https://github.com/locusipse/centurion/blob/main/docs/adr/0088-the-workflow-library.md))
+keeps every rule of the previous section and adds these:
+
+- **Engine version.** `engine_version` is `lua-5.5-v11`; the library needs
+  it.
+- **Grant covers the call limits.** A call that names no model, effort,
+  budget or deadline uses the library defaults: model `haiku`, effort `low`,
+  `max_budget_usd` 1 and `deadline_ms` 600000. The `agent.run` grant must
+  hold all four (`models` with `haiku`, `efforts` with `low`,
+  `max_budget_usd` of at least 1, `max_deadline_ms` of at least 600000), or
+  every call passes values inside the grant. A call outside the grant fails
+  the run with `agent_input_refused`.
+- **Child bundle installed.** `wf.parallel` needs
+  [`centurion-agent-call@1`](../library/agent-call/bundle.json) installed in
+  the same database, beside the bundle:
+  `centurion --database DB bundle install library/agent-call`. Without it
+  the run fails with `parallel_child_failed` and the child status `refused`.
+- **Check with the fake `claude`, and nothing else.** Run `bundle install` and
+  `run start NAME@VERSION --wait --local` with `CENTURION_CLAUDE` set to
+  `src/host/testdata/fake-claude`, as in the previous section. Never use
+  `script run`: admission refuses a generated origin, and the first call
+  fails with `agent_admission_refused`. Never check against a real `claude`.
+- **Tree-wide bounds.** The engine bounds the run and its children together,
+  and the library counts none of it: 16 calls (each `agent` call and each
+  `parallel` item is one), 4 live at once, a 30-minute run deadline (about
+  two sequential default calls), 1 MiB of results (an item costs its reply
+  plus its child value), 1 MiB of inputs and 64 owned children. Count the
+  calls of the whole script against 16, and report the count in the handoff.
+  Raising a bound is a host decision, not the bundle's.
+- **Parallel is read-only.** Every child shares the root run's one worktree.
+  A `parallel` call grants and uses only read tools, or its items write
+  disjoint paths. Keep build and fix rounds sequential.
+- **Prompts carry paths, not contents.** The inputs are bounded and stay in
+  the history, so name a file by its path and let the call read it.
+- **Read results to `n`.** A `parallel` result has `results.n` slots, and a
+  slot is `nil` when that call's outcome was not `completed`. Loop
+  `for i = 1, results.n`, never `ipairs` or `#`, and read `failures`
+  (`{index, outcome, reason}`) for the reasons. `wf.agent` returns `nil` and
+  the reply for a non-completed outcome, so check for `nil` and end with
+  `wf.fail(code, message)` when the step is required.
+- **Later calls that use earlier output keep read-only tools.** A prompt that
+  includes an earlier call's answer can carry injected text, so such a call
+  does not get `Edit` or `Write`.
+- **Exercise the failure paths.** With the fake `claude`'s markers, run a
+  partial failure (some slots `nil`), a call whose outcome is not
+  `completed`, and a missing child bundle. Expect `workflow.fail` codes from
+  the library (`invalid_options`, `unsupported_option`, `agent_in_thunk`,
+  `parallel_child_failed`) in the run's recorded error with the logs. An
+  engine limit, such as `resource_exhausted` at the 17th call, ends the run
+  with the engine's own error and no library logs; with `parallel` it
+  arrives as `parallel_child_failed`.
+
 ## Hand off for submission
 
 Preserve the authored Lua, manifest, spec snapshot, acceptance checks, and
