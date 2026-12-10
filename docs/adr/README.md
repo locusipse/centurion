@@ -222,6 +222,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0083 — Reviewed headless Colours](0083-reviewed-headless-colours.md) (accepted; self-accepted)
 - [0084 — Centurion keeps its own store](0084-centurion-keeps-its-own-store.md) (accepted; ratified by the owner)
 - [0085 — The agent activity: headless Claude Code on any prompt in a run's worktree](0085-the-agent-activity.md) (accepted; ratified by the owner)
+- [0086 — Resource ceilings on launched commands](0086-resource-ceilings-on-launched-commands.md) (accepted; ratified by the owner)
 - [0087 — The check activity and the process.exec and clock contracts](0087-check-activity-and-process-exec-contract.md) (accepted; ratified by the owner)
 - [0088 — The workflow library: agent, parallel, phase and log over the agent activity and child runs](0088-the-workflow-library.md) (proposed; ratification pending)
 - [0089 — Gates, steering and the recorded workspace snapshot](0089-gates-steering-and-the-workspace-snapshot.md) (proposed; ratification pending)
