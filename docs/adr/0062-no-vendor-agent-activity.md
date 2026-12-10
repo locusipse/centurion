@@ -15,7 +15,7 @@
 Unmerged pull request #21 added a `provider.agent.<vendor>` activity: a whole
 vendor agent session (Claude Code or Codex with its own tools on) run against
 a workspace as one activity, defined by that branch's ADR-0073. The
-[assessment of pull request #21](../assessments/2026-12-05-pr-21-process-supervision.md)
+[assessment of pull request #21](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md)
 found that it conflicts with the rule that a model call is one recorded call.
 
 The owner decided on 2026-12-05, while going through that assessment, that
@@ -55,4 +55,4 @@ in the ADR set; it decides nothing new.
 ## References
 
 - [spec.md](../spec.md#model-call-activity), [Invariants](../spec.md#invariants).
-- [Assessment of pull request #21](../assessments/2026-12-05-pr-21-process-supervision.md).
+- [Assessment of pull request #21](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md).
