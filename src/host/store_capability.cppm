@@ -24,6 +24,9 @@ export enum class record_kind : std::uint8_t {
   plan,               ///< A delivery run's plan revision, keyed by its revision number. Written by a workflow.
   gate,               ///< A gate a workflow opens, keyed by the gate key. Written by a workflow.
   gate_settlement,    ///< The outcome of a gate, keyed by the gate key. Written by a workflow.
+  pull_request,       ///< The pull request text a delivery run presents (ADR-0096), keyed `pr`. Written by a workflow.
+  review,             ///< A delivery round's review and its findings (ADR-0096), keyed by the round. Written by a workflow.
+  decision,           ///< A delivery round's decision (ADR-0096), keyed by the round. Written by a workflow.
   gate_answer,        ///< An attempt to answer a gate. Written by the CLI; a workflow reads it with `store.read`.
   steering_note,      ///< A steering note for a run. Written by the CLI; a workflow reads it with `store.read`.
   workspace_snapshot, ///< A snapshot of a run's worktree (ADR-0095). Written by the workspace capability alone.
@@ -41,7 +44,8 @@ export [[nodiscard]] auto record_kind_named(std::string_view name) -> std::optio
 
 /// Whether a workflow may write a kind through `store.put`.
 /// @param kind The kind.
-/// @return `true` for `plan`, `gate` and `gate_settlement`; `false` for the kinds the CLI or a capability writes.
+/// @return `true` for `plan`, `gate`, `gate_settlement`, `pull_request`, `review` and `decision`; `false` for the kinds the
+///         CLI or a capability writes.
 export [[nodiscard]] auto workflow_writes(record_kind kind) -> bool;
 
 /// Whether a workflow may read a kind through `store.read`.

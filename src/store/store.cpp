@@ -1654,4 +1654,815 @@ auto list_workspace_snapshots(database& source, std::string_view run_id, std::op
       {run_id}, "list workspace snapshots", stored_snapshot_of);
 }
 
+// ---------------------------------------------------------------------------
+// The delivery records (ADR-0096)
+
+namespace {
+
+auto severity_known(std::string_view text) -> bool {
+  return text == "blocking" || text == "major" || text == "minor" || text == "nit";
+}
+
+auto action_known(std::string_view text) -> bool {
+  return text == "done" || text == "rework_build" || text == "rework_plan" || text == "escalate";
+}
+
+auto lens_list_problem(std::vector<std::string> const& lenses) -> std::optional<std::string> {
+  if (lenses.size() > 3) {
+    return "a review names at most 3 lenses";
+  }
+  for (auto const& lens : lenses) {
+    if (auto problem = token_problem(lens, 32)) {
+      return std::format("a lens {}", *problem);
+    }
+  }
+  return std::nullopt;
+}
+
+auto write_finding(json::writer& out, review_finding const& finding) -> void {
+  out.begin_object()
+      .key("severity")
+      .value(std::string_view{finding.severity_})
+      .key("scope")
+      .value(std::string_view{finding.scope_})
+      .key("title")
+      .value(std::string_view{finding.title_})
+      .key("detail")
+      .value(std::string_view{finding.detail_});
+  if (finding.path_) {
+    out.key("path").value(std::string_view{*finding.path_});
+  }
+  if (finding.line_) {
+    out.key("line").value(*finding.line_);
+  }
+  if (finding.lens_) {
+    out.key("lens").value(std::string_view{*finding.lens_});
+  }
+  out.end_object();
+}
+
+auto write_rework(json::writer& out, rework const& value) -> void {
+  out.begin_object().key("summary").value(std::string_view{value.summary_}).key("findings").begin_array();
+  for (auto const& finding : value.findings_) {
+    write_finding(out, finding);
+  }
+  out.end_array().end_object();
+}
+
+auto write_acceptance(json::writer& out, std::vector<check_outcome> const& checks) -> void {
+  out.begin_array();
+  for (auto const& check : checks) {
+    out.begin_object().key("name").value(std::string_view{check.name_}).key("passed").value(check.passed_).end_object();
+  }
+  out.end_array();
+}
+
+auto write_steps(json::writer& out, std::vector<step_outcome> const& steps) -> void {
+  out.begin_array();
+  for (auto const& step : steps) {
+    out.begin_object().key("id").value(std::string_view{step.id_}).key("passed").value(step.passed_);
+    if (step.commit_) {
+      out.key("commit").value(std::string_view{*step.commit_});
+    }
+    if (step.failure_) {
+      out.key("failure").value(std::string_view{*step.failure_});
+    }
+    out.end_object();
+  }
+  out.end_array();
+}
+
+auto acceptance_text(std::vector<check_outcome> const& checks) -> std::string {
+  json::writer out;
+  write_acceptance(out, checks);
+  return text_of(out);
+}
+
+auto steps_text(std::vector<step_outcome> const& steps) -> std::string {
+  json::writer out;
+  write_steps(out, steps);
+  return text_of(out);
+}
+
+auto rework_text(rework const& value) -> std::string {
+  json::writer out;
+  write_rework(out, value);
+  return text_of(out);
+}
+
+auto corrupt(std::string_view what) -> error {
+  return error(error_code::storage, std::format("a stored {} is not valid", what));
+}
+
+auto optional_text(json::value const& item, std::string_view key) -> std::optional<std::string> {
+  auto text = item.at_key(key).and_then([](json::value const& v) { return v.get<std::string>(); });
+  return text ? std::optional<std::string>{std::move(*text)} : std::nullopt;
+}
+
+auto finding_of(json::value const& item) -> std::expected<review_finding, error> {
+  auto severity = item.at_key("severity").and_then([](json::value const& v) { return v.get<std::string>(); });
+  auto scope    = item.at_key("scope").and_then([](json::value const& v) { return v.get<std::string>(); });
+  auto title    = item.at_key("title").and_then([](json::value const& v) { return v.get<std::string>(); });
+  auto detail   = item.at_key("detail").and_then([](json::value const& v) { return v.get<std::string>(); });
+  if (!severity || !scope || !title || !detail) {
+    return std::unexpected(corrupt("finding"));
+  }
+  auto finding = review_finding{.severity_ = std::move(*severity),
+                                .scope_    = std::move(*scope),
+                                .title_    = std::move(*title),
+                                .detail_   = std::move(*detail),
+                                .path_     = optional_text(item, "path"),
+                                .line_     = std::nullopt,
+                                .lens_     = optional_text(item, "lens")};
+  if (auto line = item.at_key("line"); line) {
+    auto number = line->get<std::int64_t>();
+    if (!number) {
+      return std::unexpected(corrupt("finding"));
+    }
+    finding.line_ = *number;
+  }
+  return finding;
+}
+
+auto rework_of(std::string_view text) -> std::expected<rework, error> {
+  auto document = json::document::parse(text);
+  if (!document) {
+    return std::unexpected(corrupt("rework"));
+  }
+  auto summary = document->root().at_key("summary").and_then([](json::value const& v) { return v.get<std::string>(); });
+  auto list    = document->root().at_key("findings").and_then([](json::value const& v) { return v.get_array(); });
+  if (!summary || !list) {
+    return std::unexpected(corrupt("rework"));
+  }
+  auto value = rework{.summary_ = std::move(*summary), .findings_ = {}};
+  for (auto const item : *list) {
+    auto finding = finding_of(item);
+    if (!finding) {
+      return std::unexpected(std::move(finding.error()));
+    }
+    value.findings_.push_back(std::move(*finding));
+  }
+  return value;
+}
+
+auto acceptance_of(std::string_view text) -> std::expected<std::vector<check_outcome>, error> {
+  auto document = json::document::parse(text);
+  if (!document) {
+    return std::unexpected(corrupt("acceptance list"));
+  }
+  auto list = document->root().get_array();
+  if (!list) {
+    return std::unexpected(corrupt("acceptance list"));
+  }
+  auto checks = std::vector<check_outcome>{};
+  for (auto const item : *list) {
+    auto name   = item.at_key("name").and_then([](json::value const& v) { return v.get<std::string>(); });
+    auto passed = item.at_key("passed").and_then([](json::value const& v) { return v.get<bool>(); });
+    if (!name || !passed) {
+      return std::unexpected(corrupt("acceptance list"));
+    }
+    checks.push_back(check_outcome{.name_ = std::move(*name), .passed_ = *passed});
+  }
+  return checks;
+}
+
+auto steps_of(std::string_view text) -> std::expected<std::vector<step_outcome>, error> {
+  auto document = json::document::parse(text);
+  if (!document) {
+    return std::unexpected(corrupt("step list"));
+  }
+  auto list = document->root().get_array();
+  if (!list) {
+    return std::unexpected(corrupt("step list"));
+  }
+  auto steps = std::vector<step_outcome>{};
+  for (auto const item : *list) {
+    auto id     = item.at_key("id").and_then([](json::value const& v) { return v.get<std::string>(); });
+    auto passed = item.at_key("passed").and_then([](json::value const& v) { return v.get<bool>(); });
+    if (!id || !passed) {
+      return std::unexpected(corrupt("step list"));
+    }
+    steps.push_back(step_outcome{.id_      = std::move(*id),
+                                 .passed_  = *passed,
+                                 .commit_  = optional_text(item, "commit"),
+                                 .failure_ = optional_text(item, "failure")});
+  }
+  return steps;
+}
+
+auto check_writer_identity(std::string_view run_id, std::string_view writer_run_id) -> std::expected<void, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("run id {}", *problem)));
+  }
+  if (auto problem = token_problem(writer_run_id, max_identifier_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("writer run id {}", *problem)));
+  }
+  return {};
+}
+
+auto check_round(std::int64_t round) -> std::expected<void, error> {
+  if (round < 1 || round > max_round) {
+    return invalid(std::format("round must be 1 to {}", max_round));
+  }
+  return {};
+}
+
+auto reason_problem(std::string_view reason, bool may_be_empty) -> std::optional<std::string> {
+  if (reason.empty() && may_be_empty) {
+    return std::nullopt;
+  }
+  return text_problem(reason, max_delivery_reason_bytes, true);
+}
+
+constexpr auto pull_request_columns =
+    std::string_view{"run_id, writer_run_id, verdict, reason, title, body, branch, head, sha256, recorded_at_ms"};
+
+auto stored_pull_request_of(sqlite3_stmt* row) -> std::expected<stored_pull_request, error> {
+  return stored_pull_request{.run_id_         = column_text(row, 0),
+                             .writer_run_id_  = column_text(row, 1),
+                             .sha256_         = column_text(row, 8),
+                             .recorded_at_ms_ = sqlite3_column_int64(row, 9),
+                             .content_        = pull_request{.verdict_ = column_text(row, 2),
+                                                             .reason_  = column_text(row, 3),
+                                                             .title_   = column_text(row, 4),
+                                                             .body_    = column_text(row, 5),
+                                                             .branch_  = column_text(row, 6),
+                                                             .head_    = sqlite3_column_type(row, 7) == SQLITE_NULL
+                                                                             ? std::nullopt
+                                                                             : std::optional<std::string>{column_text(row, 7)}}};
+}
+
+constexpr auto decision_columns = std::string_view{
+    "run_id, writer_run_id, round, action, reason, blocking, acceptance_json, steps_json, rework_json, sha256, recorded_at_ms"};
+
+auto stored_decision_of(sqlite3_stmt* row) -> std::expected<stored_decision, error> {
+  auto acceptance = acceptance_of(column_text(row, 6));
+  auto steps      = steps_of(column_text(row, 7));
+  if (!acceptance) {
+    return std::unexpected(std::move(acceptance.error()));
+  }
+  if (!steps) {
+    return std::unexpected(std::move(steps.error()));
+  }
+  auto value = decision{.action_     = column_text(row, 3),
+                        .reason_     = column_text(row, 4),
+                        .blocking_   = sqlite3_column_int64(row, 5),
+                        .acceptance_ = std::move(*acceptance),
+                        .steps_      = std::move(*steps),
+                        .rework_     = std::nullopt};
+  if (sqlite3_column_type(row, 8) != SQLITE_NULL) {
+    auto sent_back = rework_of(column_text(row, 8));
+    if (!sent_back) {
+      return std::unexpected(std::move(sent_back.error()));
+    }
+    value.rework_ = std::move(*sent_back);
+  }
+  return stored_decision{.run_id_         = column_text(row, 0),
+                         .writer_run_id_  = column_text(row, 1),
+                         .round_          = sqlite3_column_int64(row, 2),
+                         .sha256_         = column_text(row, 9),
+                         .recorded_at_ms_ = sqlite3_column_int64(row, 10),
+                         .content_        = std::move(value)};
+}
+
+constexpr auto review_columns = std::string_view{
+    "run_id, writer_run_id, round, actor, summary, lenses_json, truncated, files_changed, sha256, recorded_at_ms"};
+
+/// The findings of a review, in position order.
+auto findings_of(sqlite3* connection, std::string_view run_id, std::string_view writer_run_id, std::int64_t round)
+    -> std::expected<std::vector<review_finding>, error> {
+  return query_rows<review_finding>(
+      connection,
+      "select severity, scope, title, detail, path, line, lens from review_findings where run_id = ?1 and writer_run_id = ?2 "
+      "and round = ?3 order by position",
+      {run_id, writer_run_id, round}, "read the findings of a review",
+      [](sqlite3_stmt* row) -> std::expected<review_finding, error> {
+        auto const text_or_none = [&](int column) {
+          return sqlite3_column_type(row, column) == SQLITE_NULL ? std::nullopt
+                                                                 : std::optional<std::string>{column_text(row, column)};
+        };
+        return review_finding{.severity_ = column_text(row, 0),
+                              .scope_    = column_text(row, 1),
+                              .title_    = column_text(row, 2),
+                              .detail_   = column_text(row, 3),
+                              .path_     = text_or_none(4),
+                              .line_     = sqlite3_column_type(row, 5) == SQLITE_NULL
+                                               ? std::nullopt
+                                               : std::optional<std::int64_t>{sqlite3_column_int64(row, 5)},
+                              .lens_     = text_or_none(6)};
+      });
+}
+
+} // namespace
+
+auto validate(pull_request const& value) -> std::expected<void, error> {
+  if (value.verdict_ != "done" && value.verdict_ != "escalated") {
+    return invalid("verdict must be done or escalated");
+  }
+  if (auto problem = reason_problem(value.reason_, true)) {
+    return invalid(std::format("reason {}", *problem));
+  }
+  if (auto problem = text_problem(value.title_, max_pull_request_title_bytes, false)) {
+    return invalid(std::format("title {}", *problem));
+  }
+  if (auto problem = text_problem(value.body_, max_pull_request_body_bytes, true)) {
+    return invalid(std::format("body {}", *problem));
+  }
+  if (auto problem = token_problem(value.branch_, max_branch_bytes)) {
+    return invalid(std::format("branch {}", *problem));
+  }
+  if (value.head_ && !lower_hex_commit(*value.head_)) {
+    return invalid("head must be 40 lowercase hex digits");
+  }
+  return {};
+}
+
+auto validate(review_finding const& value) -> std::expected<void, error> {
+  if (!severity_known(value.severity_)) {
+    return invalid("severity must be blocking, major, minor or nit");
+  }
+  if (value.scope_ != "build" && value.scope_ != "plan") {
+    return invalid("scope must be build or plan");
+  }
+  if (auto problem = text_problem(value.title_, 200, false)) {
+    return invalid(std::format("title {}", *problem));
+  }
+  if (auto problem = text_problem(value.detail_, 2000, true)) {
+    return invalid(std::format("detail {}", *problem));
+  }
+  if (value.path_) {
+    if (auto problem = token_problem(*value.path_, 256)) {
+      return invalid(std::format("path {}", *problem));
+    }
+  }
+  if (value.line_ && (*value.line_ < 1 || *value.line_ > 10'000'000)) {
+    return invalid("line must be 1 to 10000000");
+  }
+  if (value.lens_) {
+    if (auto problem = token_problem(*value.lens_, 32)) {
+      return invalid(std::format("lens {}", *problem));
+    }
+  }
+  return {};
+}
+
+auto validate(review const& value) -> std::expected<void, error> {
+  if (auto problem = token_problem(value.actor_, 96); problem || value.actor_.size() < 3) {
+    return invalid("actor must be 3 to 96 bytes of name@version");
+  }
+  if (auto problem = text_problem(value.summary_, 2000, true)) {
+    return invalid(std::format("summary {}", *problem));
+  }
+  if (auto problem = lens_list_problem(value.lenses_)) {
+    return invalid(*problem);
+  }
+  if (value.files_changed_ && (*value.files_changed_ < 0 || *value.files_changed_ > 1'000'000)) {
+    return invalid("files changed must be 0 to 1000000");
+  }
+  if (value.findings_.size() > max_findings) {
+    return invalid(std::format("a review holds at most {} findings", max_findings));
+  }
+  for (auto const& [index, finding] : std::views::enumerate(value.findings_)) {
+    if (auto valid = validate(finding); !valid) {
+      return invalid(std::format("findings[{}]: {}", index + 1, valid.error().message()));
+    }
+  }
+  return {};
+}
+
+auto validate(decision const& value) -> std::expected<void, error> {
+  if (!action_known(value.action_)) {
+    return invalid("action must be done, rework_build, rework_plan or escalate");
+  }
+  if (auto problem = reason_problem(value.reason_, false)) {
+    return invalid(std::format("reason {}", *problem));
+  }
+  if (value.blocking_ < 0 || value.blocking_ > static_cast<std::int64_t>(max_findings)) {
+    return invalid(std::format("blocking must be 0 to {}", max_findings));
+  }
+  if (value.acceptance_.size() > max_acceptance_checks) {
+    return invalid(std::format("a decision records at most {} acceptance checks", max_acceptance_checks));
+  }
+  for (auto const& check : value.acceptance_) {
+    if (auto problem = token_problem(check.name_, 64)) {
+      return invalid(std::format("an acceptance check name {}", *problem));
+    }
+  }
+  if (value.steps_.size() > max_decision_steps) {
+    return invalid(std::format("a decision records at most {} steps", max_decision_steps));
+  }
+  for (auto const& step : value.steps_) {
+    if (auto problem = token_problem(step.id_, 64)) {
+      return invalid(std::format("a step id {}", *problem));
+    }
+    if (step.commit_) {
+      if (auto problem = token_problem(*step.commit_, 64)) {
+        return invalid(std::format("a step commit {}", *problem));
+      }
+    }
+    if (step.failure_) {
+      if (auto problem = token_problem(*step.failure_, 64)) {
+        return invalid(std::format("a step failure {}", *problem));
+      }
+    }
+  }
+  if (value.rework_) {
+    if (auto problem = text_problem(value.rework_->summary_, 2000, true)) {
+      return invalid(std::format("rework summary {}", *problem));
+    }
+    if (value.rework_->findings_.empty() || value.rework_->findings_.size() > max_findings) {
+      return invalid(std::format("a rework holds 1 to {} findings", max_findings));
+    }
+    for (auto const& [index, finding] : std::views::enumerate(value.rework_->findings_)) {
+      if (auto valid = validate(finding); !valid) {
+        return invalid(std::format("rework findings[{}]: {}", index + 1, valid.error().message()));
+      }
+    }
+  }
+  if (canonical(value).size() > max_decision_bytes) {
+    return invalid(std::format("a decision must fit {} bytes", max_decision_bytes));
+  }
+  return {};
+}
+
+auto canonical(pull_request const& value) -> std::string {
+  json::writer out;
+  out.begin_object()
+      .key("verdict")
+      .value(std::string_view{value.verdict_})
+      .key("reason")
+      .value(std::string_view{value.reason_})
+      .key("title")
+      .value(std::string_view{value.title_})
+      .key("body")
+      .value(std::string_view{value.body_})
+      .key("branch")
+      .value(std::string_view{value.branch_});
+  if (value.head_) {
+    out.key("head").value(std::string_view{*value.head_});
+  }
+  out.end_object();
+  return text_of(out);
+}
+
+auto digest(pull_request const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+auto canonical(review const& value) -> std::string {
+  json::writer out;
+  out.begin_object()
+      .key("actor")
+      .value(std::string_view{value.actor_})
+      .key("summary")
+      .value(std::string_view{value.summary_})
+      .key("lenses")
+      .begin_array();
+  for (auto const& lens : value.lenses_) {
+    out.value(std::string_view{lens});
+  }
+  out.end_array().key("truncated").value(value.truncated_);
+  if (value.files_changed_) {
+    out.key("files_changed").value(*value.files_changed_);
+  }
+  out.key("findings").begin_array();
+  for (auto const& finding : value.findings_) {
+    write_finding(out, finding);
+  }
+  out.end_array().end_object();
+  return text_of(out);
+}
+
+auto digest(review const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+auto canonical(decision const& value) -> std::string {
+  json::writer out;
+  out.begin_object()
+      .key("action")
+      .value(std::string_view{value.action_})
+      .key("reason")
+      .value(std::string_view{value.reason_})
+      .key("blocking")
+      .value(value.blocking_)
+      .key("acceptance");
+  write_acceptance(out, value.acceptance_);
+  out.key("steps");
+  write_steps(out, value.steps_);
+  if (value.rework_) {
+    out.key("rework");
+    write_rework(out, *value.rework_);
+  }
+  out.end_object();
+  return text_of(out);
+}
+
+auto digest(decision const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+auto put_pull_request(database& target, std::string_view run_id, std::string_view writer_run_id, pull_request const& value)
+    -> std::expected<put_result, error> {
+  if (auto checked = check_writer_identity(run_id, writer_run_id); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a pull request"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto stored = find_digest(*connection, "select sha256 from pull_requests where run_id = ?1 and writer_run_id = ?2",
+                            {run_id, writer_run_id}, "look for the pull request");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict("the pull request", std::format("run {} by writer {}", run_id, writer_run_id));
+  }
+  auto const head = value.head_ ? std::string_view{*value.head_} : std::string_view{};
+  if (value.head_) {
+    if (auto inserted =
+            execute(*connection,
+                    "insert into pull_requests (run_id, writer_run_id, verdict, reason, title, body, branch, head, sha256, "
+                    "recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    {run_id, writer_run_id, std::string_view{value.verdict_}, std::string_view{value.reason_},
+                     std::string_view{value.title_}, std::string_view{value.body_}, std::string_view{value.branch_}, head,
+                     std::string_view{sha256}, now_ms()},
+                    "record a pull request");
+        !inserted) {
+      return std::unexpected(storage(inserted.error()));
+    }
+  } else if (auto inserted =
+                 execute(*connection,
+                         "insert into pull_requests (run_id, writer_run_id, verdict, reason, title, body, branch, sha256, "
+                         "recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                         {run_id, writer_run_id, std::string_view{value.verdict_}, std::string_view{value.reason_},
+                          std::string_view{value.title_}, std::string_view{value.body_}, std::string_view{value.branch_},
+                          std::string_view{sha256}, now_ms()},
+                         "record a pull request");
+             !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a pull request"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto put_review(database& target, std::string_view run_id, std::string_view writer_run_id, std::int64_t round,
+                review const& value) -> std::expected<put_result, error> {
+  if (auto checked = check_writer_identity(run_id, writer_run_id); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto checked = check_round(round); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a review"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto stored = find_digest(*connection, "select sha256 from reviews where run_id = ?1 and writer_run_id = ?2 and round = ?3",
+                            {run_id, writer_run_id, round}, "look for the review");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict(std::format("the review of round {}", round), std::format("run {} by writer {}", run_id, writer_run_id));
+  }
+  auto const lenses = string_list_text(value.lenses_);
+  auto const files  = value.files_changed_.value_or(-1);
+  // A review that does not say how many files it reviewed leaves the column null.
+  if (value.files_changed_) {
+    if (auto inserted =
+            execute(*connection,
+                    "insert into reviews (run_id, writer_run_id, round, actor, summary, lenses_json, truncated, files_changed, "
+                    "sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    {run_id, writer_run_id, round, std::string_view{value.actor_}, std::string_view{value.summary_},
+                     std::string_view{lenses}, std::int64_t{value.truncated_ ? 1 : 0}, files, std::string_view{sha256}, now_ms()},
+                    "record a review");
+        !inserted) {
+      return std::unexpected(storage(inserted.error()));
+    }
+  } else if (auto inserted =
+                 execute(*connection,
+                         "insert into reviews (run_id, writer_run_id, round, actor, summary, lenses_json, truncated, sha256, "
+                         "recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                         {run_id, writer_run_id, round, std::string_view{value.actor_}, std::string_view{value.summary_},
+                          std::string_view{lenses}, std::int64_t{value.truncated_ ? 1 : 0}, std::string_view{sha256}, now_ms()},
+                         "record a review");
+             !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  for (auto const& [index, finding] : std::views::enumerate(value.findings_)) {
+    auto const position = static_cast<std::int64_t>(index + 1);
+    auto const none     = std::string_view{};
+    // Optional columns are written as null, so a finding without a path or a line has none.
+    auto const path = finding.path_ ? std::string_view{*finding.path_} : none;
+    auto const lens = finding.lens_ ? std::string_view{*finding.lens_} : none;
+    auto const line = finding.line_.value_or(0);
+    if (auto inserted = execute(
+            *connection,
+            "insert into review_findings (run_id, writer_run_id, round, position, severity, scope, title, detail, path, line, "
+            "lens) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, nullif(?9, ''), nullif(?10, 0), nullif(?11, ''))",
+            {run_id, writer_run_id, round, position, std::string_view{finding.severity_}, std::string_view{finding.scope_},
+             std::string_view{finding.title_}, std::string_view{finding.detail_}, path, line, lens},
+            "record a finding");
+        !inserted) {
+      return std::unexpected(storage(inserted.error()));
+    }
+  }
+  if (auto committed = commit_write(transaction, "record a review"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto put_decision(database& target, std::string_view run_id, std::string_view writer_run_id, std::int64_t round,
+                  decision const& value) -> std::expected<put_result, error> {
+  if (auto checked = check_writer_identity(run_id, writer_run_id); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto checked = check_round(round); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a decision"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto stored = find_digest(*connection, "select sha256 from decisions where run_id = ?1 and writer_run_id = ?2 and round = ?3",
+                            {run_id, writer_run_id, round}, "look for the decision");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict(std::format("the decision of round {}", round), std::format("run {} by writer {}", run_id, writer_run_id));
+  }
+  auto const acceptance = acceptance_text(value.acceptance_);
+  auto const steps      = steps_text(value.steps_);
+  auto const rework     = value.rework_ ? rework_text(*value.rework_) : std::string{};
+  // A decision that sent nothing back leaves rework_json null.
+  if (auto inserted = execute(*connection,
+                              "insert into decisions (run_id, writer_run_id, round, action, reason, blocking, acceptance_json, "
+                              "steps_json, rework_json, sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, "
+                              "nullif(?9, ''), ?10, ?11)",
+                              {run_id, writer_run_id, round, std::string_view{value.action_}, std::string_view{value.reason_},
+                               value.blocking_, std::string_view{acceptance}, std::string_view{steps}, std::string_view{rework},
+                               std::string_view{sha256}, now_ms()},
+                              "record a decision");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a decision"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto list_pull_requests(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id)
+    -> std::expected<std::vector<stored_pull_request>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto all = query_rows_in<stored_pull_request>(
+      *connection, "pull_requests",
+      std::format("select {} from pull_requests where run_id = ?1 order by recorded_at_ms, writer_run_id", pull_request_columns),
+      {run_id}, "list pull requests", stored_pull_request_of);
+  if (all && writer_run_id) {
+    std::erase_if(*all, [&](stored_pull_request const& item) { return item.writer_run_id_ != *writer_run_id; });
+  }
+  return all;
+}
+
+auto list_reviews(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id,
+                  std::optional<std::int64_t> round) -> std::expected<std::vector<stored_review>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto rows = query_rows_in<stored_review>(
+      *connection, "reviews",
+      std::format("select {} from reviews where run_id = ?1 order by round, recorded_at_ms, writer_run_id", review_columns),
+      {run_id}, "list reviews", [](sqlite3_stmt* row) -> std::expected<stored_review, error> {
+        auto lenses = answers_of(column_text(row, 5));
+        if (!lenses) {
+          return std::unexpected(std::move(lenses.error()));
+        }
+        return stored_review{.run_id_         = column_text(row, 0),
+                             .writer_run_id_  = column_text(row, 1),
+                             .round_          = sqlite3_column_int64(row, 2),
+                             .sha256_         = column_text(row, 8),
+                             .recorded_at_ms_ = sqlite3_column_int64(row, 9),
+                             .content_ = review{.actor_         = column_text(row, 3),
+                                                .summary_       = column_text(row, 4),
+                                                .lenses_        = std::move(*lenses),
+                                                .truncated_     = sqlite3_column_int64(row, 6) != 0,
+                                                .files_changed_ = sqlite3_column_type(row, 7) == SQLITE_NULL
+                                                                      ? std::nullopt
+                                                                      : std::optional<std::int64_t>{sqlite3_column_int64(row, 7)},
+                                                .findings_      = {}}};
+      });
+  if (!rows) {
+    return rows;
+  }
+  std::erase_if(*rows, [&](stored_review const& item) {
+    return (writer_run_id && item.writer_run_id_ != *writer_run_id) || (round && item.round_ != *round);
+  });
+  for (auto& item : *rows) {
+    auto findings = findings_of(*connection, item.run_id_, item.writer_run_id_, item.round_);
+    if (!findings) {
+      return std::unexpected(std::move(findings.error()));
+    }
+    item.content_.findings_ = std::move(*findings);
+  }
+  return rows;
+}
+
+auto list_decisions(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id,
+                    std::optional<std::int64_t> round) -> std::expected<std::vector<stored_decision>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto rows = query_rows_in<stored_decision>(
+      *connection, "decisions",
+      std::format("select {} from decisions where run_id = ?1 order by round, recorded_at_ms, writer_run_id", decision_columns),
+      {run_id}, "list decisions", stored_decision_of);
+  if (rows) {
+    std::erase_if(*rows, [&](stored_decision const& item) {
+      return (writer_run_id && item.writer_run_id_ != *writer_run_id) || (round && item.round_ != *round);
+    });
+  }
+  return rows;
+}
+
+auto list_delivery_writers(database& source, std::string_view run_id) -> std::expected<std::vector<std::string>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  using first_write = std::pair<std::int64_t, std::string>;
+  auto found        = std::vector<first_write>{};
+  for (auto const* table : {"pull_requests", "reviews", "decisions"}) {
+    auto rows = query_rows_in<first_write>(
+        *connection, table,
+        std::format("select min(recorded_at_ms), writer_run_id from {} where run_id = ?1 group by writer_run_id", table),
+        {run_id}, "list the writers of the delivery records", [](sqlite3_stmt* row) -> std::expected<first_write, error> {
+          return first_write{sqlite3_column_int64(row, 0), column_text(row, 1)};
+        });
+    if (!rows) {
+      return std::unexpected(std::move(rows.error()));
+    }
+    for (auto& entry : *rows) {
+      if (auto const same = std::ranges::find(found, entry.second, &first_write::second); same != found.end()) {
+        same->first = std::min(same->first, entry.first);
+      } else {
+        found.push_back(std::move(entry));
+      }
+    }
+  }
+  std::ranges::sort(found);
+  auto writers = std::vector<std::string>{};
+  for (auto& entry : found) {
+    writers.push_back(std::move(entry.second));
+  }
+  return writers;
+}
+
 } // namespace centurion::store

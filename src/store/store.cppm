@@ -517,6 +517,217 @@ export [[nodiscard]] auto list_workspace_snapshots(database& source, std::string
                                                    std::optional<std::string_view> writer_run_id)
     -> std::expected<std::vector<stored_workspace_snapshot>, error>;
 
+/// The most bytes of a pull request's title.
+export inline constexpr std::size_t max_pull_request_title_bytes = 200;
+/// The most bytes of a pull request's body.
+export inline constexpr std::size_t max_pull_request_body_bytes = 16384;
+/// The most bytes of the reason a pull request or a decision gives.
+export inline constexpr std::size_t max_delivery_reason_bytes = 2048;
+/// The most bytes of a branch name.
+export inline constexpr std::size_t max_branch_bytes = 255;
+/// The most findings a review or a rework holds.
+export inline constexpr std::size_t max_findings = 64;
+/// The most acceptance checks a decision records.
+export inline constexpr std::size_t max_acceptance_checks = 8;
+/// The most build steps a decision records.
+export inline constexpr std::size_t max_decision_steps = 64;
+/// The most bytes of a decision's canonical serialization.
+export inline constexpr std::size_t max_decision_bytes = 98304;
+/// The most rounds a delivery run has.
+export inline constexpr std::int64_t max_round = 99;
+
+/// The pull request text a delivery run presents at its last gate (ADR-0096 section 1).
+export struct pull_request {
+  std::string                verdict_; ///< `done` or `escalated`.
+  std::string                reason_;  ///< At most 2048 bytes of UTF-8, empty allowed.
+  std::string                title_;   ///< One line, 1 to 200 bytes.
+  std::string                body_;    ///< 1 to 16384 bytes of UTF-8, with newlines and tabs allowed.
+  std::string                branch_;  ///< 1 to 255 bytes.
+  std::optional<std::string> head_;    ///< 40 lowercase hex digits, or none when no worktree was ever read.
+};
+
+/// A pull request as stored.
+export struct stored_pull_request {
+  std::string  run_id_;         ///< The root run.
+  std::string  writer_run_id_;  ///< The conductor run that wrote it.
+  std::string  sha256_;         ///< The digest of the pull request.
+  std::int64_t recorded_at_ms_; ///< When it was first written.
+  pull_request content_;        ///< The text.
+};
+
+/// One finding of a review, or of a rework (ADR-0091 section 5).
+export struct review_finding {
+  std::string                 severity_; ///< `blocking`, `major`, `minor` or `nit`.
+  std::string                 scope_;    ///< `build` or `plan`.
+  std::string                 title_;    ///< One line, 1 to 200 bytes.
+  std::string                 detail_;   ///< 1 to 2000 bytes of UTF-8, with newlines and tabs allowed.
+  std::optional<std::string>  path_;     ///< A relative path of 1 to 256 bytes.
+  std::optional<std::int64_t> line_;     ///< From 1 to 10000000.
+  std::optional<std::string>  lens_;     ///< The review lens that raised it, 1 to 32 bytes.
+};
+
+/// A round's review: the verdict the review stage gave, or the one the conductor synthesized (ADR-0096 section 1).
+export struct review {
+  std::string                 actor_;            ///< The bundle that gave it, `name@version`, 3 to 96 bytes.
+  std::string                 summary_;          ///< 1 to 2000 bytes of UTF-8, with newlines and tabs allowed.
+  std::vector<std::string>    lenses_;           ///< At most 3 lens names of 1 to 32 bytes.
+  bool                        truncated_{false}; ///< Whether a bound cut the diff the reviewers read.
+  std::optional<std::int64_t> files_changed_;    ///< How many files the reviewed change touched, when the stage said.
+  std::vector<review_finding> findings_;         ///< At most 64, most severe first.
+};
+
+/// A review as stored, with the identity it was written under.
+export struct stored_review {
+  std::string  run_id_;         ///< The root run.
+  std::string  writer_run_id_;  ///< The conductor run that wrote it.
+  std::int64_t round_;          ///< The round, from 1.
+  std::string  sha256_;         ///< The digest of the review.
+  std::int64_t recorded_at_ms_; ///< When it was first written.
+  review       content_;        ///< The verdict.
+};
+
+/// The outcome of one acceptance check.
+export struct check_outcome {
+  std::string name_;          ///< 1 to 64 bytes.
+  bool        passed_{false}; ///< Whether the check passed.
+};
+
+/// The outcome of one build step.
+export struct step_outcome {
+  std::string                id_;            ///< 1 to 64 bytes.
+  bool                       passed_{false}; ///< Whether the step passed its checks and review.
+  std::optional<std::string> commit_;        ///< The commit the step made, 1 to 64 bytes.
+  std::optional<std::string> failure_;       ///< Why the step failed, 1 to 64 bytes.
+};
+
+/// The findings a round sent back to the build or the plan.
+export struct rework {
+  std::string                 summary_;  ///< 1 to 2000 bytes of UTF-8, with newlines and tabs allowed.
+  std::vector<review_finding> findings_; ///< 1 to 64.
+};
+
+/// A round's decision: what the chain does next and the outcomes it rests on (ADR-0096 section 1).
+export struct decision {
+  std::string                action_;      ///< `done`, `rework_build`, `rework_plan` or `escalate`.
+  std::string                reason_;      ///< 1 to 2048 bytes of UTF-8, with newlines and tabs allowed.
+  std::int64_t               blocking_{0}; ///< How many findings of the round's verdict stop the work, 0 to 64.
+  std::vector<check_outcome> acceptance_;  ///< Every acceptance check the round ran, at most 8.
+  std::vector<step_outcome>  steps_;       ///< Every build step the round ran, at most 64.
+  std::optional<rework>      rework_;      ///< The findings sent back, when the action is a rework.
+};
+
+/// A decision as stored, with the identity it was written under.
+export struct stored_decision {
+  std::string  run_id_;         ///< The root run.
+  std::string  writer_run_id_;  ///< The conductor run that wrote it.
+  std::int64_t round_;          ///< The round, from 1.
+  std::string  sha256_;         ///< The digest of the decision.
+  std::int64_t recorded_at_ms_; ///< When it was first written.
+  decision     content_;        ///< The decision.
+};
+
+/// Checks a pull request: verdict, texts, branch and head.
+/// @param value The pull request.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(pull_request const& value) -> std::expected<void, error>;
+/// Checks a finding: severity, scope, title, detail, path, line and lens.
+/// @param value The finding.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(review_finding const& value) -> std::expected<void, error>;
+/// Checks a review: actor, summary, lenses, files changed and every finding.
+/// @param value The review.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(review const& value) -> std::expected<void, error>;
+/// Checks a decision: action, reason, counts, every outcome, the rework and the size of the canonical serialization.
+/// @param value The decision.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(decision const& value) -> std::expected<void, error>;
+/// The canonical serialization of a pull request: compact JSON with fixed key order. The digest is taken over it.
+/// @param value The pull request.
+/// @return The text.
+export [[nodiscard]] auto canonical(pull_request const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`, in lowercase hexadecimal.
+/// @param value The pull request.
+/// @return The digest.
+export [[nodiscard]] auto digest(pull_request const& value) -> std::string;
+/// The canonical serialization of a review, its findings in order.
+/// @param value The review.
+/// @return The text.
+export [[nodiscard]] auto canonical(review const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The review.
+/// @return The digest.
+export [[nodiscard]] auto digest(review const& value) -> std::string;
+/// The canonical serialization of a decision, its outcomes and rework in order.
+/// @param value The decision.
+/// @return The text.
+export [[nodiscard]] auto canonical(decision const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The decision.
+/// @return The digest.
+export [[nodiscard]] auto digest(decision const& value) -> std::string;
+
+/// Records the pull request of the conductor run @p writer_run_id under the root run @p run_id, one per writer. The same
+/// digest again changes nothing; another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run.
+/// @param value The pull request.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_pull_request(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                           pull_request const& value) -> std::expected<put_result, error>;
+/// Records the review of round @p round with its findings, in one transaction. The same digest again changes nothing;
+/// another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run.
+/// @param round The round, 1 to 99.
+/// @param value The review.
+/// @return The digest and whether rows were written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_review(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                     std::int64_t round, review const& value) -> std::expected<put_result, error>;
+/// Records the decision of round @p round. The same digest again changes nothing; another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run.
+/// @param round The round, 1 to 99.
+/// @param value The decision.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_decision(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                       std::int64_t round, decision const& value) -> std::expected<put_result, error>;
+
+/// Lists the pull requests of a root run, oldest first, optionally those of one writer run. A store without the table has
+/// none.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run, or empty for every writer.
+/// @return The pull requests, or `storage`.
+export [[nodiscard]] auto list_pull_requests(database& source, std::string_view run_id,
+                                             std::optional<std::string_view> writer_run_id)
+    -> std::expected<std::vector<stored_pull_request>, error>;
+/// Lists the reviews of a root run by round, optionally those of one writer run or one round.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run, or empty for every writer.
+/// @param round The round, or empty for every round.
+/// @return The reviews, or `storage`.
+export [[nodiscard]] auto list_reviews(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id,
+                                       std::optional<std::int64_t> round) -> std::expected<std::vector<stored_review>, error>;
+/// Lists the decisions of a root run by round, optionally those of one writer run or one round.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run, or empty for every writer.
+/// @param round The round, or empty for every round.
+/// @return The decisions, or `storage`.
+export [[nodiscard]] auto list_decisions(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id,
+                                         std::optional<std::int64_t> round) -> std::expected<std::vector<stored_decision>, error>;
+/// The conductor runs that wrote a pull request, a review or a decision under a root run, in the order they first wrote.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The writer run identifiers, or `storage`.
+export [[nodiscard]] auto list_delivery_writers(database& source, std::string_view run_id)
+    -> std::expected<std::vector<std::string>, error>;
+
 namespace detail {
 /// The embedded scripts, defined in a generated unit.
 /// @return The scripts.

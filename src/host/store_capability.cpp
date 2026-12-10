@@ -23,11 +23,11 @@ constexpr auto pool_workers  = std::size_t{2};
 constexpr auto pool_capacity = std::size_t{16};
 
 constexpr auto input_schema = std::string_view{
-    R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
+    R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","pull_request","review","decision"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","required":["record","run_id","key","sha256","created"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement"]},"run_id":{"type":"string"},"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"created":{"type":"boolean"}}})"};
+    R"({"type":"object","required":["record","run_id","key","sha256","created"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","pull_request","review","decision"]},"run_id":{"type":"string"},"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"created":{"type":"boolean"}}})"};
 constexpr auto limits_schema = std::string_view{
-    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan","gate","gate_settlement"]}}}})"};
+    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan","gate","gate_settlement","pull_request","review","decision"]}}}})"};
 
 // The failures a call returns. `invalid_input` and the others are the codes a workflow sees.
 auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
@@ -218,8 +218,289 @@ auto parse_settlement(json::value const& element) -> std::expected<store::gate_s
   return settlement;
 }
 
+// An object whose keys are all in @p required or @p optional, with every required key present.
+auto keys_within(json::value const& element, std::initializer_list<std::string_view> required,
+                 std::initializer_list<std::string_view> optional, std::string_view where) -> std::expected<void, std::string> {
+  auto const object = element.get_object();
+  if (!object) {
+    return std::unexpected(std::format("{} is not an object", where));
+  }
+  for (auto const member : *object) {
+    if (!std::ranges::contains(required, member.key_) && !std::ranges::contains(optional, member.key_)) {
+      return std::unexpected(std::format("{} has an unknown key", where));
+    }
+  }
+  for (auto const key : required) {
+    if (!element.at_key(key)) {
+      return std::unexpected(std::format("{} must have {}", where, key));
+    }
+  }
+  return {};
+}
+
+auto optional_text_at(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::optional<std::string>, std::string> {
+  if (!element.at_key(key)) {
+    return std::optional<std::string>{};
+  }
+  auto text = text_at(element, key, where);
+  if (!text) {
+    return std::unexpected(std::move(text.error()));
+  }
+  return std::optional<std::string>{std::move(*text)};
+}
+
+auto optional_integer_at(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::optional<std::int64_t>, std::string> {
+  if (!element.at_key(key)) {
+    return std::optional<std::int64_t>{};
+  }
+  auto number = element.at_key(key).and_then([](json::value const& v) { return v.get<std::int64_t>(); });
+  if (!number) {
+    return std::unexpected(std::format("{} {} must be an integer", where, key));
+  }
+  return std::optional<std::int64_t>{*number};
+}
+
+auto flag_at(json::value const& element, std::string_view key, std::string_view where) -> std::expected<bool, std::string> {
+  auto flag = element.at_key(key).and_then([](json::value const& v) { return v.get<bool>(); });
+  if (!flag) {
+    return std::unexpected(std::format("{} {} must be a boolean", where, key));
+  }
+  return *flag;
+}
+
+// The list at @p key, at most @p most long, so a hostile value cannot build a large vector before the store counts it.
+auto list_at(json::value const& element, std::string_view key, std::size_t most, std::string_view where)
+    -> std::expected<json::array, std::string> {
+  auto list = element.at_key(key).and_then([](json::value const& v) { return v.get_array(); });
+  if (!list) {
+    return std::unexpected(std::format("{} {} must be a list", where, key));
+  }
+  if (list->size() > most) {
+    return std::unexpected(std::format("{} {} must hold at most {} items", where, key, most));
+  }
+  return *list;
+}
+
+auto parse_finding(json::value const& element, std::string_view where) -> std::expected<store::review_finding, std::string> {
+  if (auto closed = keys_within(element, {"severity", "scope", "title", "detail"}, {"path", "line", "lens"}, where); !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto severity = text_at(element, "severity", where);
+  auto scope    = text_at(element, "scope", where);
+  auto title    = text_at(element, "title", where);
+  auto detail   = text_at(element, "detail", where);
+  auto path     = optional_text_at(element, "path", where);
+  auto lens     = optional_text_at(element, "lens", where);
+  auto line     = optional_integer_at(element, "line", where);
+  for (auto const* problem : {&severity, &scope, &title, &detail}) {
+    if (!*problem) {
+      return std::unexpected(problem->error());
+    }
+  }
+  if (!path) {
+    return std::unexpected(std::move(path.error()));
+  }
+  if (!lens) {
+    return std::unexpected(std::move(lens.error()));
+  }
+  if (!line) {
+    return std::unexpected(std::move(line.error()));
+  }
+  return store::review_finding{.severity_ = std::move(*severity),
+                               .scope_    = std::move(*scope),
+                               .title_    = std::move(*title),
+                               .detail_   = std::move(*detail),
+                               .path_     = std::move(*path),
+                               .line_     = *line,
+                               .lens_     = std::move(*lens)};
+}
+
+auto parse_findings(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::vector<store::review_finding>, std::string> {
+  auto list = list_at(element, key, store::max_findings, where);
+  if (!list) {
+    return std::unexpected(std::move(list.error()));
+  }
+  auto findings = std::vector<store::review_finding>{};
+  auto position = std::size_t{0};
+  for (auto const item : *list) {
+    auto finding = parse_finding(item, std::format("{} {}[{}]", where, key, ++position));
+    if (!finding) {
+      return std::unexpected(std::move(finding.error()));
+    }
+    findings.push_back(std::move(*finding));
+  }
+  return findings;
+}
+
+// The value of a pull request: {verdict, reason, title, body, branch, head?}.
+auto parse_pull_request(json::value const& element) -> std::expected<store::pull_request, std::string> {
+  if (auto closed = keys_within(element, {"verdict", "reason", "title", "body", "branch"}, {"head"}, "value"); !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto verdict = text_at(element, "verdict", "value");
+  auto reason  = text_at(element, "reason", "value");
+  auto title   = text_at(element, "title", "value");
+  auto body    = text_at(element, "body", "value");
+  auto branch  = text_at(element, "branch", "value");
+  auto head    = optional_text_at(element, "head", "value");
+  for (auto const* problem : {&verdict, &reason, &title, &body, &branch}) {
+    if (!*problem) {
+      return std::unexpected(problem->error());
+    }
+  }
+  if (!head) {
+    return std::unexpected(std::move(head.error()));
+  }
+  return store::pull_request{.verdict_ = std::move(*verdict),
+                             .reason_  = std::move(*reason),
+                             .title_   = std::move(*title),
+                             .body_    = std::move(*body),
+                             .branch_  = std::move(*branch),
+                             .head_    = std::move(*head)};
+}
+
+// The value of a review: {actor, summary, lenses, truncated, files_changed?, findings}.
+auto parse_review(json::value const& element) -> std::expected<store::review, std::string> {
+  if (auto closed = keys_within(element, {"actor", "summary", "lenses", "truncated", "findings"}, {"files_changed"}, "value");
+      !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto actor     = text_at(element, "actor", "value");
+  auto summary   = text_at(element, "summary", "value");
+  auto truncated = flag_at(element, "truncated", "value");
+  auto files     = optional_integer_at(element, "files_changed", "value");
+  auto findings  = parse_findings(element, "findings", "value");
+  auto lenses    = std::vector<std::string>{};
+  if (auto list = list_at(element, "lenses", 3, "value"); !list) {
+    return std::unexpected(std::move(list.error()));
+  } else {
+    for (auto const item : *list) {
+      auto lens = item.get<std::string>();
+      if (!lens) {
+        return std::unexpected("value lenses must hold only strings");
+      }
+      lenses.push_back(std::move(*lens));
+    }
+  }
+  if (!actor) {
+    return std::unexpected(std::move(actor.error()));
+  }
+  if (!summary) {
+    return std::unexpected(std::move(summary.error()));
+  }
+  if (!truncated) {
+    return std::unexpected(std::move(truncated.error()));
+  }
+  if (!files) {
+    return std::unexpected(std::move(files.error()));
+  }
+  if (!findings) {
+    return std::unexpected(std::move(findings.error()));
+  }
+  return store::review{.actor_         = std::move(*actor),
+                       .summary_       = std::move(*summary),
+                       .lenses_        = std::move(lenses),
+                       .truncated_     = *truncated,
+                       .files_changed_ = *files,
+                       .findings_      = std::move(*findings)};
+}
+
+// The value of a decision: {action, reason, blocking, acceptance: [{name, passed}], steps: [{id, passed, commit?, failure?}],
+// rework?: {summary, findings}}.
+auto parse_decision(json::value const& element) -> std::expected<store::decision, std::string> {
+  if (auto closed = keys_within(element, {"action", "reason", "blocking", "acceptance", "steps"}, {"rework"}, "value"); !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto action   = text_at(element, "action", "value");
+  auto reason   = text_at(element, "reason", "value");
+  auto blocking = element.at_key("blocking").and_then([](json::value const& v) { return v.get<std::int64_t>(); });
+  if (!action) {
+    return std::unexpected(std::move(action.error()));
+  }
+  if (!reason) {
+    return std::unexpected(std::move(reason.error()));
+  }
+  if (!blocking) {
+    return std::unexpected("value blocking must be an integer");
+  }
+  auto value  = store::decision{.action_     = std::move(*action),
+                                .reason_     = std::move(*reason),
+                                .blocking_   = *blocking,
+                                .acceptance_ = {},
+                                .steps_      = {},
+                                .rework_     = std::nullopt};
+  auto checks = list_at(element, "acceptance", store::max_acceptance_checks, "value");
+  if (!checks) {
+    return std::unexpected(std::move(checks.error()));
+  }
+  auto position = std::size_t{0};
+  for (auto const item : *checks) {
+    auto const where = std::format("value acceptance[{}]", ++position);
+    if (auto closed = keys_within(item, {"name", "passed"}, {}, where); !closed) {
+      return std::unexpected(std::move(closed.error()));
+    }
+    auto name   = text_at(item, "name", where);
+    auto passed = flag_at(item, "passed", where);
+    if (!name) {
+      return std::unexpected(std::move(name.error()));
+    }
+    if (!passed) {
+      return std::unexpected(std::move(passed.error()));
+    }
+    value.acceptance_.push_back(store::check_outcome{.name_ = std::move(*name), .passed_ = *passed});
+  }
+  auto steps = list_at(element, "steps", store::max_decision_steps, "value");
+  if (!steps) {
+    return std::unexpected(std::move(steps.error()));
+  }
+  position = 0;
+  for (auto const item : *steps) {
+    auto const where = std::format("value steps[{}]", ++position);
+    if (auto closed = keys_within(item, {"id", "passed"}, {"commit", "failure"}, where); !closed) {
+      return std::unexpected(std::move(closed.error()));
+    }
+    auto id      = text_at(item, "id", where);
+    auto passed  = flag_at(item, "passed", where);
+    auto commit  = optional_text_at(item, "commit", where);
+    auto failure = optional_text_at(item, "failure", where);
+    if (!id) {
+      return std::unexpected(std::move(id.error()));
+    }
+    if (!passed) {
+      return std::unexpected(std::move(passed.error()));
+    }
+    if (!commit) {
+      return std::unexpected(std::move(commit.error()));
+    }
+    if (!failure) {
+      return std::unexpected(std::move(failure.error()));
+    }
+    value.steps_.push_back(store::step_outcome{
+        .id_ = std::move(*id), .passed_ = *passed, .commit_ = std::move(*commit), .failure_ = std::move(*failure)});
+  }
+  if (auto sent_back = element.at_key("rework"); sent_back) {
+    if (auto closed = keys_within(*sent_back, {"summary", "findings"}, {}, "value rework"); !closed) {
+      return std::unexpected(std::move(closed.error()));
+    }
+    auto summary  = text_at(*sent_back, "summary", "value rework");
+    auto findings = parse_findings(*sent_back, "findings", "value rework");
+    if (!summary) {
+      return std::unexpected(std::move(summary.error()));
+    }
+    if (!findings) {
+      return std::unexpected(std::move(findings.error()));
+    }
+    value.rework_ = store::rework{.summary_ = std::move(*summary), .findings_ = std::move(*findings)};
+  }
+  return value;
+}
+
 /// What one call writes: the parsed value of its kind.
-using record_value = std::variant<store::plan, store::gate, store::gate_settlement>;
+using record_value =
+    std::variant<store::plan, store::gate, store::gate_settlement, store::pull_request, store::review, store::decision>;
 
 // A plan's key is its revision: digits, no leading zero, at most nine of them.
 auto revision_of(std::string_view key) -> std::optional<std::int64_t> {
@@ -229,6 +510,15 @@ auto revision_of(std::string_view key) -> std::optional<std::int64_t> {
   }
   auto number = std::int64_t{};
   std::from_chars(key.data(), key.data() + key.size(), number);
+  return number;
+}
+
+// A review's or a decision's key is its round: digits, no leading zero, 1 to 99.
+auto round_of(std::string_view key) -> std::optional<std::int64_t> {
+  auto const number = revision_of(key);
+  if (!number || *number > store::max_round) {
+    return std::nullopt;
+  }
   return number;
 }
 
@@ -312,8 +602,14 @@ class store_put_capability final : public cap::capability {
             return store::put_plan(*opened, run_id, writer_run_id, *revision, content);
           } else if constexpr (std::is_same_v<content_type, store::gate>) {
             return store::put_gate(*opened, run_id, writer_run_id, key, content);
-          } else {
+          } else if constexpr (std::is_same_v<content_type, store::gate_settlement>) {
             return store::put_gate_settlement(*opened, run_id, writer_run_id, key, content);
+          } else if constexpr (std::is_same_v<content_type, store::pull_request>) {
+            return store::put_pull_request(*opened, run_id, writer_run_id, content);
+          } else if constexpr (std::is_same_v<content_type, store::review>) {
+            return store::put_review(*opened, run_id, writer_run_id, round_of(key).value_or(0), content);
+          } else {
+            return store::put_decision(*opened, run_id, writer_run_id, round_of(key).value_or(0), content);
           }
         },
         value);
@@ -439,6 +735,48 @@ public:
       content = record_value{std::move(*parsed_settlement)};
       break;
     }
+    case record_kind::pull_request: {
+      auto parsed_request = parse_pull_request(*body);
+      if (!parsed_request) {
+        co_return refuse("invalid_input", std::move(parsed_request.error()));
+      }
+      if (auto valid = store::validate(*parsed_request); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      if (*key != "pr") {
+        co_return refuse("invalid_input", "key must be pr");
+      }
+      content = record_value{std::move(*parsed_request)};
+      break;
+    }
+    case record_kind::review: {
+      auto parsed_review = parse_review(*body);
+      if (!parsed_review) {
+        co_return refuse("invalid_input", std::move(parsed_review.error()));
+      }
+      if (auto valid = store::validate(*parsed_review); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      if (!round_of(*key)) {
+        co_return refuse("invalid_input", "key must be the round: digits from 1 to 99, no leading zero");
+      }
+      content = record_value{std::move(*parsed_review)};
+      break;
+    }
+    case record_kind::decision: {
+      auto parsed_decision = parse_decision(*body);
+      if (!parsed_decision) {
+        co_return refuse("invalid_input", std::move(parsed_decision.error()));
+      }
+      if (auto valid = store::validate(*parsed_decision); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      if (!round_of(*key)) {
+        co_return refuse("invalid_input", "key must be the round: digits from 1 to 99, no leading zero");
+      }
+      content = record_value{std::move(*parsed_decision)};
+      break;
+    }
     default:
       co_return refuse("record_not_writable", "a workflow does not write this kind of record");
     }
@@ -464,6 +802,12 @@ auto record_name(record_kind kind) -> std::string_view {
     return "gate";
   case record_kind::gate_settlement:
     return "gate_settlement";
+  case record_kind::pull_request:
+    return "pull_request";
+  case record_kind::review:
+    return "review";
+  case record_kind::decision:
+    return "decision";
   case record_kind::gate_answer:
     return "gate_answer";
   case record_kind::steering_note:
@@ -475,8 +819,9 @@ auto record_name(record_kind kind) -> std::string_view {
 }
 
 auto record_kind_named(std::string_view name) -> std::optional<record_kind> {
-  for (auto const kind : {record_kind::plan, record_kind::gate, record_kind::gate_settlement, record_kind::gate_answer,
-                          record_kind::steering_note, record_kind::workspace_snapshot}) {
+  for (auto const kind :
+       {record_kind::plan, record_kind::gate, record_kind::gate_settlement, record_kind::pull_request, record_kind::review,
+        record_kind::decision, record_kind::gate_answer, record_kind::steering_note, record_kind::workspace_snapshot}) {
     if (record_name(kind) == name) {
       return kind;
     }
@@ -485,7 +830,8 @@ auto record_kind_named(std::string_view name) -> std::optional<record_kind> {
 }
 
 auto workflow_writes(record_kind kind) -> bool {
-  return kind == record_kind::plan || kind == record_kind::gate || kind == record_kind::gate_settlement;
+  return kind == record_kind::plan || kind == record_kind::gate || kind == record_kind::gate_settlement ||
+         kind == record_kind::pull_request || kind == record_kind::review || kind == record_kind::decision;
 }
 
 auto workflow_reads(record_kind kind) -> bool {

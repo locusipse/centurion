@@ -295,12 +295,18 @@ never calls the engine's migrator.
   gate by (root run, opening run, gate key), its answer attempts by answer id
   (with a foreign key to the gate and `on delete cascade`, all inside this
   file), its outcome, and a note by id with a unique (root run, principal,
-  request key). Each has put, get and list functions in `centurion.store`. Each
-  further kind of record needs its own table, migration and ADR.
+  request key). Migration 0005 creates `workspace_snapshots` (ADR-0095) and 0006
+  the delivery records ([ADR-0096](adr/0096-delivery-records-in-the-store.md),
+  proposed): `pull_requests` by (root run, writer run), `reviews` with their
+  `review_findings` (foreign key, `on delete cascade`) and `decisions`, both by
+  (root run, writer run, round). Each has put, get and list functions in
+  `centurion.store`. Each further kind of record needs its own table, migration
+  and ADR.
 
 - **Writing.** The `store.put` capability in `src/host/` writes it from a
   workflow ([spec](spec.md#centurions-store)); each call opens a connection of
-  its own. A workflow writes a plan, a gate and a gate's outcome; the answers and
+  its own. A workflow writes a plan, a gate, a gate's outcome, and the delivery
+  conductor's pull request, reviews and decisions; the answers and
   steering notes are the CLI's rows, and a workflow reads those with the
   `store.read` capability ([spec](spec.md#reading-the-store-from-a-workflow)),
   which opens a reader of its own and never changes the store. The environment variable `CENTURION_STORE` is read when

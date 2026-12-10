@@ -668,7 +668,7 @@ TEST_CASE("a workflow cannot write an answer, a note or a snapshot, whatever it 
     REQUIRE_FALSE(outcome.has_value());
     return outcome.error().code_;
   };
-  auto const everything = R"({"records":["plan","gate","gate_settlement"]})";
+  auto const everything = R"({"records":["plan","gate","gate_settlement","pull_request","review","decision"]})";
   for (auto const* kind : {"gate_answer", "steering_note", "workspace_snapshot"}) {
     CAPTURE(kind);
     CHECK(code(invoke(*store, put_input(R"({"decision":"approve"})", "phase-1.gate-1", kind), everything)) ==
@@ -760,4 +760,176 @@ TEST_CASE("a store that belongs to another engine database refuses a host's writ
   CHECK(flag(result, "/replies/0/failed"));
   CHECK(text_at(result, "/replies/0/error").contains("store_mismatch"));
   CHECK(plan_rows(test.store_file(), "/somewhere/else/centurion.db") == 0);
+}
+
+namespace {
+
+/// The JSON text of a pull request value.
+auto pull_request_value(std::string_view title = "Add two files", bool head = true) -> std::string {
+  return std::format(
+      R"({{"verdict":"done","reason":"every acceptance check passed","title":"{}","body":"## Summary\nAdd two files.","branch":"feat/chain"{}}})",
+      title, head ? std::format(R"(,"head":"{}")", std::string(40, 'a')) : std::string{});
+}
+
+/// The JSON text of a review value with one finding.
+auto review_value(std::string_view summary = "One finding.") -> std::string {
+  return std::format(
+      R"({{"actor":"centurion-delivery-review@1","summary":"{}","lenses":["correctness","risk"],"truncated":false,"files_changed":2,"findings":[{{"severity":"blocking","scope":"build","title":"Wrong","detail":"Line one.\nLine two.","path":"a.txt","line":3,"lens":"risk"}}]}})",
+      summary);
+}
+
+/// The JSON text of a decision value.
+auto decision_value(std::string_view action = "rework_build") -> std::string {
+  return std::format(
+      R"({{"action":"{}","reason":"an acceptance check failed: files-exist","blocking":1,"acceptance":[{{"name":"build","passed":true}},{{"name":"files-exist","passed":false}}],"steps":[{{"id":"one","passed":true,"commit":"{}"}},{{"id":"two","passed":false,"failure":"checks_failed"}}],"rework":{{"summary":"One check failed.","findings":[{{"severity":"blocking","scope":"build","title":"Acceptance check failed: files-exist","detail":"The check did not pass."}}]}}}})",
+      action, std::string(40, 'b'));
+}
+
+} // namespace
+
+TEST_CASE("a granted bundle records the pull request, a review and a decision under its own keys", "[host][store][delivery]") {
+  auto       test = bench{};
+  auto const run  = test.run(
+      calls_input({put_input(pull_request_value(), "pr", "pull_request"), put_input(review_value(), "1", "review"),
+                   put_input(decision_value(), "1", "decision"), put_input(decision_value("escalate"), "2", "decision")}));
+  INFO(run.error_json_.value_or("") << run.result_json_.value_or(""));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+  auto const result = parse(*run.result_json_);
+  CHECK(text_at(result, "/replies/0/record") == "pull_request");
+  CHECK(text_at(result, "/replies/0/key") == "pr");
+  CHECK(text_at(result, "/replies/1/record") == "review");
+  CHECK(text_at(result, "/replies/2/record") == "decision");
+  for (auto index = 0; index < 4; ++index) {
+    CHECK(flag(result, std::format("/replies/{}/created", index)));
+  }
+
+  auto reader = store::open_reader(test.store_file(), engine_identity(test.store_file()));
+  REQUIRE(reader.has_value());
+  REQUIRE(reader->has_value());
+  auto&      connection = (*reader)->connection_;
+  auto const requests   = store::list_pull_requests(connection, run.id_, std::nullopt);
+  REQUIRE(requests.has_value());
+  REQUIRE(requests->size() == 1);
+  CHECK(requests->front().writer_run_id_ == run.id_);
+  CHECK(requests->front().sha256_ == text_at(result, "/replies/0/sha256"));
+  CHECK(requests->front().content_.title_ == "Add two files");
+  CHECK(requests->front().content_.head_ == std::optional<std::string>{std::string(40, 'a')});
+  auto const reviews = store::list_reviews(connection, run.id_, std::nullopt, std::nullopt);
+  REQUIRE(reviews.has_value());
+  REQUIRE(reviews->size() == 1);
+  CHECK(reviews->front().round_ == 1);
+  CHECK(reviews->front().content_.lenses_ == std::vector<std::string>{"correctness", "risk"});
+  REQUIRE(reviews->front().content_.findings_.size() == 1);
+  CHECK(reviews->front().content_.findings_[0].detail_ == "Line one.\nLine two.");
+  CHECK(reviews->front().content_.findings_[0].line_ == std::optional<std::int64_t>{3});
+  auto const decisions = store::list_decisions(connection, run.id_, std::nullopt, std::nullopt);
+  REQUIRE(decisions.has_value());
+  REQUIRE(decisions->size() == 2);
+  CHECK(decisions->at(0).round_ == 1);
+  CHECK(decisions->at(0).content_.steps_.at(1).failure_ == std::optional<std::string>{"checks_failed"});
+  CHECK(decisions->at(0).content_.acceptance_.at(1).passed_ == false);
+  CHECK(decisions->at(1).content_.action_ == "escalate");
+}
+
+TEST_CASE("the delivery records repeat as no-ops, and other content is a conflict", "[host][store][delivery]") {
+  auto       test = bench{};
+  auto const run  = test.run(
+      calls_input({put_input(pull_request_value(), "pr", "pull_request"), put_input(pull_request_value(), "pr", "pull_request"),
+                   put_input(pull_request_value("Another title"), "pr", "pull_request"), put_input(review_value(), "1", "review"),
+                   put_input(review_value(), "1", "review"), put_input(review_value("Other."), "1", "review"),
+                   put_input(decision_value(), "1", "decision"), put_input(decision_value(), "1", "decision"),
+                   put_input(decision_value("rework_plan"), "1", "decision")}));
+  INFO(run.error_json_.value_or("") << run.result_json_.value_or(""));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+  auto const result = parse(*run.result_json_);
+  for (auto const first : {0, 3, 6}) {
+    CHECK(flag(result, std::format("/replies/{}/created", first)));
+    CHECK_FALSE(flag(result, std::format("/replies/{}/created", first + 1)));
+    CHECK(flag(result, std::format("/replies/{}/failed", first + 2)));
+    CHECK(text_at(result, std::format("/replies/{}/error", first + 2)).contains("record_conflict"));
+  }
+  auto reader = store::open_reader(test.store_file(), engine_identity(test.store_file()));
+  REQUIRE((reader.has_value() && reader->has_value()));
+  auto const reviews = store::list_reviews((*reader)->connection_, run.id_, std::nullopt, std::nullopt);
+  REQUIRE(reviews.has_value());
+  REQUIRE(reviews->size() == 1);
+  CHECK(reviews->front().content_.summary_ == "One finding.");
+  auto const decisions = store::list_decisions((*reader)->connection_, run.id_, std::nullopt, std::nullopt);
+  REQUIRE(decisions.has_value());
+  CHECK(decisions->front().content_.action_ == "rework_build");
+}
+
+TEST_CASE("a delivery record that breaks its shape, its bounds or its key is refused and nothing is written",
+          "[host][store][delivery]") {
+  auto const space = directory{};
+  auto const file  = space.path("store.db");
+  auto const probe = std::make_shared<sc::probe>();
+  auto       store = sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = probe});
+  auto const grant = R"({"records":["pull_request","review","decision"]})";
+  auto const code  = [&](std::string_view input) {
+    auto const outcome = invoke(*store, input, grant);
+    REQUIRE_FALSE(outcome.has_value());
+    return outcome.error().code_;
+  };
+  SECTION("a pull request") {
+    CHECK(code(put_input(R"({"verdict":"done","reason":"r","title":"t","body":"b"})", "pr", "pull_request")) == "invalid_input");
+    CHECK(code(put_input(R"({"verdict":"maybe","reason":"r","title":"t","body":"b","branch":"x"})", "pr", "pull_request")) ==
+          "invalid_input");
+    CHECK(code(put_input(R"({"verdict":"done","reason":"r","title":"t","body":"b","branch":"x","head":"abc"})", "pr",
+                         "pull_request")) == "invalid_input");
+    CHECK(code(put_input(R"({"verdict":"done","reason":"r","title":"t","body":"b","branch":"x","extra":1})", "pr",
+                         "pull_request")) == "invalid_input");
+    CHECK(code(put_input(R"({"verdict":"done","reason":"r","title":"two\nlines","body":"b","branch":"x"})", "pr",
+                         "pull_request")) == "invalid_input");
+    // The key is `pr` and nothing else.
+    CHECK(code(put_input(pull_request_value(), "1", "pull_request")) == "invalid_input");
+    CHECK(code(put_input(pull_request_value(), "PR", "pull_request")) == "invalid_input");
+  }
+  SECTION("a review") {
+    CHECK(code(put_input(R"({"actor":"a@1","summary":"s","lenses":[],"truncated":false})", "1", "review")) == "invalid_input");
+    CHECK(code(put_input(R"({"actor":"a@1","summary":"s","lenses":[],"truncated":"no","findings":[]})", "1", "review")) ==
+          "invalid_input");
+    CHECK(code(put_input(R"({"actor":"a@1","summary":"s","lenses":["a","b","c","d"],"truncated":false,"findings":[]})", "1",
+                         "review")) == "invalid_input");
+    CHECK(
+        code(put_input(
+            R"({"actor":"a@1","summary":"s","lenses":[],"truncated":false,"findings":[{"severity":"fatal","scope":"build","title":"t","detail":"d"}]})",
+            "1", "review")) == "invalid_input");
+    CHECK(
+        code(put_input(
+            R"({"actor":"a@1","summary":"s","lenses":[],"truncated":false,"findings":[{"severity":"nit","scope":"build","title":"t","detail":"d","extra":1}]})",
+            "1", "review")) == "invalid_input");
+    CHECK(
+        code(put_input(
+            R"({"actor":"a@1","summary":"s","lenses":[],"truncated":false,"findings":[{"severity":"nit","scope":"build","title":"t","detail":"d","line":"3"}]})",
+            "1", "review")) == "invalid_input");
+    for (auto const* key : {"0", "01", "100", "a", "-1"}) {
+      CAPTURE(key);
+      CHECK(code(put_input(review_value(), key, "review")) == "invalid_input");
+    }
+  }
+  SECTION("a decision") {
+    CHECK(code(put_input(R"({"action":"done","reason":"r","blocking":0,"acceptance":[]})", "1", "decision")) == "invalid_input");
+    CHECK(code(put_input(R"({"action":"retry","reason":"r","blocking":0,"acceptance":[],"steps":[]})", "1", "decision")) ==
+          "invalid_input");
+    CHECK(code(put_input(R"({"action":"done","reason":"r","blocking":"0","acceptance":[],"steps":[]})", "1", "decision")) ==
+          "invalid_input");
+    CHECK(code(put_input(R"({"action":"done","reason":"r","blocking":0,"acceptance":[{"name":"n"}],"steps":[]})", "1",
+                         "decision")) == "invalid_input");
+    CHECK(code(put_input(
+              R"({"action":"done","reason":"r","blocking":0,"acceptance":[],"steps":[{"id":"s","passed":true,"extra":1}]})", "1",
+              "decision")) == "invalid_input");
+    CHECK(code(put_input(
+              R"({"action":"done","reason":"r","blocking":0,"acceptance":[],"steps":[],"rework":{"summary":"s","findings":[]}})",
+              "1", "decision")) == "invalid_input");
+    CHECK(code(put_input(decision_value(), "0", "decision")) == "invalid_input");
+  }
+  SECTION("a kind that is not granted") {
+    auto const only_review = R"({"records":["review"]})";
+    auto const outcome     = invoke(*store, put_input(decision_value(), "1", "decision"), only_review);
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().code_ == "record_not_granted");
+  }
+  CHECK(probe->puts_.load() == 0);
+  CHECK_FALSE(fs::exists(file));
 }

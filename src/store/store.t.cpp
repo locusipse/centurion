@@ -19,8 +19,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0005_workspace_snapshots).
-constexpr auto migration_count = 5;
+/// How many migrations the store has (0001_plan to 0006_delivery_records).
+constexpr auto migration_count = 6;
 
 /// A directory that exists for one test.
 class directory {
@@ -139,6 +139,8 @@ TEST_CASE("a fresh store is migrated under its own version table", "[store][migr
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('gates', 'gate_answers', 'gate_settlements')") == 3);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('steering_notes', 'store_identity')") == 2);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'workspace_snapshots'") == 1);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('pull_requests', 'reviews', 'review_findings', "
+                    "'decisions')") == 4);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name like '%engine%' or name like '_sqlx%'") == 0);
   CHECK(scalar(*db, "select count(*) from pragma_database_list") == 1);
   CHECK(scalar(*db, "pragma foreign_keys") == 1);
@@ -199,7 +201,7 @@ TEST_CASE("reverting every migration and applying them again restores the tables
   }
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('plans', 'plan_steps', 'gates', 'gate_answers')") == 0);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('gate_settlements', 'steering_notes', 'store_identity', "
-                    "'workspace_snapshots')") == 0);
+                    "'workspace_snapshots', 'pull_requests', 'reviews', 'review_findings', 'decisions')") == 0);
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == 0);
 
   REQUIRE(store::migrate(*db).has_value());
@@ -237,8 +239,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0006_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0006_later.down.sql", "drop table later;");
+    scripts.emplace_back("0007_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0007_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -679,8 +681,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0006_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0006_later.down.sql", "drop table later;");
+      scripts.emplace_back("0007_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0007_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -1146,4 +1148,379 @@ TEST_CASE("the canonical form of a snapshot is fixed", "[store][workspace]") {
           std::string(40, 'b') +
           R"(","files":[{"path":"NOTES.md","status":"M","added":2,"removed":1},{"path":"long/path","path_truncated":true,"status":"A","added":1,"removed":0}],"diff":"diff --git a/NOTES.md b/NOTES.md\n+added\n","truncated":true})");
   CHECK(store::digest(sample_snapshot("a")) != store::digest(sample_snapshot("b")));
+}
+
+// ---------------------------------------------------------------------------
+// The delivery records (ADR-0096)
+
+namespace {
+
+auto sample_finding(std::string_view title = "The file is wrong") -> store::review_finding {
+  return store::review_finding{.severity_ = "blocking",
+                               .scope_    = "build",
+                               .title_    = std::string{title},
+                               .detail_   = "Line one.\nLine two.",
+                               .path_     = "src/a.cpp",
+                               .line_     = 12,
+                               .lens_     = "correctness"};
+}
+
+auto sample_pull_request(std::string_view title = "Add two files") -> store::pull_request {
+  return store::pull_request{.verdict_ = "done",
+                             .reason_  = "every acceptance check passed and no finding blocks",
+                             .title_   = std::string{title},
+                             .body_    = "## Summary\nAdd two files.\n\n## Files changed\n- one.txt\n",
+                             .branch_  = "feat/chain",
+                             .head_    = std::string(40, 'c')};
+}
+
+auto sample_review(std::string_view summary = "Two findings.") -> store::review {
+  auto minor = store::review_finding{.severity_ = "minor",
+                                     .scope_    = "build",
+                                     .title_    = "Naming",
+                                     .detail_   = "A name.",
+                                     .path_     = std::nullopt,
+                                     .line_     = std::nullopt,
+                                     .lens_     = std::nullopt};
+  return store::review{.actor_         = "centurion-delivery-review@1",
+                       .summary_       = std::string{summary},
+                       .lenses_        = {"correctness", "risk"},
+                       .truncated_     = true,
+                       .files_changed_ = 3,
+                       .findings_      = {sample_finding(), minor}};
+}
+
+auto sample_decision(std::string_view action = "rework_build") -> store::decision {
+  auto value = store::decision{
+      .action_     = std::string{action},
+      .reason_     = "an acceptance check failed: files-exist",
+      .blocking_   = 1,
+      .acceptance_ = {{"build", true}, {"files-exist", false}},
+      .steps_      = {{"one", true, std::string(40, 'd'), std::nullopt}, {"two", false, std::nullopt, "checks_failed"}},
+      .rework_     = std::nullopt};
+  if (action != "done" && action != "escalate") {
+    value.rework_ = store::rework{.summary_ = "two checks failed", .findings_ = {sample_finding()}};
+  }
+  return value;
+}
+
+} // namespace
+
+TEST_CASE("a pull request is recorded once per writer and read back", "[store][delivery]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto put = store::put_pull_request(*db, "root", "writer", sample_pull_request());
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+  CHECK(put->sha256_ == store::digest(sample_pull_request()));
+
+  auto listed = store::list_pull_requests(*db, "root", std::nullopt);
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 1);
+  auto const& row = listed->front();
+  CHECK(row.run_id_ == "root");
+  CHECK(row.writer_run_id_ == "writer");
+  CHECK(row.sha256_ == put->sha256_);
+  CHECK(row.recorded_at_ms_ > 0);
+  CHECK(row.content_.verdict_ == "done");
+  CHECK(row.content_.title_ == "Add two files");
+  CHECK(row.content_.body_ == sample_pull_request().body_);
+  CHECK(row.content_.branch_ == "feat/chain");
+  CHECK(row.content_.head_ == std::optional<std::string>{std::string(40, 'c')});
+
+  SECTION("the same pull request again changes nothing, and another is a conflict") {
+    auto again = store::put_pull_request(*db, "root", "writer", sample_pull_request());
+    REQUIRE(again.has_value());
+    CHECK_FALSE(again->created_);
+    auto other = store::put_pull_request(*db, "root", "writer", sample_pull_request("Another title"));
+    REQUIRE_FALSE(other.has_value());
+    CHECK(other.error().code() == store::error_code::record_conflict);
+    CHECK(scalar(*db, "select count(*) from pull_requests") == 1);
+    CHECK(scalar(*db, "select recorded_at_ms from pull_requests") == row.recorded_at_ms_);
+  }
+  SECTION("two writers under one root do not collide, and a pull request may have no head") {
+    auto headless  = sample_pull_request("Second");
+    headless.head_ = std::nullopt;
+    REQUIRE(store::put_pull_request(*db, "root", "other-writer", headless).value().created_);
+    REQUIRE(store::put_pull_request(*db, "other-root", "writer", sample_pull_request("Third")).value().created_);
+    auto all = store::list_pull_requests(*db, "root", std::nullopt);
+    REQUIRE(all.has_value());
+    CHECK(all->size() == 2);
+    auto mine = store::list_pull_requests(*db, "root", std::string_view{"other-writer"});
+    REQUIRE(mine.has_value());
+    REQUIRE(mine->size() == 1);
+    CHECK_FALSE(mine->front().content_.head_.has_value());
+    CHECK(scalar(*db, "select count(*) from pull_requests where head is null") == 1);
+  }
+}
+
+TEST_CASE("a pull request that breaks the bounds is refused and writes nothing", "[store][delivery]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto const refused = [&](auto&& change) {
+    auto value = sample_pull_request();
+    change(value);
+    auto result = store::put_pull_request(*db, "root", "writer", value);
+    return !result.has_value() && result.error().code() == store::error_code::invalid_input;
+  };
+  CHECK(refused([](auto& v) { v.verdict_ = "maybe"; }));
+  CHECK(refused([](auto& v) { v.title_ = ""; }));
+  CHECK(refused([](auto& v) { v.title_ = "two\nlines"; }));
+  CHECK(refused([](auto& v) { v.title_ = std::string(store::max_pull_request_title_bytes + 1, 't'); }));
+  CHECK(refused([](auto& v) { v.body_ = ""; }));
+  CHECK(refused([](auto& v) { v.body_ = std::string(store::max_pull_request_body_bytes + 1, 'b'); }));
+  CHECK(refused([](auto& v) { v.body_ = "bad \x01 byte"; }));
+  CHECK(refused([](auto& v) { v.reason_ = std::string(store::max_delivery_reason_bytes + 1, 'r'); }));
+  CHECK(refused([](auto& v) { v.branch_ = ""; }));
+  CHECK(refused([](auto& v) { v.head_ = "abc"; }));
+  CHECK(scalar(*db, "select count(*) from pull_requests") == 0);
+
+  // The edges are accepted: an empty reason, a full body, an escalated verdict.
+  auto edge     = sample_pull_request();
+  edge.reason_  = "";
+  edge.body_    = std::string(store::max_pull_request_body_bytes, 'b');
+  edge.verdict_ = "escalated";
+  CHECK(store::put_pull_request(*db, "root", "writer", edge).has_value());
+  CHECK_FALSE(store::put_pull_request(*db, "", "writer", edge).has_value());
+  CHECK_FALSE(store::put_pull_request(*db, "root", "", edge).has_value());
+}
+
+TEST_CASE("a review is recorded with its findings in order and read back", "[store][delivery]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto put = store::put_review(*db, "root", "writer", 2, sample_review());
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+  CHECK(scalar(*db, "select count(*) from reviews") == 1);
+  CHECK(scalar(*db, "select count(*) from review_findings") == 2);
+
+  auto listed = store::list_reviews(*db, "root", std::nullopt, std::nullopt);
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 1);
+  auto const& row = listed->front();
+  CHECK(row.round_ == 2);
+  CHECK(row.sha256_ == put->sha256_);
+  CHECK(row.content_.actor_ == "centurion-delivery-review@1");
+  CHECK(row.content_.summary_ == "Two findings.");
+  CHECK(row.content_.lenses_ == std::vector<std::string>{"correctness", "risk"});
+  CHECK(row.content_.truncated_);
+  CHECK(row.content_.files_changed_ == std::optional<std::int64_t>{3});
+  REQUIRE(row.content_.findings_.size() == 2);
+  CHECK(row.content_.findings_[0].title_ == "The file is wrong");
+  CHECK(row.content_.findings_[0].detail_ == "Line one.\nLine two.");
+  CHECK(row.content_.findings_[0].path_ == std::optional<std::string>{"src/a.cpp"});
+  CHECK(row.content_.findings_[0].line_ == std::optional<std::int64_t>{12});
+  CHECK(row.content_.findings_[0].lens_ == std::optional<std::string>{"correctness"});
+  CHECK(row.content_.findings_[1].title_ == "Naming");
+  CHECK_FALSE(row.content_.findings_[1].path_.has_value());
+  CHECK_FALSE(row.content_.findings_[1].line_.has_value());
+  CHECK_FALSE(row.content_.findings_[1].lens_.has_value());
+
+  SECTION("the same review again changes nothing, and another is a conflict that leaves the rows") {
+    CHECK_FALSE(store::put_review(*db, "root", "writer", 2, sample_review()).value().created_);
+    auto other = store::put_review(*db, "root", "writer", 2, sample_review("Other summary."));
+    REQUIRE_FALSE(other.has_value());
+    CHECK(other.error().code() == store::error_code::record_conflict);
+    CHECK(scalar(*db, "select count(*) from review_findings") == 2);
+  }
+  SECTION("a key is the root, the writer and the round, and a review may have no files count") {
+    auto synthesized           = sample_review("No review: a step failed after its fix passes.");
+    synthesized.files_changed_ = std::nullopt;
+    synthesized.lenses_        = {};
+    synthesized.findings_      = {};
+    REQUIRE(store::put_review(*db, "root", "writer", 1, synthesized).value().created_);
+    REQUIRE(store::put_review(*db, "root", "other-writer", 2, sample_review()).value().created_);
+    CHECK(scalar(*db, "select count(*) from review_findings") == 4);
+    auto all = store::list_reviews(*db, "root", std::nullopt, std::nullopt);
+    REQUIRE(all.has_value());
+    REQUIRE(all->size() == 3);
+    CHECK(all->front().round_ == 1);
+    CHECK_FALSE(all->front().content_.files_changed_.has_value());
+    CHECK(all->front().content_.findings_.empty());
+    auto second = store::list_reviews(*db, "root", std::string_view{"writer"}, 2);
+    REQUIRE(second.has_value());
+    REQUIRE(second->size() == 1);
+    CHECK(second->front().writer_run_id_ == "writer");
+    auto nobody = store::list_reviews(*db, "root", std::string_view{"nobody"}, std::nullopt);
+    REQUIRE(nobody.has_value());
+    CHECK(nobody->empty());
+  }
+  SECTION("deleting a review removes its findings") {
+    run(*db, "delete from reviews");
+    CHECK(scalar(*db, "select count(*) from review_findings") == 0);
+  }
+}
+
+TEST_CASE("a review that breaks the bounds is refused and writes nothing", "[store][delivery]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto const refused = [&](auto&& change, std::int64_t round = 1) {
+    auto value = sample_review();
+    change(value);
+    auto result = store::put_review(*db, "root", "writer", round, value);
+    return !result.has_value() && result.error().code() == store::error_code::invalid_input;
+  };
+  CHECK(refused([](auto& v) { v.actor_ = "x"; }));
+  CHECK(refused([](auto& v) { v.summary_ = ""; }));
+  CHECK(refused([](auto& v) { v.lenses_ = {"a", "b", "c", "d"}; }));
+  CHECK(refused([](auto& v) { v.files_changed_ = -1; }));
+  CHECK(refused([](auto& v) { v.findings_.assign(store::max_findings + 1, sample_finding()); }));
+  CHECK(refused([](auto& v) { v.findings_[0].severity_ = "fatal"; }));
+  CHECK(refused([](auto& v) { v.findings_[0].scope_ = "elsewhere"; }));
+  CHECK(refused([](auto& v) { v.findings_[0].title_ = "two\nlines"; }));
+  CHECK(refused([](auto& v) { v.findings_[0].detail_ = std::string(2001, 'd'); }));
+  CHECK(refused([](auto& v) { v.findings_[0].line_ = 0; }));
+  CHECK(refused([](auto& v) { v.findings_[0].path_ = std::string(257, 'p'); }));
+  CHECK(refused([](auto&) {}, 0));
+  CHECK(refused([](auto&) {}, store::max_round + 1));
+  CHECK(scalar(*db, "select count(*) from reviews") == 0);
+  CHECK(scalar(*db, "select count(*) from review_findings") == 0);
+
+  // A full list of findings is accepted.
+  auto full      = sample_review();
+  full.findings_ = std::vector<store::review_finding>(store::max_findings, sample_finding());
+  CHECK(store::put_review(*db, "root", "writer", store::max_round, full).has_value());
+  CHECK(scalar(*db, "select count(*) from review_findings") == static_cast<std::int64_t>(store::max_findings));
+}
+
+TEST_CASE("a decision keeps every acceptance check and step outcome, and the findings sent back", "[store][delivery]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto put = store::put_decision(*db, "root", "writer", 1, sample_decision());
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+  auto listed = store::list_decisions(*db, "root", std::nullopt, std::nullopt);
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 1);
+  auto const& row = listed->front();
+  CHECK(row.round_ == 1);
+  CHECK(row.sha256_ == put->sha256_);
+  CHECK(row.content_.action_ == "rework_build");
+  CHECK(row.content_.reason_ == "an acceptance check failed: files-exist");
+  CHECK(row.content_.blocking_ == 1);
+  REQUIRE(row.content_.acceptance_.size() == 2);
+  CHECK(row.content_.acceptance_[0].name_ == "build");
+  CHECK(row.content_.acceptance_[0].passed_);
+  CHECK(row.content_.acceptance_[1].name_ == "files-exist");
+  CHECK_FALSE(row.content_.acceptance_[1].passed_);
+  REQUIRE(row.content_.steps_.size() == 2);
+  CHECK(row.content_.steps_[0].commit_ == std::optional<std::string>{std::string(40, 'd')});
+  CHECK_FALSE(row.content_.steps_[0].failure_.has_value());
+  CHECK_FALSE(row.content_.steps_[1].passed_);
+  CHECK_FALSE(row.content_.steps_[1].commit_.has_value());
+  CHECK(row.content_.steps_[1].failure_ == std::optional<std::string>{"checks_failed"});
+  REQUIRE(row.content_.rework_.has_value());
+  CHECK(row.content_.rework_->summary_ == "two checks failed");
+  REQUIRE(row.content_.rework_->findings_.size() == 1);
+  CHECK(row.content_.rework_->findings_[0].title_ == "The file is wrong");
+
+  SECTION("the same decision again changes nothing, and another is a conflict") {
+    CHECK_FALSE(store::put_decision(*db, "root", "writer", 1, sample_decision()).value().created_);
+    auto other = store::put_decision(*db, "root", "writer", 1, sample_decision("rework_plan"));
+    REQUIRE_FALSE(other.has_value());
+    CHECK(other.error().code() == store::error_code::record_conflict);
+    CHECK(scalar(*db, "select count(*) from decisions") == 1);
+  }
+  SECTION("an escalation before the decide stage is a decision with nothing sent back") {
+    auto escalation        = sample_decision("escalate");
+    escalation.blocking_   = 0;
+    escalation.acceptance_ = {};
+    escalation.steps_      = {};
+    REQUIRE(store::put_decision(*db, "root", "writer", 2, escalation).value().created_);
+    REQUIRE(store::put_decision(*db, "root", "other-writer", 2, escalation).value().created_);
+    CHECK(scalar(*db, "select count(*) from decisions where rework_json is null") == 2);
+    auto second = store::list_decisions(*db, "root", std::string_view{"writer"}, 2);
+    REQUIRE(second.has_value());
+    REQUIRE(second->size() == 1);
+    CHECK(second->front().content_.action_ == "escalate");
+    CHECK(second->front().content_.acceptance_.empty());
+    CHECK_FALSE(second->front().content_.rework_.has_value());
+  }
+}
+
+TEST_CASE("a decision that breaks the bounds is refused and writes nothing", "[store][delivery]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto const refused = [&](auto&& change) {
+    auto value = sample_decision();
+    change(value);
+    auto result = store::put_decision(*db, "root", "writer", 1, value);
+    return !result.has_value() && result.error().code() == store::error_code::invalid_input;
+  };
+  CHECK(refused([](auto& v) { v.action_ = "retry"; }));
+  CHECK(refused([](auto& v) { v.reason_ = ""; }));
+  CHECK(refused([](auto& v) { v.reason_ = std::string(store::max_delivery_reason_bytes + 1, 'r'); }));
+  CHECK(refused([](auto& v) { v.blocking_ = -1; }));
+  CHECK(refused([](auto& v) { v.blocking_ = 65; }));
+  CHECK(refused([](auto& v) { v.acceptance_.assign(store::max_acceptance_checks + 1, store::check_outcome{"c", true}); }));
+  CHECK(refused([](auto& v) { v.acceptance_[0].name_ = ""; }));
+  CHECK(refused([](auto& v) {
+    v.steps_.assign(store::max_decision_steps + 1, store::step_outcome{"s", false, std::nullopt, std::nullopt});
+  }));
+  CHECK(refused([](auto& v) { v.steps_[0].id_ = ""; }));
+  CHECK(refused([](auto& v) { v.steps_[0].commit_ = std::string(65, 'c'); }));
+  CHECK(refused([](auto& v) { v.rework_->findings_.clear(); }));
+  CHECK(refused([](auto& v) { v.rework_->summary_ = ""; }));
+  CHECK(refused([](auto& v) { v.rework_->findings_[0].severity_ = "fatal"; }));
+  CHECK(scalar(*db, "select count(*) from decisions") == 0);
+  // A round outside 1 to 99 is refused too.
+  CHECK_FALSE(store::put_decision(*db, "root", "writer", 0, sample_decision()).has_value());
+  CHECK_FALSE(store::put_decision(*db, "root", "writer", store::max_round + 1, sample_decision()).has_value());
+}
+
+TEST_CASE("the writers of the delivery records are listed in the order they first wrote", "[store][delivery]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto none = store::list_delivery_writers(*db, "root");
+  REQUIRE(none.has_value());
+  CHECK(none->empty());
+  REQUIRE(store::put_decision(*db, "root", "w-b", 1, sample_decision("done")).has_value());
+  REQUIRE(store::put_pull_request(*db, "root", "w-a", sample_pull_request()).has_value());
+  run(*db, "update decisions set recorded_at_ms = 1");
+  run(*db, "update pull_requests set recorded_at_ms = 2");
+  REQUIRE(store::put_review(*db, "root", "w-b", 1, sample_review()).has_value());
+  REQUIRE(store::put_review(*db, "other", "w-c", 1, sample_review()).has_value());
+  auto writers = store::list_delivery_writers(*db, "root");
+  REQUIRE(writers.has_value());
+  CHECK(*writers == std::vector<std::string>{"w-b", "w-a"});
+}
+
+TEST_CASE("a store without the delivery tables has no delivery records", "[store][delivery]") {
+  directory const dir;
+  {
+    auto db = raw_open(dir.path());
+  }
+  auto reader = store::open_reader(dir.path(), identity);
+  REQUIRE(reader.has_value());
+  REQUIRE(reader->has_value());
+  auto& connection = (*reader)->connection_;
+  CHECK(store::list_pull_requests(connection, "root", std::nullopt).value().empty());
+  CHECK(store::list_reviews(connection, "root", std::nullopt, std::nullopt).value().empty());
+  CHECK(store::list_decisions(connection, "root", std::nullopt, std::nullopt).value().empty());
+  CHECK(store::list_delivery_writers(connection, "root").value().empty());
+}
+
+TEST_CASE("the canonical forms of the delivery records are fixed", "[store][delivery]") {
+  auto request  = sample_pull_request();
+  request.head_ = std::nullopt;
+  CHECK(
+      store::canonical(request) ==
+      R"({"verdict":"done","reason":"every acceptance check passed and no finding blocks","title":"Add two files","body":"## Summary\nAdd two files.\n\n## Files changed\n- one.txt\n","branch":"feat/chain"})");
+  CHECK(store::digest(sample_pull_request("a")) != store::digest(sample_pull_request("b")));
+  CHECK(
+      store::canonical(sample_decision("done")) ==
+      R"({"action":"done","reason":"an acceptance check failed: files-exist","blocking":1,"acceptance":[{"name":"build","passed":true},{"name":"files-exist","passed":false}],"steps":[{"id":"one","passed":true,"commit":")" +
+          std::string(40, 'd') + R"("},{"id":"two","passed":false,"failure":"checks_failed"}]})");
+  CHECK(store::digest(sample_review("a")) != store::digest(sample_review("b")));
+  CHECK(store::digest(sample_decision("rework_build")) != store::digest(sample_decision("rework_plan")));
 }

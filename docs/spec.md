@@ -557,8 +557,8 @@ tables are in [architecture](architecture.md#centurions-store).
   is idempotent and the capability defaults to `run_again`.
 - **Input** `{"record": "plan", "key": "1", "value": {...}}`, closed keys. The
   engine sees a record kind, a key and an opaque value. `record` is a closed
-  list: `plan`, `gate` and `gate_settlement`; each later kind needs its own ADR
-  and table. `gate_answer`, `steering_note` and `workspace_snapshot` are known
+  list: `plan`, `gate`, `gate_settlement`, `pull_request`, `review` and
+  `decision`; each later kind needs its own ADR and table. `gate_answer`, `steering_note` and `workspace_snapshot` are known
   kinds that a workflow never writes (the CLI and the workspace capability do), so
   a call naming one fails `record_not_writable`, and no `store.put` grant can name
   one. For `gate` the key is the gate key (`phase-N.gate-M`, numbers of up to 6
@@ -571,7 +571,15 @@ tables are in [architecture](architecture.md#centurions-store).
   argv}]}]}` with the bounds of the delivery plan (1 to 12 steps; the store holds
   at most 49,152 bytes of it). The call's value is limited to 256 KiB before it is
   parsed. Unknown keys, wrong types, bounds and repeated step ids are
-  `invalid_input`.
+  `invalid_input`. The three delivery kinds ([ADR-0096](adr/0096-delivery-records-in-the-store.md))
+  take closed values. `pull_request`, key `pr`: `{verdict (done | escalated),
+  reason, title, body, branch, head?}`. `review`, key the round (1 to 99):
+  `{actor, summary, lenses, truncated, files_changed?, findings: [{severity,
+  scope, title, detail, path?, line?, lens?}]}` with at most 64 findings.
+  `decision`, key the round: `{action, reason, blocking, acceptance: [{name,
+  passed}], steps: [{id, passed, commit?, failure?}], rework?: {summary,
+  findings}}`. The row is the record of each; the bounds are in
+  `centurion.store`.
 - **Identity.** The run id is the call's root run and the writer is the calling
   run. Neither is read from the input.
 - **Result** `{record, run_id, key, sha256, created}`. The same record again

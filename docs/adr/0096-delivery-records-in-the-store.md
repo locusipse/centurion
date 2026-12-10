@@ -31,28 +31,50 @@ No engine change is needed.
 ### 1. Migration `0006_delivery_records`
 
 Every primary key includes `writer_run_id`, so two conductors under one root
-do not collide.
+do not collide. Each text has a byte bound in the table and in the store module
+(`centurion.store`), and the module checks it before the row is written.
 
 - `pull_requests(run_id, writer_run_id, verdict, reason, title, body, branch,
   head, sha256, recorded_at_ms, PRIMARY KEY (run_id, writer_run_id))`. One row
-  per conductor run. It is written between `render_pr` and the `pr` gate.
+  per conductor run. `verdict` is `done` or `escalated`; `reason` is at most
+  2048 bytes and may be empty; `title` is one line of at most 200 bytes; `body`
+  is at most 16384 bytes; `head` is null when no worktree was ever read. It is
+  written between `render_pr` and the `pr` gate, under the key `pr`.
 - `reviews(run_id, writer_run_id, round, actor, summary, lenses_json,
-  truncated, files_changed, verdict, sha256, recorded_at_ms, PRIMARY KEY
-  (run_id, writer_run_id, round))`, with the child
-  `review_findings(run_id, writer_run_id, round, position, ..., PRIMARY KEY
-  (run_id, writer_run_id, round, position), FOREIGN KEY ... REFERENCES reviews
-  ON DELETE CASCADE)`, whose columns are the fields of the findings schema of
-  ADR-0091 section 5. A review is written after the review stage, the
-  synthesized verdict included.
+  truncated, files_changed, sha256, recorded_at_ms, PRIMARY KEY (run_id,
+  writer_run_id, round))`, with the child `review_findings(run_id,
+  writer_run_id, round, position, severity, scope, title, detail, path, line,
+  lens, PRIMARY KEY (run_id, writer_run_id, round, position), FOREIGN KEY
+  (run_id, writer_run_id, round) REFERENCES reviews ON DELETE CASCADE)`, whose
+  columns are the fields of the findings schema of ADR-0091 section 5. A review
+  is written after the review stage, under the key `<round>`, the synthesized
+  verdict included (the one the conductor gives when a step failed and no
+  review ran: `files_changed` is then null). The row is the verdict: the
+  draft's separate `verdict` column is dropped.
 - `decisions(run_id, writer_run_id, round, action, reason, blocking,
   acceptance_json, steps_json, rework_json, sha256, recorded_at_ms, PRIMARY KEY
-  (run_id, writer_run_id, round))`. `acceptance_json` holds every check as
-  `{name, passed}`, `steps_json` every step as `{id, passed, commit, failure}`
-  and `rework_json` the findings sent back. A decision is written after
-  `decide`. When the conductor escalates before `decide`, it writes a decision
-  with action `escalate` and the bound's reason, so every round has one.
+  (run_id, writer_run_id, round))`. `action` is `done`, `rework_build`,
+  `rework_plan` or `escalate`. `blocking` is how many findings of the round's
+  verdict stop the work (the findings are in `review_findings`).
+  `acceptance_json` holds every check as `{name, passed}`, `steps_json` every
+  step as `{id, passed, commit?, failure?}` and `rework_json` the findings sent
+  back (`{summary, findings}`), null when the round was not sent back. A
+  decision is written after `decide`, under the key `<round>`. When the
+  conductor escalates before `decide`, it writes a decision with action
+  `escalate` and the bound's reason, under the round that did not complete
+  (the number after the last decided round), so every round the run reached has
+  one. The acceptance and step outcomes of that decision are those the round
+  had produced, possibly none.
+
+The rounds are 1 to 99. The digest of a record is the SHA-256 of its canonical
+serialization (compact JSON, fixed key order).
 
 ### 2. The conductor
+
+`store.put` accepts the three kinds (ADR-0094 section 1 lists the writers). The
+value of each is a closed object of the columns above; the key is `pr` for a
+pull request and the round's number for a review and a decision. The input
+digest of `centurion.store@1` changes.
 
 The conductor writes with `store.put` on the pattern of `record_plan`: one
 attempt reserved for each review, each decision and the pull request, a

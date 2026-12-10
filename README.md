@@ -267,9 +267,10 @@ migrates nothing and refuses a store a newer Centurion wrote. The store records
 which engine database it belongs to and refuses a writer for another one. A
 database of `:memory:` has no store unless `CENTURION_STORE` names one. Back up
 both files together. The `centurion.store@1` activity, over the `store.put`
-capability, writes a plan, a gate or a gate's outcome to it; a bundle that calls
-it declares `{"capability": "store.put", "limits": {"records": ["plan", "gate",
-"gate_settlement"]}}`. The `centurion.store-read@1` activity, over `store.read`,
+capability, writes a plan, a gate, a gate's outcome or a delivery record (pull
+request, review, decision) to it; a bundle that calls it declares
+`{"capability": "store.put", "limits": {"records": ["plan", "gate",
+"gate_settlement"]}}`, naming the kinds it writes. The `centurion.store-read@1` activity, over `store.read`,
 reads what the CLI recorded for the run (a gate's answers, steering notes); its
 grant is `{"capability": "store.read", "limits": {"records": ["gate_answer",
 "steering_note"]}}`.
