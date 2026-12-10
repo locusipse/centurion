@@ -1548,6 +1548,17 @@ TEST_CASE("a delivery request is recorded once per writer and read back", "[stor
   }
 }
 
+TEST_CASE("a delivery request records the revisions limit the run was started with", "[store][delivery][request]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  // The spec gate's limit (ADR-0092 section 7) is a limit of the request like max_rounds, so the row holds it.
+  CHECK(scalar(*db, "select count(*) from pragma_table_info('delivery_requests') where name = 'max_revisions'") == 1);
+  REQUIRE(store::put_delivery_request(*db, "root", "writer", sample_request()).has_value());
+  CHECK(scalar(*db, "select count(*) from delivery_requests where max_revisions = 3") == 1);
+  CHECK(store::canonical(sample_request()).contains(R"("fix_rounds":1,"max_revisions":3,"attempt_budget")"));
+}
+
 TEST_CASE("a delivery request that breaks the bounds is refused and writes nothing", "[store][delivery][request]") {
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
@@ -1827,7 +1838,7 @@ TEST_CASE("the canonical forms of the delivery records are fixed", "[store][deli
       R"({"verdict":"done","reason":"every acceptance check passed and no finding blocks","title":"Add two files","body":"## Summary\nAdd two files.\n\n## Files changed\n- one.txt\n","branch":"feat/chain"})");
   CHECK(
       store::canonical(sample_request()) ==
-      R"({"prompt":"Add two files.","spec_path":"docs/spec.md","branch":"feat/chain","shape_name":"baseline","max_rounds":2,"fix_rounds":1,"attempt_budget":4096,"budget_micro_usd":2500000,"max_call_micro_usd":500000,"lenses":["correctness","risk"],"block_on_major":true})");
+      R"({"prompt":"Add two files.","spec_path":"docs/spec.md","branch":"feat/chain","shape_name":"baseline","max_rounds":2,"fix_rounds":1,"max_revisions":3,"attempt_budget":4096,"budget_micro_usd":2500000,"max_call_micro_usd":500000,"lenses":["correctness","risk"],"block_on_major":true})");
   CHECK(store::digest(sample_request("a")) != store::digest(sample_request("b")));
   CHECK(store::digest(sample_pull_request("a")) != store::digest(sample_pull_request("b")));
   CHECK(

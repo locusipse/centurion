@@ -768,7 +768,7 @@ namespace {
 /// The JSON text of a delivery request value.
 auto request_value(std::string_view prompt = "Add two files.") -> std::string {
   return std::format(
-      R"({{"prompt":"{}","spec_path":"docs/spec.md","branch":"feat/chain","shape_name":"baseline","max_rounds":2,"fix_rounds":1,"attempt_budget":4096,"budget_micro_usd":2500000,"max_call_micro_usd":500000,"lenses":["correctness","risk"],"block_on_major":false}})",
+      R"({{"prompt":"{}","spec_path":"docs/spec.md","branch":"feat/chain","shape_name":"baseline","max_rounds":2,"fix_rounds":1,"max_revisions":3,"attempt_budget":4096,"budget_micro_usd":2500000,"max_call_micro_usd":500000,"lenses":["correctness","risk"],"block_on_major":false}})",
       prompt);
 }
 
@@ -863,6 +863,28 @@ TEST_CASE("a granted bundle records the delivery request under its own key, once
   CHECK(requests->front().sha256_ == text_at(result, "/replies/0/sha256"));
   CHECK(requests->front().content_.prompt_ == "Add two files.");
   CHECK(requests->front().content_.budget_micro_usd_ == 2'500'000);
+}
+
+TEST_CASE("a delivery request holds its revisions limit, and another limit under the key is a conflict",
+          "[host][store][delivery][request]") {
+  auto const other = [] {
+    auto text = request_value();
+    auto at   = text.find(R"("max_revisions":3)");
+    REQUIRE(at != std::string::npos);
+    text.replace(at, 17, R"("max_revisions":4)");
+    return text;
+  }();
+  auto       test = bench{};
+  auto const run  = test.run(
+      calls_input({put_input(request_value(), "request", "delivery_request"),
+                   put_input(request_value(), "request", "delivery_request"), put_input(other, "request", "delivery_request")}));
+  INFO(run.error_json_.value_or("") << run.result_json_.value_or(""));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+  auto const result = parse(*run.result_json_);
+  CHECK(flag(result, "/replies/0/created"));
+  CHECK_FALSE(flag(result, "/replies/1/created"));
+  CHECK(flag(result, "/replies/2/failed"));
+  CHECK(text_at(result, "/replies/2/error").contains("record_conflict"));
 }
 
 TEST_CASE("a delivery request that breaks its shape, its bounds or its key is refused and nothing is written",

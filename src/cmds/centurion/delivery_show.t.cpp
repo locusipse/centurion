@@ -301,7 +301,8 @@ TEST_CASE("request show prints what the run was asked to do", "[request][cli]") 
   CHECK(shown.out_.starts_with("Delivery request of run run-1, recorded "));
   CHECK(shown.out_.contains("by run writer-run"));
   CHECK(shown.out_.contains("branch feat/chain  specification docs/spec.md  shape baseline"));
-  CHECK(shown.out_.contains("rounds 2  fix rounds 1  attempts 4096  budget 2.500000 USD  per call 0.500000 USD"));
+  CHECK(
+      shown.out_.contains("rounds 2  fix rounds 1  spec revisions 3  attempts 4096  budget 2.500000 USD  per call 0.500000 USD"));
   CHECK(shown.out_.contains("review lenses correctness, risk  a major finding blocks"));
   CHECK(shown.out_.contains("Task:\nAdd two files.\nKeep them small.\n"));
   CHECK(shown.err_.empty());
@@ -325,6 +326,7 @@ TEST_CASE("request show --json is the centurion.delivery_request.v1 contract", "
   CHECK(string_at(document, "/shape_name") == "baseline");
   CHECK(number_at(document, "/max_rounds") == 2);
   CHECK(number_at(document, "/fix_rounds") == 1);
+  CHECK(number_at(document, "/max_revisions") == 3);
   CHECK(number_at(document, "/attempt_budget") == 4096);
   CHECK(number_at(document, "/budget_micro_usd") == 2'500'000);
   CHECK(number_at(document, "/max_call_micro_usd") == 500'000);

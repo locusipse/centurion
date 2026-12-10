@@ -721,6 +721,7 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
   REQUIRE(shown_request.code_ == 0);
   CHECK(shown_request.out_.contains(R"("prompt":"Add two files. @fake:happy")"));
   CHECK(shown_request.out_.contains(R"("budget_micro_usd":20000000)"));
+  CHECK(shown_request.out_.contains(R"("max_revisions":3)"));
 
   // The spec gate shows the file; a rejected or an approved answer is the person's. Approve commits the specification.
   auto const spec_gate = space.only_gate(run, "spec");
@@ -1927,12 +1928,13 @@ TEST_CASE("the request the conductor records is a plain copy of its input, with 
   auto const request = space.module(
       "store_request",
       cases_of({
-          R"({"a":{"prompt":"P","shape":{"name":"n","instructions":"i","template":"t"},"spec_path":"s.md","branch":"b","max_rounds":3,"fix_rounds":0,"attempt_budget":100,"budget_usd":1.25,"max_call_usd":0.1,"lenses":["risk"],"block_on_major":true,"model":"x","junk":1}})",
-          R"({"a":{"prompt":"P","shape":{"name":"n","instructions":"i","template":"t"},"spec_path":"s.md","branch":"b","max_rounds":2,"fix_rounds":1,"attempt_budget":4096,"budget_usd":20,"max_call_usd":0.5,"lenses":["correctness","coverage","risk"],"block_on_major":false}})",
+          R"({"a":{"prompt":"P","shape":{"name":"n","instructions":"i","template":"t"},"spec_path":"s.md","branch":"b","max_rounds":3,"fix_rounds":0,"max_revisions":0,"attempt_budget":100,"budget_usd":1.25,"max_call_usd":0.1,"lenses":["risk"],"block_on_major":true,"model":"x","junk":1}})",
+          R"({"a":{"prompt":"P","shape":{"name":"n","instructions":"i","template":"t"},"spec_path":"s.md","branch":"b","max_rounds":2,"fix_rounds":1,"max_revisions":3,"attempt_budget":4096,"budget_usd":20,"max_call_usd":0.5,"lenses":["correctness","coverage","risk"],"block_on_major":false}})",
       }));
   CHECK(string_at(request, "/result/results/0/value/prompt") == "P");
   CHECK(string_at(request, "/result/results/0/value/shape_name") == "n");
   CHECK(int_at(request, "/result/results/0/value/max_rounds") == 3);
+  CHECK(int_at(request, "/result/results/0/value/max_revisions") == 0);
   CHECK(int_at(request, "/result/results/0/value/budget_micro_usd") == 1'250'000);
   CHECK(int_at(request, "/result/results/0/value/max_call_micro_usd") == 100'000);
   CHECK(string_at(request, "/result/results/0/value/lenses/0") == "risk");
@@ -1940,6 +1942,7 @@ TEST_CASE("the request the conductor records is a plain copy of its input, with 
   CHECK_FALSE(has(request, "/result/results/0/value/junk"));
   CHECK(int_at(request, "/result/results/1/value/budget_micro_usd") == 20'000'000);
   CHECK(string_at(request, "/result/results/1/value/lenses/2") == "risk");
+  CHECK(int_at(request, "/result/results/1/value/max_revisions") == 3);
 #endif
 }
 
