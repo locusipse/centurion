@@ -1504,6 +1504,7 @@ FIELDS.budget_usd = function(value)
   return value
 end
 FIELDS.max_rounds = integer_field(1, 5)
+FIELDS.max_revisions = integer_field(0, 8)
 FIELDS.attempt_budget = integer_field(1, 4096)
 FIELDS.acceptance_checks = function(value)
   if not is_list(value) or #value < 1 or #value > 8 then
@@ -1514,15 +1515,16 @@ end
 
 -- The input of the conductor (the root run of the chain): {prompt, shape, spec_path, branch, acceptance_checks,
 -- check_programs, budget_usd, max_call_usd} and optionally repository_note, max_rounds (1 to 5, default 2), fix_rounds (0
--- to 3, default 1), attempt_budget (at most 4096, default 4096), lenses (default all three), block_on_major, model, effort,
+-- to 3, default 1), max_revisions (0 to 8, default 3: the most spec revisions a person may ask for at the spec gate, ADR-0092
+-- section 7), attempt_budget (at most 4096, default 4096), lenses (default all three), block_on_major, model, effort,
 -- review_model, review_effort and deadline_ms. The acceptance checks are the person's: each is {name, argv} with the argv
 -- of a plan check (a bare program from check_programs, never git). The prompt and the shape together are at most 40 KiB.
 -- It returns the normalized input with its defaults, or nil and a message.
 function delivery.conductor_input(input)
   local checked, why = read_fields(input, { "prompt", "shape", "spec_path", "branch", "acceptance_checks", "check_programs",
     "budget_usd", "max_call_usd" },
-    { "repository_note", "max_rounds", "fix_rounds", "attempt_budget", "lenses", "block_on_major", "model", "effort",
-      "review_model", "review_effort", "deadline_ms" })
+    { "repository_note", "max_rounds", "max_revisions", "fix_rounds", "attempt_budget", "lenses", "block_on_major", "model",
+      "effort", "review_model", "review_effort", "deadline_ms" })
   if checked == nil then
     return nil, why
   end
@@ -1564,6 +1566,9 @@ function delivery.conductor_input(input)
   if checked.fix_rounds == nil then
     checked.fix_rounds = 1
   end
+  if checked.max_revisions == nil then
+    checked.max_revisions = delivery.DEFAULT_REVISIONS
+  end
   if checked.attempt_budget == nil then
     checked.attempt_budget = 4096
   end
@@ -1578,7 +1583,10 @@ end
 -- `{calls, attempts, children}`, the agent calls (each costs at most max_call_usd), the activity attempts (every call is
 -- made with one attempt) and the owned child runs, the stage's own and its lenses'. `stage` is spec, plan, build, review,
 -- decide or acceptance. `opts`: `steps` (the steps a build runs), `fix_rounds` (default 1), `lenses` (a count) and
--- `acceptance` (a count). It returns nil and a message for a stage it does not know.
+-- `acceptance` (a count) and, for the spec stage, `version` (true when the conductor records the spec's first version, one more
+-- read). Two more names are stages of the spec gate's revision loop (ADR-0092 section 7): `comments` (the read of one stored
+-- comment batch, one attempt, and the spec gate asked after it) and `revise` (the steering drain, one agent call, then the
+-- snapshot and the version read that follow it). It returns nil and a message for a stage it does not know.
 function delivery.stage_bounds(stage, opts)
   opts = opts or {}
   local fix_rounds = opts.fix_rounds
@@ -1587,10 +1595,12 @@ function delivery.stage_bounds(stage, opts)
   end
   if stage == "spec" then
     -- The stage's own attempt and the conductor's, the record of the request that opens the run (ADR-0096 section 4), the
-    -- steering drain before the stage and the spec gate that follows it (ADR-0094 section 8).
+    -- steering drain before the stage, the read that records the spec's first version when revisions are allowed (ADR-0092)
+    -- and the spec gate that follows it (ADR-0094 section 8).
     return {
       calls = 1,
-      attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.RECORD_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.GATE_ATTEMPTS,
+      attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.RECORD_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.GATE_ATTEMPTS +
+        (opts.version and 1 or 0),
       children = 1,
     }
   elseif stage == "plan" then
@@ -1621,6 +1631,13 @@ function delivery.stage_bounds(stage, opts)
     return { calls = 0, attempts = CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.RECORD_ATTEMPTS, children = 1 }
   elseif stage == "acceptance" then
     return { calls = 0, attempts = opts.acceptance or 0, children = 0 }
+  elseif stage == "comments" then
+    -- The read of the batch, and the spec gate asked again after it, whether the batch was refused or a revision follows: every
+    -- later ask of the gate comes after one read (ADR-0094 section 8).
+    return { calls = 0, attempts = 1 + delivery.GATE_ATTEMPTS, children = 0 }
+  elseif stage == "revise" then
+    -- The stage's own attempt, the steering drain before it, the snapshot after it and the record of the new version.
+    return { calls = 1, attempts = 1 + delivery.STEER_ATTEMPTS + 2, children = 1 }
   end
   return nil, "unknown stage " .. tostring(stage)
 end
@@ -1758,6 +1775,514 @@ function delivery.render_pr(state)
   local room = 14000 - #head_text - #files_text - 4
   local tail_text = room >= 200 and bounded(table.concat(lines, "\n"), room) or ""
   return title, head_text .. "\n\n" .. files_text .. "\n" .. tail_text
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Spec comments (ADR-0092 section 2)
+---------------------------------------------------------------------------------------------------------------------
+
+-- What a comment batch holds: at most 64 comments in at most 60 KiB, a bound that the store's canonical form of a batch repeats.
+delivery.BATCH_VERSION = 1
+delivery.MAX_COMMENTS = 64
+delivery.MAX_BATCH_BYTES = 61440
+delivery.MAX_COMMENT_BYTES = 2048
+delivery.MAX_QUOTE_BYTES = 2048
+delivery.MAX_REPLACEMENT_BYTES = 4096
+
+local BATCH_KEYS = set_of({
+  "version", "batch_id", "gate_run_id", "gate_key", "spec_path", "blob", "actor_kind", "by_claimed", "comments",
+})
+local COMMENT_KEYS = set_of({ "id", "kind", "lines", "quote", "requirement_id", "text", "replacement" })
+local LINES_KEYS = set_of({ "start", "end" })
+local COMMENT_KINDS = set_of({ "delete", "insert", "replace", "remark" })
+local ACTOR_KINDS = set_of({ "person", "workflow" })
+
+-- The schema of a comment batch, version 1: what `centurion annotate send` stores for the run. The validator below holds the
+-- rules a schema cannot state (unique ids, ranges inside the version, a quote equal to its lines).
+delivery.schemas.batch = {
+  type = "object",
+  additionalProperties = false,
+  required = {
+    "version", "batch_id", "gate_run_id", "gate_key", "spec_path", "blob", "actor_kind", "by_claimed", "comments",
+  },
+  properties = {
+    version = { type = "integer", const = 1 },
+    batch_id = text_schema("The SHA-256 of the canonical batch without this field: 64 lowercase hex digits."),
+    gate_run_id = text_schema("The run that opened the spec gate the batch answers: the conductor."),
+    gate_key = text_schema("The key of that gate in Centurion's store, phase-N.gate-M."),
+    spec_path = text_schema("The spec's path in the worktree."),
+    blob = text_schema("The spec version the comments are on: the git blob id."),
+    actor_kind = { type = "string", enum = { "person", "workflow" } },
+    by_claimed = text_schema("Who the sender says they are: a copy, not an authority."),
+    comments = {
+      type = "array",
+      maxItems = 64,
+      items = {
+        type = "object",
+        additionalProperties = false,
+        required = { "id", "kind", "lines", "quote", "text" },
+        properties = {
+          id = text_schema("1 to 32 characters of a-z, 0-9, '.', '_' and '-', unique in the batch."),
+          kind = { type = "string", enum = { "delete", "insert", "replace", "remark" } },
+          lines = {
+            type = "object",
+            additionalProperties = false,
+            required = { "start", "end" },
+            properties = { start = { type = "integer" }, ["end"] = { type = "integer" } },
+          },
+          quote = text_schema("The text of those lines in the version, at most 2 KiB."),
+          requirement_id = text_schema("A requirement the comment is about."),
+          text = text_schema("The comment, at most 2 KiB; empty only for a delete."),
+          replacement = text_schema("The new text, 1 to 4 KiB; required for insert and replace and refused otherwise."),
+        },
+      },
+    },
+  },
+}
+
+-- The lines of @p text as a list, split on line feeds: a final line without one counts, and a text that ends in a line feed
+-- has no empty last line. The empty text has none. One RE2 pass, linear in the text.
+function delivery.spec_lines(text)
+  local lines = {}
+  for terminated, rest in regex.gmatch(text, [=[([^\n]*)\n|([^\n]+)]=]) do
+    lines[#lines + 1] = terminated or rest
+  end
+  return lines
+end
+
+local function invalid_batch(message)
+  return nil, "invalid_batch", message
+end
+
+local function stale_batch(message)
+  return nil, "stale_version", message
+end
+
+-- Validates the shape of one comment, and the replacement rules by kind. Returns nil, or a message.
+local function comment_problem(comment, seen)
+  if not is_object(comment) then
+    return "must be an object"
+  end
+  local extra = unknown_key(comment, COMMENT_KEYS)
+  if extra then
+    return "unknown key " .. extra
+  end
+  if type(comment.id) ~= "string" or regex.find(comment.id, [[^[a-z0-9._-]{1,32}$]]) == nil then
+    return "id must be 1 to 32 characters of a-z, 0-9, '.', '_' and '-'"
+  end
+  if seen[comment.id] then
+    return "id " .. comment.id .. " is used twice"
+  end
+  seen[comment.id] = true
+  if type(comment.kind) ~= "string" or not COMMENT_KINDS[comment.kind] then
+    return "kind must be delete, insert, replace or remark"
+  end
+  local lines = comment.lines
+  if not is_object(lines) or unknown_key(lines, LINES_KEYS) or integer_problem(lines.start, 1, 10000000)
+    or integer_problem(lines["end"], 1, 10000000) or lines.start > lines["end"] then
+    return "lines must be {start, end} with 1 <= start <= end"
+  end
+  if type(comment.quote) ~= "string" or #comment.quote > delivery.MAX_QUOTE_BYTES or utf8.len(comment.quote) == nil then
+    return "quote must be UTF-8 of at most " .. delivery.MAX_QUOTE_BYTES .. " bytes"
+  end
+  if not absent(comment.requirement_id) and (type(comment.requirement_id) ~= "string"
+    or regex.find(comment.requirement_id, [[^[A-Za-z0-9._-]{1,64}$]]) == nil) then
+    return "requirement_id must be 1 to 64 characters of letters, digits, '.', '_' and '-'"
+  end
+  local problem
+  if comment.kind == "delete" and comment.text == "" then
+    problem = nil
+  else
+    problem = text_problem(comment.text, 1, delivery.MAX_COMMENT_BYTES, true)
+  end
+  if problem then
+    return "text " .. problem
+  end
+  if comment.kind == "insert" or comment.kind == "replace" then
+    problem = text_problem(comment.replacement, 1, delivery.MAX_REPLACEMENT_BYTES, true)
+    if problem then
+      return "replacement " .. problem .. " (required for " .. comment.kind .. ")"
+    end
+  elseif not absent(comment.replacement) then
+    return "replacement is refused for " .. comment.kind
+  end
+  return nil
+end
+
+-- Validates a comment batch (ADR-0092 section 2) against the version it was written on and the gate it answers. It returns the
+-- batch when every rule holds, and otherwise `nil, code, message`:
+--   `invalid_batch`  the shape is wrong: a key it does not know, a kind, an id, a text or a size out of bounds, a replacement
+--                    where it is required or refused, more than 64 comments or more than 60 KiB encoded;
+--   `stale_version`  the shape is right but the batch is not about this version and round: another blob or spec path, another
+--                    gate, a range past the version's last line, or a quote that is not the text of its lines.
+-- It does not check the batch id: the id is a digest, and the store recomputes it and returns only a batch that hashes to it (wf.spec_batch).
+-- @param batch The decoded batch.
+-- @param version The recorded version, as wf.spec_version returns it: {path, blob, lines, text}.
+-- @param gate_key The key of the gate whose `revise` answer named the batch (`answer.key`, which wf.gate returns). The batch's
+--        `gate_run_id` is not compared here: wf.spec_batch reads only a batch whose gate the calling run (the conductor) opened.
+function delivery.validate_batch(batch, version, gate_key)
+  if not is_object(batch) then
+    return invalid_batch("batch must be an object")
+  end
+  local extra = unknown_key(batch, BATCH_KEYS)
+  if extra then
+    return invalid_batch("batch: unknown key " .. extra)
+  end
+  if batch.version ~= delivery.BATCH_VERSION or math.type(batch.version) ~= "integer" then
+    return invalid_batch("batch: version must be 1")
+  end
+  if type(batch.batch_id) ~= "string" or regex.find(batch.batch_id, [[^[0-9a-f]{64}$]]) == nil then
+    return invalid_batch("batch: batch_id must be 64 lowercase hex digits")
+  end
+  local problem = text_problem(batch.gate_run_id, 1, 128, false)
+  if problem then
+    return invalid_batch("batch: gate_run_id " .. problem)
+  end
+  problem = text_problem(batch.gate_key, 1, 64, false)
+  if problem then
+    return invalid_batch("batch: gate_key " .. problem)
+  end
+  problem = delivery.path_problem(batch.spec_path, 256)
+  if problem then
+    return invalid_batch("batch: spec_path " .. problem)
+  end
+  if type(batch.blob) ~= "string" or regex.find(batch.blob, [[^(?:[0-9a-f]{40}|[0-9a-f]{64})$]]) == nil then
+    return invalid_batch("batch: blob must be a git object id")
+  end
+  if type(batch.actor_kind) ~= "string" or not ACTOR_KINDS[batch.actor_kind] then
+    return invalid_batch("batch: actor_kind must be person or workflow")
+  end
+  problem = text_problem(batch.by_claimed, 1, 128, false)
+  if problem then
+    return invalid_batch("batch: by_claimed " .. problem)
+  end
+  if not is_list(batch.comments) or #batch.comments < 1 or #batch.comments > delivery.MAX_COMMENTS then
+    return invalid_batch("batch: comments must be a list of 1 to " .. delivery.MAX_COMMENTS .. " comments")
+  end
+  if #json.encode(batch) > delivery.MAX_BATCH_BYTES then
+    return invalid_batch("batch: more than " .. delivery.MAX_BATCH_BYTES .. " bytes encoded")
+  end
+  local seen = {}
+  for index, comment in ipairs(batch.comments) do
+    problem = comment_problem(comment, seen)
+    if problem then
+      return invalid_batch("comments[" .. index .. "] " .. problem)
+    end
+  end
+
+  -- The shape is right: now read it against the version and the round.
+  if not is_object(version) or type(version.blob) ~= "string" or type(version.path) ~= "string" or type(version.text) ~= "string"
+    or math.type(version.lines) ~= "integer" then
+    return stale_batch("there is no version to read the batch against")
+  end
+  if batch.blob ~= version.blob or batch.spec_path ~= version.path then
+    return stale_batch("the batch is on another version of the spec")
+  end
+  if type(gate_key) ~= "string" or batch.gate_key ~= gate_key then
+    return stale_batch("the batch answers another gate")
+  end
+  local lines = delivery.spec_lines(version.text)
+  for index, comment in ipairs(batch.comments) do
+    local first = comment.lines.start
+    local last = comment.lines["end"]
+    if last > #lines or last > version.lines then
+      return stale_batch("comments[" .. index .. "] names lines past the end of the version")
+    end
+    -- A range longer than a quote may be is refused, not cut: add up its bytes line by line and stop at the bound.
+    local size = last - first
+    for line = first, last do
+      size = size + #lines[line]
+      if size > delivery.MAX_QUOTE_BYTES then
+        return invalid_batch("comments[" .. index .. "] names more than " .. delivery.MAX_QUOTE_BYTES .. " bytes of lines")
+      end
+    end
+    if comment.quote ~= table.concat(lines, "\n", first, last) then
+      return stale_batch("comments[" .. index .. "] quotes text that is not on those lines")
+    end
+  end
+  return batch
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The spec revision (ADR-0092 section 7)
+---------------------------------------------------------------------------------------------------------------------
+
+-- The revise stage's bundle, the revisions a conductor allows by default and at most, and how many times in a row the spec gate is
+-- asked again after a comment batch that did not arrive or did not fit the version.
+delivery.REVISE_BUNDLE = "centurion-delivery-revise@1"
+delivery.DEFAULT_REVISIONS = 3
+delivery.MAX_REVISIONS = 8
+delivery.MAX_REASKS = 3
+-- The most bytes of one answer to a comment, which the `store.document` capability also holds to.
+delivery.MAX_ANSWER_BYTES = 1024
+
+local VERDICTS = set_of({ "applied", "declined", "answered" })
+local ANSWER_KEYS = set_of({ "id", "verdict", "text" })
+local REVISION_KEYS = set_of({ "summary", "answers" })
+
+-- What the revise agent answers: a summary and exactly one answer for each comment. The validator holds the rule a schema cannot
+-- state (each id once, and only the batch's ids).
+delivery.schemas.revision = {
+  type = "object",
+  additionalProperties = false,
+  required = { "summary", "answers" },
+  properties = {
+    summary = text_schema("What changed in the specification, in two or three lines."),
+    answers = {
+      type = "array",
+      maxItems = 64,
+      description = "Exactly one answer for each comment, by its id.",
+      items = {
+        type = "object",
+        additionalProperties = false,
+        required = { "id", "verdict", "text" },
+        properties = {
+          id = text_schema("The comment's id."),
+          verdict = {
+            type = "string",
+            enum = { "applied", "declined", "answered" },
+            description = "applied: the specification changed as asked. declined: it did not, and the text says why. answered: the comment was a remark and needed no change.",
+          },
+          text = text_schema("The answer to the person, 1 to 1,024 bytes."),
+        },
+      },
+    },
+  },
+}
+
+-- The comments of a batch, as the revise stage's `comments` input: each one validated by the batch's own rules.
+FIELDS.comments = function(value)
+  if not is_list(value) or #value < 1 or #value > delivery.MAX_COMMENTS then
+    return nil, "must be a list of 1 to " .. delivery.MAX_COMMENTS .. " comments"
+  end
+  if #json.encode(value) > delivery.MAX_BATCH_BYTES then
+    return nil, "is more than " .. delivery.MAX_BATCH_BYTES .. " bytes encoded"
+  end
+  local seen = {}
+  local comments = {}
+  for index, comment in ipairs(value) do
+    local problem = comment_problem(comment, seen)
+    if problem then
+      return nil, "[" .. index .. "] " .. problem
+    end
+    comments[index] = comment
+  end
+  return array(comments)
+end
+
+-- The input of the revise stage: {prompt, spec_path, comments} and optionally notes, model, effort, max_call_usd and deadline_ms.
+-- `comments` is the validated batch's comments; the stage never sees who sent them.
+function delivery.revise_input(input)
+  return read_fields(input, { "prompt", "spec_path", "comments" }, { "notes", "model", "effort", "max_call_usd", "deadline_ms" })
+end
+
+-- The lines of a comment's range as text: "3" or "3-5".
+local function line_range(comment)
+  local first = comment.lines.start
+  local last = comment.lines["end"]
+  if first == last then
+    return tostring(first)
+  end
+  return first .. "-" .. last
+end
+
+-- The comments as text for the revise agent's prompt. Every field is a person's text and is untrusted: it is cut, cleaned of control
+-- characters, and each of its lines starts with "| ", so a line a person wrote cannot pass for one of this
+-- text's own. A header line `comment-id=<id> kind=<kind> lines=<range>` starts each comment.
+function delivery.render_comments(comments)
+  local out = {}
+  for _, comment in ipairs(comments) do
+    local function quoted(label, text, max)
+      local cleaned = (regex.gsub(delivery.clean_text(text, max, "(empty)"), [[\s+\z]], ""))
+      out[#out + 1] = label
+      out[#out + 1] = (regex.gsub(cleaned, [=[(?m)^(.*)$]=], "| \\1"))
+    end
+    out[#out + 1] = "comment-id=" .. comment.id .. " kind=" .. comment.kind .. " lines=" .. line_range(comment) ..
+      (comment.requirement_id ~= nil and (" requirement=" .. comment.requirement_id) or "")
+    quoted("the lines it is about:", comment.quote, delivery.MAX_QUOTE_BYTES)
+    if comment.text ~= "" then
+      quoted("the comment:", comment.text, delivery.MAX_COMMENT_BYTES)
+    end
+    if comment.replacement ~= nil then
+      quoted("the text the person proposes in its place:", comment.replacement, delivery.MAX_REPLACEMENT_BYTES)
+    end
+    out[#out + 1] = ""
+  end
+  return table.concat(out, "\n")
+end
+
+-- Reads the revise agent's answer against the comments it was asked about (ADR-0092 section 7 step 4). Exactly one answer for each
+-- comment id: a missing, duplicate or unknown id, a verdict that is not applied, declined or answered, or an answer with no text
+-- is refused. An answer's text is cut to 1,024 bytes and cleaned of control characters (it is untrusted text
+-- that a gate and a terminal will show); the summary likewise to 2,048. It returns `{summary, answers}` with the answers in the
+-- comments' order, or nil and a message.
+-- @param value The decoded answer: {summary, answers}.
+-- @param comments The batch's comments.
+function delivery.validate_revision(value, comments)
+  if not is_object(value) then
+    return nil, "the revision must be an object"
+  end
+  local extra = unknown_key(value, REVISION_KEYS)
+  if extra then
+    return nil, "the revision has an unknown key " .. delivery.cut(tostring(extra), 40)
+  end
+  if type(value.summary) ~= "string" then
+    return nil, "the revision's summary must be a string"
+  end
+  if not is_list(value.answers) then
+    return nil, "the revision's answers must be a list"
+  end
+  local wanted = {}
+  for _, comment in ipairs(comments) do
+    wanted[comment.id] = true
+  end
+  local by_id = {}
+  for index, answer in ipairs(value.answers) do
+    if not is_object(answer) then
+      return nil, "answers[" .. index .. "] must be an object"
+    end
+    extra = unknown_key(answer, ANSWER_KEYS)
+    if extra then
+      return nil, "answers[" .. index .. "] has an unknown key " .. delivery.cut(tostring(extra), 40)
+    end
+    if type(answer.id) ~= "string" or not wanted[answer.id] then
+      return nil, "answers[" .. index .. "] answers " .. delivery.cut(tostring(answer.id), 40) .. ", which is not a comment of the batch"
+    end
+    if by_id[answer.id] ~= nil then
+      return nil, "comment " .. answer.id .. " has more than one answer"
+    end
+    if type(answer.verdict) ~= "string" or not VERDICTS[answer.verdict] then
+      return nil, "answers[" .. index .. "] verdict must be applied, declined or answered"
+    end
+    if type(answer.text) ~= "string" then
+      return nil, "answers[" .. index .. "] text must be a string"
+    end
+    local text = delivery.clean_text(answer.text, delivery.MAX_ANSWER_BYTES, "")
+    if text == "" then
+      return nil, "answers[" .. index .. "] has no text"
+    end
+    by_id[answer.id] = { id = answer.id, verdict = answer.verdict, text = text }
+  end
+  local ordered = {}
+  for index, comment in ipairs(comments) do
+    local answer = by_id[comment.id]
+    if answer == nil then
+      return nil, "comment " .. comment.id .. " has no answer"
+    end
+    ordered[index] = answer
+  end
+  return { summary = delivery.clean_text(value.summary, 2048, "(no summary)"), answers = array(ordered) }
+end
+
+-- The answers for a gate, one line each (`- c1 [applied] replace lines 3: the text`), in at most @p limit bytes. An answer's text
+-- is one line of at most 300 bytes; when the lines do not fit, the last line says how many answers are not shown. @p comments is the
+-- batch's comments, for the kind and the lines of each. The text of an answer is cleaned by validate_revision.
+function delivery.render_answers(answers, comments, limit)
+  local by_id = {}
+  for _, comment in ipairs(comments) do
+    by_id[comment.id] = comment
+  end
+  local lines = {}
+  local used = 0
+  local shown = 0
+  for _, answer in ipairs(answers) do
+    local comment = by_id[answer.id]
+    local where = comment ~= nil and (comment.kind .. " lines " .. line_range(comment)) or "?"
+    local line = "- " .. answer.id .. " [" .. answer.verdict .. "] " .. where .. ": " ..
+      delivery.cut((regex.gsub(answer.text, [[\s+]], " ")), 300)
+    if used + #line + 1 > limit then
+      break
+    end
+    lines[#lines + 1] = line
+    used = used + #line + 1
+    shown = shown + 1
+  end
+  if shown < #answers then
+    lines[#lines + 1] = "... and " .. (#answers - shown) .. " more answers: centurion annotate list shows them all"
+  end
+  return table.concat(lines, "\n")
+end
+
+-- What changed between two versions of a spec, as a diff of the one region that differs: the lines both versions share at the start
+-- and at the end are left out, the lines of @p before_text between are `-` lines and those of @p after_text `+` lines, in at most
+-- @p limit bytes. It is not a minimal diff: two edits far apart show everything between them.
+function delivery.render_spec_change(before_text, after_text, limit)
+  local before = delivery.spec_lines(before_text)
+  local after = delivery.spec_lines(after_text)
+  local head = 0
+  while head < #before and head < #after and before[head + 1] == after[head + 1] do
+    head = head + 1
+  end
+  local tail = 0
+  while tail < #before - head and tail < #after - head and before[#before - tail] == after[#after - tail] do
+    tail = tail + 1
+  end
+  if head == #before and head == #after then
+    return "The specification did not change."
+  end
+  -- A pure insertion or deletion has an empty range on one side, which is named by the lines it adds or removes and not as a
+  -- range that runs backwards.
+  local label
+  if #before - tail == head then
+    label = "@@ lines " .. (head + 1) .. "-" .. (#after - tail) .. " added " ..
+      (head == 0 and "at the start" or ("after line " .. head)) .. " @@"
+  elseif #after - tail == head then
+    label = "@@ lines " .. (head + 1) .. "-" .. (#before - tail) .. " removed @@"
+  else
+    label = "@@ lines " .. (head + 1) .. "-" .. (#before - tail) .. " became " .. (head + 1) .. "-" .. (#after - tail) .. " @@"
+  end
+  local lines = { label }
+  for index = head + 1, #before - tail do
+    lines[#lines + 1] = "-" .. before[index]
+  end
+  for index = head + 1, #after - tail do
+    lines[#lines + 1] = "+" .. after[index]
+  end
+  return bounded(table.concat(lines, "\n"), limit)
+end
+
+-- Whether a revision changed @p spec_path and nothing else (ADR-0092 section 7 step 5): @p before and @p after are the workspace
+-- snapshots (wf.changes) taken either side of the revise agent. It returns true, or false and a message. A snapshot that is nil or
+-- was cut (its diff passed 32 KiB, or a path was cut) cannot show that nothing else changed, so it fails. Every file but the spec
+-- must be listed the same, with the same status and counts, and the diff must be the same once the spec's own section is gone, so
+-- a change to a file that was already changed before the revision shows. A file the spec stage changed besides the spec is not a
+-- failure while it stays as it was.
+function delivery.revision_in_bounds(before, after, spec_path)
+  if before == nil or after == nil then
+    return false, "the worktree could not be read either side of the revision"
+  end
+  if before.truncated or after.truncated then
+    return false, "a workspace snapshot was cut at its limits, so it cannot show that only " .. spec_path .. " changed"
+  end
+  local function others(snapshot)
+    local list = {}
+    for _, file in ipairs(snapshot.files) do
+      if file.path_truncated then
+        return nil
+      end
+      if file.path ~= spec_path then
+        list[#list + 1] = file.status .. " " .. file.path .. " +" .. file.added .. " -" .. file.removed
+      end
+    end
+    return table.concat(list, "\n")
+  end
+  local files_before = others(before)
+  local files_after = others(after)
+  if files_before == nil or files_after == nil then
+    return false, "a changed path was cut, so the snapshot cannot show that only " .. spec_path .. " changed"
+  end
+  if files_before ~= files_after then
+    return false, "the revision changed a file other than " .. spec_path
+  end
+  -- Take the spec's own section out of a diff: from its `diff --git` line to the next one, which stays.
+  local header = "diff --git a/" .. spec_path .. " b/" .. spec_path .. "\n"
+  local section = "(?ms)^" .. regex.escape(header) .. ".*?(^diff --git |\\z)"
+  local diff_before = regex.gsub(before.diff, section, "\\1")
+  local diff_after = regex.gsub(after.diff, section, "\\1")
+  if diff_before ~= diff_after then
+    return false, "the revision changed the text of a file other than " .. spec_path
+  end
+  return true
 end
 
 return delivery

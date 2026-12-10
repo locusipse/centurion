@@ -58,6 +58,7 @@ struct run_info {
 struct failure {
   std::string message_;
   exit_code   code_{exit_code::failure};
+  bool        settled_{}; ///< The engine refused the request as `conflict` or `invalid_state`.
 };
 
 template <typename T> using result = std::expected<T, failure>;
@@ -186,9 +187,11 @@ public:
     });
     if (!reply) {
       auto const& cause = reply.error();
-      return std::unexpected(failed(std::string{cause.message()}, cause.code() == engine::store::error_code::invalid_data
-                                                                      ? exit_code::usage
-                                                                      : exit_code::failure));
+      auto refused      = failed(std::string{cause.message()},
+                                 cause.code() == engine::store::error_code::invalid_data ? exit_code::usage : exit_code::failure);
+      refused.settled_ =
+          cause.code() == engine::store::error_code::conflict || cause.code() == engine::store::error_code::invalid_state;
+      return std::unexpected(std::move(refused));
     }
     return answered{.id_       = reply->value_.id_,
                     .run_id_   = reply->value_.run_id_,
@@ -265,7 +268,10 @@ public:
     }
     auto reply = _daemon.call("interaction.answer", *request);
     if (!reply) {
-      return std::unexpected(client_failure(reply.error()));
+      // The daemon reports a conflict and an illegal state alike as `conflict`.
+      auto refused     = client_failure(reply.error());
+      refused.settled_ = reply.error().code() == engine::client::error_code::conflict;
+      return std::unexpected(std::move(refused));
     }
     auto doc = engine::json::document::parse(*reply);
     if (!doc) {
@@ -676,6 +682,52 @@ auto settle_gate(engine::cli::arguments const& args, engine::commands::context& 
   return exit_code::ok;
 }
 
+// The test seam of `set_run_access_wrapper`.
+run_access_wrapper run_access_wrap;
+
+// The annotate commands' view of a run: the gate commands' own source, over the daemon or this process.
+class access_over_source final : public run_access {
+  std::unique_ptr<source> _from;
+
+public:
+  explicit access_over_source(std::unique_ptr<source> from) : _from(std::move(from)) {
+  }
+
+  auto owns(std::string_view run) -> std::expected<bool, std::string> override {
+    auto info = _from->run(run);
+    if (!info) {
+      return std::unexpected(info.error().message_);
+    }
+    return info->has_value();
+  }
+
+  auto questions(std::string_view run) -> std::expected<std::vector<tree_question>, std::string> override {
+    auto found = in_tree(*_from, run);
+    if (!found) {
+      return std::unexpected(found.error().message_);
+    }
+    auto out = std::vector<tree_question>{};
+    for (auto& item : *found) {
+      if (item.type_ == "question") {
+        out.push_back({.id_ = std::move(item.id_), .run_id_ = std::move(item.run_id_), .prompt_ = std::move(item.prompt_)});
+      }
+    }
+    return out;
+  }
+
+  auto answer(std::string_view interaction, std::string_view text, std::string_view key)
+      -> std::expected<answer_outcome, answer_failure> override {
+    auto done = _from->answer(interaction, text, key);
+    if (!done) {
+      return std::unexpected(answer_failure{.message_ = std::move(done.error().message_), .settled_ = done.error().settled_});
+    }
+    return answer_outcome{.run_id_   = std::move(done->run_id_),
+                          .replayed_ = done->replayed_,
+                          .achieved_ = done->achieved_,
+                          .released_ = done->released_};
+  }
+};
+
 } // namespace
 
 /// @cond implementation
@@ -738,11 +790,117 @@ auto write_settlement(engine::json::writer& out, gate_state const& state) -> voi
   out.key("settled_at_ms").value(state.settlement_->settled_at_ms_).end_object();
 }
 
+// Reads the settlement of @p state's gate, and the answer it names, into @p state; the status becomes @p settled when the
+// store holds one. The same read serves `gate list` and `gate list --recorded`.
+auto read_settlement(store::database& connection, gate_state& state, std::string_view settled) -> std::optional<failure> {
+  auto const& gate       = state.gate_;
+  auto        settlement = store::get_gate_settlement(connection, gate.run_id_, gate.gate_run_id_, gate.gate_key_);
+  if (!settlement) {
+    return failed(std::string{settlement.error().message()});
+  }
+  if (!*settlement) {
+    return std::nullopt;
+  }
+  state.status_     = std::string{settled};
+  state.settlement_ = **settlement;
+  if (auto const& answer_id = state.settlement_->content_.answer_id_) {
+    auto answer = store::get_gate_answer(connection, gate.run_id_, gate.gate_run_id_, gate.gate_key_, *answer_id);
+    if (!answer) {
+      return failed(std::string{answer.error().message()});
+    }
+    state.answer_ = std::move(*answer);
+  }
+  return std::nullopt;
+}
+
+// One gate's fields in `centurion.gates.v1`.
+auto write_gate(engine::json::writer& out, gate_state const& state) -> void {
+  out.begin_object()
+      .key("run_id")
+      .value(std::string_view{state.gate_.gate_run_id_})
+      .key("key")
+      .value(std::string_view{state.gate_.gate_key_})
+      .key("name")
+      .value(std::string_view{state.gate_.content_.name_})
+      .key("summary")
+      .value(std::string_view{state.gate_.content_.summary_})
+      .key("answers")
+      .begin_array();
+  for (auto const& answer : state.gate_.content_.answers_) {
+    out.value(std::string_view{answer});
+  }
+  out.end_array().key("opened_at_ms").value(state.gate_.opened_at_ms_).key("status").value(std::string_view{state.status_});
+  if (!state.interaction_.empty()) {
+    out.key("interaction_id").value(std::string_view{state.interaction_});
+  }
+  if (state.settlement_) {
+    write_settlement(out, state);
+  }
+  out.end_object();
+}
+
+// `gate list ROOT --recorded`: the gates the store holds for the root run ROOT, read through the store alone. ROOT is used as
+// it is as the key the rows are recorded under (a child run id lists nothing); nothing resolves it, and no engine database,
+// daemon or runtime is opened. A gate with no recorded settlement is `open` (the store does not know whether its question is
+// still pending), and the engine's interaction ids are not part of the answer.
+auto gate_list_recorded(std::string_view root, engine::commands::context& invocation) -> exit_code {
+  auto const where = store::environment_location(invocation.options_.database_.path_);
+  if (!where) {
+    return fail(invocation, failed("no store configured: the database is in memory and CENTURION_STORE is not set"));
+  }
+  auto recorded = store::open_reader(*where, store::identity_of(invocation.options_.database_.path_));
+  if (!recorded) {
+    invocation.err_ << "error: " << display(recorded.error().message()) << '\n';
+    return store_exit_code(recorded.error());
+  }
+  if (*recorded && !(*recorded)->warning_.empty()) {
+    invocation.err_ << "warning: " << display((*recorded)->warning_) << '\n';
+  }
+  auto states = std::vector<gate_state>{};
+  if (*recorded) {
+    auto rows = store::list_gates((*recorded)->connection_, root);
+    if (!rows) {
+      return fail(invocation, failed(std::string{rows.error().message()}));
+    }
+    for (auto& gate : *rows) {
+      auto state = gate_state{
+          .gate_ = std::move(gate), .status_ = "open", .interaction_ = {}, .settlement_ = std::nullopt, .answer_ = std::nullopt};
+      if (auto const refused = read_settlement((*recorded)->connection_, state, "settled")) {
+        return fail(invocation, *refused);
+      }
+      states.push_back(std::move(state));
+    }
+  }
+  if (invocation.json_) {
+    auto out = engine::json::writer{};
+    out.begin_object().key("format").value("centurion.gates.v1").key("root_run_id").value(root).key("gates").begin_array();
+    for (auto const& state : states) {
+      write_gate(out, state);
+    }
+    out.end_array().key("other_interactions").begin_array().end_array().end_object();
+    invocation.out_ << out.finish().value_or("{}") << '\n';
+    return exit_code::ok;
+  }
+  for (auto const& state : states) {
+    auto const& gate = state.gate_;
+    auto const  mark = state.settlement_ ? std::format("settled {}", state.settlement_->content_.decision_) : state.status_;
+    invocation.out_ << std::format("-  run {}  gate {}  {}   {}\n", gate.gate_run_id_, display(gate.content_.name_),
+                                   display(mark), display(gate.content_.summary_));
+  }
+  return exit_code::ok;
+}
+
 } // namespace
 
 auto gate_list(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
   auto const target = *args.value("run");
-  auto const where  = store::environment_location(invocation.options_.database_.path_);
+  if (args.flag("recorded")) {
+    if (target.empty()) {
+      return usage(invocation, "gate list --recorded takes a root run id");
+    }
+    return gate_list_recorded(target, invocation);
+  }
+  auto const where = store::environment_location(invocation.options_.database_.path_);
   if (!where) {
     return fail(invocation, failed("no store configured: the database is in memory and CENTURION_STORE is not set"));
   }
@@ -807,21 +965,8 @@ auto gate_list(engine::cli::arguments const& args, engine::commands::context& in
       state.status_      = "pending";
       state.interaction_ = hit->second->id_;
     } else if (*recorded) {
-      auto settlement = store::get_gate_settlement((*recorded)->connection_, gate.run_id_, gate.gate_run_id_, gate.gate_key_);
-      if (!settlement) {
-        return fail(invocation, failed(std::string{settlement.error().message()}));
-      }
-      if (*settlement) {
-        state.status_     = "settled";
-        state.settlement_ = **settlement;
-        if (auto const& answer_id = state.settlement_->content_.answer_id_) {
-          auto answer =
-              store::get_gate_answer((*recorded)->connection_, gate.run_id_, gate.gate_run_id_, gate.gate_key_, *answer_id);
-          if (!answer) {
-            return fail(invocation, failed(std::string{answer.error().message()}));
-          }
-          state.answer_ = std::move(*answer);
-        }
+      if (auto const refused = read_settlement((*recorded)->connection_, state, "settled")) {
+        return fail(invocation, *refused);
       }
     }
     states.push_back(std::move(state));
@@ -831,28 +976,7 @@ auto gate_list(engine::cli::arguments const& args, engine::commands::context& in
     out.begin_object().key("format").value("centurion.gates.v1").key("root_run_id").value(std::string_view{*root});
     out.key("gates").begin_array();
     for (auto const& state : states) {
-      out.begin_object()
-          .key("run_id")
-          .value(std::string_view{state.gate_.gate_run_id_})
-          .key("key")
-          .value(std::string_view{state.gate_.gate_key_})
-          .key("name")
-          .value(std::string_view{state.gate_.content_.name_})
-          .key("summary")
-          .value(std::string_view{state.gate_.content_.summary_})
-          .key("answers")
-          .begin_array();
-      for (auto const& answer : state.gate_.content_.answers_) {
-        out.value(std::string_view{answer});
-      }
-      out.end_array().key("opened_at_ms").value(state.gate_.opened_at_ms_).key("status").value(std::string_view{state.status_});
-      if (!state.interaction_.empty()) {
-        out.key("interaction_id").value(std::string_view{state.interaction_});
-      }
-      if (state.settlement_) {
-        write_settlement(out, state);
-      }
-      out.end_object();
+      write_gate(out, state);
     }
     out.end_array().key("other_interactions").begin_array();
     for (auto const* item : others) {
@@ -890,6 +1014,22 @@ auto gate_approve(engine::cli::arguments const& args, engine::commands::context&
 
 auto gate_reject(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
   return settle_gate(args, invocation, false);
+}
+
+auto open_run_access(engine::commands::context& invocation) -> std::expected<std::unique_ptr<run_access>, std::string> {
+  auto from = open_source(invocation);
+  if (!from) {
+    return std::unexpected(from.error().message_);
+  }
+  auto access = std::unique_ptr<run_access>{std::make_unique<access_over_source>(std::move(*from))};
+  if (run_access_wrap) {
+    access = run_access_wrap(std::move(access));
+  }
+  return access;
+}
+
+auto set_run_access_wrapper(run_access_wrapper wrapper) -> void {
+  run_access_wrap = std::move(wrapper);
 }
 
 auto steer(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {

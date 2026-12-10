@@ -1,6 +1,7 @@
 /// @file
 /// @brief Assembles the `centurion` command tree: the engine's command families over Centurion's runtime options,
-/// plus `version`, `run watch`, `gate`, `steer`, `delivery start`, `plan show`, `workspace history`, `pr show` and `review show`.
+/// plus `version`, `run watch`, `gate`, `steer`, `annotate`, `delivery start`, `plan show`, `workspace history`, `pr show` and
+/// `review show`.
 ///
 /// The engine's families (`db`, `bundle`, `script`, `run`, `interaction`, `serve`; engine ADR-0025 and its
 /// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. The
@@ -76,12 +77,107 @@ auto gate_approve(engine::cli::arguments const& args, engine::commands::context&
 /// @return The exit code.
 auto gate_reject(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
+/// @cond implementation
+/// One pending question in a run's tree, as the annotate commands read it.
+export struct tree_question {
+  std::string id_;     ///< The interaction.
+  std::string run_id_; ///< The run it belongs to.
+  std::string prompt_; ///< Its prompt.
+};
+
+/// What answering an interaction did.
+export struct answer_outcome {
+  std::string run_id_;     ///< The run the interaction belongs to.
+  bool        replayed_{}; ///< The request key had been used: the first outcome came back.
+  bool        achieved_{}; ///< The same answer was already there: this request settled nothing.
+  bool        released_{}; ///< The run became runnable.
+};
+
+/// Why an answer failed.
+export struct answer_failure {
+  std::string message_; ///< What the engine or the daemon said.
+  bool settled_{};      ///< The engine refused it as `conflict` or `invalid_state`: another answer settled the interaction, or it
+                        ///< expired or was cancelled.
+};
+
+/// What the annotate commands read of a run and settle: the daemon that serves the database over its socket, or the runtime
+/// in this process, as the gate commands do. Every call is as the invocation's principal, and a run it does not own is absent.
+export class run_access {
+public:
+  virtual ~run_access() = default;
+  /// Whether the principal owns the run.
+  /// @param run The run identifier.
+  /// @return Whether it exists for the principal, or a message.
+  virtual auto owns(std::string_view run) -> std::expected<bool, std::string> = 0;
+  /// The pending questions in the run's tree: the run itself and every descendant.
+  /// @param run The run identifier.
+  /// @return The questions, or a message.
+  virtual auto questions(std::string_view run) -> std::expected<std::vector<tree_question>, std::string> = 0;
+  /// Answers one interaction by its id.
+  /// @param interaction The interaction identifier.
+  /// @param text The answer text.
+  /// @param key The request key: a repeat with the same key and text replays the first outcome.
+  /// @return What the answer did, or a message.
+  virtual auto answer(std::string_view interaction, std::string_view text, std::string_view key)
+      -> std::expected<answer_outcome, answer_failure> = 0;
+};
+
+/// Opens the run access the invocation reaches: the daemon that serves its database, else this process.
+/// @param invocation The database, principal and output streams.
+/// @return The access, or a message.
+auto open_run_access(engine::commands::context& invocation) -> std::expected<std::unique_ptr<run_access>, std::string>;
+
+/// What wraps the access `open_run_access` opens. A seam for tests, which use it to settle a gate between two calls of a command.
+export using run_access_wrapper = std::function<std::unique_ptr<run_access>(std::unique_ptr<run_access>)>;
+
+/// Sets the wrapper `open_run_access` applies to the access it opens, or none when empty. For tests only; not thread-safe.
+/// @param wrapper The wrapper.
+export auto set_run_access_wrapper(run_access_wrapper wrapper) -> void;
+/// @endcond
+
 /// Records a steering note in Centurion's store and sends the run the `centurion.steer` signal with the note's id, in-process
 /// (ADR-0094 section 6).
 /// @param args The run, the note and `--key`.
 /// @param invocation The database, principal and output streams.
 /// @return The exit code.
 auto steer(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Shows the latest spec version a run recorded in Centurion's store, numbered (`annotate show`, ADR-0092 section 6).
+/// @param args The run and `--conductor`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto annotate_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Drafts one comment on the latest spec version in the store, kept on this machine (`annotate add`).
+/// @param args The run, `--conductor`, `--lines`, `--kind`, `--text`, `--with` and `--requirement`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto annotate_add(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Lists the drafts, then the batches sent and the answers recorded (`annotate list`).
+/// @param args The run.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto annotate_list(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Removes one draft (`annotate drop`).
+/// @param args The run and the draft's id.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto annotate_drop(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Sends the drafts as one batch and answers the pending revise gate (`annotate send`).
+/// @param args The run.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto annotate_send(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Shows everything Centurion's store holds of a run's spec: versions, comment batches and answers (`annotate history`), as
+/// the contract `centurion.spec.v1` with `--json`. It reads the store without migrating and needs no daemon.
+/// @param args The run.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code: 0 also when nothing is recorded, 1 when no store is configured, 2 for a store it cannot read.
+auto annotate_history(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// The run budget of a delivery run (ADR-0091 section 2): a 24-hour deadline, 4096 attempts, 16 MiB of input, result and
 /// evidence, a 256 MiB effect log and 4 live attempts. Only `delivery start` applies it; no runtime default changes.
