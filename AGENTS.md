@@ -38,9 +38,11 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | The delivery conductor's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Spec: pull request and review show](docs/spec.md#pull-request-and-review-show), [ADR-0096](docs/adr/0096-delivery-records-in-the-store.md) (proposed) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
+| How-to guides: authoring, watching runs, commenting on a spec, Centurion's store, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
+| What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
-| Dated point-in-time assessments (history) | [docs/assessments/](docs/assessments/) |
+| Dated point-in-time assessments (history) | product-workbench's [records/centurion/](https://github.com/locusipse/product-workbench/tree/main/records/centurion) |
 | Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md) |
 
 Register every new README or spec in this table or from a linked document.
@@ -155,7 +157,7 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   repository; behaviour to [docs/spec.md](docs/spec.md); construction to
   [docs/architecture.md](docs/architecture.md); decisions to ADRs. A step's
   status flips in products, in a pull request linked to the one here.
-- **Git.** Branch by intent (`feat/`, `fix/`, `docs/`, `chore/`), never commit
+- **Git.** Name branches as the git rules below say, never commit
   to `main`, open draft pull requests; the owner merges. Conventional commit
   subjects, signed off (`git commit -s`). Bug fixes start with a failing test
   committed first, its subject starting `Red test:`
@@ -173,7 +175,7 @@ Codex login. It copies only the auth cache into the guest. If there is
 no usable cache, approve the device code in your browser while the
 command runs. The guest's in-memory home loses its login on stop.
 
-For the separate authenticated Codex exec qualification, use the [Codex exec guest procedure](README.md#run-codex-exec-through-impulsor).
+For the separate authenticated Codex exec qualification, use the [Codex exec guest procedure](docs/guides/codex-exec.md).
 
 ## Build and verify
 
@@ -199,4 +201,4 @@ database resolution agrees with the engine's. They run in both presets. SQLFluff
 Run both `make test-all` and `make test PRESET=asan` before reporting work
 done. `make fmt` formats; `make cpp-lint` is advisory. The toolchain is the
 engine's: LLVM clang 23+ with its libc++ modules, CMake 4.5+ and Ninja (engine
-[docs/toolchain.md](https://github.com/locusipse/centurion-engine/blob/master/docs/toolchain.md)).
+[docs/toolchain.md](https://github.com/locusipse/centurion-engine/blob/main/docs/toolchain.md)).

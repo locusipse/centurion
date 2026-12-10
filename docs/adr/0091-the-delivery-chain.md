@@ -540,7 +540,7 @@ the stage might not fit, so an engine limit never ends the run first.
 |---|---|---|
 | Spend | The recorded `cost_usd` each stage returns, so replay repeats it; a stage that failed counts its worst case | Its calls at `max_call_usd` (build: `2 * (1 + fix_rounds)` per step; review: one per lens) |
 | Attempts | The worst case of every stage that ran, against `attempt_budget`, with `delivery.PATH_READ_ATTEMPTS` (2) always held back | `delivery.step_attempts` per step and `delivery.CONDUCTOR_ATTEMPTS` (4) for the conductor's own snapshots and commit around each stage |
-| Child runs | One per stage and one per lens, against the engine's fixed ceiling of 64 over the tree's life ([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)) | build 1, review `1 + lenses`, decide 1, spec 1, plan 1 |
+| Child runs | One per stage and one per lens, against the engine's fixed ceiling of 64 over the tree's life ([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0015-child-workflows-and-fan-out.md)) | build 1, review `1 + lenses`, decide 1, spec 1, plan 1 |
 
 The worst case of spend is pessimistic on purpose: a build of two steps with one fix
 round is eight calls, 4 USD at 0.5 USD a call, so a small budget escalates before
@@ -588,7 +588,7 @@ would fall through to the code after it.
 
 ### 6. Bounds and the security model
 
-- Narrowing a child's grants drops capabilities but not limits ([engine ADR-0030](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0030-capabilities-and-grants-on-the-run.md)).
+- Narrowing a child's grants drops capabilities but not limits ([engine ADR-0030](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0030-capabilities-and-grants-on-the-run.md)).
   A read-only review and git only through `centurion.commit@1` are rules of
   reviewed Lua, not of the engine.
 - Checks run code the agent wrote, on the host, as Centurion's user, with the

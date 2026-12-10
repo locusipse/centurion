@@ -240,10 +240,10 @@ As of 2026-12-05 the workflow engine lives in
 Centurion consumes ([ADR-0058](0058-centurion-consumes-centurion-engine.md),
 [architecture](../architecture.md#boundary-with-the-engine)). The decisions
 below governed engine code that moved there
-([extraction plan §3](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md)).
+([extraction plan §3](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md)).
 They stay accepted for the embedded copy, which ADR-0058 removed from `main`
 (it is at the tag `legacy/daemon-final`); new engine decisions are made by
-[engine ADRs](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md),
+[engine ADRs](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md),
 not here. The files themselves are unchanged.
 
 | Centurion ADR | Topic | Engine home |

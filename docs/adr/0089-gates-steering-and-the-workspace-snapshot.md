@@ -27,12 +27,12 @@ What the engine already offers, and this ADR builds on without changing:
    it. An interaction that expires ends with a bare `interaction_expired`.
 2. `workflow.receive` takes the oldest signal of a name from the run's inbox,
    and with `timeout_ms = 0` returns at once
-   ([engine ADR-0022](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0022-signals.md)).
+   ([engine ADR-0022](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0022-signals.md)).
    `run signal` and `runtime::signal` send one.
 3. Every outside write carries a request key, and the engine's request ledger
    records the key with the principal
-   ([engine ADR-0002](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0002-engine-owned-request-idempotency.md),
-   [ADR-0003](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0003-generic-run-ownership.md)).
+   ([engine ADR-0002](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0002-engine-owned-request-idempotency.md),
+   [ADR-0003](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0003-generic-run-ownership.md)).
 4. The run deadline is absolute. It is set at start and checked when an
    activity is claimed. Time spent in `waiting_user` counts against it.
 5. The engine's own `interaction answer` and `run signal` commands, which the

@@ -11,8 +11,8 @@ here and links the documents that hold the detail of one area
 - How it is built: [architecture.md](architecture.md).
 - Why a choice was made: [the ADR index](adr/README.md).
 - The engine's own behaviour (replay, runs, activities, bundles, the Lua host
-  surface): [centurion-engine](https://github.com/locusipse/centurion-engine/blob/master/docs/architecture.md)
-  and its [ADRs](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md).
+  surface): [centurion-engine](https://github.com/locusipse/centurion-engine/blob/main/docs/architecture.md)
+  and its [ADRs](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md).
 
 Sections marked **Planned** describe behaviour that is decided and not built.
 What is built today is in [Implementation status](#implementation-status).
@@ -39,9 +39,9 @@ Status (2026-12-07).
 
 | Capability | Status | Reference |
 |---|---|---|
-| Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
+| Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md) phase P5 |
 | The `centurion` command: the engine's command families over Centurion's runtime options, plus `version`, `run watch`, `gate`, `steer`, `annotate` and `delivery start` | Done (2026-12-05). It registers `centurion.agent@1` and `agent.run` ([ADR-0085](adr/0085-the-agent-activity.md)), and `centurion.check@1`, `process.exec` and `clock` ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)) (2026-12-08), and `centurion.commit@1` and `delivery start` ([ADR-0091](adr/0091-the-delivery-chain.md), proposed) | [The centurion command](#the-centurion-command) |
-| Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md#lua-activities) |
+| Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md#lua-activities) |
 | Process-execution and clock capabilities, and the `centurion.check@1` and `centurion.commit@1` activities (Centurion) | Built and registered in the general `centurion` command (2026-12-08; the commit activity 2026-12-09, proposed): run a granted build or test command in a worktree, with grants checked at start. A grant may name the calling root run's own worktree, checked against the repository on every call ([ADR-0091](adr/0091-the-delivery-chain.md), proposed). No replay substitute, no resource ceilings, no contained execution. The contract is ADR-0087, accepted. | [Process execution and the clock](#process-execution-and-the-clock), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (accepted), [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted) |
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
@@ -53,7 +53,7 @@ Status (2026-12-07).
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
 | Eval framework: `<name>_eval.lua` beside the code, `centurion eval` | Planned; proposed | [ADR-0061](adr/0061-lua-evals-beside-the-code.md) (proposed) |
 | Tool definition shape and `workspace.read_file.v1` | Partial | ADR-0020; daemon-bound, not yet an engine activity ([architecture](architecture.md#tool-calls-from-the-daemon-era)) |
-| Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](assessments/2026-12-05-pr-21-process-supervision.md). |
+| Write and exec tools in a sandbox | Planned | ADR-0040 (accepted; no code on `main`). An uncontained command runner exists on unmerged PR #21; see the [assessment](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md). |
 | Lua loop framework | Planned | — |
 | `centuriond` on the engine: in-process, on demand with idle cooldown, long-running | Planned | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7; engine ADR-0014 (transport) and an engine ADR for the on-demand lifecycle; [architecture](architecture.md#centuriond-and-transport) |
 | Run-event stream, TUI, web run page | Local TUI and Explorer read the daemon history. Workers can publish captured stdout and stderr for an attempt. The Explorer link action adds run or event evidence to the CI job summary. General pushed activity progress remains planned. | [Live view](#live-view), [ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md) |
@@ -87,7 +87,7 @@ Centurion's activities. It adds `version`, [`run watch`](#live-view), the [`gate
   of `:memory:` with no `CENTURION_STORE` has no store: a write fails
   `store_unavailable`. Back up both files.
 - The commands are documented once, in the engine's
-  [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md).
+  [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md).
 - Centurion's own commands, such as `centurion eval` and
   `centurion run metrics`, are **planned**
   ([ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md),
@@ -131,7 +131,7 @@ activities.
 ## Capabilities and grants
 
 The engine interface is engine ADR-0030
-([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)).
 Centurion's side is [ADR-0063](adr/0063-effects-reach-the-world-through-granted-capabilities.md).
 
 - **A capability is the native C++ part.** Capabilities are the only code
@@ -441,8 +441,8 @@ ADR holds the contract, the bounds and the reasons.
   launching again. Replay re-evaluates the workflow and launches nothing.
 - **The worktree** is one per root run, shared by its child runs, under
   `CENTURION_WORKTREES` (else `$HOME/.local/state/centurion/worktrees`), and is
-  never removed automatically. The README's
-  [procedure](../README.md#run-the-agent-activity) installs a bundle, runs it,
+  never removed automatically. The agent activity guide's
+  [procedure](guides/agent-activity.md) installs a bundle, runs it,
   reads the effect log, finds the worktree and removes it, and holds the
   documented live smoke command, which has not been run.
 - **Tests.** The command-tree tests run it end to end with
@@ -878,7 +878,7 @@ Centurion refused (exit 2) while an older one is read as it is. A root can have 
 ## Lua activities and retries
 
 The engine surface is engine ADR-0031
-([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)).
 Centurion's retry rules are [ADR-0064](adr/0064-capability-call-retries-and-memoization.md).
 
 - **Lua activities exist.** As in Temporal, an activity is where
@@ -941,7 +941,7 @@ Safety of an agent-written Lua activity:
 ## The effect log
 
 The engine side is engine ADR-0032
-([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)).
 
 - **A capability records itself.** Calling a capability logs its input and
   output automatically. No activity author has to remember to log.
@@ -1526,9 +1526,9 @@ private).
   caching both lean on it.
 - Where does rate limiting live? One option is a generic keyed limiter in the
   engine, with Centurion mapping keys to providers. Related engine mechanisms:
-  capacity lanes ([ADR-0017](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0017-claim-only-what-a-lane-can-take.md);
+  capacity lanes ([ADR-0017](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0017-claim-only-what-a-lane-can-take.md);
   concurrency, not rate) and exclusive keys
-  ([ADR-0023](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0023-deduplicated-starts-and-exclusive-keys.md);
+  ([ADR-0023](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0023-deduplicated-starts-and-exclusive-keys.md);
   accepted, not built).
 - Can the engine start a linked new run for an amendment that changes the
   loop's shape? History rollover is a listed engine gap.
@@ -1575,10 +1575,10 @@ private).
   `centurion eval` (proposed).
 - [engine.md](engine.md): the engine pin, the build and the one dependency
   set.
-- The engine's [cli.md](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md),
-  [protocol.md](https://github.com/locusipse/centurion-engine/blob/master/docs/protocol.md)
-  and [data-model.md](https://github.com/locusipse/centurion-engine/blob/master/docs/data-model.md).
-- [The assessment of pull request #21](assessments/2026-12-05-pr-21-process-supervision.md):
+- The engine's [cli.md](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md),
+  [protocol.md](https://github.com/locusipse/centurion-engine/blob/main/docs/protocol.md)
+  and [data-model.md](https://github.com/locusipse/centurion-engine/blob/main/docs/data-model.md).
+- [The assessment of pull request #21](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md):
   a dated assessment of the process-supervision branch (history).
 
 A completed headless vendor response can contribute measured tokens and cost to the session receipt. Readers find the numeric fields in `model_usage` on the recorded capability output. Missing fields are unmeasured. See [ADR-0076](adr/0076-publish-vendor-usage-in-session-receipts.md) for vendor-specific accounting.
