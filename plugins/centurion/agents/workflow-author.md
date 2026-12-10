@@ -36,6 +36,10 @@ a live call is the operator's decision.
 
 For agent calls and fan-out, use the workflow library, `require("centurion.workflow")`
 ([Lua reference](../skills/author-workflow/references/lua.md#the-workflow-library)).
+A Claude Code workflow script that is to become a bundle is translated, not rewritten, with the
+[translation reference](../skills/author-workflow/references/translation.md); its list of unsupported constructs says what must change by hand, and its `meaning_changes`
+list says what a faithful translation still does differently. Review that list with the grant before install, and
+never give `Edit` or `Write` to a call that reads another agent's output.
 `wf.parallel` takes thunks, functions that return a prompt and an options
 table and never call `wf.agent`. The options are `model`, `effort`, `tools`,
 `system`, `schema`, `max_budget_usd` and `deadline_ms`, which go to the call,

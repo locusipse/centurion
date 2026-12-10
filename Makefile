@@ -36,10 +36,15 @@ test: build
 	scripts/check-test-discovery.sh $(PRESET)
 
 # Integration suites are labelled "integration"; add their run here once the
-# first suite exists so the full gate covers them.
+# first suite exists so the full gate covers them. The translator's run test is
+# required here: CENTURION_REQUIRE_RUN=1 makes a missing binary or fake claude a
+# failure. It runs only in this target, never in `make test`, so it runs against
+# the asan binary only with `make test-all PRESET=asan` (ADR-0090 section 12).
 test-all: test fmt-check doc-lint sql-lint
 	scripts/test-codex-guest-login.sh
 	python3 scripts/test-attempt-output.py
+	CENTURION_BIN=$(CURDIR)/$(BUILD_DIR)/bin/centurion CENTURION_REQUIRE_RUN=1 \
+	  python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py
 
 fmt: $(BUILD_DIR)/build.ninja
 	cmake --build --preset $(PRESET) --target format
