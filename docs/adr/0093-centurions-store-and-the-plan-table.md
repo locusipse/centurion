@@ -54,7 +54,7 @@ capability and activity surface.
 
 ### 1. Layout
 
-> **Amended, if accepted:** the last bullet's grep sentence is enforced by the boundary test of the delivery chain's step S7 ([ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed)), run by `make test-all`.
+> **Amended, if accepted:** the last bullet's grep sentence is enforced by the boundary test `scripts/check-boundary.py` ([ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed)), run by `make test-all`.
 
 - The module `centurion.store` lives in `src/store/`, a domain layer. Its
   dependencies are `centurion_engine::store_sqlite` and

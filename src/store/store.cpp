@@ -501,27 +501,46 @@ auto migrate(database& target) -> std::expected<void, error> {
   if (!set) {
     return std::unexpected(from_migrator(set.error()));
   }
-  auto ran = set->run(target);
-  if (!ran) {
-    if (is_skew(ran.error())) {
+  // Openers of a fresh file race: each migration is its own transaction, so another opener can apply the one this
+  // opener is about to run (its script then fails on tables that exist) or hold the write lock for longer than the busy
+  // timeout. Every lost race leaves at least one more version applied, so the migrator is run again, re-reading the
+  // version table, until every migration shows applied or the deadline passes. Skew is final and is never retried.
+  constexpr auto deadline = std::chrono::seconds{30};
+  auto const     give_up  = std::chrono::steady_clock::now() + deadline;
+  auto           attempts = 0;
+  auto           last     = std::string{};
+  for (;;) {
+    ++attempts;
+    auto ran = set->run(target);
+    if (!ran && is_skew(ran.error())) {
       return std::unexpected(from_migrator(ran.error()));
     }
-    // Another opener of a fresh file may have applied the version between our read of the version table and our write.
-    ran = set->run(target);
     if (!ran) {
-      return std::unexpected(from_migrator(ran.error()));
+      last = std::string{ran.error().message()};
     }
-  }
-  auto status = set->status(target);
-  if (!status) {
-    return std::unexpected(from_migrator(status.error()));
-  }
-  for (auto const& migration : *status) {
-    if (!migration.applied_) {
-      return std::unexpected(error(error_code::migration_failed, std::format("migration {} is not applied", migration.version_)));
+    // Success is what the version table says, not what this opener did: the others may have applied the rest.
+    auto status = set->status(target);
+    if (status) {
+      auto const missing = std::ranges::find_if(*status, [](auto const& migration) { return !migration.applied_; });
+      if (missing == status->end()) {
+        return {};
+      }
+      if (ran) {
+        last = std::format("migration {} is not applied after a run that reported success", missing->version_);
+      }
+    } else if (is_skew(status.error())) {
+      return std::unexpected(from_migrator(status.error()));
+    } else {
+      last = std::string{status.error().message()};
     }
+    if (std::chrono::steady_clock::now() >= give_up) {
+      return std::unexpected(error(error_code::migration_failed,
+                                   std::format("the store did not finish migrating after {} attempts in {} seconds: {}", attempts,
+                                               deadline.count(), last)));
+    }
+    // A short, uneven pause keeps openers that lost together from colliding again.
+    std::this_thread::sleep_for(std::chrono::milliseconds{1 + (attempts * 7) % 23});
   }
-  return {};
 }
 
 auto identity_of(std::filesystem::path const& engine_database) -> std::string {

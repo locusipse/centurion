@@ -1978,12 +1978,17 @@ TEST_CASE("an interaction that is not a gate is listed as such and never answere
   auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"plain"})"));
   auto const run     = text_field(waiting, "/id");
   auto const plain   = only_gate(bench);
-  auto const listed  = parsed(bench.cli({"--json", "gate", "list", run}));
+  // No gate is recorded: an empty list is a normal state of an existing run, so it exits 0 (ADR-0094 section 7).
+  auto const empty = bench.cli({"--json", "gate", "list", run});
+  CHECK(empty.code_ == 0);
+  auto const listed = parsed(empty);
   CHECK_FALSE(listed.root().at_pointer("/gates/0").has_value());
   CHECK(text_field(listed, "/other_interactions/0/id") == plain.id_);
   CHECK(text_field(listed, "/other_interactions/0/run_id") == run);
   CHECK(text_field(listed, "/other_interactions/0/type") == "question");
-  CHECK(bench.cli({"gate", "list", run}).out_.contains("not a gate (question)   plain question"));
+  auto const text = bench.cli({"gate", "list", run});
+  CHECK(text.code_ == 0);
+  CHECK(text.out_.contains("not a gate (question)   plain question"));
   auto const refused = bench.cli({"gate", "approve", plain.id_});
   INFO(refused.out_ << refused.err_);
   CHECK(refused.code_ == 2);

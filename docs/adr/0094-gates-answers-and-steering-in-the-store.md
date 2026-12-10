@@ -211,8 +211,13 @@ by_principal, request_key))`. `run_id` is the root. `note_id` is a fresh UUID.
 - Both keep the engine's ownership walk. The JSON shapes are contracts: a
   change is a new format value and an ADR.
 
-Exit codes: 0 found, 1 nothing recorded or no store, 2 usage, version skew or
-store mismatch.
+Exit codes: 0 the run exists and its gates are listed, 1 no store configured,
+the run not found (or not the principal's) or a read error, 2 usage, version
+skew or store mismatch. A run with no recorded gate, and a store file that does
+not exist yet, are a normal state, not a failure: the command prints no gate
+line (JSON: `"gates": []`) and exits 0, so a script can poll a run until its
+gates appear. This differs from `plan show`, `workspace history`, `pr show` and
+`review show`, which fetch one record and exit 1 when it is not there.
 
 ### 8. Bounds
 

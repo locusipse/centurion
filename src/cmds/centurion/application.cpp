@@ -213,8 +213,8 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
   auto const gate_option =
       engine::cli::option_spec{.name_ = "gate", .help_ = "with a run: the gate's name, to pick one of several"};
   for (auto command :
-       {engine::cli::command{.path_        = {"gate", "list"},
-                             .help_        = "list the pending gates in a run's tree (--json for JSON)",
+       {engine::cli::command{.path_ = {"gate", "list"},
+                             .help_ = "list the gates in a run's tree from the store; an empty list exits 0 (--json for JSON)",
                              .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
                              .handler_     = engine::commands::bind(base, gate_list)},
         engine::cli::command{.path_        = {"gate", "approve"},
