@@ -691,6 +691,26 @@ auto gate_reference(std::string_view key) -> std::string {
   return std::format("{}{}", gate_reference_prefix, key);
 }
 
+auto engine_run_visibility(engine::commands::context& invocation, std::string_view run)
+    -> std::expected<run_visibility, std::string> {
+  auto const& database  = invocation.options_.database_.path_;
+  auto const  in_memory = database == ":memory:" || database.string().starts_with("file:");
+  auto        error     = std::error_code{};
+  // A daemon, or an engine database that exists: nothing here creates the engine's file.
+  if (!engine::transport::served_by(database) && (in_memory || !std::filesystem::exists(database, error))) {
+    return run_visibility::unreachable;
+  }
+  auto from = open_source(invocation);
+  if (!from) {
+    return std::unexpected(from.error().message_);
+  }
+  auto info = (*from)->run(run);
+  if (!info) {
+    return std::unexpected(info.error().message_);
+  }
+  return *info ? run_visibility::visible : run_visibility::absent;
+}
+
 // The recorded state of one gate, for `gate list`.
 namespace {
 

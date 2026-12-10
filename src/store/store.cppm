@@ -427,6 +427,96 @@ export [[nodiscard]] auto get_steering_note(database& source, std::string_view r
 export [[nodiscard]] auto list_steering_notes(database& source, std::string_view run_id)
     -> std::expected<std::vector<stored_steering_note>, error>;
 
+/// The most bytes of a snapshot's label.
+export inline constexpr std::size_t max_snapshot_label_bytes = 128;
+/// The most bytes of the key a snapshot is recorded under.
+export inline constexpr std::size_t max_snapshot_key_bytes = 64;
+/// The most files a snapshot lists.
+export inline constexpr std::size_t max_snapshot_files = 256;
+/// The most bytes of one listed path.
+export inline constexpr std::size_t max_snapshot_path_bytes = 1024;
+/// The most bytes of a snapshot's file list in its canonical (JSON) form.
+export inline constexpr std::size_t max_snapshot_files_bytes = 32768;
+/// The most bytes of a snapshot's diff.
+export inline constexpr std::size_t max_snapshot_diff_bytes = 32768;
+
+/// One file a snapshot lists.
+export struct snapshot_file {
+  std::string   path_;                  ///< 1 to 1024 bytes of UTF-8.
+  char          status_{'M'};           ///< `A`, `M`, `D`, `T`, or `?` for an untracked file.
+  std::uint64_t added_{0};              ///< Lines added.
+  std::uint64_t removed_{0};            ///< Lines removed.
+  bool          path_truncated_{false}; ///< The path was cut at its bound.
+};
+
+/// A snapshot of a run's worktree (ADR-0095 section 1): what differs from where the worktree began.
+export struct workspace_snapshot {
+  std::string                label_;            ///< At most 128 bytes of UTF-8 without control characters; empty allowed.
+  std::string                base_commit_;      ///< 40 lowercase hex digits.
+  std::string                head_;             ///< 40 lowercase hex digits.
+  std::vector<snapshot_file> files_;            ///< At most 256 files.
+  std::string                diff_;             ///< At most 32768 bytes of UTF-8.
+  bool                       truncated_{false}; ///< Whether a bound cut the snapshot.
+};
+
+/// A snapshot as stored, with the identity it was written under.
+export struct stored_workspace_snapshot {
+  std::string        run_id_;         ///< The root run.
+  std::string        writer_run_id_;  ///< The run that made the call.
+  std::string        call_key_;       ///< The workflow's key for the call.
+  std::string        sha256_;         ///< The digest of the snapshot.
+  std::int64_t       recorded_at_ms_; ///< When it was first written, in milliseconds since the epoch.
+  workspace_snapshot content_;        ///< The snapshot.
+};
+
+/// Checks a snapshot: label, commits, files, diff and the bounds of each.
+/// @param value The snapshot.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(workspace_snapshot const& value) -> std::expected<void, error>;
+/// The canonical serialization of a snapshot: compact JSON with fixed key order. The digest is taken over it.
+/// @param value The snapshot.
+/// @return The text.
+export [[nodiscard]] auto canonical(workspace_snapshot const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`, in lowercase hexadecimal.
+/// @param value The snapshot.
+/// @return The digest.
+export [[nodiscard]] auto digest(workspace_snapshot const& value) -> std::string;
+
+/// What a write of a snapshot did.
+export struct snapshot_result {
+  stored_workspace_snapshot stored_;  ///< The snapshot the key holds: the one just written, or the first one written.
+  bool                      created_; ///< `false` when the key already held a snapshot, which is returned unchanged.
+};
+
+/// Records a snapshot under (@p run_id, @p writer_run_id, @p call_key) in one transaction. The first write wins: when the
+/// key already holds a snapshot, nothing changes and that snapshot comes back, whatever @p value holds.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The run that made the call.
+/// @param call_key The workflow's key for the call, 1 to 64 bytes.
+/// @param value The snapshot.
+/// @return The stored snapshot and whether this call wrote it, or `invalid_input` or `storage`.
+export [[nodiscard]] auto put_workspace_snapshot(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                                 std::string_view call_key, workspace_snapshot const& value)
+    -> std::expected<snapshot_result, error>;
+/// Reads one snapshot. A store without the table has nothing recorded.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The run that made the call.
+/// @param call_key The call's key.
+/// @return The snapshot, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_workspace_snapshot(database& source, std::string_view run_id, std::string_view writer_run_id,
+                                                 std::string_view call_key)
+    -> std::expected<std::optional<stored_workspace_snapshot>, error>;
+/// Lists the snapshots of a root run, oldest first, optionally those of one writer run.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The run that made the calls, or empty for every writer.
+/// @return The snapshots, or `storage`.
+export [[nodiscard]] auto list_workspace_snapshots(database& source, std::string_view run_id,
+                                                   std::optional<std::string_view> writer_run_id)
+    -> std::expected<std::vector<stored_workspace_snapshot>, error>;
+
 namespace detail {
 /// The embedded scripts, defined in a generated unit.
 /// @return The scripts.

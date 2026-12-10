@@ -1,6 +1,6 @@
 /// @file
 /// @brief Assembles the `centurion` command tree: the engine's command families over Centurion's runtime options,
-/// plus `version`, `run watch`, `gate`, `steer`, `delivery start` and `plan show`.
+/// plus `version`, `run watch`, `gate`, `steer`, `delivery start`, `plan show` and `workspace history`.
 ///
 /// The engine's families (`db`, `bundle`, `script`, `run`, `interaction`, `serve`; engine ADR-0025 and its
 /// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. The
@@ -102,6 +102,30 @@ auto delivery_start(engine::cli::arguments const& args, engine::commands::contex
 /// @return 0, 1 when no store is configured or nothing is recorded, 2 for a bad `--revision` or a store written by a
 ///         newer Centurion.
 auto plan_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// What the engine says of a run, for a command that reads the store alone but checks ownership when it can.
+enum class run_visibility : std::uint8_t {
+  unreachable, ///< No daemon serves the database and no engine database file exists: there is no engine to ask.
+  visible,     ///< The engine knows the run and the invocation's principal owns it.
+  absent,      ///< The engine does not know the run, or the principal does not own it (the engine treats both alike).
+};
+
+/// Asks the engine, through the daemon that serves the database or by opening the engine database in this process, whether
+/// the invocation's principal owns @p run. It opens nothing when neither a daemon nor an engine database file exists.
+/// @param invocation The database, principal and output streams.
+/// @param run The run's identifier.
+/// @return What the engine said, or the failure of an engine that is there but could not answer.
+auto engine_run_visibility(engine::commands::context& invocation, std::string_view run)
+    -> std::expected<run_visibility, std::string>;
+
+/// Lists the workspace snapshots recorded under a root run (`workspace history`, ADR-0095 section 3; `--json` is
+/// `centurion.workspace.v1`). It reads Centurion's store, and asks the engine only whether the principal owns the run, when
+/// an engine is reachable.
+/// @param args The root run, and `--run` (only the snapshots written by that run).
+/// @param invocation The database (which locates the store), the principal, `--json` and the output streams.
+/// @return 0 when snapshots are recorded, 1 when none are, no store is configured or the run is not the principal's, 2 for
+///         a store written by a newer Centurion.
+auto workspace_history(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// Opens Centurion's store for writing on behalf of a command (ADR-0094 section 0). The command migrates the store only when
 /// no daemon serves the database; otherwise it requires the store to be at this binary's version and fails

@@ -119,7 +119,8 @@ flowchart TD
     contract and the reader of the workspace snapshot
     ([ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md) section 7):
     the schemas and their digests, the validation of its `{repository}` limits
-    (through `agent_contract::repository_path`) and of the `{label}` input, the
+    (through `agent_contract::repository_path`) and of the `{label, key}` or
+    `{label, branch}` input, the
     caps (`encode`) and `snapshot`, which runs git with an explicit environment
     in a private index and object directory. It builds with or without the
     Impulsor session library. `centurion.host.workspace_capability` is the
@@ -127,7 +128,15 @@ flowchart TD
     repeats safely): it admits by the same provenance rule as `agent.run`, finds
     the root run's worktree with `agent_run::worktree_path` (the same directory the
     agent runner makes, and never creates it) and reads on a two-thread pool of its
-    own.
+    own. It takes the store's options as `store_capability` does
+    ([ADR-0095](adr/0095-workspace-snapshots-in-the-store.md)): it looks
+    for a snapshot under the call's key (a store reader, which never creates or
+    migrates), reads git only when there is none, and writes a successful
+    snapshot through `centurion.store` (first write wins), returning the
+    snapshot as the value and `{record, key, sha256}` as the recorded form. It
+    is the only writer of the kind. `centurion workspace history`
+    (`src/cmds/centurion/workspace.cpp`) reads the rows and asks the engine only
+    who owns the run.
   - `centurion.host.store_capability` (`src/host/store_capability.cppm`) is the
     `store.put` v1 capability ([ADR-0093](adr/0093-centurions-store-and-the-plan-table.md)
     section 5): the schemas and their digests, the closed `{records}` limits,

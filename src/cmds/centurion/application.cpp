@@ -247,6 +247,16 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
       !added) {
     return std::unexpected(std::move(added.error()));
   }
+  application.describe({"workspace"}, "read the workspace snapshots Centurion has recorded (ADR-0095)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"workspace", "history"},
+          .help_        = "show the snapshots of a run's worktree from Centurion's store (--json for centurion.workspace.v1)",
+          .positionals_ = {{.name_ = "root", .help_ = "the root run's identifier"}},
+          .options_     = {{.name_ = "run", .help_ = "only the snapshots written by this run"}},
+          .handler_     = engine::commands::bind(base, workspace_history)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   application.describe({"delivery"}, "start runs of the delivery chain (ADR-0091)");
   if (auto added = application.add(engine::cli::command{
           .path_        = {"delivery", "start"},

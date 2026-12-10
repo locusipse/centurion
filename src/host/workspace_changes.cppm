@@ -36,6 +36,8 @@ export inline constexpr std::size_t max_files_bytes = 32'768;
 export inline constexpr std::size_t max_label_bytes = 128;
 /// Bytes of a probed branch name, at most.
 export inline constexpr std::size_t max_branch_bytes = 128;
+/// Bytes of a snapshot's call key, at most.
+export inline constexpr std::size_t max_key_bytes = 64;
 
 /// The canonical (minified) input schema of `centurion.workspace@1`. Its SHA-256 is the descriptor's input digest.
 /// @return The schema's canonical text.
@@ -67,17 +69,22 @@ export struct limits {
 /// @return The limits, or a fixed reason that never repeats the caller's text.
 export [[nodiscard]] auto validate_limits(std::string_view limits_json) -> std::expected<limits, std::string>;
 
-/// Validates one call's input: `label`, a UTF-8 string of at most 128 bytes without control characters, and optionally
-/// `branch`, a plain branch name (a letter or digit first, then letters, digits and `._/-`, at most 128 bytes, no `..`, `//`,
-/// `/.`, no end of `/`, `.` or `.lock`). A call with a branch reads no worktree: it asks whether the repository has that branch.
-/// @param input_json The activity's input object.
-/// @return The label, or a fixed reason.
-export [[nodiscard]] auto validate_input(std::string_view input_json) -> std::expected<std::string, std::string>;
+/// A validated call: a snapshot of the worktree under a key, or a probe of the repository for a branch.
+export struct call_input {
+  std::string                label_;  ///< At most 128 bytes of UTF-8 without control characters; names the call.
+  std::optional<std::string> key_;    ///< A snapshot's key, 1 to 64 characters of letters, digits and `._-`; none for a probe.
+  std::optional<std::string> branch_; ///< A probe's branch name; none for a snapshot.
+};
 
-/// The branch a validated input asks about.
-/// @param input_json An input that `validate_input` accepted.
-/// @return The branch, or nothing when the input has none.
-export [[nodiscard]] auto input_branch(std::string_view input_json) -> std::optional<std::string>;
+/// Validates one call's input, which is exactly one of two shapes (ADR-0095 section 2):
+/// - a snapshot, `{label, key}`: `label` a UTF-8 string of at most 128 bytes without control characters, `key` 1 to 64
+///   characters of letters, digits and `._-`, the workflow's key for the call, under which the snapshot is recorded;
+/// - a probe, `{label, branch}`: `branch` a plain branch name (a letter or digit first, then letters, digits and `._/-`, at
+///   most 128 bytes, no `..`, `//`, `/.`, no end of `/`, `.` or `.lock`). A probe reads no worktree: it asks whether the
+///   repository has that branch, and records nothing.
+/// @param input_json The activity's input object.
+/// @return The call, or a fixed reason.
+export [[nodiscard]] auto validate_input(std::string_view input_json) -> std::expected<call_input, std::string>;
 
 /// One changed file.
 export struct file_change {

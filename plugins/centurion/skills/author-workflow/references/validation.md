@@ -210,9 +210,12 @@ keeps the rules above and adds these:
   `git_failed` are values.
 - **Run it with the fake `claude`.** Its `edit-files` marker appends to
   `NOTES.md` and creates `NEW.txt` and an ignored `build.log` in the worktree:
-  the snapshot lists the first two and never the third. `run effects RUN` shows
-  the recorded call with its label and snapshot, and `run replay RUN` stays
-  consistent after the worktree changes.
+  the snapshot lists the first two and never the third. The store is the record:
+  `centurion workspace history RUN --json` shows the snapshot (base commit, head,
+  files and diff), `run effects RUN` shows the call with a reference
+  (`{record, key, sha256}`) and not the files, and `run replay RUN` stays
+  consistent after the worktree changes. A call that finds no worktree
+  (`no_worktree`) records nothing, so `workspace history` exits 1 for it.
 
 ## Hand off for submission
 

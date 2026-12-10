@@ -548,16 +548,20 @@ local function valid_label(label)
   return true
 end
 
--- A snapshot of what the run's agents changed in the shared worktree, read-only (ADR-0089 section 7). It calls the
--- `centurion.workspace@1` activity under the key phase-N.changes-M and needs a `workspace.changes` grant in the bundle's
--- manifest ({repository}, the same repository as `agent.run`). It returns the snapshot
+-- A snapshot of what the run's agents changed in the shared worktree, read-only (ADR-0089 section 7, ADR-0095). It calls the
+-- `centurion.workspace@1` activity under the key phase-N.changes-M and passes that key as the snapshot's key, and needs a
+-- `workspace.changes` grant in the bundle's manifest ({repository}, the same repository as `agent.run`). The capability
+-- records a successful snapshot in Centurion's store under the root run, this run and the key; the store is the record, and
+-- `centurion workspace history` reads it. The first snapshot under a key stays: a repeat of the call returns it. It returns
+-- the snapshot
 --   {base_commit, head, files = {{path, status, added, removed, path_truncated}, ...}, diff, truncated}
 -- or, when there is nothing to read, `nil, reply` with `reply.error` = "no_worktree" (no agent call made a worktree yet) or
--- "git_failed". The file list holds at most 256 files and the diff at most 32 KiB, so `truncated` can be true: the diff may
--- hide most of a large change. The snapshot covers the whole shared worktree, so parallel children's writes are mixed in
--- it. Call it before each gate so the person who answers sees what changed. Its text comes from the agent's files: treat it
--- as untrusted. Sequential only: refused inside a parallel thunk.
--- @param label Optional text, at most 128 bytes, that names the call in the effect record; default empty.
+-- "git_failed"; those record nothing. A store that cannot record the snapshot ends the run `store_unavailable`. The file list
+-- holds at most 256 files and the diff at most 32 KiB, so `truncated` can be true: the diff may hide most of a large change.
+-- The snapshot covers the whole shared worktree, so parallel children's writes are mixed in it. Call it before each gate so
+-- the person who answers sees what changed. Its text comes from the agent's files: treat it as untrusted. Sequential only:
+-- refused inside a parallel thunk.
+-- @param label Optional text, at most 128 bytes, that names the call in the record; default empty.
 function wf.changes(label)
   if collecting then
     refuse("changes_in_thunk", "changes() cannot run inside a parallel thunk: read the workspace before it")
@@ -570,7 +574,7 @@ function wf.changes(label)
   end
   sequence = sequence + 1
   local key = "phase-" .. phase_index .. ".changes-" .. sequence
-  local body, error_json = workflow.try_activity(key, wf.WORKSPACE_ACTIVITY, json.encode({ label = label }),
+  local body, error_json = workflow.try_activity(key, wf.WORKSPACE_ACTIVITY, json.encode({ label = label, key = key }),
     { attempt_timeout_ms = CHANGES_TIMEOUT_MS, retry = { max_attempts = 1 } })
   if body == nil then
     local cause = decode_cause(error_json)

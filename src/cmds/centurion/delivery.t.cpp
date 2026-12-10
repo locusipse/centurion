@@ -582,14 +582,18 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
 TEST_CASE("a conductor that cannot use the store ends the run store_unavailable before its first gate",
           "[delivery][chain][store]") {
 #ifdef CENTURION_IMPULSOR_SESSION
-  for (auto const& [name, bench] : {std::pair{"no store grant", bench_options{.store_grant_ = false}},
-                                    std::pair{"a store that cannot be opened", bench_options{.store_reachable_ = false}}}) {
+  // Without the grant the conductor itself fails when it records the gate. With a store that cannot be opened the spec stage
+  // fails first: its workspace snapshot is recorded by the capability (ADR-0095), and that call is refused.
+  for (auto const& [name, bench, where] :
+       {std::tuple{"no store grant", bench_options{.store_grant_ = false}, "recording gate spec"},
+        std::tuple{"a store that cannot be opened", bench_options{.store_reachable_ = false},
+                   "changes call phase-1.changes-2"}}) {
     CAPTURE(name);
     auto const space = chain_bench{bench};
     auto const ended = space.start(conductor_input("happy"));
     REQUIRE(status_of(ended) == "failed");
     CHECK(string_at(ended, "/error/code") == "store_unavailable");
-    CHECK(string_at(ended, "/error/message").contains("recording gate spec"));
+    CHECK(string_at(ended, "/error/message").contains(where));
     CHECK(space.pending(string_at(ended, "/id")).empty());
     CHECK(space.logged("[stage:spec]") == 1);
     CHECK(space.logged("[stage:plan]") == 0);

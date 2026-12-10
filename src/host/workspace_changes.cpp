@@ -27,7 +27,7 @@ using namespace std::chrono_literals;
 
 // ADR-0089 section 7.
 constexpr auto input_schema = std::string_view{
-    R"({"type":"object","required":["label"],"additionalProperties":false,"properties":{"label":{"type":"string","maxLength":128},"branch":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._/-]*$"}}})"};
+    R"({"type":"object","required":["label"],"additionalProperties":false,"properties":{"label":{"type":"string","maxLength":128},"key":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9._-]+$"},"branch":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._/-]*$"}},"oneOf":[{"required":["key"]},{"required":["branch"]}]})"};
 constexpr auto result_schema = std::string_view{
     R"({"type":"object","additionalProperties":false,"properties":{"error":{"enum":["no_worktree","git_failed"]},"branch_exists":{"type":"boolean"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"head":{"type":"string","pattern":"^[0-9a-f]{40}$"},"files":{"type":"array","maxItems":256,"items":{"type":"object","required":["path","status","added","removed"],"additionalProperties":false,"properties":{"path":{"type":"string","maxLength":1024},"path_truncated":{"const":true},"status":{"enum":["A","M","D","T","?"]},"added":{"type":"integer","minimum":0},"removed":{"type":"integer","minimum":0}}}},"diff":{"type":"string","maxLength":32768},"truncated":{"type":"boolean"}},"oneOf":[{"required":["error"]},{"required":["branch_exists"]},{"required":["base_commit","head","files","diff","truncated"]}]})"};
 constexpr auto limits_schema = std::string_view{
@@ -191,7 +191,7 @@ auto validate_limits(std::string_view limits_json) -> std::expected<limits, std:
   return limits{std::move(*path)};
 }
 
-auto validate_input(std::string_view input_json) -> std::expected<std::string, std::string> {
+auto validate_input(std::string_view input_json) -> std::expected<call_input, std::string> {
   if (input_json.empty() || input_json.size() > 1'024) {
     return fixed("the input is empty or too large");
   }
@@ -205,12 +205,18 @@ auto validate_input(std::string_view input_json) -> std::expected<std::string, s
     return fixed("the input is not one JSON object with unique keys");
   }
   auto has_branch = false;
+  auto has_key    = false;
   for (auto const entry : *object) {
     if (entry.key_ == "branch") {
       has_branch = true;
+    } else if (entry.key_ == "key") {
+      has_key = true;
     } else if (entry.key_ != "label") {
-      return fixed("the input must have a label and may have a branch");
+      return fixed("the input must have a label and a key, or a label and a branch");
     }
+  }
+  if (has_branch == has_key) {
+    return fixed("the input must have a label and either a key or a branch");
   }
   auto const label = root.at_key("label").and_then([](json::value v) { return v.get<std::string_view>(); });
   if (!label || label->size() > max_label_bytes ||
@@ -218,25 +224,25 @@ auto validate_input(std::string_view input_json) -> std::expected<std::string, s
       !utf8_valid(*label)) {
     return fixed("label must be a UTF-8 string of at most 128 bytes without control characters");
   }
+  auto call = call_input{.label_ = std::string{*label}, .key_ = std::nullopt, .branch_ = std::nullopt};
   if (has_branch) {
     auto const branch = root.at_key("branch").and_then([](json::value v) { return v.get<std::string_view>(); });
     if (!branch || !plain_branch(*branch)) {
       return fixed("branch must be a plain branch name of at most 128 characters");
     }
+    call.branch_ = std::string{*branch};
+  } else {
+    auto const key   = root.at_key("key").and_then([](json::value v) { return v.get<std::string_view>(); });
+    auto const plain = [](char ch) {
+      return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ||
+             ch == '-';
+    };
+    if (!key || key->empty() || key->size() > max_key_bytes || !std::ranges::all_of(*key, plain)) {
+      return fixed("key must be 1 to 64 characters of letters, digits and '.', '_' and '-'");
+    }
+    call.key_ = std::string{*key};
   }
-  return std::string{*label};
-}
-
-auto input_branch(std::string_view input_json) -> std::optional<std::string> {
-  auto const document = json::document::parse(input_json);
-  if (!document) {
-    return std::nullopt;
-  }
-  auto const branch = document->root().at_key("branch").and_then([](json::value v) { return v.get<std::string_view>(); });
-  if (!branch || !plain_branch(*branch)) {
-    return std::nullopt;
-  }
-  return std::string{*branch};
+  return call;
 }
 
 auto sanitize_utf8(std::string_view text) -> std::string {

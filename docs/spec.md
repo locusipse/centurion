@@ -455,7 +455,9 @@ ADR holds the contract, the bounds and the reasons.
 ### The workspace snapshot
 
 Status: built as [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md)
-section 7 decided (proposed). `centurion.agent@1` is unchanged.
+section 7 decided, and recorded in Centurion's store as
+[ADR-0095](adr/0095-workspace-snapshots-in-the-store.md) decides (both
+proposed). `centurion.agent@1` is unchanged.
 
 - **What it is.** `centurion.workspace@1` is a Lua activity, registered by the
   `centurion` binary beside the agent activity, over the read-only
@@ -467,9 +469,11 @@ section 7 decided (proposed). `centurion.agent@1` is unchanged.
   `{"repository": "/abs/repo"}`, checked as `agent.run` checks its repository
   (absolute, normalized, its own real path, a non-bare work tree) and refused at
   the start with `grant_refused` otherwise. Admission is the same provenance
-  rule: only an installed bundle, else `workspace_admission_refused`. The input
-  is `{"label": text}`, at most 128 bytes, and optionally `"branch"`
-  (`workspace_input_refused` for anything else; see the next bullet).
+  rule: only an installed bundle, else `workspace_admission_refused`. The input is
+  one of two shapes, and anything else is `workspace_input_refused`: a snapshot,
+  `{"label": text, "key": text}` (the label at most 128 bytes without control
+  characters, the key 1 to 64 characters of letters, digits and `._-`), or a
+  branch probe, `{"label": text, "branch": name}` (see the next bullet).
 - **The branch probe.** A call with a `branch` (a plain name of at most 128
   bytes: a letter or digit first, then letters, digits and `._/-`, no `..`, `//`
   or `/.`, no end of `/`, `.` or `.lock`) reads no worktree. It asks the granted
@@ -488,6 +492,29 @@ section 7 decided (proposed). `centurion.agent@1` is unchanged.
   the diff keeps room. A worktree that is not a work tree of the granted
   repository, a failed git command, a cancellation and a passed deadline give
   `{"error":"git_failed"}`: the activity never fails for them.
+- **The store is the record.** A successful snapshot is written to Centurion's
+  store (`workspace_snapshots`, migration `0005`) by the capability itself, under
+  the root run, the calling run and the call's `key`; no workflow can write the
+  kind with `store.put`. The reply `no_worktree`, `git_failed` and a branch probe
+  write nothing. The first write wins: a call under a key that holds a snapshot
+  returns that snapshot and reads no git, even after the worktree is gone. A store
+  that cannot be opened or written fails the call `store_unavailable`, and a store
+  of another engine database `store_mismatch`. The effect log records a reference,
+  `{record: "workspace_snapshot", key, sha256}`; the full snapshot is the
+  activity's result (a by-product in the run's history), and readers read the
+  store.
+- **Reading it.** `centurion workspace history ROOT [--run R] [--json]` lists the
+  snapshots under the root run `ROOT`, optionally those written by the run `R`.
+  `--json` is `centurion.workspace.v1`: `{format, root_run_id, snapshots: [{writer_run_id, key,
+  label, base_commit, head, files: [{path, status, added, removed, path_truncated?}], diff, truncated,
+  sha256, recorded_at_ms}]}`, oldest first; the shape is a contract. It reads the
+  store alone, in text or JSON, with no daemon needed. When an engine is reachable
+  (a daemon serves the database, or the engine database file exists) it asks that
+  engine whether the principal owns the run and answers `not found` when it does
+  not; with no engine it reads the store, which is the single-user case (ADR-0095
+  open point 2). Exit codes: 0 found; 1 none recorded, no store configured or the
+  run is not the principal's; 2 for a store written by a newer Centurion or a bad
+  option. Explorer reads this command, never `run.effects`.
 - **How it reads.** The diff is built in a private temporary index and object
   directory, with the repository's objects as an alternate, so the worktree's
   index, its mtime and the repository's objects are not written. Git runs with an
@@ -496,16 +523,24 @@ section 7 decided (proposed). `centurion.agent@1` is unchanged.
   external diff, textconv and attribute and ignore files off. A repository-local
   filter driver that the worktree's `.gitattributes` selects is not covered
   (ADR-0089 states the residual risk). The snapshot holds file contents, so a
-  secret an agent wrote reaches the effect log.
+  secret an agent wrote reaches Centurion's store and, as the activity's result,
+  the run's history.
 - **In a workflow.** `wf.changes(label)` (the [workflow library](adr/0088-the-workflow-library.md))
-  returns the snapshot or `nil, {error = ...}`. It describes the whole shared
-  worktree, so parallel children's writes are mixed.
+  passes its activity key (`phase-N.changes-M`) as the snapshot's key and returns
+  the snapshot or `nil, {error = ...}`. It describes the whole shared worktree, so
+  parallel children's writes are mixed.
 - **Tests.** `src/host/workspace_changes.t.cpp` reads real temporary repositories
   (tracked, deleted, new, ignored, staged and binary files, a commit in the
   worktree, a filter that must not run, a hook that must not run, a symlink that
   is not followed, the caps and every `git_failed` cause). The command-tree tests
-  run `wf.changes` against the fake claude's `edit-files` mode, check replay
-  against the record, and check a missing grant, a script run and refused limits.
+  run `wf.changes` against the fake claude's `edit-files` mode, check that the store
+  holds the row and the effect log only a reference, that `workspace history`
+  returns it (and not to another principal), that replay leaves the record as it
+  was, that a second call under one key returns the first snapshot, and a missing
+  grant, a script run and refused limits. `src/host/workspace_capability.t.cpp`
+  tests the capability directly (what is recorded, first write wins, what writes
+  nothing, the store failures), `src/store/store.t.cpp` the table and
+  `src/cmds/centurion/workspace.t.cpp` the command.
 
 ### Centurion's store
 

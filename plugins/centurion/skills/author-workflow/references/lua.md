@@ -394,7 +394,7 @@ local notes = wf.steering()
 read-only
 ([ADR-0089](../../../../../docs/adr/0089-gates-steering-and-the-workspace-snapshot.md)
 section 7, proposed). It is one `centurion.workspace@1` call under the key
-`phase-N.changes-M`, and the bundle's manifest needs a second grant,
+`phase-N.changes-M`, which it also passes as the snapshot's key, and the bundle's manifest needs a second grant,
 `workspace.changes`, with the same repository as `agent.run`:
 
 ```json
@@ -412,8 +412,18 @@ local approved = wf.gate("build", "Review the change before the merge step")
 
 - **Call it before each gate,** so the person who answers sees what changed.
   `label` is optional text of at most 128 bytes without control characters
-  (`invalid_changes`); it names the call in the effect record, where Explorer
-  lists snapshots by it. It is not an input to git.
+  (`invalid_changes`); it names the snapshot in the store, and it is not an input
+  to git.
+- **The store is the record**
+  ([ADR-0095](../../../../../docs/adr/0095-workspace-snapshots-in-the-store.md),
+  proposed). A successful snapshot is written to Centurion's store by the
+  capability, under the root run, this run and the key; the first snapshot under
+  a key stays, so a repeated call returns it. `centurion workspace history ROOT
+  [--run R] [--json]` reads it (`centurion.workspace.v1`), and a reader reads that
+  command, never `run effects`, which holds a reference only. You grant nothing
+  for it: the store is written by the capability, and no `store.put` grant can
+  write a snapshot. A store that cannot record the snapshot ends the run
+  `store_unavailable`; `no_worktree` and `git_failed` record nothing.
 - **It returns** `{base_commit, head, files, diff, truncated}`. `files` has at
   most 256 entries of `{path, status, added, removed}` (`status` is `A`, `M`, `D`,
   `T`, or `?` for a new file that is not ignored; a path cut at 1,024 bytes has
@@ -427,14 +437,15 @@ local approved = wf.gate("build", "Review the change before the merge step")
 - **A branch probe, for the first call of a run.** A raw `centurion.workspace@1` call with `{label, branch}` (a plain branch
   name) asks the repository whether that local branch exists and returns `{branch_exists = true | false}`; it reads no
   worktree, so it works before any agent call made one. `wf.changes` does not send it. The delivery conductor uses it to
-  refuse a branch a rejected run left behind.
+  refuse a branch a rejected run left behind. A raw call that is not a probe needs `{label, key}`, with a key of 1 to
+  64 characters of letters, digits and `._-`.
 - **Sequential only.** It is refused inside a `parallel` thunk
   (`changes_in_thunk`). It describes the whole shared worktree, so the writes of
   parallel children are mixed in it.
 - **Untrusted text.** The diff holds file contents the agent wrote. Do not
   put it into a prompt that has `Edit` or `Write`, and know that a secret an agent
-  wrote lands in the effect log. Replay returns the recorded snapshot and reads
-  nothing.
+  wrote lands in Centurion's store and in the run's history (the activity's
+  result). Replay returns the recorded snapshot and reads nothing.
 
 ### Reading what the CLI recorded
 

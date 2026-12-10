@@ -66,7 +66,8 @@ in the [validation reference](../skills/author-workflow/references/validation.md
 
 Call `wf.changes(label)` before each gate: it returns a read-only snapshot of what
 the agents changed in the run's worktree (files, counts, a diff of at most 32 KiB
-that includes new files) or `nil` and a reply, and the manifest needs a
+that includes new files) or `nil` and a reply, records it in Centurion's store
+(`centurion workspace history` reads it), and the manifest needs a
 `workspace.changes` grant with the same repository as `agent.run`
 ([Lua reference](../skills/author-workflow/references/lua.md#the-workspace-snapshot)).
 It is sequential only, its text is untrusted, and `truncated` says when the diff

@@ -19,8 +19,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0004_steering_notes).
-constexpr auto migration_count = 4;
+/// How many migrations the store has (0001_plan to 0005_workspace_snapshots).
+constexpr auto migration_count = 5;
 
 /// A directory that exists for one test.
 class directory {
@@ -138,6 +138,7 @@ TEST_CASE("a fresh store is migrated under its own version table", "[store][migr
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('plans', 'plan_steps')") == 2);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('gates', 'gate_answers', 'gate_settlements')") == 3);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('steering_notes', 'store_identity')") == 2);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'workspace_snapshots'") == 1);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name like '%engine%' or name like '_sqlx%'") == 0);
   CHECK(scalar(*db, "select count(*) from pragma_database_list") == 1);
   CHECK(scalar(*db, "pragma foreign_keys") == 1);
@@ -197,8 +198,8 @@ TEST_CASE("reverting every migration and applying them again restores the tables
     CHECK(reverted->value_or(0) == version);
   }
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('plans', 'plan_steps', 'gates', 'gate_answers')") == 0);
-  CHECK(scalar(*db,
-               "select count(*) from sqlite_master where name in ('gate_settlements', 'steering_notes', 'store_identity')") == 0);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('gate_settlements', 'steering_notes', 'store_identity', "
+                    "'workspace_snapshots')") == 0);
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == 0);
 
   REQUIRE(store::migrate(*db).has_value());
@@ -236,8 +237,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0005_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0005_later.down.sql", "drop table later;");
+    scripts.emplace_back("0006_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0006_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -678,8 +679,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0005_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0005_later.down.sql", "drop table later;");
+      scripts.emplace_back("0006_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0006_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -987,4 +988,162 @@ TEST_CASE("the canonical forms leave out what is not content", "[store][gate][st
         R"({"answer_id":"a","decision":"reject"})");
   CHECK(store::digest(sample_note("note-1")) == store::digest(sample_note("note-2")));
   CHECK(store::digest(sample_answer("answer-1")) != store::digest(sample_answer("answer-2")));
+}
+
+namespace {
+
+auto sample_snapshot(std::string_view label = "after the build") -> store::workspace_snapshot {
+  return store::workspace_snapshot{
+      .label_       = std::string{label},
+      .base_commit_ = std::string(40, 'a'),
+      .head_        = std::string(40, 'b'),
+      .files_ = {store::snapshot_file{.path_ = "NOTES.md", .status_ = 'M', .added_ = 2, .removed_ = 1},
+                 store::snapshot_file{.path_ = "src/new.cpp", .status_ = '?', .added_ = 10, .removed_ = 0},
+                 store::snapshot_file{.path_ = "long/path", .status_ = 'A', .added_ = 1, .removed_ = 0, .path_truncated_ = true}},
+      .diff_  = "diff --git a/NOTES.md b/NOTES.md\n+added\n",
+      .truncated_ = true};
+}
+
+} // namespace
+
+TEST_CASE("a workspace snapshot is recorded and read back, and the first write wins", "[store][workspace]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto put = store::put_workspace_snapshot(*db, "root", "writer", "phase-1.changes-2", sample_snapshot());
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+  CHECK(put->stored_.run_id_ == "root");
+  CHECK(put->stored_.writer_run_id_ == "writer");
+  CHECK(put->stored_.call_key_ == "phase-1.changes-2");
+  CHECK(put->stored_.sha256_ == store::digest(sample_snapshot()));
+  CHECK(scalar(*db, "select count(*) from workspace_snapshots") == 1);
+
+  auto found = store::get_workspace_snapshot(*db, "root", "writer", "phase-1.changes-2");
+  REQUIRE(found.has_value());
+  REQUIRE(found->has_value());
+  auto const& row = (*found)->content_;
+  CHECK((*found)->sha256_ == put->stored_.sha256_);
+  CHECK((*found)->recorded_at_ms_ == put->stored_.recorded_at_ms_);
+  CHECK((*found)->recorded_at_ms_ > 0);
+  CHECK(row.label_ == "after the build");
+  CHECK(row.base_commit_ == std::string(40, 'a'));
+  CHECK(row.head_ == std::string(40, 'b'));
+  CHECK(row.diff_ == "diff --git a/NOTES.md b/NOTES.md\n+added\n");
+  CHECK(row.truncated_);
+  REQUIRE(row.files_.size() == 3);
+  CHECK(row.files_[0].path_ == "NOTES.md");
+  CHECK(row.files_[0].status_ == 'M');
+  CHECK(row.files_[0].added_ == 2);
+  CHECK(row.files_[0].removed_ == 1);
+  CHECK_FALSE(row.files_[0].path_truncated_);
+  CHECK(row.files_[1].status_ == '?');
+  CHECK(row.files_[2].path_truncated_);
+
+  SECTION("another snapshot under the key is not written, and the first comes back") {
+    auto again = store::put_workspace_snapshot(*db, "root", "writer", "phase-1.changes-2", sample_snapshot("later"));
+    REQUIRE(again.has_value());
+    CHECK_FALSE(again->created_);
+    CHECK(again->stored_.content_.label_ == "after the build");
+    CHECK(again->stored_.sha256_ == put->stored_.sha256_);
+    CHECK(again->stored_.recorded_at_ms_ == put->stored_.recorded_at_ms_);
+    CHECK(scalar(*db, "select count(*) from workspace_snapshots") == 1);
+  }
+  SECTION("a key is the root, the writer and the call's key") {
+    REQUIRE(
+        store::put_workspace_snapshot(*db, "root", "other-writer", "phase-1.changes-2", sample_snapshot("b")).value().created_);
+    REQUIRE(store::put_workspace_snapshot(*db, "root", "writer", "phase-1.changes-4", sample_snapshot("c")).value().created_);
+    REQUIRE(
+        store::put_workspace_snapshot(*db, "other-root", "writer", "phase-1.changes-2", sample_snapshot("d")).value().created_);
+    CHECK(scalar(*db, "select count(*) from workspace_snapshots") == 4);
+    auto all = store::list_workspace_snapshots(*db, "root", std::nullopt);
+    REQUIRE(all.has_value());
+    CHECK(all->size() == 3);
+    auto mine = store::list_workspace_snapshots(*db, "root", std::string_view{"writer"});
+    REQUIRE(mine.has_value());
+    REQUIRE(mine->size() == 2);
+    CHECK(mine->front().call_key_ == "phase-1.changes-2");
+    auto nobody = store::list_workspace_snapshots(*db, "root", std::string_view{"nobody"});
+    REQUIRE(nobody.has_value());
+    CHECK(nobody->empty());
+    auto elsewhere = store::get_workspace_snapshot(*db, "other-root", "writer", "phase-1.changes-4");
+    REQUIRE(elsewhere.has_value());
+    CHECK_FALSE(elsewhere->has_value());
+  }
+}
+
+TEST_CASE("a store without the snapshot table has no snapshots", "[store][workspace]") {
+  directory const dir;
+  {
+    auto db = raw_open(dir.path());
+  }
+  auto reader = store::open_reader(dir.path(), identity);
+  REQUIRE(reader.has_value());
+  REQUIRE(reader->has_value());
+  auto found = store::get_workspace_snapshot((*reader)->connection_, "root", "writer", "k");
+  REQUIRE(found.has_value());
+  CHECK_FALSE(found->has_value());
+  auto listed = store::list_workspace_snapshots((*reader)->connection_, "root", std::nullopt);
+  REQUIRE(listed.has_value());
+  CHECK(listed->empty());
+}
+
+TEST_CASE("the bounds of a snapshot are kept", "[store][workspace]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto const put = [&](store::workspace_snapshot const& value, std::string_view key = "k") {
+    return store::put_workspace_snapshot(*db, "root", "writer", key, value);
+  };
+  auto const refused = [&](auto&& change) {
+    auto value = sample_snapshot();
+    change(value);
+    auto result = put(value);
+    return !result.has_value() && result.error().code() == store::error_code::invalid_input;
+  };
+
+  CHECK(refused([](auto& v) { v.label_ = std::string(store::max_snapshot_label_bytes + 1, 'a'); }));
+  CHECK(refused([](auto& v) { v.label_ = "two\nlines"; }));
+  CHECK(refused([](auto& v) { v.label_ = "\xff"; }));
+  CHECK(refused([](auto& v) { v.base_commit_ = "abc"; }));
+  CHECK(refused([](auto& v) { v.head_ = std::string(40, 'G'); }));
+  CHECK(refused([](auto& v) { v.files_.assign(store::max_snapshot_files + 1, store::snapshot_file{.path_ = "a"}); }));
+  CHECK(refused([](auto& v) { v.files_.front().path_ = ""; }));
+  CHECK(refused([](auto& v) { v.files_.front().path_ = std::string(store::max_snapshot_path_bytes + 1, 'p'); }));
+  CHECK(refused([](auto& v) { v.files_.front().status_ = 'X'; }));
+  CHECK(refused([](auto& v) { v.diff_ = std::string(store::max_snapshot_diff_bytes + 1, 'd'); }));
+  CHECK(refused([](auto& v) { v.diff_ = "\xc3"; }));
+  CHECK(scalar(*db, "select count(*) from workspace_snapshots") == 0);
+
+  // The edges are accepted: an empty label and file list, a full diff, a diff with newlines, tabs and a NUL.
+  auto edge   = sample_snapshot("");
+  edge.files_ = {};
+  edge.diff_  = std::string(store::max_snapshot_diff_bytes, 'd');
+  CHECK(put(edge, "edge-1").has_value());
+  edge.diff_        = std::string{"a\tb\nc\0d\n", 8};
+  auto const stored = put(edge, "edge-2");
+  REQUIRE(stored.has_value());
+  auto const read = store::get_workspace_snapshot(*db, "root", "writer", "edge-2");
+  REQUIRE(read.has_value());
+  REQUIRE(read->has_value());
+  CHECK((*read)->content_.diff_ == edge.diff_);
+
+  // The identity is checked too.
+  CHECK_FALSE(store::put_workspace_snapshot(*db, "", "writer", "k", sample_snapshot()).has_value());
+  CHECK_FALSE(store::put_workspace_snapshot(*db, "root", "", "k", sample_snapshot()).has_value());
+  CHECK_FALSE(store::put_workspace_snapshot(*db, "root", "writer", "", sample_snapshot()).has_value());
+  CHECK_FALSE(store::put_workspace_snapshot(*db, "root", "writer", std::string(65, 'k'), sample_snapshot()).has_value());
+  CHECK(scalar(*db, "select count(*) from workspace_snapshots") == 2);
+}
+
+TEST_CASE("the canonical form of a snapshot is fixed", "[store][workspace]") {
+  auto value   = sample_snapshot();
+  value.files_ = {value.files_[0], value.files_[2]};
+  CHECK(
+      store::canonical(value) ==
+      std::string{R"({"label":"after the build","base_commit":")"} + std::string(40, 'a') + R"(","head":")" +
+          std::string(40, 'b') +
+          R"(","files":[{"path":"NOTES.md","status":"M","added":2,"removed":1},{"path":"long/path","path_truncated":true,"status":"A","added":1,"removed":0}],"diff":"diff --git a/NOTES.md b/NOTES.md\n+added\n","truncated":true})");
+  CHECK(store::digest(sample_snapshot("a")) != store::digest(sample_snapshot("b")));
 }

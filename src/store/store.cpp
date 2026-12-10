@@ -1424,4 +1424,234 @@ auto list_steering_notes(database& source, std::string_view run_id) -> std::expe
       "list steering notes", stored_note_of);
 }
 
+// ---------------------------------------------------------------------------
+// The workspace snapshot record (ADR-0095)
+
+namespace {
+
+auto lower_hex_commit(std::string_view text) -> bool {
+  return text.size() == 40 && std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+auto write_files(json::writer& out, std::vector<snapshot_file> const& files) -> void {
+  out.begin_array();
+  for (auto const& file : files) {
+    out.begin_object().key("path").value(std::string_view{file.path_});
+    if (file.path_truncated_) {
+      out.key("path_truncated").value(true);
+    }
+    auto const status = std::string{file.status_};
+    out.key("status").value(std::string_view{status}).key("added").value(file.added_).key("removed").value(file.removed_);
+    out.end_object();
+  }
+  out.end_array();
+}
+
+auto files_text(std::vector<snapshot_file> const& files) -> std::string {
+  json::writer out;
+  write_files(out, files);
+  return text_of(out);
+}
+
+auto files_of(std::string_view text) -> std::expected<std::vector<snapshot_file>, error> {
+  auto const corrupt  = [] { return error(error_code::storage, "a stored file list is not valid"); };
+  auto       document = json::document::parse(text);
+  if (!document) {
+    return std::unexpected(corrupt());
+  }
+  auto const list = document->root().get_array();
+  if (!list) {
+    return std::unexpected(corrupt());
+  }
+  auto files = std::vector<snapshot_file>{};
+  for (auto const item : *list) {
+    auto path    = item.at_key("path").and_then([](json::value const& v) { return v.get<std::string>(); });
+    auto status  = item.at_key("status").and_then([](json::value const& v) { return v.get<std::string>(); });
+    auto added   = item.at_key("added").and_then([](json::value const& v) { return v.get<std::uint64_t>(); });
+    auto removed = item.at_key("removed").and_then([](json::value const& v) { return v.get<std::uint64_t>(); });
+    if (!path || !status || status->size() != 1 || !added || !removed) {
+      return std::unexpected(corrupt());
+    }
+    files.push_back(snapshot_file{.path_           = std::move(*path),
+                                  .status_         = status->front(),
+                                  .added_          = *added,
+                                  .removed_        = *removed,
+                                  .path_truncated_ = item.at_key("path_truncated").has_value()});
+  }
+  return files;
+}
+
+constexpr auto snapshot_columns = std::string_view{
+    "run_id, writer_run_id, call_key, label, base_commit, head, files_json, diff, truncated, sha256, recorded_at_ms"};
+
+auto stored_snapshot_of(sqlite3_stmt* row) -> std::expected<stored_workspace_snapshot, error> {
+  auto files = files_of(column_text(row, 6));
+  if (!files) {
+    return std::unexpected(std::move(files.error()));
+  }
+  return stored_workspace_snapshot{.run_id_         = column_text(row, 0),
+                                   .writer_run_id_  = column_text(row, 1),
+                                   .call_key_       = column_text(row, 2),
+                                   .sha256_         = column_text(row, 9),
+                                   .recorded_at_ms_ = sqlite3_column_int64(row, 10),
+                                   .content_        = workspace_snapshot{.label_       = column_text(row, 3),
+                                                                         .base_commit_ = column_text(row, 4),
+                                                                         .head_        = column_text(row, 5),
+                                                                         .files_       = std::move(*files),
+                                                                         .diff_        = column_text(row, 7),
+                                                                         .truncated_   = sqlite3_column_int64(row, 8) != 0}};
+}
+
+auto check_snapshot_identity(std::string_view run_id, std::string_view writer_run_id, std::string_view call_key)
+    -> std::expected<void, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("run id {}", *problem)));
+  }
+  if (auto problem = token_problem(writer_run_id, max_identifier_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("writer run id {}", *problem)));
+  }
+  if (auto problem = token_problem(call_key, max_snapshot_key_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("call key {}", *problem)));
+  }
+  return {};
+}
+
+} // namespace
+
+auto validate(workspace_snapshot const& value) -> std::expected<void, error> {
+  if (value.label_.size() > max_snapshot_label_bytes || !sqlite::valid_utf8(value.label_) ||
+      std::ranges::any_of(value.label_,
+                          [](char c) { return static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) == 0x7f; })) {
+    return invalid(std::format("label must be at most {} bytes of UTF-8 without control characters", max_snapshot_label_bytes));
+  }
+  if (!lower_hex_commit(value.base_commit_) || !lower_hex_commit(value.head_)) {
+    return invalid("base commit and head must be 40 lowercase hex digits");
+  }
+  if (value.files_.size() > max_snapshot_files) {
+    return invalid(std::format("a snapshot lists at most {} files", max_snapshot_files));
+  }
+  for (auto const& file : value.files_) {
+    if (file.path_.empty() || file.path_.size() > max_snapshot_path_bytes || !sqlite::valid_utf8(file.path_)) {
+      return invalid(std::format("a path must be 1 to {} bytes of UTF-8", max_snapshot_path_bytes));
+    }
+    if (std::string_view{"AMDT?"}.find(file.status_) == std::string_view::npos) {
+      return invalid("a file status must be one of A, M, D, T and ?");
+    }
+  }
+  if (files_text(value.files_).size() > max_snapshot_files_bytes) {
+    return invalid(std::format("the file list must fit {} bytes", max_snapshot_files_bytes));
+  }
+  if (value.diff_.size() > max_snapshot_diff_bytes || !sqlite::valid_utf8(value.diff_)) {
+    return invalid(std::format("the diff must be at most {} bytes of UTF-8", max_snapshot_diff_bytes));
+  }
+  return {};
+}
+
+auto canonical(workspace_snapshot const& value) -> std::string {
+  json::writer out;
+  out.begin_object()
+      .key("label")
+      .value(std::string_view{value.label_})
+      .key("base_commit")
+      .value(std::string_view{value.base_commit_})
+      .key("head")
+      .value(std::string_view{value.head_})
+      .key("files");
+  write_files(out, value.files_);
+  out.key("diff").value(std::string_view{value.diff_}).key("truncated").value(value.truncated_).end_object();
+  return text_of(out);
+}
+
+auto digest(workspace_snapshot const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+auto put_workspace_snapshot(database& target, std::string_view run_id, std::string_view writer_run_id, std::string_view call_key,
+                            workspace_snapshot const& value) -> std::expected<snapshot_result, error> {
+  if (auto checked = check_snapshot_identity(run_id, writer_run_id, call_key); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto const select = std::format("select {} from workspace_snapshots where run_id = ?1 and writer_run_id = ?2 and call_key = ?3",
+                                  snapshot_columns);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a workspace snapshot"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto found = first_of(query_rows<stored_workspace_snapshot>(*connection, select, {run_id, writer_run_id, call_key},
+                                                              "look for the snapshot", stored_snapshot_of));
+  if (!found) {
+    return std::unexpected(std::move(found.error()));
+  }
+  if (*found) {
+    // The first write wins: a repeat of the call gets what was recorded.
+    return snapshot_result{.stored_ = std::move(**found), .created_ = false};
+  }
+  auto const sha256 = digest(value);
+  auto const files  = files_text(value.files_);
+  auto const at     = now_ms();
+  if (auto inserted =
+          execute(*connection,
+                  "insert into workspace_snapshots (run_id, writer_run_id, call_key, label, base_commit, head, files_json, "
+                  "diff, truncated, sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                  {run_id, writer_run_id, call_key, std::string_view{value.label_}, std::string_view{value.base_commit_},
+                   std::string_view{value.head_}, std::string_view{files}, std::string_view{value.diff_},
+                   std::int64_t{value.truncated_ ? 1 : 0}, std::string_view{sha256}, at},
+                  "record a workspace snapshot");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a workspace snapshot"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return snapshot_result{.stored_  = stored_workspace_snapshot{.run_id_         = std::string{run_id},
+                                                               .writer_run_id_  = std::string{writer_run_id},
+                                                               .call_key_       = std::string{call_key},
+                                                               .sha256_         = sha256,
+                                                               .recorded_at_ms_ = at,
+                                                               .content_        = value},
+                         .created_ = true};
+}
+
+auto get_workspace_snapshot(database& source, std::string_view run_id, std::string_view writer_run_id, std::string_view call_key)
+    -> std::expected<std::optional<stored_workspace_snapshot>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<stored_workspace_snapshot>(
+      *connection, "workspace_snapshots",
+      std::format("select {} from workspace_snapshots where run_id = ?1 and writer_run_id = ?2 and call_key = ?3",
+                  snapshot_columns),
+      {run_id, writer_run_id, call_key}, "read a workspace snapshot", stored_snapshot_of));
+}
+
+auto list_workspace_snapshots(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id)
+    -> std::expected<std::vector<stored_workspace_snapshot>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  if (writer_run_id) {
+    return query_rows_in<stored_workspace_snapshot>(
+        *connection, "workspace_snapshots",
+        std::format("select {} from workspace_snapshots where run_id = ?1 and writer_run_id = ?2 order by recorded_at_ms, "
+                    "writer_run_id, call_key",
+                    snapshot_columns),
+        {run_id, *writer_run_id}, "list workspace snapshots", stored_snapshot_of);
+  }
+  return query_rows_in<stored_workspace_snapshot>(
+      *connection, "workspace_snapshots",
+      std::format("select {} from workspace_snapshots where run_id = ?1 order by recorded_at_ms, writer_run_id, call_key",
+                  snapshot_columns),
+      {run_id}, "list workspace snapshots", stored_snapshot_of);
+}
+
 } // namespace centurion::store

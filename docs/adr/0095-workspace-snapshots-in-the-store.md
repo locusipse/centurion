@@ -42,14 +42,24 @@ writer_run_id, call_key))`.
 
 ### 2. The capability
 
-- The input of `workspace.changes` becomes `{label, key}`, a new input digest.
-  `wf.changes` passes the key of its call.
+- The input of `workspace.changes` becomes one of two shapes, a new input digest:
+  a snapshot, `{label, key}`, and a branch probe, `{label, branch}` (ADR-0091
+  section 5). A call with both or neither is refused (`workspace_input_refused`).
+  The `key` is 1 to 64 characters of letters, digits and `._-`. `wf.changes`
+  passes the key of its call, `phase-N.changes-M`.
 - The capability upserts on a successful snapshot only. The replies
   `no_worktree`, `git_failed` and a branch probe write nothing.
 - **First write wins.** A re-call under the same key returns the stored
   snapshot, not a new one, so a replay or a retry cannot change what was
-  recorded.
-- A store that cannot be opened or written is `store_unavailable`.
+  recorded. The capability looks for the row first, with a reader that never
+  creates or migrates the store, and reads git only when there is none; a row
+  that exists is the answer even when the worktree is gone. The insert checks
+  again inside its transaction, so two racing calls record one snapshot.
+- A store that cannot be opened or written, or that is not configured, is
+  `store_unavailable`, and a store of another engine database is `store_mismatch`
+  (ADR-0094 section 0). A call that finds no snapshot to record, `no_worktree` or
+  `git_failed`, needs no store. The call opens the store with `open_writer`, as the
+  host does, so it migrates it.
 - `recorded_` is `{record: "workspace_snapshot", key, sha256}`, a reference. The
   activity result keeps the full snapshot as a by-product, as `value_`.
 - The writer is the capability alone. `store.put` refuses the kind
@@ -60,9 +70,16 @@ writer_run_id, call_key))`.
 
 `centurion workspace history ROOT [--run R] [--json]`, format
 `centurion.workspace.v1`: the snapshots recorded under the root run, optionally
-those of one writer run, each with its label, base commit, head, files, diff
-and whether it was truncated. It has an ownership check when the engine is
-reachable. Exit codes follow ADR-0094 section 7.
+those of one writer run, oldest first. The JSON is
+`{format, root_run_id, snapshots: [{writer_run_id, key, label, base_commit, head,
+files: [{path, status, added, removed, path_truncated?}], diff, truncated, sha256,
+recorded_at_ms}]}`, and its shape is a contract. It reads the store alone. It has
+an ownership check when the engine is reachable (a daemon serves the database, or
+the engine database file exists): it asks whether the principal owns `ROOT` and
+answers "not found" when not, and it creates no engine file. Exit codes follow
+ADR-0094 section 7: 0 found; 1 none recorded, no store configured or a run that is
+not the principal's; 2 for a store written by a newer Centurion or a bad option. A
+store of another engine database is read with a warning.
 
 Explorer reads this command, never `run.effects` and never SQL.
 
@@ -94,3 +111,12 @@ For the owner to decide before this ADR is accepted:
    (ADR-0094 open point 3).
 3. Retention of snapshots, with that of the other tables (ADR-0093 open
    point 5).
+4. A store that cannot record a snapshot ends the stage that called it, because
+   every delivery stage calls `wf.changes`, and the conductor then ends the run
+   `store_unavailable` with the stage's failure as its message instead of
+   "recording gate spec". A snapshot is the record of what a person saw at a
+   gate, so the build does not go on without one. Whether a stage should instead
+   go on, with a logged gap, is the owner's call.
+5. `ROOT` is the root run's identifier. A run id of a child is not resolved to
+   its root, so `workspace history CHILD` finds nothing. The reader could walk to
+   the root with the engine when it is reachable, as `gate list` does.

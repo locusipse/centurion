@@ -2403,18 +2403,56 @@ TEST_CASE("wf.changes records a snapshot of what an agent edited, and replay ret
   CHECK_FALSE(doc.root().at_pointer("/result/result/snapshot/truncated")->get<bool>().value());
   CHECK(text_field(doc, "/result/phase") == "Review");
 
-  // The call is one idempotent capability call in the effect log, its label is in the recorded input and the snapshot is
-  // in the recorded output. It is a read, so the capability's default is run_again.
+  // The call is one idempotent capability call in the effect log. The store is the record of the snapshot (ADR-0095): the
+  // effect log holds the call and a reference to the row, never the files or the diff.
   auto const run     = text_field(doc, "/id");
   auto const effects = bench.cli({"--json", "run", "effects", run});
   INFO(effects.out_ << effects.err_);
   REQUIRE(effects.code_ == 0);
   CHECK(effects.out_.contains(R"("capability":"workspace.changes")"));
   CHECK(effects.out_.contains(R"("implementation":"workspace.changes/git@1")"));
-  CHECK(effects.out_.contains("after the build"));
-  CHECK(effects.out_.contains("NEW.txt"));
   CHECK(effects.out_.contains(R"("state":"finished")"));
+  CHECK(effects.out_.contains(R"("record":"workspace_snapshot")"));
+  CHECK(effects.out_.contains(R"("key":"phase-2.changes-2")"));
+  CHECK_FALSE(effects.out_.contains("The agent added this line."));
+  CHECK_FALSE(effects.out_.contains("+a new file"));
   CHECK(history_of(bench, run).contains("phase-2.changes-2"));
+
+  // The row is in Centurion's store, under the root run and the run that called, with the files and the diff.
+  auto const row = [&] {
+    auto reader = open_gate_store(bench);
+    auto rows   = store::list_workspace_snapshots(reader.connection_, run, std::nullopt);
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 1);
+    return std::move(rows->front());
+  }();
+  CHECK(row.writer_run_id_ == run);
+  CHECK(row.call_key_ == "phase-2.changes-2");
+  CHECK(row.content_.label_ == "after the build");
+  CHECK(row.content_.base_commit_ == text_field(doc, "/result/result/snapshot/base_commit"));
+  CHECK(row.content_.diff_ == diff);
+  CHECK(effects.out_.contains(row.sha256_));
+
+  // The reader Explorer uses returns the same, and reads the store: base commit, head, files and diff.
+  auto const history = bench.cli({"--json", "workspace", "history", run});
+  INFO(history.out_ << history.err_);
+  REQUIRE(history.code_ == 0);
+  auto const shown = parsed(history);
+  CHECK(text_field(shown, "/format") == "centurion.workspace.v1");
+  CHECK(text_field(shown, "/root_run_id") == run);
+  CHECK(text_field(shown, "/snapshots/0/key") == "phase-2.changes-2");
+  CHECK(text_field(shown, "/snapshots/0/writer_run_id") == run);
+  CHECK(text_field(shown, "/snapshots/0/base_commit") == row.content_.base_commit_);
+  CHECK(text_field(shown, "/snapshots/0/head") == row.content_.head_);
+  CHECK(snapshot_files(shown, "/snapshots/0") == std::vector<std::string>{"? NEW.txt", "M NOTES.md"});
+  CHECK(text_field(shown, "/snapshots/0/diff") == diff);
+  CHECK(bench.cli({"workspace", "history", run, "--run", run}).code_ == 0);
+  CHECK(bench.cli({"workspace", "history", run, "--run", "someone-else"}).code_ == 1);
+  // The engine is asked who owns the run: another principal gets what an unknown run gets.
+  auto const stranger = bench.cli({"--principal", "mallory", "workspace", "history", run});
+  CHECK(stranger.code_ == 1);
+  CHECK(stranger.err_.contains("not found"));
+  CHECK_FALSE(stranger.out_.contains("NEW.txt"));
 
   // The worktree changes after the call; replay launches nothing and reads nothing, and the record stays what it was.
   auto const worktree = bench.space_.path_ / "state" / "worktrees" / run;
@@ -2425,7 +2463,7 @@ TEST_CASE("wf.changes records a snapshot of what an agent edited, and replay ret
   REQUIRE(replayed.code_ == 0);
   CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
   CHECK(launches(bench.log_) == 1);
-  auto const after = bench.cli({"--json", "run", "effects", run});
+  auto const after = bench.cli({"--json", "workspace", "history", run});
   CHECK(after.out_.contains("NEW.txt"));
 #endif
 }
@@ -2473,6 +2511,41 @@ TEST_CASE("two snapshots in one run each read the tree as it was, and an omitted
 #endif
 }
 
+TEST_CASE("a second snapshot call under the same key returns the first, and no_worktree writes nothing",
+          "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  {
+    auto const ran = bench.start("workflow-changes", R"({"mode":"repeat-key"})");
+    INFO(ran.out_ << ran.err_);
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    // The agent edited between the two calls, and the second still returns what the first recorded.
+    CHECK(snapshot_files(doc, "/result/result/first").empty());
+    CHECK(snapshot_files(doc, "/result/result/second").empty());
+    CHECK(text_field(doc, "/result/result/second/diff").empty());
+    auto reader = open_gate_store(bench);
+    auto rows   = store::list_workspace_snapshots(reader.connection_, text_field(doc, "/id"), std::nullopt);
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 1);
+    CHECK(rows->front().call_key_ == "same");
+    CHECK(rows->front().content_.label_ == "first");
+  }
+  {
+    // A call before any worktree exists records nothing, and the store was not even opened for it to write.
+    auto const early = bench.start("workflow-changes", R"({"mode":"before-worktree"})");
+    auto const doc   = parsed(early);
+    REQUIRE(early.code_ == 0);
+    auto reader = open_gate_store(bench);
+    auto rows   = store::list_workspace_snapshots(reader.connection_, text_field(doc, "/id"), std::nullopt);
+    REQUIRE(rows.has_value());
+    CHECK(rows->empty());
+    CHECK(bench.cli({"workspace", "history", text_field(doc, "/id")}).code_ == 1);
+  }
+#endif
+}
+
 TEST_CASE("a changes refusal fails the run with its code and the log", "[centurion][agent][library][changes]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
@@ -2497,7 +2570,7 @@ TEST_CASE("a changes refusal fails the run with its code and the log", "[centuri
 TEST_CASE("the workspace snapshot is refused without its grant and from a script", "[centurion][agent][changes]") {
   auto       bench = agent_bench{};
   auto const call  = std::string_view{R"lua(
-return workflow.complete(workflow.activity("look", "centurion.workspace@1", json.encode({ label = "x" })))
+return workflow.complete(workflow.activity("look", "centurion.workspace@1", json.encode({ label = "x", key = "k" })))
 )lua"};
   SECTION("a bundle that holds only the agent grant") {
     bench.bundle("changes-ungranted", call, bench.grants());
@@ -2519,7 +2592,7 @@ return workflow.complete(workflow.activity("look", "centurion.workspace@1", json
     auto const grants =
         bench.grants(R"(,{"capability":"workspace.changes","limits":{"repository":")" + bench.repository_.string() + R"("}})");
     bench.bundle("changes-bad-input", R"lua(
-return workflow.complete(workflow.activity("look", "centurion.workspace@1", json.encode({ label = "x", extra = true })))
+return workflow.complete(workflow.activity("look", "centurion.workspace@1", json.encode({ label = "x", key = "k", extra = true })))
 )lua",
                  grants);
     bench.install();
