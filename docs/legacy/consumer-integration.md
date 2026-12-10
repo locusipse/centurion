@@ -137,7 +137,7 @@ Four targets are the consumer-facing set:
 | `centurion::client` | `centurion.client` | the out-of-process caller |
 
 `centurion::store` is in that list because bundle installation is a host-process
-capability with **no** RPC ([ADR-0047](../adr/0047-host-installed-bundle-admission.md)),
+capability with **no** RPC ([ADR-0047](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0047-host-installed-bundle-admission.md)),
 and today the only way to reach it is the store target. That the consumer-facing
 set therefore includes an execution component is an open question about where
 bundle installation sits relative to the runtime boundary, tracked as **task
@@ -209,8 +209,8 @@ reached through nothing but the abstract interface `centurion.extension` exports
    binds the factory to an executor the **host** supplies. Ownership is the
    host's, not the runtime's, because a bounded shutdown must not destroy the
    dependencies of a handler that has not drained
-   ([ADR-0052](../adr/0052-host-composed-extension-runtime.md),
-   [ADR-0051](../adr/0051-bounded-shutdown-and-the-independent-force-deadline.md)).
+   ([ADR-0052](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0052-host-composed-extension-runtime.md),
+   [ADR-0051](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0051-bounded-shutdown-and-the-independent-force-deadline.md)).
    The registry, its executor, and everything a factory captures must outlive the
    runtime.
 4. **Authorize it separately.** `registry::authorize(qualified_name, granted_capabilities)`
@@ -226,7 +226,7 @@ If the activity has an external effect, the handler publishes durable evidence
 through `extension::evidence_publisher` and **must commit an intent before the
 effect starts**. That ordering is the only negative knowledge recovery has: a
 missing intent is the sole proof that nothing ran. See
-[ADR-0046](../adr/0046-effect-evidence-admission-and-outcome-identity.md) and
+[ADR-0046](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0046-effect-evidence-admission-and-outcome-identity.md) and
 [library-consumption.md § Extension contract](library-consumption.md#extension-contract)
 before writing an effectful handler; the reference fixture's contract is `pure`
 and exercises none of it. Such a handler also needs an `effect_` other than
@@ -362,7 +362,7 @@ history is a normal stream, not an error. A consumer that has accepted sequence
 *N* will never be handed *N* again and will never skip *N+1*, including across a
 listener destroyed mid-stream and re-created on the same socket path — which is
 the only reconnect shape
-[ADR-0049](../adr/0049-on-demand-shared-host-ownership.md) permits.
+[ADR-0049](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0049-on-demand-shared-host-ownership.md) permits.
 
 ## Upgrade
 
@@ -370,7 +370,7 @@ the only reconnect shape
   demote-and-promote is atomic; an invalid publication leaves the previous
   selection intact. **Rollback is publication of an older version**, not a
   reversal: nothing rewrites an installed row, a definition, an admission, a run,
-  or its events ([ADR-0048](../adr/0048-bundle-admission-lifecycle.md)).
+  or its events ([ADR-0048](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0048-bundle-admission-lifecycle.md)).
 - **A bundle is withdrawn** → `retire` is terminal and is never a deletion. New
   admissions naming that version are refused with the byte-identical `not_found`
   an unknown bundle gives, and every run it already admitted keeps its frozen
@@ -378,7 +378,7 @@ the only reconnect shape
   version of a name.
 - **An extension contract changes** → bump `contract_version_` and register the
   new qualified name. The old contract identity is persisted per activity
-  ([ADR-0044](../adr/0044-persisted-activity-contract-references.md)), and a replayed
+  ([ADR-0044](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0044-persisted-activity-contract-references.md)), and a replayed
   command reuses the recorded row rather than re-resolving, so an extension
   uninstalled or redefined since scheduling never changes what an
   already-committed run meant. Keep the old handler registered as long as runs
@@ -508,7 +508,7 @@ diff, or byte-compare a result projection. Tracked as **task 6729**.
 
 `CancelRun`, `PauseRun` and `ResumeRun` now accept a request with **no**
 console session, authorized by the run's admission row
-([ADR-0057](../adr/0057-bundle-admitted-run-control.md)): the principal that
+([ADR-0057](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0057-bundle-admitted-run-control.md)): the principal that
 started a bundle run may control it. Leave `console_session_id_` empty and pass
 the run id. A caller that did not admit the run is refused with the same
 non-leaking `not_found` an absent run gives, and a request that DOES name a
@@ -524,7 +524,7 @@ exactly the status and durable head it had.
 ## What remains the consumer's own work
 
 Centurion deliberately does not supply these, and this task does not implement
-them ([ADR-0042](../adr/0042-consumer-boundary-for-library-consumption.md)):
+them ([ADR-0042](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0042-consumer-boundary-for-library-consumption.md)):
 
 - **Workflow conversion.** Turning whatever the consumer's existing process
   description is — a job graph, a state machine, a script — into a durable Lua
@@ -617,9 +617,9 @@ Each is open, each is honest, and none of them is worked around by this guide.
 ## Cross-references
 
 - [Library consumption boundaries and status](library-consumption.md)
-- [ADR-0042 — consumer boundary](../adr/0042-consumer-boundary-for-library-consumption.md)
-- [ADR-0047 — host-installed bundle admission](../adr/0047-host-installed-bundle-admission.md)
-- [ADR-0048 — bundle admission lifecycle](../adr/0048-bundle-admission-lifecycle.md)
-- [ADR-0052 — host-composed extension runtime](../adr/0052-host-composed-extension-runtime.md)
-- [ADR index](../adr/README.md)
+- [ADR-0042 — consumer boundary](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0042-consumer-boundary-for-library-consumption.md)
+- [ADR-0047 — host-installed bundle admission](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0047-host-installed-bundle-admission.md)
+- [ADR-0048 — bundle admission lifecycle](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0048-bundle-admission-lifecycle.md)
+- [ADR-0052 — host-composed extension runtime](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0052-host-composed-extension-runtime.md)
+- [ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md)
 - [Migration authoring](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/migrations/README.md)

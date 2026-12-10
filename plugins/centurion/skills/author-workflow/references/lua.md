@@ -48,7 +48,7 @@ minutes and 16 attempts. `centurion delivery start <bundle> --input JSON` starts
 a run of an installed bundle like `run start` does, with the delivery budget for
 that start only: a 24-hour run deadline, 4096 attempts, 16 MiB each of input,
 result and evidence, a 256 MiB effect log and 4 live attempts
-([ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+([ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
 section 2, proposed). The deadline is absolute from the run's creation and counts
 the time spent at a gate. Other starts keep the defaults. `--wait` with
 `--local` returns at the first gate; `centurion serve` continues the run after the
@@ -56,7 +56,7 @@ gate is answered.
 
 ## Run a build or test with `centurion.check@1`
 
-[`centurion.check@1`](https://github.com/locusipse/centurion/blob/main/docs/adr/0087-check-activity-and-process-exec-contract.md)
+[`centurion.check@1`](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0087-check-activity-and-process-exec-contract.md)
 runs one granted command in the run's worktree and says whether it passed.
 It needs a `process.exec` grant in the bundle (see
 [the grant block](validation.md#grant-processexec-for-centurioncheck1)).
@@ -111,7 +111,7 @@ test script this way and fails the workflow with the failing step's code.
 
 ## Commit a step with `centurion.commit@1`
 
-[`centurion.commit@1`](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+[`centurion.commit@1`](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
 (proposed) commits the run's worktree once and says which commit it made. It is
 the only way a workflow runs `git`: the input is data, never argv, and every
 git call runs with hooks, the file-system monitor and signing off, as Centurion,
@@ -227,7 +227,7 @@ non-`completed` outcome means, as the example does with `workflow.fail`.
 
 `require("centurion.workflow")` offers Claude Code's dynamic workflow calls
 over the agent activity and child runs
-([ADR-0088](../../../../../docs/adr/0088-the-workflow-library.md)). The host
+([ADR-0088](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0088-the-workflow-library.md)). The host
 embeds it, so a bundle needs no copy. It needs `lua-5.5-v11` and an
 `agent.run` grant, and a `parallel` call also needs the child bundle
 [`centurion-agent-call@1`](../library/agent-call/bundle.json) installed beside
@@ -309,7 +309,7 @@ rewritten this way.
 ### Gates and steering
 
 `wf.gate` and `wf.steering` let a person stop and steer a run
-([ADR-0089](../../../../../docs/adr/0089-gates-steering-and-the-workspace-snapshot.md),
+([ADR-0089](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0089-gates-steering-and-the-workspace-snapshot.md),
 proposed). Both are sequential calls with keys from the same counter
 (`phase-N.gate-M`, `phase-N.steer-M`), so replay makes the same calls. Neither
 may run inside a `parallel` thunk (`gate_in_thunk`, `steering_in_thunk`), and
@@ -400,7 +400,7 @@ local notes = wf.steering()
 
 `wf.changes(label)` reads what the run's agents changed in the shared worktree,
 read-only
-([ADR-0089](../../../../../docs/adr/0089-gates-steering-and-the-workspace-snapshot.md)
+([ADR-0089](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0089-gates-steering-and-the-workspace-snapshot.md)
 section 7, proposed). It is one `centurion.workspace@1` call under the key
 `phase-N.changes-M`, which it also passes as the snapshot's key, and the bundle's manifest needs a second grant,
 `workspace.changes`, with the same repository as `agent.run`:
@@ -423,7 +423,7 @@ local approved = wf.gate("build", "Review the change before the merge step")
   (`invalid_changes`); it names the snapshot in the store, and it is not an input
   to git.
 - **The store is the record**
-  ([ADR-0095](../../../../../docs/adr/0095-workspace-snapshots-in-the-store.md),
+  ([ADR-0095](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0095-workspace-snapshots-in-the-store.md),
   proposed). A successful snapshot is written to Centurion's store by the
   capability, under the root run, this run and the key; the first snapshot under
   a key stays, so a repeated call returns it. `centurion workspace history ROOT
@@ -459,7 +459,7 @@ local approved = wf.gate("build", "Review the change before the merge step")
 
 `centurion.store-read@1` reads rows of Centurion's own store that a workflow
 cannot write: a gate's answers and steering notes
-([ADR-0094](../../../../../docs/adr/0094-gates-answers-and-steering-in-the-store.md)
+([ADR-0094](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0094-gates-answers-and-steering-in-the-store.md)
 section 2, proposed). `wf.gate` and `wf.steering` will use it; a bundle that calls
 it directly declares the grant
 
@@ -490,7 +490,7 @@ local read = json.decode(body)  -- {record, run_id, items = {{key, sha256, value
 
 A chain that lets a person comment on a spec records each version of it in Centurion's
 store, opens its gate to a `revise` answer and reads the comments from the store
-([ADR-0092](../../../../../docs/adr/0092-spec-annotations-and-the-revision-loop.md),
+([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md),
 proposed). The bundle's manifest needs the grant `store.document` with the same
 repository as `agent.run`. The activity `centurion.store-document@1` writes each version to Centurion's
 store, a file the host names and no bundle can change, and reads a stored batch from it.
@@ -593,7 +593,7 @@ end
   it, counts as sent (`already answered`). A test stores a batch with
   `centurion.store`'s `put_spec_batch` under the run's id as root and conductor.
 - **The revision loop** is the delivery conductor's use of these calls
-  ([ADR-0092](../../../../../docs/adr/0092-spec-annotations-and-the-revision-loop.md)
+  ([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md)
   section 7, and the [delivery chain reference](delivery-chain.md#comment-on-the-spec)).
   Copy its shape for a gate that revises something else: record the version, open the gate with `{revise = true}`
   (only while revisions are left: the gate after the last drops the option), on `revise` read the stored batch with `wf.spec_batch`, validate
@@ -607,7 +607,7 @@ end
 
 ## The delivery chain's module and stage bundles
 
-[`require("centurion.delivery")`](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+[`require("centurion.delivery")`](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
 (proposed, ADR-0091 sections 4 and 5) is the pure data layer of the delivery
 chain: the schemas the stages pass to the agent, fail-closed validators and
 `decide`. The host embeds it beside `centurion.workflow`. Its functions never

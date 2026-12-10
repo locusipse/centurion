@@ -64,17 +64,7 @@ endif()
 
 add_subdirectory(src)
 
-# The ADR ratification convention (docs/adr/README.md), checked as tests.
 if(BUILD_TESTING)
-  add_test(NAME centurion.docs.adr-ratification
-           COMMAND "${PROJECT_SOURCE_DIR}/scripts/check-adr-ratification.sh"
-           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-  add_test(NAME centurion.docs.adr-ratification.self-test
-           COMMAND "${PROJECT_SOURCE_DIR}/scripts/check-adr-ratification.sh" --self-test
-           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-  set_tests_properties(centurion.docs.adr-ratification centurion.docs.adr-ratification.self-test
-                       PROPERTIES LABELS "docs")
-
   # The engine boundary (ADR-0084, ADR-0094): the store, the registrations the engine sees and the commands keep the
   # application's data and words out of the engine. The self-test plants each violation.
   add_test(NAME centurion.docs.boundary

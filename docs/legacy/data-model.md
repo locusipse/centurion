@@ -91,9 +91,9 @@ All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
 
-[ADR-0031](../adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+[ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
-[ADR-0032](../adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+[ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
 fix the generalized-turn, adapter-snapshot, artifact-upload, and RPC-audit
 invariants described below. Migration 0016 provides their reversible schema
 substrate, migration 0018 closes the checkpoint-reference guard defect, and the
@@ -107,7 +107,7 @@ List/watch inspection and broader service capabilities remain later extensions;
 the aggregate release proof has passed and closes GAP-009 and GAP-013 without
 claiming those extensions.
 
-[ADR-0020](../adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
+[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) governs the
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its
 schema and typed workspace and tool-call repositories have landed. The daemon
 workspace service uses `rpc_requests` to retain exact bounded mutation responses and stable
@@ -289,7 +289,7 @@ Constraints:
 
 #### `workflow_bundles` (migration 0026 schema)
 
-Migration 0026 implements [ADR-0047](../adr/0047-host-installed-bundle-admission.md).
+Migration 0026 implements [ADR-0047](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0047-host-installed-bundle-admission.md).
 `workflow_bundles` holds one immutable row per host-installed workflow admission
 contract: bundle name, bundle version, the `name@version` qualified selector, the
 frozen definition it starts, its bounded declared input contract and that
@@ -384,7 +384,7 @@ Constraints:
 
 #### `workflow_bundle_lifecycle` (migration 0028 schema)
 
-Migration 0028 implements [ADR-0048](../adr/0048-bundle-admission-lifecycle.md).
+Migration 0028 implements [ADR-0048](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0048-bundle-admission-lifecycle.md).
 `workflow_bundles` rows are immutable, so everything a host decides *after*
 installation lives here instead: one mutable row per installed bundle version.
 
@@ -494,7 +494,7 @@ Terminal states are `completed`, `failed`, `cancelled`, and
 `nondeterministic`. A terminal run cannot transition to another state.
 
 The control columns above implement the schema fixed by
-[ADR-0018](../adr/0018-durable-run-control-and-safe-quiescence.md) in migration
+[ADR-0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0018-durable-run-control-and-safe-quiescence.md) in migration
 0009. The three nullable intent fields are all null or all present.
 `paused` requires pause intent, `cancelled` requires cancel intent, resume clears
 pause intent, and no generation decreases. Control intent is distinct from
@@ -570,7 +570,7 @@ this schema that is not itself a state transition. Labels are bounded at 64 byte
 and restricted to `A-Z a-z 0-9 . : _ -` before they are journaled, which is what
 makes the payload safe to emit without escaping. The run's live holds are derived
 by folding these events in commit order; see
-[adr/0054](../adr/0054-journaled-lua-liveness-holds.md).
+[adr/0054](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0054-journaled-lua-liveness-holds.md).
 
 #### `workflow_signals`
 
@@ -858,7 +858,7 @@ Unique `(activity_id, ordinal)`.
 
 #### `run_resource_budgets` and `activity_attempt_resource_reservations`
 
-Migration 0023 implements [ADR-0043](../adr/0043-durable-run-resource-reservations.md). `run_resource_budgets` has one row per root run and owns the frozen non-secret policy fingerprint, legacy-unbounded marker, canonical input/result/evidence byte ceilings, activity-concurrency and attempt ceilings, absolute deadline, and settled usage counters. The root row is the only aggregate authority: child and continuation runs use its capacity and cannot create a second budget.
+Migration 0023 implements [ADR-0043](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0043-durable-run-resource-reservations.md). `run_resource_budgets` has one row per root run and owns the frozen non-secret policy fingerprint, legacy-unbounded marker, canonical input/result/evidence byte ceilings, activity-concurrency and attempt ceilings, absolute deadline, and settled usage counters. The root row is the only aggregate authority: child and continuation runs use its capacity and cannot create a second budget.
 
 `activity_attempt_resource_reservations` is keyed by concrete `attempt_id` and records that attempt's root-run ID, reserved input/result/evidence bytes, status, actual usage, canonical completion evidence, and settlement time. `reserved` moves once to `settled` on fenced completion or classified safe failure; `uncertain` is retained after cancellation, lease loss, or ambiguous dispatch and only a reconciler may settle it. A settled row, its requested vector, and its evidence are immutable. The same-root trigger prevents an attempt from charging a different root.
 
@@ -866,7 +866,7 @@ The activity repository owns atomic claim-plus-reservation, fenced completion, f
 
 #### `activity_contracts` (migration 0024 schema)
 
-Migration 0024 implements [ADR-0044](../adr/0044-persisted-activity-contract-references.md).
+Migration 0024 implements [ADR-0044](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0044-persisted-activity-contract-references.md).
 `activity_contracts` holds one immutable row per distinct frozen implementation
 contract: owning namespace, activity name, contract version, the
 `namespace.name@version` qualified name, input and result schema digests, result
@@ -903,8 +903,8 @@ effect.
 
 #### `activity_effect_records` (migration 0025 schema)
 
-Migration 0025 implements [ADR-0045](../adr/0045-fenced-durable-extension-evidence.md),
-as superseded by [ADR-0046](../adr/0046-effect-evidence-admission-and-outcome-identity.md).
+Migration 0025 implements [ADR-0045](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0045-fenced-durable-extension-evidence.md),
+as superseded by [ADR-0046](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0046-effect-evidence-admission-and-outcome-identity.md).
 `activity_effect_records` holds one immutable row per published effect
 operation.
 
@@ -1059,7 +1059,7 @@ events can follow without changing workflow-run identity.
 
 ### Model registry and discovery
 
-[ADR-0017](../adr/0017-sqlite-model-registry-and-discovery-readiness.md) makes
+[ADR-0017](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0017-sqlite-model-registry-and-discovery-readiness.md) makes
 SQLite the live authority for Centurion-owned capability trust, CLIProxyAPI
 inventory evidence, and qualified route generations. Migration 0008 implements
 these entities and adds all-or-none qualified provenance to model attempts.
@@ -1959,7 +1959,7 @@ attempt.
 | `requested_at`, `resolved_at`, `expires_at` | Creation, terminal, and optional deadline timing |
 
 The schema is fixed by
-[ADR-0019](../adr/0019-durable-workflow-interactions.md) and implemented by
+[ADR-0019](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0019-durable-workflow-interactions.md) and implemented by
 migration 0010. It enforces unique `(run_id, command_key)`, one pending interaction per
 run, unique request/terminal event sequences within a run, immutable
 specification fields, and exact status-dependent response/timestamp presence.

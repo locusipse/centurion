@@ -36,7 +36,7 @@ first-decision check covers only that part of qualification.
 
 A bundle that calls `centurion.agent@1` declares the `agent.run` capability
 in its manifest `grants`, with closed limits
-([ADR-0085](https://github.com/locusipse/centurion/blob/main/docs/adr/0085-the-agent-activity.md),
+([ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md),
 [example](../examples/agent-answer/bundle.json)):
 
 ```json
@@ -106,7 +106,7 @@ operator's decision.
 
 A bundle that calls `require("centurion.workflow")` (the
 [library](lua.md#the-workflow-library),
-[ADR-0088](https://github.com/locusipse/centurion/blob/main/docs/adr/0088-the-workflow-library.md))
+[ADR-0088](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0088-the-workflow-library.md))
 keeps every rule of the previous section and adds these:
 
 - **Engine version.** `engine_version` is `lua-5.5-v11`; the library needs
@@ -164,7 +164,7 @@ keeps every rule of the previous section and adds these:
 
 A bundle that calls `wf.gate` or `wf.steering`
 ([Lua reference](lua.md#gates-and-steering),
-[ADR-0089](https://github.com/locusipse/centurion/blob/main/docs/adr/0089-gates-steering-and-the-workspace-snapshot.md))
+[ADR-0089](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0089-gates-steering-and-the-workspace-snapshot.md))
 keeps the rules above and adds these:
 
 - **Declare the store grants.** A bundle that gates holds `store.put`
@@ -197,7 +197,7 @@ keeps the rules above and adds these:
 
 A bundle that calls `wf.changes`
 ([Lua reference](lua.md#the-workspace-snapshot),
-[ADR-0089](https://github.com/locusipse/centurion/blob/main/docs/adr/0089-gates-steering-and-the-workspace-snapshot.md))
+[ADR-0089](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0089-gates-steering-and-the-workspace-snapshot.md))
 keeps the rules above and adds these:
 
 - **Declare the grant.** The manifest needs `workspace.changes` with
@@ -225,15 +225,15 @@ current manifest schema has grants, but no generic submission attachment or
 budget fields. Carry the artifact paths, scope and budget in the handoff to
 the submitter, and the grants and their limits as the bundle declares them.
 
-The [live admission requirements](https://github.com/locusipse/centurion/blob/main/docs/adr/0067-agent-written-loops-are-checked-and-pinned.md)
+The [live admission requirements](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0067-agent-written-loops-are-checked-and-pinned.md)
 include sandbox validation, a fake dry run, a cost estimate, policy ceilings,
 and a done check. Report unavailable gates as blockers for live submission.
 `session.run` is reserved for Centurion's trusted session workflow.
-Use the [Colours replay preflight](https://github.com/locusipse/centurion/blob/main/docs/spec.md#colours-replay-preflight)
+Use the [Colours replay preflight](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#colours-replay-preflight)
 when authoring the ordered or parallel Colours fixture.
 Author bundle manifests without `session.run` grants and keep the root input,
 spec and acceptance checks in the handoff. The operator can then use
-[the reviewed Colours command](https://github.com/locusipse/centurion/blob/main/docs/spec.md#run-reviewed-colours-live)
+[the reviewed Colours command](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#run-reviewed-colours-live)
 with the approved package digest, cost estimate, budget and prepared guests.
 A `process.exec` grant is the counterpart: a manifest may carry one, under
 the rules in [the next section](#grant-processexec-for-centurioncheck1), and
@@ -249,7 +249,7 @@ workflow passes it through unchanged.
 A bundle whose workflow calls `centurion.check@1` (see the
 [Lua reference](lua.md#run-a-build-or-test-with-centurioncheck1)) declares one
 `process.exec` grant in `bundle.json`. The contract is
-[ADR-0087](https://github.com/locusipse/centurion/blob/main/docs/adr/0087-check-activity-and-process-exec-contract.md)
+[ADR-0087](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0087-check-activity-and-process-exec-contract.md)
 (proposed), which completes ADR-0060. A bundle without the grant fails the
 attempt with `capability_not_granted`.
 
@@ -326,7 +326,7 @@ Rules for the author and the reviewer:
   with hooks and the file-system monitor off and commits once. The engine does
   not stop a workflow from calling `git` through `centurion.check@1`; a reviewer
   rejects one that does, and a delivery conductor refuses `git` in the argv it
-  runs ([ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+  runs ([ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
   sections 3 and 6). `git add -A` runs the repository's own filter drivers, so
   grant it only in a repository whose `.gitattributes` and config are trusted.
 - **Never grant claude, codex or a credential variable.** Agents run through
@@ -349,7 +349,7 @@ Rules for the author and the reviewer:
   tree of that repository: `worktree_missing` before the run's first agent
   call (so check after one), `worktree_mismatch` for anything else, neither
   retryable. The start does not look for the worktree, which does not exist
-  yet. See [ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+  yet. See [ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
   section 1 (proposed).
 - **A process that calls `setsid` or double-forks escapes** the supervisor's
   process group and can outlive the call. Treat that as a limit of the

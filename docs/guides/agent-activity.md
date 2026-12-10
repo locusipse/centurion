@@ -3,8 +3,8 @@
 `centurion.agent@1` runs one headless Claude Code call on a prompt, in a git
 worktree of a repository you name, and returns a bounded result: the outcome,
 the answer, the cost and a recording. Its contract, bounds and refusals are in
-the [spec](../spec.md#the-agent-activity) and
-[ADR-0085](../adr/0085-the-agent-activity.md). Everything below uses a real
+the [spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#the-agent-activity) and
+[ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md). Everything below uses a real
 Claude Code login and spends money, so run it on purpose. The test suite never
 does: it runs a fake `claude` (`src/host/testdata/fake-claude`).
 

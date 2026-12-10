@@ -29,7 +29,7 @@ request that started the run with its limits; `centurion.pull_request.v1`,
 the store alone, with no daemon and no engine database; `--json` is the
 `centurion.plan.v1` contract (exit 1: nothing recorded or no store configured; 2:
 store written by a newer Centurion). The
-[spec](../spec.md#centurions-store) has the contract, and
-[ADR-0093](../adr/0093-centurions-store-and-the-plan-table.md) and
-[ADR-0094](../adr/0094-gates-answers-and-steering-in-the-store.md) (both
+[spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#centurions-store) has the contract, and
+[ADR-0093](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0093-centurions-store-and-the-plan-table.md) and
+[ADR-0094](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0094-gates-answers-and-steering-in-the-store.md) (both
 proposed) the decisions.

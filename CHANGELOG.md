@@ -8,7 +8,7 @@ Centurion rebuilt as a harness substrate on centurion-engine, from the tag
 `legacy/daemon-final` onward.
 
 - The agent activity `centurion.agent@1` over the `agent.run` capability
-  ([ADR-0085](docs/adr/0085-the-agent-activity.md), #83).
+  ([ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md), #83).
 - `process.exec`, `clock` and the `centurion.check@1` activity (ADR-0060,
   ADR-0087, #85).
 - The workflow authoring skill and agent (#69); preflight of frozen workflow
