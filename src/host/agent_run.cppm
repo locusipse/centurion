@@ -50,6 +50,15 @@ export struct refusal {
 export [[nodiscard]] auto run(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted,
                               options const& settings) -> std::expected<agent_contract::result, refusal>;
 
+/// Where the worktree of a run tree is, or would be made: the worktrees root of @p settings (else CENTURION_WORKTREES, else
+/// `$HOME/.local/state/centurion/worktrees`) and the root run id. It checks nothing on disk. The read-only
+/// `workspace.changes` capability uses it, so both name one directory.
+/// @param root_run_id The root run's UUID.
+/// @param settings Host settings.
+/// @return The absolute path, or nothing when the id is not a UUID or no absolute root is known.
+export [[nodiscard]] auto worktree_path(std::string_view root_run_id, options const& settings)
+    -> std::optional<std::filesystem::path>;
+
 /// Compares dotted version numbers.
 /// @param text A version such as "2.1.339" or "2.1.339 (Claude Code)"; only the leading `N.N.N` is read.
 /// @param minimum A `N.N.N` string.

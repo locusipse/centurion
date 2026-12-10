@@ -79,7 +79,7 @@ The grant always lists `tools`; a call that names none gets the read-only set `R
 
 ### JSON text, sets and sorting
 
-`JSON.stringify` and the helpers behind it write what the engine's encoder writes ([ADR-0007](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0007-lua-v5-standard-library-and-json.md)),
+`JSON.stringify` and the helpers behind it write what the engine's encoder writes ([ADR-0007](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0007-lua-v5-standard-library-and-json.md)),
 so every use is the meaning change `json_format`: object keys are sorted by their bytes and not in insertion order,
 a number is written in the encoder's form (`1.5`, `3`), and text outside ASCII is written as it is. An empty array and
 an empty object stay different (`[]` and `{}`), including the empty result of `filter`, `map`, a spread or `flatMap`.

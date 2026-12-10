@@ -92,6 +92,13 @@ export struct input {
   std::uint64_t              deadline_ms_{0};    ///< Per-call deadline.
 };
 
+/// Checks the lexical form of a grant's repository path: a non-empty UTF-8 string of at most 4,096 bytes without control
+/// characters, absolute, normalized and naming a directory (no `.` or `..` part, no trailing slash). It never touches the
+/// filesystem. `agent.run` and `workspace.changes` grants share it.
+/// @param text The grant's `repository` member.
+/// @return The path as given, or a fixed reason that never repeats the caller's text.
+export [[nodiscard]] auto repository_path(std::string_view text) -> std::expected<std::string, std::string>;
+
 /// Validates grant limits against their closed schema and the host ceilings. The check is lexical: it never touches
 /// the filesystem, so it is safe in a grant policy. `verify_repository` checks the disk.
 /// @param limits_json The grant's limits object.

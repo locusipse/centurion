@@ -171,9 +171,124 @@ TEST_CASE("the worktree is an absolute existing directory that is not a root", "
   refused(grant("/", {bin}), "filesystem root");
   dir.link("rootlink", "/");
   refused(grant(dir.root() / "rootlink", {bin}), "filesystem root");
-  refused(std::format(R"({{"worktree":{{"per_run":true}},"programs":["{}"],"max_deadline_ms":1,"max_output_bytes":1}})", bin),
-          "reserved");
   refused(std::format(R"({{"worktree":5,"programs":["{}"],"max_deadline_ms":1,"max_output_bytes":1}})", bin), "absolute path");
+}
+
+// The object form of `worktree` (ADR-0091 section 1): `{"root_run": true, "repository": "/abs/repo"}`.
+TEST_CASE("the worktree may be the root run's own, named by a closed object with its repository", "[process][grants]") {
+  auto const dir  = tree{};
+  auto const repo = dir.directory("repo");
+  dir.directory("repo/.git");
+  auto const wt   = dir.directory("wt").string();
+  auto const bin  = dir.file("bin/make").string();
+  auto const with = [&](std::string_view object) {
+    return std::format(R"({{"worktree":{},"programs":["{}"],"max_deadline_ms":1,"max_output_bytes":1}})", object, bin);
+  };
+  auto const object = [&](std::string_view extra = {}) {
+    return std::format(R"({{"root_run":true,"repository":{}{}{}}})", quote(repo.string()), extra.empty() ? "" : ",", extra);
+  };
+
+  auto const accepted = parse(with(object()));
+  REQUIRE(accepted.has_value());
+  CHECK(accepted->worktree_per_root_run_);
+  CHECK(accepted->repository_ == repo);
+  CHECK(accepted->worktree_.empty());
+  CHECK(accepted->programs_.size() == 1);
+
+  // The static form is unchanged.
+  auto const plain = parse(grant(wt, {bin}));
+  REQUIRE(plain.has_value());
+  CHECK_FALSE(plain->worktree_per_root_run_);
+
+  refused(with(object(R"("extra":1)")), "unknown key 'extra'");
+  refused(with(object(R"("path":"/tmp")")), "unknown key 'path'");
+  refused(with(std::format(R"({{"root_run":false,"repository":{}}})", quote(repo.string()))), "must be true");
+  refused(with(std::format(R"({{"root_run":"yes","repository":{}}})", quote(repo.string()))), "must be true");
+  refused(with(std::format(R"({{"repository":{}}})", quote(repo.string()))), "must name root_run");
+  refused(with(R"({"root_run":true})"), "must also name a repository");
+  refused(with(R"({})"), "must name root_run");
+  refused(with(R"({"root_run":true,"repository":5})"), "repository must be an absolute path");
+  refused(with(R"({"root_run":true,"repository":"relative/repo"})"), "absolute, normalized");
+  refused(with(R"({"root_run":true,"repository":""})"), "absolute, normalized");
+  refused(with(std::format(R"({{"root_run":true,"repository":{}}})", quote(repo.string() + "/../repo"))), "absolute, normalized");
+  refused(with(std::format(R"({{"root_run":true,"repository":{}}})", quote((dir.root() / "missing").string()))),
+          "does not exist");
+  refused(with(std::format(R"({{"root_run":true,"repository":{}}})", quote(dir.directory("bare").string()))),
+          "non-bare git work tree");
+  dir.link("repolink", repo);
+  refused(with(std::format(R"({{"root_run":true,"repository":{}}})", quote((dir.root() / "repolink").string()))),
+          "its own real path");
+  refused(with("[]"), "must be an absolute path");
+  refused(with("5"), "must be an absolute path");
+
+  // Exactly one of the two forms. The engine's JSON keeps the last of a repeated key, so a grant never reaches this parser
+  // with both; what remains is a string form that carries the object's members, or an object form that carries a path.
+  refused(grant(wt, {bin}, std::format(R"("repository":{})", quote(repo.string()))), "unknown key 'repository'");
+  refused(grant(wt, {bin}, R"("root_run":true)"), "unknown key 'root_run'");
+  refused(with(std::format(R"({{"root_run":true,"repository":{},"path":{}}})", quote(repo.string()), quote(wt))),
+          "unknown key 'path'");
+  refused(with(std::format(R"({{"root_run":true,"repository":{},"worktree":{}}})", quote(repo.string()), quote(wt))),
+          "unknown key 'worktree'");
+  auto const repeated = std::format(
+      R"({{"worktree":{},"worktree":{},"programs":["{}"],"max_deadline_ms":1,"max_output_bytes":1}})", quote(wt), object(), bin);
+  auto const last = parse(repeated);
+  REQUIRE(last.has_value());
+  CHECK(last->worktree_per_root_run_);
+  CHECK(last->worktree_.empty());
+
+  // The old reserved wording is gone: nothing says the object form is refused in version 1.
+  auto const bad = parse(with(object(R"("per_run":true)")));
+  REQUIRE_FALSE(bad.has_value());
+  CHECK_FALSE(bad.error().contains("reserved"));
+  CHECK_FALSE(bad.error().contains("version 1"));
+}
+
+// The root run's own worktree, checked against the repository on every call.
+TEST_CASE("a root run's worktree must be a linked work tree of the granted repository", "[process][grants]") {
+  auto const dir = tree{};
+  // A repository, and a linked work tree of it laid out as `git worktree add` does.
+  auto const repo = dir.directory("repo");
+  dir.directory("repo/.git/worktrees/w1");
+  auto const wt    = dir.directory("state/w1");
+  auto const admin = repo / ".git/worktrees/w1";
+  std::ofstream{wt / ".git"} << "gitdir: " << admin.string() << '\n';
+  std::ofstream{admin / "commondir"} << "../..\n";
+  std::ofstream{admin / "gitdir"} << (wt / ".git").string() << '\n';
+  auto const bin = dir.file("bin/make").string();
+
+  auto const limits = [&](fs::path const& repository) {
+    auto const text = std::format(
+        R"({{"worktree":{{"root_run":true,"repository":{}}},"programs":["{}"],"max_deadline_ms":1,"max_output_bytes":1}})",
+        quote(repository.string()), bin);
+    auto parsed = parse(text);
+    REQUIRE(parsed.has_value());
+    return std::move(*parsed);
+  };
+  auto const refusal = [&](fs::path const& candidate, std::string_view code, fs::path const& repository = {}) {
+    auto const result = grants::verify_root_run_worktree(limits(repository.empty() ? repo : repository), candidate);
+    INFO(candidate);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code_ == code);
+    CHECK_FALSE(result.error().message_.empty());
+  };
+
+  auto const good = grants::verify_root_run_worktree(limits(repo), wt);
+  REQUIRE(good.has_value());
+  CHECK(*good == wt);
+
+  refusal(dir.root() / "state/none", "worktree_missing");
+  refusal(dir.file("state/file"), "worktree_mismatch");
+  // A symlink to a root, and one to a real work tree, are not the worktree.
+  refusal(dir.link("state/slash", "/"), "worktree_mismatch");
+  refusal(dir.link("state/alias", wt), "worktree_mismatch");
+  // A directory that is no work tree, one whose `.git` is a directory of its own, and one with no back pointer.
+  refusal(dir.directory("state/plain"), "worktree_mismatch");
+  dir.directory("state/own/.git");
+  refusal(dir.root() / "state/own", "worktree_mismatch");
+  // Another repository's work tree.
+  auto const other = dir.directory("other");
+  dir.directory("other/.git");
+  refusal(wt, "worktree_mismatch", other);
 }
 
 TEST_CASE("the programs are one to 64 distinct absolute executable files", "[process][grants]") {

@@ -217,7 +217,7 @@ translator does what the library does for thunks, one level up:
    (`child_name_collision`). The child's `main.lua` runs the helper on its input and
    returns its value through `wf.finish`. Its grant is the parent's.
 2. The parent's prelude starts one child run per item through the engine's child calls
-   ([ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)),
+   ([ADR-0015](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0015-child-workflows-and-fan-out.md)),
    with `collect_all`, concurrency 1 to 256 (default 4) and grants narrowed to `agent.run`,
    exactly as the library's `parallel` does. The group key is `fanout-N`, counted over the
    parent run, so it never collides with the library's `phase-N.*` keys, and a second run

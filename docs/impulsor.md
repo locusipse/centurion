@@ -55,4 +55,4 @@ Both runs execute a fixed local command that exits 1 on its first attempt and
 metadata run omits recorded output. Each directory contains `centurion.db`.
 Serve that database and point Explorer's `EXPLORER_RECORDINGS_DIR` at its
 directory to inspect the attempts. The automated browser check is documented
-in [Explorer](https://github.com/locusipse/centurion-explorer#play-a-session-recording).
+in [Explorer](https://github.com/locusipse/centurion-explorer/blob/main/docs/guides/session-recordings.md).

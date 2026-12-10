@@ -71,4 +71,4 @@ The owner's answers of 2026-12-06 replaced three points of the day before:
 
 - [spec.md](../spec.md#lua-activities-and-retries).
 - centurion-engine: ADR-0031, ADR-0032
-  ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+  ([index](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)).

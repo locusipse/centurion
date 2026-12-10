@@ -165,6 +165,20 @@ auto limits_schema_sha256() -> std::string {
   return digest(limits_schema);
 }
 
+auto repository_path(std::string_view text) -> std::expected<std::string, std::string> {
+  if (text.empty() || text.size() > max_repository_len ||
+      std::ranges::any_of(text, [](char ch) { return static_cast<unsigned char>(ch) < 0x20 || ch == 0x7F; }) ||
+      !utf8_valid(text)) {
+    return fixed("repository must be a path string");
+  }
+  auto const path = std::filesystem::path{text};
+  if (!path.is_absolute() || !path.has_filename() || path.lexically_normal().native() != path.native() ||
+      std::ranges::any_of(path, [](std::filesystem::path const& part) { return part == ".." || part == "."; })) {
+    return fixed("repository must be an absolute, normalized path");
+  }
+  return std::string{text};
+}
+
 auto validate_limits(std::string_view limits_json) -> std::expected<limits, std::string> {
   constexpr auto keys =
       std::array<std::string_view, 7>{"repository", "vendors", "models", "efforts", "tools", "max_budget_usd", "max_deadline_ms"};
@@ -182,17 +196,14 @@ auto validate_limits(std::string_view limits_json) -> std::expected<limits, std:
 
   auto       granted    = limits{};
   auto const repository = member<std::string_view>(root, "repository");
-  if (!repository || repository->empty() || repository->size() > max_repository_len ||
-      std::ranges::any_of(*repository, [](char ch) { return static_cast<unsigned char>(ch) < 0x20 || ch == 0x7F; }) ||
-      !utf8_valid(*repository)) {
+  if (!repository) {
     return fixed("repository must be a path string");
   }
-  auto const path = std::filesystem::path{*repository};
-  if (!path.is_absolute() || !path.has_filename() || path.lexically_normal().native() != path.native() ||
-      std::ranges::any_of(path, [](std::filesystem::path const& part) { return part == ".." || part == "."; })) {
-    return fixed("repository must be an absolute, normalized path");
+  auto path = repository_path(*repository);
+  if (!path) {
+    return std::unexpected{std::move(path.error())};
   }
-  granted.repository_ = *repository;
+  granted.repository_ = std::move(*path);
 
   auto vendors = string_set(*root.at_key("vendors"), 1, [](std::string_view text) { return text == "claude"; });
   if (!vendors) {

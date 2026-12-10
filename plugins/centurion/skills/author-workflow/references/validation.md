@@ -153,10 +153,69 @@ keeps every rule of the previous section and adds these:
   partial failure (some slots `nil`), a call whose outcome is not
   `completed`, and a missing child bundle. Expect `workflow.fail` codes from
   the library (`invalid_options`, `unsupported_option`, `agent_in_thunk`,
+  `gate_in_thunk`, `invalid_gate`, `steering_in_thunk`, `invalid_steering`,
+  `changes_in_thunk`, `invalid_changes`,
   `parallel_child_failed`) in the run's recorded error with the logs. An
   engine limit, such as `resource_exhausted` at the 17th call, ends the run
   with the engine's own error and no library logs; with `parallel` it
   arrives as `parallel_child_failed`.
+
+## Check a bundle that uses gates and steering
+
+A bundle that calls `wf.gate` or `wf.steering`
+([Lua reference](lua.md#gates-and-steering),
+[ADR-0089](https://github.com/locusipse/centurion/blob/main/docs/adr/0089-gates-steering-and-the-workspace-snapshot.md))
+keeps the rules above and adds these:
+
+- **Declare the store grants.** A bundle that gates holds `store.put`
+  (`gate`, `gate_settlement`) and `store.read` (`gate_answer`, `steering_note`);
+  a child that gates is given both capabilities by its parent's `grants` list.
+  Without them the run ends `store_unavailable` at the first gate. Install the
+  bundle from a file, not as a script.
+- **Sequential only.** Neither call runs inside a `parallel` thunk
+  (`gate_in_thunk`, `steering_in_thunk`). Gates are allowed in child runs, and
+  steering is drained by the conductor, the root run, between stages.
+- **Run it to the gate.** With the fake `claude`, `run start ... --wait --local`
+  returns with the run `waiting_user`. List the gates with
+  `centurion --json gate list RUN`, answer one with `centurion gate approve ID`
+  or `centurion gate reject ID --reason '...'`, and run the run again. Exercise
+  an approval, a reject with a reason (which the workflow reads from the store)
+  and, through `interaction answer`, a text that is neither, which must reject
+  and has no reason. A stale id for a settled gate is refused.
+- **No expiry, and a deadline that covers the wait.** The library sets no
+  expiry. The run deadline is absolute and the next activity after a gate ends
+  the run with `run_deadline_exceeded` if it has passed, so state the
+  `run_deadline_ms` the workflow needs in the handoff. The default is 30
+  minutes.
+- **Read `by_claimed` as a claim.** It is not the actor.
+- **Check steering with the command.** `centurion steer RUN 'a note'` while the
+  run waits at a gate, then answer the gate: the next `wf.steering()` returns the note, and one sent after the call
+  waits for the next. The note is in Centurion's store and the run's history holds its id; a raw `run signal` with
+  text is skipped, so test with the command.
+
+## Check a bundle that calls `wf.changes`
+
+A bundle that calls `wf.changes`
+([Lua reference](lua.md#the-workspace-snapshot),
+[ADR-0089](https://github.com/locusipse/centurion/blob/main/docs/adr/0089-gates-steering-and-the-workspace-snapshot.md))
+keeps the rules above and adds these:
+
+- **Declare the grant.** The manifest needs `workspace.changes` with
+  `{"repository": "..."}`, the same repository as `agent.run`. Without it the
+  call fails with `capability_not_granted`; a script run fails with
+  `workspace_admission_refused`.
+- **Call it before each gate, and read `truncated`.** The diff holds at most
+  32 KiB and the list 256 files.
+- **Handle `nil, err`.** `no_worktree` before the first agent call and
+  `git_failed` are values.
+- **Run it with the fake `claude`.** Its `edit-files` marker appends to
+  `NOTES.md` and creates `NEW.txt` and an ignored `build.log` in the worktree:
+  the snapshot lists the first two and never the third. The store is the record:
+  `centurion workspace history RUN --json` shows the snapshot (base commit, head,
+  files and diff), `run effects RUN` shows the call with a reference
+  (`{record, key, sha256}`) and not the files, and `run replay RUN` stays
+  consistent after the worktree changes. A call that finds no worktree
+  (`no_worktree`) records nothing, so `workspace history` exits 1 for it.
 
 ## Hand off for submission
 
@@ -211,7 +270,7 @@ attempt with `capability_not_granted`.
 
 | Limit | Rule |
 |---|---|
-| `worktree` | Required. An absolute path to an existing directory, resolved on every call, never a filesystem root. A string only: an object form is reserved and refused. |
+| `worktree` | Required. An absolute path to an existing directory, resolved on every call, never a filesystem root. A string, or the closed object `{"root_run": true, "repository": "/abs/repo"}` for the run's own worktree (see the rules below). |
 | `programs` | Required, 1 to 64 absolute paths to existing executables. |
 | `env.allow` | Names the workflow's input may set. |
 | `env.pass` | Names copied from Centurion's own environment when set. There are no default variables: list `PATH`, `HOME`, `TMPDIR` and the like when the build needs them. |
@@ -226,7 +285,7 @@ is refused with `invalid_grant` (at start, the run fails with
 
 - a limit is missing, out of range, of the wrong type or unknown;
 - the worktree is missing, is not a directory, is relative, is a filesystem
-  root or is an object;
+  root or is an object other than the closed root-run form;
 - a program is relative, does not exist or is not an executable file, or the
   list is empty, has more than 64 entries or lists a program twice;
 - any path component of a program, or of its `realpath`, is `claude`, `codex`,
@@ -244,8 +303,9 @@ A call is refused with `program_not_granted` when `argv[0]` is not an exact
 entry or the basename of exactly one entry (a bare name that matches several
 entries is refused too), `cwd_outside_worktree` when `cwd` is absolute or
 leaves the worktree by `..` or a symlink, `env_not_granted` for an input
-variable outside `allow`, and `deadline_over_ceiling` when `deadline_ms`
-exceeds `max_deadline_ms`.
+variable outside `allow`, `deadline_over_ceiling` when `deadline_ms`
+exceeds `max_deadline_ms`, and `worktree_missing` or `worktree_mismatch` with
+the root-run form of `worktree` (below).
 
 Rules for the author and the reviewer:
 
@@ -258,6 +318,17 @@ Rules for the author and the reviewer:
   passes `again = true`, so a bundle that grants `process.exec` and calls it
   states that each listed program may run twice (a retry, or a cancelled
   check). Do not list a program that must never repeat, such as a deploy.
+- **`git` is for `centurion.commit@1` only.** A bundle that commits lists `git`
+  (an absolute path) in `programs`, with the root-run worktree. Nothing else
+  may call it: `centurion.check@1` passes `again = true` and so declares every
+  listed program safe to repeat, and a workflow reaches git only through
+  `centurion.commit@1`, which fixes the arguments (no fetch, push or remote), runs
+  with hooks and the file-system monitor off and commits once. The engine does
+  not stop a workflow from calling `git` through `centurion.check@1`; a reviewer
+  rejects one that does, and a delivery conductor refuses `git` in the argv it
+  runs ([ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+  sections 3 and 6). `git add -A` runs the repository's own filter drivers, so
+  grant it only in a repository whose `.gitattributes` and config are trusted.
 - **Never grant claude, codex or a credential variable.** Agents run through
   `session.run`, which a manifest does not grant (see above). The vendor
   rule is best effort: a renamed copy or a granted interpreter can still
@@ -267,9 +338,19 @@ Rules for the author and the reviewer:
 - **Grants are reviewed before admission.** Put the full `process.exec` block
   in the handoff, with the reason for each program, environment name and
   ceiling. The operator reviews it before the run is admitted.
-- **The worktree is fixed in the bundle.** A grant names one directory. The
-  example uses a placeholder path that the operator replaces; do not invent
-  a path, and report that a per-run worktree is not yet supported.
+- **The worktree is a path the operator fixes, or the run's own.** The
+  string form names one directory; the example uses a placeholder path that
+  the operator replaces. Do not invent a path. To check what an agent edited
+  in the run's worktree, use the object form
+  `"worktree": {"root_run": true, "repository": "/abs/repo"}` with the same
+  repository the bundle's `agent.run` grant names. It has exactly those two
+  keys, and a grant has one `worktree`, string or object. Each call resolves
+  the calling root run's worktree and refuses it unless it is a linked work
+  tree of that repository: `worktree_missing` before the run's first agent
+  call (so check after one), `worktree_mismatch` for anything else, neither
+  retryable. The start does not look for the worktree, which does not exist
+  yet. See [ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+  section 1 (proposed).
 - **A process that calls `setsid` or double-forks escapes** the supervisor's
   process group and can outlive the call. Treat that as a limit of the
   runtime, not something a workflow can fix.

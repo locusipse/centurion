@@ -15,7 +15,7 @@ Claude Code dynamic workflow scripts call `agent(prompt, opts)`, `parallel(thunk
 offers the same calls to a Centurion bundle, so a proven script translates without
 being rewritten by hand (piece g checks the translation). They must run over the
 agent activity ([ADR-0085](0085-the-agent-activity.md)) and engine child runs
-([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)).
+([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0015-child-workflows-and-fan-out.md)).
 
 Four engine facts decide the design:
 
@@ -23,7 +23,7 @@ Four engine facts decide the design:
    activity settles, so concurrency comes only from `workflow.children`. A
    child is a bundle name plus JSON input; a closure cannot cross into a child.
 2. A failure raised by `workflow.activity` cannot be caught by `pcall`
-   ([engine ADR-0020](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0020-call-options-and-failures-as-values.md)),
+   ([engine ADR-0020](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0020-call-options-and-failures-as-values.md)),
    so the library never relies on `pcall` around a workflow call. It uses
    `workflow.try_activity`, which returns a failed activity as `nil, error_json`,
    and `workflow.fail(error_json)`, which ends the run with a structured error.
@@ -137,8 +137,8 @@ unique within the run; the counter never repeats one.
 ### 5. Bounds and the shared worktree
 
 The engine counts these for the whole run tree, and refuses at the limit
-([engine ADR-0012](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0012-consumer-run-budgets.md),
-[ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md),
+([engine ADR-0012](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0012-consumer-run-budgets.md),
+[ADR-0015](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0015-child-workflows-and-fan-out.md),
 ADR-0085 section 8). The library counts none of them.
 
 | Bound | Default | What it means for a script |

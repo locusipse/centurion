@@ -9,9 +9,11 @@
 import std;
 import centurion.cmd.centurion.application;
 import centurion.engine.async;
+import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.host;
+import centurion.host.agent_run;
 import centurion.process.install;
 
 namespace {
@@ -67,6 +69,8 @@ public:
     fs::create_directories(worktree());
     auto extensions = centurion::host::make_extensions(_executor);
     REQUIRE(extensions.has_value());
+    REQUIRE(centurion::host::add_store_activity(**extensions).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(**extensions).has_value());
     _options = centurion::host::runtime_options(_root / "centurion.db", *extensions);
     if (with_install) {
       auto installed = centurion::process::install(**extensions, _options);
@@ -269,4 +273,211 @@ TEST_CASE("a bundle that grants a vendor agent fails at the start", "[check]") {
   CHECK(ran.code_ != 0);
   CHECK((ran.out_ + ran.err_).contains("grant_refused"));
   CHECK((ran.out_ + ran.err_).contains("vendor agent"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `centurion.check@1` in the run's own worktree (ADR-0091 section 1): the fake claude makes the worktree, and a check
+// granted `worktree: {"root_run": true, "repository": ...}` runs in it, through the composition the binary builds.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+auto shell(std::string const& command) -> int {
+  return std::system(command.c_str());
+}
+
+/// The registry and options as `main.cpp` composes them for every command that evaluates runs: a local start, `serve` and a
+/// continuation. A registry belongs to one open runtime at a time, so a client that runs while a runtime serves gets its own.
+struct composition {
+  std::shared_ptr<engine::extension::registry> registry_;
+  engine::runtime::runtime_options             options_;
+};
+
+auto compose(engine::async::executor& executor, fs::path const& database, centurion::host::agent_run::options const& agent)
+    -> composition {
+  auto made = centurion::host::make_extensions(executor);
+  REQUIRE(made.has_value());
+  auto out = composition{.registry_ = std::move(*made), .options_ = {}};
+  REQUIRE(centurion::host::add_agent_activity(*out.registry_).has_value());
+  REQUIRE(centurion::host::add_store_activity(*out.registry_).has_value());
+  REQUIRE(centurion::host::add_store_read_activity(*out.registry_).has_value());
+  out.options_   = centurion::host::runtime_options(database, out.registry_, agent);
+  auto installed = centurion::process::install(*out.registry_, out.options_,
+                                               {.worktree_for_root_run_ = centurion::host::worktree_resolver(agent)});
+  REQUIRE(installed.has_value());
+  return out;
+}
+
+/// A repository, the fake claude, and the composition the binary builds.
+class delivery_space {
+  fs::path                       _root;
+  engine::async::thread_executor _executor;
+  engine::async::thread_executor _client_executor;
+  composition                    _main;
+  composition                    _client;
+
+public:
+  delivery_space() {
+    auto pattern = (fs::temp_directory_path() / "centurion-root-check-XXXXXX").string();
+    REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+    _root = fs::canonical(pattern);
+    fs::create_directories(repository());
+    write(repository() / "NOTES.md", "The colour of the sky in this repo is teal.\n");
+    REQUIRE(shell("git init -q -b main '" + repository().string() + "' && git -C '" + repository().string() +
+                  "' add -A && git -C '" + repository().string() +
+                  "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
+    _main   = compose(_executor, _root / "centurion.db", settings());
+    _client = compose(_client_executor, _root / "centurion.db", settings());
+  }
+  delivery_space(delivery_space const&)                    = delete;
+  auto operator=(delivery_space const&) -> delivery_space& = delete;
+  ~delivery_space() {
+    auto error = std::error_code{};
+    fs::remove_all(_root, error);
+  }
+
+  [[nodiscard]] auto repository() const -> fs::path {
+    return _root / "repo";
+  }
+  [[nodiscard]] auto worktrees() const -> fs::path {
+    return _root / "state/worktrees";
+  }
+  [[nodiscard]] auto options() const -> engine::runtime::runtime_options const& {
+    return _main.options_;
+  }
+  [[nodiscard]] auto settings() const -> centurion::host::agent_run::options {
+    auto out            = centurion::host::agent_run::options{};
+    out.claude_         = CENTURION_FAKE_CLAUDE;
+    out.worktrees_root_ = worktrees();
+    out.evidence_root_  = _root / "state/evidence";
+    return out;
+  }
+
+  /// Installs the bundle: an agent call that edits the worktree, an optional gate, then a check in the same worktree.
+  auto install_bundle() const -> void {
+    auto const bundle = _root / "bundle";
+    write(bundle / "bundle.json",
+          std::format(R"({{"schema_version":1,"name":"root-check","version":1,"entry":"main.lua","lua_version":"5.5",)"
+                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":false,)"
+                      R"("required":{{"mode":"string"}}}},"authorized_principals":["local"],"grants":[)"
+                      R"({{"capability":"agent.run","limits":{{"repository":{},"vendors":["claude"],"models":["haiku"],)"
+                      R"("efforts":["low"],"tools":["Read","Grep","Glob"],"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
+                      R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
+                      R"("programs":["/bin/sh"],"max_deadline_ms":60000,"max_output_bytes":65536}}}},)"
+                      R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
+                      R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
+                      quote(repository().string()), quote(repository().string())));
+    write(bundle / "main.lua", R"lua(
+local wf = require("centurion.workflow")
+local input = json.decode(workflow.input())
+local function check(key)
+  return json.decode(workflow.activity(key, "centurion.check@1", json.encode({
+    name = key, argv = { "/bin/sh", "-c", "pwd -P && cat NEW.txt && test -f NOTES.md && git rev-parse --is-inside-work-tree" } })))
+end
+if input.mode == "early" then
+  return workflow.complete(json.encode({ early = check("early") }))
+end
+wf.agent("edit-files", { max_budget_usd = 0.5, deadline_ms = 60000 })
+if input.mode == "gate" then
+  local approved = wf.gate("before-check", "the worktree is edited; the check runs after approval")
+  if not approved then
+    return workflow.fail(json.encode({ code = "rejected", message = "the gate was rejected" }))
+  end
+end
+return workflow.complete(json.encode({ check = check("after-agent") }))
+)lua");
+    auto const installed = cli({"bundle", "install", bundle.string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
+  }
+
+  /// Runs a command with the main composition, or with the client's while a runtime opened from the main one serves.
+  [[nodiscard]] auto cli(std::vector<std::string> words, bool as_client = false) const -> outcome {
+    words.insert(words.begin(), {"centurion", "--database", (_root / "centurion.db").string()});
+    auto pointers = std::vector<char const*>{};
+    for (auto const& word : words) {
+      pointers.push_back(word.c_str());
+    }
+    auto application = app::make_application(as_client ? _client.options_ : _main.options_);
+    REQUIRE(application.has_value());
+    auto out  = std::ostringstream{};
+    auto err  = std::ostringstream{};
+    auto code = application->run(pointers, out, err);
+    return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+  }
+
+  [[nodiscard]] auto start(std::string const& mode, std::string const& key) const -> outcome {
+    return cli({"--json", "run", "start", "root-check", "--input", std::format(R"({{"mode":"{}"}})", mode), "--wait", "--timeout",
+                "60", "--local", "--key", key});
+  }
+};
+
+} // namespace
+
+TEST_CASE("a check granted the root run's worktree runs in the worktree the agent made", "[check][worktree]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = delivery_space{};
+  space.install_bundle();
+  auto const ran = space.start("local", "one");
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto const result = parse(ran.out_);
+  CHECK(string_at(result, "/status") == "completed");
+  auto const run = string_at(result, "/id");
+  CHECK(bool_at(result, "/result/check/passed"));
+  // The directory is the one agent.run made for this root run, and it holds what the agent edited.
+  auto const expected = fs::canonical(space.worktrees() / run);
+  CHECK(string_at(result, "/result/check/stdout/text") == expected.string() + "\na new file\ntrue\n");
+  CHECK(fs::exists(expected / ".git"));
+  CHECK_FALSE(fs::is_directory(expected / ".git"));
+#endif
+}
+
+TEST_CASE("a check before the first agent call has no worktree and fails without retrying", "[check][worktree]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = delivery_space{};
+  space.install_bundle();
+  auto const ran = space.start("early", "early");
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ != 0);
+  CHECK((ran.out_ + ran.err_).contains("worktree_missing"));
+#endif
+}
+
+TEST_CASE("the same check passes when a runtime opened as serve opens it continues the run after a gate",
+          "[check][worktree][serve]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = delivery_space{};
+  space.install_bundle();
+  auto const parked = space.start("gate", "gate");
+  INFO(parked.out_ << parked.err_);
+  auto const waiting = parse(parked.out_);
+  CHECK(string_at(waiting, "/status") == "waiting_user");
+  auto const run = string_at(waiting, "/id");
+  REQUIRE(fs::exists(space.worktrees() / run));
+
+  auto const approved = space.cli({"gate", "approve", run, "--key", "g-1"}, true);
+  INFO(approved.out_ << approved.err_);
+  REQUIRE(approved.code_ == 0);
+
+  // `serve` opens a runtime from the application's base options, recovers and starts it: nothing else continues a local run.
+  auto host = engine::runtime::runtime::open(space.options());
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  REQUIRE(host->start().has_value());
+  auto shown = outcome{};
+  for (auto tries = 0; tries < 300; ++tries) {
+    shown = space.cli({"--json", "run", "show", run}, true);
+    if (shown.out_.contains(R"("status":"completed")") || shown.out_.contains(R"("status":"failed")")) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+  }
+  static_cast<void>(host->stop());
+  INFO(shown.out_ << shown.err_);
+  auto const done = parse(shown.out_);
+  REQUIRE(string_at(done, "/status") == "completed");
+  CHECK(bool_at(done, "/result/check/passed"));
+  CHECK(string_at(done, "/result/check/stdout/text") == fs::canonical(space.worktrees() / run).string() + "\na new file\ntrue\n");
+#endif
 }

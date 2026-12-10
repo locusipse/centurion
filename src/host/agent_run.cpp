@@ -59,15 +59,40 @@ auto early(reason why) -> agent_contract::result {
   return out;
 }
 
-#ifdef CENTURION_IMPULSOR_SESSION
-constexpr auto fixed_path = std::string_view{"/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"};
-
 auto variable(char const* name) -> std::optional<std::string> {
   if (auto const* value = std::getenv(name); value && *value) {
     return std::string{value};
   }
   return std::nullopt;
 }
+
+struct roots {
+  std::filesystem::path worktrees_;
+  std::filesystem::path evidence_;
+};
+
+auto resolve_roots(options const& settings) -> std::optional<roots> {
+  auto worktrees = settings.worktrees_root_;
+  if (worktrees.empty()) {
+    if (auto const named = variable("CENTURION_WORKTREES")) {
+      worktrees = *named;
+    } else if (auto const home = variable("HOME")) {
+      worktrees = std::filesystem::path{*home} / ".local/state/centurion/worktrees";
+    }
+  }
+  if (!worktrees.is_absolute()) {
+    return std::nullopt;
+  }
+  worktrees     = worktrees.lexically_normal();
+  auto evidence = settings.evidence_root_.empty() ? worktrees.parent_path() / "evidence" : settings.evidence_root_;
+  if (!evidence.is_absolute()) {
+    return std::nullopt;
+  }
+  return roots{std::move(worktrees), evidence.lexically_normal()};
+}
+
+#ifdef CENTURION_IMPULSOR_SESSION
+constexpr auto fixed_path = std::string_view{"/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"};
 
 auto base_environment() -> environment {
   auto out = environment{};
@@ -242,31 +267,6 @@ auto path_safe(std::string_view text) -> bool {
   });
 }
 
-struct roots {
-  std::filesystem::path worktrees_;
-  std::filesystem::path evidence_;
-};
-
-auto resolve_roots(options const& settings) -> std::optional<roots> {
-  auto worktrees = settings.worktrees_root_;
-  if (worktrees.empty()) {
-    if (auto const named = variable("CENTURION_WORKTREES")) {
-      worktrees = *named;
-    } else if (auto const home = variable("HOME")) {
-      worktrees = std::filesystem::path{*home} / ".local/state/centurion/worktrees";
-    }
-  }
-  if (!worktrees.is_absolute()) {
-    return std::nullopt;
-  }
-  worktrees     = worktrees.lexically_normal();
-  auto evidence = settings.evidence_root_.empty() ? worktrees.parent_path() / "evidence" : settings.evidence_root_;
-  if (!evidence.is_absolute()) {
-    return std::nullopt;
-  }
-  return roots{std::move(worktrees), evidence.lexically_normal()};
-}
-
 /// Creates a private directory chain: a directory this call creates is restricted to its owner.
 auto make_private(std::filesystem::path const& path) -> bool {
   auto error = std::error_code{};
@@ -376,8 +376,8 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
       return std::unexpected(reason::worktree_mismatch);
     }
   } else if (!git(program,
-                  {"-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "core.fsmonitor=false", "-C",
-                   repo.string(), "worktree", "add", "--detach", path.string(), "HEAD"},
+                  {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", repo.string(), "worktree", "add",
+                   "--detach", path.string(), "HEAD"},
                   env, 120s)) {
     return std::unexpected(reason::worktree_failed);
   }
@@ -481,6 +481,17 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
 #endif
 
 } // namespace
+
+auto worktree_path(std::string_view root_run_id, options const& settings) -> std::optional<std::filesystem::path> {
+  auto const place = resolve_roots(settings);
+  auto const plain = root_run_id.size() == 36 && std::ranges::all_of(root_run_id, [](char c) {
+                       return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-';
+                     });
+  if (!place || !plain) {
+    return std::nullopt;
+  }
+  return place->worktrees_ / std::string{root_run_id};
+}
 
 auto run(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted, options const& settings)
     -> std::expected<agent_contract::result, refusal> {

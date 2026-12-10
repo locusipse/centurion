@@ -223,7 +223,7 @@ retry rule (spec,
   it.
 - Everything here needs the engine's capabilities, Lua activities and effect
   log (engine ADR-0030 to ADR-0032,
-  [accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+  [accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)).
 
 ## References
 
@@ -235,4 +235,4 @@ retry rule (spec,
   [ADR-0061](0061-lua-evals-beside-the-code.md).
 - centurion-engine: ADR-0020 (retry policy, failures as values); ADR-0030,
   ADR-0031 and ADR-0032
-  ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+  ([accepted 2026-12-06](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)).
