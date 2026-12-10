@@ -1057,6 +1057,29 @@ TEST_CASE("the last two gates and the reads that name the committed paths are he
 #endif
 }
 
+TEST_CASE("the review the conductor synthesizes for a failed step is reserved like the review stage's, so a run never passes the "
+          "budget",
+          "[delivery][chain][bounds]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  // Round 1 reserves 50 attempts before its review (spec 11, plan 12, build 26, acceptance 1). The step fails, so no review stage
+  // runs and the conductor records the review it synthesizes: that is one more attempt (centurion.store@1), reserved before the
+  // write. The decide stage (7) then needs 51 + 7 + 12 held = 70, over the 69: the run escalates before it. Without the
+  // reservation the record is a 51st attempt that nothing counted, and the decide stage fits at 50 + 7 + 12.
+  auto const run = string_at(space.start(conductor_input("broken-forever", R"(,"attempt_budget":69)")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const gate = space.only_gate(run, "escalate");
+  CHECK(gate.summary_.contains("the decide stage needs up to 7 attempts with 51 used and 12 held for the escalate and pr gates, "
+                               "their records and the reads of the committed paths, over the 69 the run may use"));
+  // The synthesized review is recorded, and the escalation before the decide stage is round 1's decision.
+  auto const decisions = space.stored_decisions(run);
+  REQUIRE(decisions.size() == 1);
+  CHECK(decisions[0].round_ == 1);
+  CHECK(decisions[0].content_.action_ == "escalate");
+#endif
+}
+
 // A run that was rejected or failed leaves its branch in the repository. The restart must say so before the first agent call, not
 // at commit.spec after the specification stage has spent money.
 TEST_CASE("a branch that already exists ends the run before any agent call", "[delivery][chain][branch]") {
