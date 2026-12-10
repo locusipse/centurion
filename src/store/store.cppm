@@ -1,6 +1,7 @@
 /// @file
-/// @brief Centurion's own SQLite store (ADR-0084, ADR-0093, ADR-0094): the file, its migration series, the identity that
-/// ties it to one engine database, and the records of the plan, the gates and the steering notes.
+/// @brief Centurion's own SQLite store (ADR-0084, ADR-0093, ADR-0094, ADR-0092): the file, its migration series, the
+/// identity that ties it to one engine database, and the records of the plan, the gates, the steering notes and the spec
+/// (versions, comment batches, comments and answers).
 ///
 /// The store is a file of its own beside the engine's database. It has its own version table, `_centurion_migrations`,
 /// and its own connection. Its rows name engine objects by identifier only: nothing here reads an engine table,
@@ -21,14 +22,16 @@ export inline constexpr std::string_view location_variable = "CENTURION_STORE";
 
 /// Stable classification of store failures.
 export enum class error_code {
-  invalid_input,      ///< A record or an identifier breaks the bounds of its kind.
-  record_conflict,    ///< A record already exists under its key with different content. Not retryable.
-  store_unavailable,  ///< The file cannot be created or opened, or no store is configured.
-  version_skew,       ///< The file records a migration this binary does not know, or one it changed.
-  migration_failed,   ///< A migration could not be applied.
-  storage,            ///< SQLite rejected an operation.
-  store_mismatch,     ///< The store belongs to another engine database than the one the caller serves (ADR-0094 section 0).
-  migration_required, ///< The store is not at this binary's version and this caller may not migrate it.
+  invalid_input,       ///< A record or an identifier breaks the bounds of its kind.
+  record_conflict,     ///< A record already exists under its key with different content. Not retryable.
+  too_many_batches,    ///< A root run already holds the most comment batches (`max_batches_per_root`).
+  ambiguous_conductor, ///< More than one conductor of a root run recorded spec versions and none was named.
+  store_unavailable,   ///< The file cannot be created or opened, or no store is configured.
+  version_skew,        ///< The file records a migration this binary does not know, or one it changed.
+  migration_failed,    ///< A migration could not be applied.
+  storage,             ///< SQLite rejected an operation, or a stored record is not what its writer made.
+  store_mismatch,      ///< The store belongs to another engine database than the one the caller serves (ADR-0094 section 0).
+  migration_required,  ///< The store is not at this binary's version and this caller may not migrate it.
 };
 
 /// The store's classified error.
@@ -792,6 +795,210 @@ export [[nodiscard]] auto list_decisions(database& source, std::string_view run_
 /// @return The writer run identifiers, or `storage`.
 export [[nodiscard]] auto list_delivery_writers(database& source, std::string_view run_id)
     -> std::expected<std::vector<std::string>, error>;
+
+// ---------------------------------------------------------------------------
+// The spec record (ADR-0092): versions, comment batches, comments and answers.
+
+/// The most bytes of a spec version's text.
+export inline constexpr std::size_t max_spec_bytes = 65536;
+/// The most comments in a batch.
+export inline constexpr std::size_t max_batch_comments = 64;
+/// The most bytes of a batch's canonical form.
+export inline constexpr std::size_t max_batch_bytes = 61440;
+/// The most bytes of a comment's text.
+export inline constexpr std::size_t max_comment_text_bytes = 2048;
+/// The most bytes of a comment's quote.
+export inline constexpr std::size_t max_quote_bytes = 2048;
+/// The most bytes of a comment's replacement.
+export inline constexpr std::size_t max_replacement_bytes = 4096;
+/// The most bytes of the answer to a comment.
+export inline constexpr std::size_t max_answer_bytes = 1024;
+/// The most batches one root run holds, orphans from failed sends included.
+export inline constexpr std::size_t max_batches_per_root = 64;
+/// The largest line number a comment may name.
+export inline constexpr std::int64_t max_spec_line = 10'000'000;
+
+/// One comment of a batch.
+export struct spec_comment {
+  std::string                id_;             ///< 1 to 32 characters of a-z, 0-9, `.`, `_` and `-`; unique in the batch.
+  std::string                kind_;           ///< `delete`, `insert`, `replace` or `remark`.
+  std::int64_t               first_line_{};   ///< The first line, from 1.
+  std::int64_t               last_line_{};    ///< The last line, inclusive, at least the first.
+  std::string                quote_;          ///< The text of those lines, at most 2 KiB.
+  std::optional<std::string> requirement_id_; ///< 1 to 64 characters of letters, digits, `.`, `_` and `-`.
+  std::string                text_;           ///< The comment, at most 2 KiB; empty only for `delete`.
+  std::optional<std::string> replacement_;    ///< 1 byte to 4 KiB, present exactly for `insert` and `replace`.
+};
+
+/// A comment batch, version 1 of ADR-0092 section 2.
+export struct spec_batch {
+  std::string               batch_id_;    ///< The SHA-256 of `canonical_without_id`, lowercase hexadecimal.
+  std::string               gate_run_id_; ///< The run that opened the gate the batch answers: the conductor, 1 to 128 bytes.
+  std::string               gate_key_;    ///< That gate's key in the `gates` table, `phase-N.gate-M`, 1 to 64 bytes.
+  std::string               spec_path_;   ///< The spec's path, relative, 1 to 256 bytes.
+  std::string               blob_;        ///< The version's git object id, 40 or 64 lowercase hexadecimal digits.
+  std::string               actor_kind_;  ///< `person` or `workflow`.
+  std::string               by_claimed_;  ///< The claimed principal, one line of 1 to 128 bytes.
+  std::vector<spec_comment> comments_;    ///< 1 to 64 comments, in order.
+};
+
+/// Checks a batch against the bounds above: the shape and size of every member, the replacement rule by kind, comment
+/// identifiers unique, and the canonical form within `max_batch_bytes`. It does not check that `batch_id_` is the digest
+/// (see `batch_id`), only that it is empty or 64 lowercase hexadecimal digits.
+/// @param value The batch.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(spec_batch const& value) -> std::expected<void, error>;
+
+/// The canonical form of a batch without its `batch_id` member: compact JSON, keys sorted by their bytes, the form the
+/// identifier is the digest of.
+/// @param value The batch.
+/// @return The text.
+export [[nodiscard]] auto canonical_without_id(spec_batch const& value) -> std::string;
+
+/// The SHA-256 of `canonical_without_id(value)`, in lowercase hexadecimal.
+/// @param value The batch.
+/// @return The identifier.
+export [[nodiscard]] auto batch_id(spec_batch const& value) -> std::string;
+
+/// The canonical form of a batch with its `batch_id_` member, as it is stored.
+/// @param value The batch.
+/// @return The text.
+export [[nodiscard]] auto canonical(spec_batch const& value) -> std::string;
+
+/// What a write of a comment batch did.
+export struct put_batch_result {
+  std::string batch_id_; ///< The batch's identifier.
+  bool        created_;  ///< `false` when the identical batch was already stored.
+};
+
+/// Records a batch under @p run_id for the conductor @p conductor_run_id, with its comments, in one transaction. The
+/// content of a batch is its canonical form; `sent_at_ms` is not content. The identifier is recomputed from the batch
+/// and must equal `batch_id_`. A batch already stored with the same canonical form for the same conductor is a no-op
+/// (`created_` false); the same key with other content, or for another conductor, is `record_conflict`. A root run
+/// holds at most `max_batches_per_root` batches. The batch answers a gate: the gate row named by `gate_run_id_` and
+/// `gate_key_` must be recorded under @p run_id (`put_gate`), or the batch is `invalid_input`, and the gate must be the
+/// conductor's own (`gate_run_id_` equals @p conductor_run_id).
+/// @param target A connection from `open_writer`.
+/// @param run_id The engine's root run identifier, opaque text.
+/// @param conductor_run_id The run that asks the spec gate, opaque text.
+/// @param value The batch.
+/// @return The identifier and whether rows were written, or `invalid_input`, `record_conflict`, `too_many_batches`,
+///         `store_unavailable` or `storage`.
+export [[nodiscard]] auto put_spec_batch(database& target, std::string_view run_id, std::string_view conductor_run_id,
+                                         spec_batch const& value) -> std::expected<put_batch_result, error>;
+
+/// One answer to a comment.
+export struct spec_answer {
+  std::string comment_id_; ///< The comment's identifier.
+  std::string verdict_;    ///< `applied`, `declined` or `answered`.
+  std::string text_;       ///< 1 to 1,024 bytes.
+};
+
+/// The answers a version gives to a batch: exactly one for each comment of it.
+export struct spec_answered {
+  std::string              batch_id_; ///< The batch answered.
+  std::vector<spec_answer> answers_;  ///< One for each of its comments.
+};
+
+/// A spec version.
+export struct spec_version_record {
+  std::string  path_;       ///< The spec's path, relative, 1 to 256 bytes.
+  std::string  blob_;       ///< The git object id of the bytes, 40 or 64 lowercase hexadecimal digits.
+  std::int64_t bytes_{};    ///< The size of `text_` in bytes, at most 64 KiB.
+  std::int64_t line_count_; ///< The number of lines of `text_`: a last line without a line feed counts.
+  std::string  text_;       ///< The bytes, UTF-8 without a NUL.
+};
+
+/// The number of lines of a spec's text: each line feed ends one, and a last line without a line feed counts. This is the
+/// count a version records and the library's `spec_lines` reads.
+/// @param text The text.
+/// @return The count.
+export [[nodiscard]] auto count_lines(std::string_view text) noexcept -> std::int64_t;
+
+/// What a write of a spec version did.
+export struct put_version_result {
+  bool created_; ///< `false` when the identical version was already stored.
+};
+
+/// Records revision @p revision of a spec for the conductor @p conductor_run_id under @p run_id and, when @p answered
+/// is given, the answers it gives to a batch, in one transaction. The content of a version is its path, blob, bytes,
+/// lines, text, the batch it answers and its answers; `recorded_at_ms` is not content. A version already stored with the
+/// same content is a no-op (`created_` false); the same key with other content is `record_conflict`. When answers are
+/// given the batch must be stored for this conductor and the answers must be exactly one for each of its comments
+/// (`invalid_input` otherwise, with nothing written); a batch that another revision has already answered is
+/// `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The engine's root run identifier, opaque text.
+/// @param conductor_run_id The run that asks the spec gate and writes the versions, opaque text.
+/// @param revision The revision, from 1.
+/// @param value The version.
+/// @param answered The answers this version gives, or empty for a version that answers nothing.
+/// @return Whether rows were written, or `invalid_input`, `record_conflict`, `store_unavailable` or `storage`.
+export [[nodiscard]] auto put_spec_version(database& target, std::string_view run_id, std::string_view conductor_run_id,
+                                           std::int64_t revision, spec_version_record const& value,
+                                           std::optional<spec_answered> const& answered)
+    -> std::expected<put_version_result, error>;
+
+/// A spec version as stored.
+export struct stored_spec_version {
+  std::string                run_id_;           ///< The root run it was recorded under.
+  std::string                conductor_run_id_; ///< The run that wrote it.
+  std::int64_t               revision_{};       ///< The revision.
+  spec_version_record        content_;          ///< The path, blob, size, lines and text.
+  std::optional<std::string> batch_id_;         ///< The batch this version answers; empty for a first version.
+  std::vector<spec_answer>   answers_;          ///< Its answers, in the batch's comment order.
+  std::int64_t               recorded_at_ms_{}; ///< When it was first written, in milliseconds since the epoch.
+};
+
+/// Reads a spec version.
+/// @param source An open connection to the store.
+/// @param run_id The root run identifier.
+/// @param conductor_run_id The conductor, or empty to take the only one that recorded a version.
+/// @param revision The revision, or empty for the latest of the conductor.
+/// @return The version, empty when there is none (also when the spec tables do not exist yet), or `ambiguous_conductor`
+///         (the message lists the conductors) or `storage`.
+export [[nodiscard]] auto get_spec_version(database& source, std::string_view run_id,
+                                           std::optional<std::string_view> conductor_run_id, std::optional<std::int64_t> revision)
+    -> std::expected<std::optional<stored_spec_version>, error>;
+
+/// A comment batch as stored.
+export struct stored_spec_batch {
+  std::string  run_id_;           ///< The root run it was recorded under.
+  std::string  conductor_run_id_; ///< The conductor it was recorded for.
+  spec_batch   content_;          ///< The batch, rebuilt from its rows.
+  std::string  canonical_;        ///< The canonical form as stored.
+  std::int64_t sent_at_ms_{};     ///< When it was first written, in milliseconds since the epoch.
+};
+
+/// Reads a batch of one conductor. The batch is rebuilt from its rows and must equal its stored canonical form, which
+/// must hash to the identifier.
+/// @param source An open connection to the store.
+/// @param run_id The root run identifier.
+/// @param conductor_run_id The conductor.
+/// @param id The batch's identifier.
+/// @return The batch, empty when there is none for this conductor (also when the spec tables do not exist yet), or
+///         `storage` when the stored rows are not what a writer made.
+export [[nodiscard]] auto get_spec_batch(database& source, std::string_view run_id, std::string_view conductor_run_id,
+                                         std::string_view id) -> std::expected<std::optional<stored_spec_batch>, error>;
+
+/// What the store holds for one conductor of a root run.
+export struct spec_conductor_record {
+  std::string                      conductor_run_id_; ///< The conductor.
+  std::vector<stored_spec_version> versions_;         ///< By revision.
+  std::vector<stored_spec_batch>   batches_;          ///< By `sent_at_ms`, then identifier.
+};
+
+/// Everything the store holds for one root run.
+export struct spec_record {
+  std::string                        run_id_;     ///< The root run.
+  std::vector<spec_conductor_record> conductors_; ///< By conductor run identifier; empty when nothing is recorded.
+};
+
+/// Reads every version, batch, comment and answer of a root run.
+/// @param source An open connection to the store.
+/// @param run_id The root run identifier.
+/// @return The record (empty when nothing is recorded, also when the spec tables do not exist yet), or `storage`.
+export [[nodiscard]] auto spec_history(database& source, std::string_view run_id) -> std::expected<spec_record, error>;
 
 namespace detail {
 /// The embedded scripts, defined in a generated unit.

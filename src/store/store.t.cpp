@@ -1,5 +1,5 @@
 // Centurion's store: its location, its migration series under `_centurion_migrations`, its identity, the plan record
-// (ADR-0093) and the gate and steering records (ADR-0094).
+// (ADR-0093), the gate and steering records (ADR-0094) and the spec record (ADR-0092).
 // Every case works in a temporary directory; none touches an engine database.
 #include <catch2/catch_test_macros.hpp>
 
@@ -19,8 +19,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0007_delivery_requests).
-constexpr auto migration_count = 7;
+/// How many migrations the store has (0001_plan to 0008_spec).
+constexpr auto migration_count = 8;
 
 /// A directory that exists for one test.
 class directory {
@@ -105,6 +105,118 @@ auto mode_of(fs::path const& path) -> unsigned {
   return static_cast<unsigned>(info.st_mode & 0777);
 }
 
+auto file_bytes(fs::path const& path) -> std::string {
+  std::ifstream in{path, std::ios::binary};
+  return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+constexpr std::string_view spec_text = "# Spec\nline two\nline three\nline four\n";
+
+auto blob_of(char digit) -> std::string {
+  return std::string(40, digit);
+}
+
+auto sample_version(std::string_view text = spec_text, char digit = 'a') -> store::spec_version_record {
+  return store::spec_version_record{.path_       = "docs/spec.md",
+                                    .blob_       = blob_of(digit),
+                                    .bytes_      = static_cast<std::int64_t>(text.size()),
+                                    .line_count_ = store::count_lines(text),
+                                    .text_       = std::string{text}};
+}
+
+/// A batch of three comments on the first version of the sample spec, for the gate `phase-0.gate-<tag>` that @p conductor
+/// opened, with its identifier.
+auto sample_batch(std::string_view tag = "1", char digit = 'a', std::string_view conductor = "conductor-1") -> store::spec_batch {
+  store::spec_batch batch{.batch_id_    = {},
+                          .gate_run_id_ = std::string{conductor},
+                          .gate_key_    = std::format("phase-0.gate-{}", tag),
+                          .spec_path_   = "docs/spec.md",
+                          .blob_        = blob_of(digit),
+                          .actor_kind_  = "person",
+                          .by_claimed_  = "alice",
+                          .comments_    = {}};
+  batch.comments_.push_back(store::spec_comment{.id_             = "c1",
+                                                .kind_           = "replace",
+                                                .first_line_     = 2,
+                                                .last_line_      = 3,
+                                                .quote_          = "line two\nline three",
+                                                .requirement_id_ = "R12",
+                                                .text_           = "Say it better.",
+                                                .replacement_    = "better two\nbetter three"});
+  batch.comments_.push_back(store::spec_comment{.id_             = "c2",
+                                                .kind_           = "delete",
+                                                .first_line_     = 4,
+                                                .last_line_      = 4,
+                                                .quote_          = "line four",
+                                                .requirement_id_ = std::nullopt,
+                                                .text_           = "",
+                                                .replacement_    = std::nullopt});
+  batch.comments_.push_back(store::spec_comment{.id_             = "c3",
+                                                .kind_           = "remark",
+                                                .first_line_     = 1,
+                                                .last_line_      = 1,
+                                                .quote_          = "# Spec",
+                                                .requirement_id_ = std::nullopt,
+                                                .text_           = "Is this the title?",
+                                                .replacement_    = std::nullopt});
+  batch.batch_id_ = store::batch_id(batch);
+  return batch;
+}
+
+/// Records the gate a batch answers, as a workflow's `wf.gate` does before anyone can answer it, then the batch itself.
+auto put_batch(store::database& db, std::string_view run, std::string_view conductor, store::spec_batch const& batch)
+    -> std::expected<store::put_batch_result, store::error> {
+  auto gate =
+      store::put_gate(db, run, batch.gate_run_id_, batch.gate_key_,
+                      store::gate{.name_ = "spec", .summary_ = "Review the spec", .answers_ = {"approve", "reject", "revise"}});
+  if (!gate) {
+    return std::unexpected(std::move(gate.error()));
+  }
+  return store::put_spec_batch(db, run, conductor, batch);
+}
+
+/// The same batch with another member changed and its identifier recomputed.
+auto with_id(store::spec_batch batch) -> store::spec_batch {
+  batch.batch_id_ = store::batch_id(batch);
+  return batch;
+}
+
+auto answers_for(store::spec_batch const& batch, std::string_view verdict = "applied") -> store::spec_answered {
+  store::spec_answered answered{.batch_id_ = batch.batch_id_, .answers_ = {}};
+  for (auto const& item : batch.comments_) {
+    answered.answers_.push_back(store::spec_answer{
+        .comment_id_ = item.id_, .verdict_ = std::string{verdict}, .text_ = std::format("Done for {}.", item.id_)});
+  }
+  return answered;
+}
+
+auto opened(directory const& dir) -> store::database {
+  auto db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  return std::move(*db);
+}
+
+/// Each word of every line of @p text, to look for names a file must not hold.
+auto words_of(std::string_view text) -> std::set<std::string> {
+  std::set<std::string> words;
+  std::string           word;
+  for (auto const character : text) {
+    auto const inner = std::isalnum(static_cast<unsigned char>(character)) != 0 || character == '_' || character == ':';
+    if (inner) {
+      word += static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    } else {
+      if (!word.empty()) {
+        words.insert(word);
+      }
+      word.clear();
+    }
+  }
+  if (!word.empty()) {
+    words.insert(word);
+  }
+  return words;
+}
+
 } // namespace
 
 TEST_CASE("the store's location follows CENTURION_STORE, then the engine's file", "[store][location]") {
@@ -136,6 +248,8 @@ TEST_CASE("a fresh store is migrated under its own version table", "[store][migr
   REQUIRE(db.has_value());
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('plans', 'plan_steps')") == 2);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('spec_versions', 'spec_batches', 'spec_comments', "
+                    "'spec_answers')") == 4);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('gates', 'gate_answers', 'gate_settlements')") == 3);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('steering_notes', 'store_identity')") == 2);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'workspace_snapshots'") == 1);
@@ -307,8 +421,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0008_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0008_later.down.sql", "drop table later;");
+    scripts.emplace_back("0009_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0009_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -711,6 +825,15 @@ TEST_CASE("a reader leaves an older store as it is and reads what it has", "[sto
     auto plan = store::get_plan(connection, "run", std::nullopt);
     REQUIRE(plan.has_value());
     CHECK(plan->has_value());
+    auto version = store::get_spec_version(connection, "run", std::nullopt, std::nullopt);
+    REQUIRE(version.has_value());
+    CHECK_FALSE(version->has_value());
+    auto batch = store::get_spec_batch(connection, "run", "conductor", std::string(64, 'a'));
+    REQUIRE(batch.has_value());
+    CHECK_FALSE(batch->has_value());
+    auto history = store::spec_history(connection, "run");
+    REQUIRE(history.has_value());
+    CHECK(history->conductors_.empty());
   }
   auto check = raw_open(dir.path());
   CHECK(scalar(check, "select count(*) from _centurion_migrations") == 1);
@@ -749,8 +872,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0008_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0008_later.down.sql", "drop table later;");
+      scripts.emplace_back("0009_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0009_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -1713,4 +1836,829 @@ TEST_CASE("the canonical forms of the delivery records are fixed", "[store][deli
           std::string(40, 'd') + R"("},{"id":"two","passed":false,"failure":"checks_failed"}]})");
   CHECK(store::digest(sample_review("a")) != store::digest(sample_review("b")));
   CHECK(store::digest(sample_decision("rework_build")) != store::digest(sample_decision("rework_plan")));
+}
+// ---------------------------------------------------------------------------
+// The spec record (ADR-0092)
+
+TEST_CASE("a comment batch is recorded as its canonical form and read back from its rows", "[store][spec][batch]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch();
+
+  auto put = put_batch(db, "root", "conductor-1", batch);
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+  CHECK(put->batch_id_ == batch.batch_id_);
+
+  auto read = store::get_spec_batch(db, "root", "conductor-1", batch.batch_id_);
+  REQUIRE(read.has_value());
+  REQUIRE(read->has_value());
+  auto const& stored = **read;
+  CHECK(stored.run_id_ == "root");
+  CHECK(stored.conductor_run_id_ == "conductor-1");
+  CHECK(stored.sent_at_ms_ > 0);
+  CHECK(stored.canonical_ == store::canonical(batch));
+  CHECK(store::canonical(stored.content_) == store::canonical(batch));
+  CHECK(stored.content_.batch_id_ == batch.batch_id_);
+  CHECK(stored.content_.gate_run_id_ == "conductor-1");
+  CHECK(stored.content_.gate_key_ == "phase-0.gate-1");
+  CHECK(stored.content_.by_claimed_ == "alice");
+  REQUIRE(stored.content_.comments_.size() == 3);
+  CHECK(stored.content_.comments_[0].id_ == "c1");
+  CHECK(stored.content_.comments_[0].requirement_id_ == std::optional<std::string>{"R12"});
+  CHECK(stored.content_.comments_[0].replacement_ == std::optional<std::string>{"better two\nbetter three"});
+  CHECK(stored.content_.comments_[1].text_.empty());
+  CHECK_FALSE(stored.content_.comments_[1].replacement_.has_value());
+  CHECK_FALSE(stored.content_.comments_[2].requirement_id_.has_value());
+  CHECK(scalar(db, "select count(*) from spec_comments") == 3);
+  CHECK(scalar(db, "select comment_count from spec_batches") == 3);
+}
+
+TEST_CASE("the canonical form is compact, sorted by key, and the identifier is the digest of it without the identifier",
+          "[store][spec][batch]") {
+  auto const batch = sample_batch();
+  auto const text  = store::canonical(batch);
+  auto const bare  = store::canonical_without_id(batch);
+  CHECK(text.starts_with(std::format(R"({{"actor_kind":"person","batch_id":"{}","blob":"{}","by_claimed":"alice","comments":[{{)",
+                                     batch.batch_id_, blob_of('a'))));
+  CHECK(text.contains(R"("id":"c1","kind":"replace","lines":{"end":3,"start":2},"quote":"line two\nline three",)"));
+  CHECK(text.contains(R"("replacement":"better two\nbetter three","requirement_id":"R12","text":"Say it better."})"));
+  CHECK(text.ends_with(R"("gate_key":"phase-0.gate-1","gate_run_id":"conductor-1","spec_path":"docs/spec.md","version":1})"));
+  CHECK_FALSE(bare.contains("batch_id"));
+  CHECK(bare.starts_with(R"({"actor_kind":"person","blob":")"));
+  CHECK(batch.batch_id_ == store::batch_id(batch));
+  CHECK(batch.batch_id_.size() == 64);
+  CHECK(std::ranges::all_of(batch.batch_id_, [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; }));
+  CHECK(text.size() < store::max_batch_bytes);
+
+  auto changed = sample_batch();
+  changed.comments_[2].text_ += " Really?";
+  CHECK(store::batch_id(changed) != batch.batch_id_);
+  CHECK(store::batch_id(sample_batch("2")) != batch.batch_id_);
+  CHECK(store::batch_id(sample_batch("1", 'b')) != batch.batch_id_);
+  CHECK(store::batch_id(sample_batch("1", 'a', "conductor-2")) != batch.batch_id_);
+  CHECK(store::batch_id(sample_batch()) == batch.batch_id_);
+}
+
+TEST_CASE("an identical batch repeated is a no-op", "[store][spec][batch]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch();
+  REQUIRE(put_batch(db, "root", "conductor-1", batch).has_value());
+  auto const sent = scalar(db, "select sent_at_ms from spec_batches");
+  std::this_thread::sleep_for(std::chrono::milliseconds{15});
+
+  auto again = put_batch(db, "root", "conductor-1", batch);
+  REQUIRE(again.has_value());
+  CHECK_FALSE(again->created_);
+  CHECK(scalar(db, "select count(*) from spec_batches") == 1);
+  CHECK(scalar(db, "select count(*) from spec_comments") == 3);
+  CHECK(scalar(db, "select sent_at_ms from spec_batches") == sent);
+
+  auto other = store::open_writer(dir.path(), identity);
+  REQUIRE(other.has_value());
+  auto third = put_batch(*other, "root", "conductor-1", batch);
+  REQUIRE(third.has_value());
+  CHECK_FALSE(third->created_);
+}
+
+TEST_CASE("a batch is recorded for the conductor that opened its gate, and another root run's record is its own",
+          "[store][spec][batch]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch();
+  REQUIRE(put_batch(db, "root", "conductor-1", batch).has_value());
+
+  // The conductor is the run that opens the gate: the same batch for another conductor is refused, and nothing is written.
+  auto elsewhere = store::put_spec_batch(db, "root", "conductor-2", batch);
+  REQUIRE_FALSE(elsewhere.has_value());
+  CHECK(elsewhere.error().code() == store::error_code::invalid_input);
+  CHECK(scalar(db, "select count(*) from spec_batches") == 1);
+
+  // The same batch under another root run is a record of its own, which names that root's gate.
+  auto other_root = put_batch(db, "root-2", "conductor-1", batch);
+  REQUIRE(other_root.has_value());
+  CHECK(other_root->created_);
+  CHECK(scalar(db, "select count(*) from spec_batches") == 2);
+}
+
+TEST_CASE("a batch answers a gate the store records: a missing gate row refuses it and a foreign key holds it",
+          "[store][spec][batch]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch();
+
+  auto missing = store::put_spec_batch(db, "root", "conductor-1", batch);
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().code() == store::error_code::invalid_input);
+  CHECK(missing.error().message().contains("phase-0.gate-1"));
+  CHECK(scalar(db, "select count(*) from spec_batches") == 0);
+  CHECK(scalar(db, "select count(*) from spec_comments") == 0);
+
+  // The gate of another root, of another run or of another key is not the batch's gate.
+  REQUIRE(store::put_gate(db, "other-root", "conductor-1", "phase-0.gate-1",
+                          store::gate{.name_ = "spec", .summary_ = "x", .answers_ = {"approve", "reject", "revise"}})
+              .has_value());
+  REQUIRE(store::put_gate(db, "root", "conductor-1", "phase-0.gate-2",
+                          store::gate{.name_ = "spec", .summary_ = "x", .answers_ = {"approve", "reject", "revise"}})
+              .has_value());
+  CHECK_FALSE(store::put_spec_batch(db, "root", "conductor-1", batch).has_value());
+
+  // The foreign key is the store's own: a row written around the writer is refused by the database.
+  auto* const connection = db.native_handle();
+  auto const  forged     = std::format(
+      "insert into spec_batches (run_id, batch_id, conductor_run_id, gate_run_id, gate_key, spec_path, blob, actor_kind, "
+      "by_claimed, comment_count, canonical, sent_at_ms) values ('root', '{}', 'conductor-1', 'conductor-1', 'phase-0.gate-1', "
+      "'docs/spec.md', '{}', 'person', 'alice', 1, '{{}}', 1)",
+      batch.batch_id_, blob_of('a'));
+  CHECK(sqlite3_exec(connection, forged.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK);
+  REQUIRE(put_batch(db, "root", "conductor-1", batch).has_value());
+  CHECK(scalar(db, "select count(*) from spec_batches") == 1);
+}
+
+TEST_CASE("a batch whose identifier is not the digest of its content is refused", "[store][spec][batch]") {
+  directory const dir;
+  auto            db = opened(dir);
+  SECTION("a changed comment under the old identifier") {
+    auto batch               = sample_batch();
+    batch.comments_[0].text_ = "Another text.";
+    auto put                 = put_batch(db, "root", "conductor-1", batch);
+    REQUIRE_FALSE(put.has_value());
+    CHECK(put.error().code() == store::error_code::invalid_input);
+  }
+  SECTION("no identifier") {
+    auto batch      = sample_batch();
+    batch.batch_id_ = "";
+    CHECK(put_batch(db, "root", "conductor-1", batch).error().code() == store::error_code::invalid_input);
+  }
+  SECTION("an identifier that is not hexadecimal") {
+    auto batch      = sample_batch();
+    batch.batch_id_ = std::string(64, 'Z');
+    CHECK(put_batch(db, "root", "conductor-1", batch).error().code() == store::error_code::invalid_input);
+  }
+  CHECK(scalar(db, "select count(*) from spec_batches") == 0);
+  CHECK(scalar(db, "select count(*) from spec_comments") == 0);
+}
+
+TEST_CASE("a batch outside the bounds writes nothing", "[store][spec][batch]") {
+  directory const dir;
+  auto            db     = opened(dir);
+  auto const      refuse = [&](store::spec_batch const& candidate, std::string_view why) {
+    INFO(why);
+    auto put = put_batch(db, "root", "conductor-1", with_id(candidate));
+    REQUIRE_FALSE(put.has_value());
+    CHECK(put.error().code() == store::error_code::invalid_input);
+    CHECK(scalar(db, "select count(*) from spec_batches") == 0);
+    CHECK(scalar(db, "select count(*) from spec_comments") == 0);
+  };
+  auto batch = sample_batch();
+  batch.comments_.clear();
+  refuse(batch, "no comments");
+  batch = sample_batch();
+  batch.comments_.assign(65, store::spec_comment{batch.comments_[2]});
+  for (auto index = 0uz; index < batch.comments_.size(); ++index) {
+    batch.comments_[index].id_ = std::format("c{}", index);
+  }
+  refuse(batch, "65 comments");
+  batch                  = sample_batch();
+  batch.comments_[1].id_ = "c1";
+  refuse(batch, "a repeated comment id");
+  batch                  = sample_batch();
+  batch.comments_[0].id_ = "C1";
+  refuse(batch, "an uppercase comment id");
+  batch                  = sample_batch();
+  batch.comments_[0].id_ = std::string(33, 'c');
+  refuse(batch, "a comment id of 33 bytes");
+  batch                    = sample_batch();
+  batch.comments_[0].kind_ = "edit";
+  refuse(batch, "an unknown kind");
+  batch                         = sample_batch();
+  batch.comments_[0].last_line_ = 1;
+  refuse(batch, "a range that ends before it starts");
+  batch                          = sample_batch();
+  batch.comments_[0].first_line_ = 0;
+  refuse(batch, "line 0");
+  batch                         = sample_batch();
+  batch.comments_[0].last_line_ = store::max_spec_line + 1;
+  refuse(batch, "a line past the limit");
+  batch                           = sample_batch();
+  batch.comments_[0].replacement_ = std::nullopt;
+  refuse(batch, "a replace without a replacement");
+  batch                           = sample_batch();
+  batch.comments_[2].replacement_ = "x";
+  refuse(batch, "a replacement on a remark");
+  batch                           = sample_batch();
+  batch.comments_[1].replacement_ = "x";
+  refuse(batch, "a replacement on a delete");
+  batch                           = sample_batch();
+  batch.comments_[0].replacement_ = "";
+  refuse(batch, "an empty replacement");
+  batch                           = sample_batch();
+  batch.comments_[0].replacement_ = std::string(store::max_replacement_bytes + 1, 'r');
+  refuse(batch, "a replacement over 4 KiB");
+  batch                    = sample_batch();
+  batch.comments_[2].text_ = "";
+  refuse(batch, "an empty remark");
+  batch                    = sample_batch();
+  batch.comments_[1].text_ = "   ";
+  refuse(batch, "a blank delete text");
+  batch                    = sample_batch();
+  batch.comments_[2].text_ = std::string(store::max_comment_text_bytes + 1, 't');
+  refuse(batch, "a text over 2 KiB");
+  batch                    = sample_batch();
+  batch.comments_[2].text_ = "bell\a";
+  refuse(batch, "a control character");
+  batch                    = sample_batch();
+  batch.comments_[2].text_ = "\xff\xfe";
+  refuse(batch, "text that is not UTF-8");
+  batch                     = sample_batch();
+  batch.comments_[2].quote_ = std::string(store::max_quote_bytes + 1, 'q');
+  refuse(batch, "a quote over 2 KiB");
+  batch                     = sample_batch();
+  batch.comments_[2].quote_ = std::string("a\0b", 3);
+  refuse(batch, "a NUL in a quote");
+  batch                              = sample_batch();
+  batch.comments_[2].requirement_id_ = "R 1";
+  refuse(batch, "a requirement id with a space");
+  batch                              = sample_batch();
+  batch.comments_[2].requirement_id_ = std::string(65, 'R');
+  refuse(batch, "a requirement id of 65 bytes");
+  batch             = sample_batch();
+  batch.actor_kind_ = "robot";
+  refuse(batch, "an actor kind");
+  batch             = sample_batch();
+  batch.by_claimed_ = "two\nlines";
+  refuse(batch, "a claimed principal on two lines");
+  batch             = sample_batch();
+  batch.by_claimed_ = std::string(129, 'a');
+  refuse(batch, "a claimed principal over 128 bytes");
+  batch              = sample_batch();
+  batch.gate_run_id_ = "";
+  refuse(batch, "no gate run");
+  batch           = sample_batch();
+  batch.gate_key_ = "";
+  refuse(batch, "no gate key");
+  batch           = sample_batch();
+  batch.gate_key_ = std::string(65, 'k');
+  refuse(batch, "a gate key over 64 bytes");
+  batch            = sample_batch();
+  batch.spec_path_ = "/etc/passwd";
+  refuse(batch, "an absolute path");
+  batch            = sample_batch();
+  batch.spec_path_ = "docs/../../x";
+  refuse(batch, "a path with ..");
+  batch       = sample_batch();
+  batch.blob_ = "ABC";
+  refuse(batch, "a blob that is not an object id");
+  batch = sample_batch();
+  for (auto& item : batch.comments_) {
+    item.kind_        = "replace";
+    item.text_        = std::string(store::max_comment_text_bytes, 't');
+    item.replacement_ = std::string(store::max_replacement_bytes, 'r');
+    item.quote_       = std::string(store::max_quote_bytes, 'q');
+  }
+  batch.comments_.resize(3);
+  for (auto index = 3; index < 12; ++index) {
+    auto more = store::spec_comment{batch.comments_[0]};
+    batch.comments_.push_back(std::move(more));
+  }
+  for (auto index = 0uz; index < batch.comments_.size(); ++index) {
+    batch.comments_[index].id_ = std::format("c{}", index);
+  }
+  refuse(batch, "a batch over 60 KiB");
+  CHECK(store::validate(with_id(batch)).error().message().contains("more than 61440 bytes"));
+}
+
+TEST_CASE("a batch at its bounds is accepted", "[store][spec][batch]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto            batch = sample_batch();
+  batch.comments_.resize(1);
+  batch.comments_[0].text_           = std::string(store::max_comment_text_bytes, 't');
+  batch.comments_[0].replacement_    = std::string(store::max_replacement_bytes, 'r');
+  batch.comments_[0].quote_          = std::string(store::max_quote_bytes, 'q');
+  batch.comments_[0].requirement_id_ = std::string(64, 'R');
+  batch.comments_[0].id_             = std::string(32, 'c');
+  batch.by_claimed_                  = std::string(128, 'b');
+  batch.gate_run_id_                 = std::string(128, 'k');
+  batch.gate_key_                    = "phase-999999.gate-999999";
+  REQUIRE(put_batch(db, std::string(128, 'r'), std::string(128, 'k'), with_id(batch)).has_value());
+
+  auto full = sample_batch();
+  full.comments_.assign(64, store::spec_comment{full.comments_[2]});
+  for (auto index = 0uz; index < full.comments_.size(); ++index) {
+    full.comments_[index].id_ = std::format("c{}", index);
+  }
+  auto put = put_batch(db, "root", "conductor-1", with_id(full));
+  INFO((put ? "" : std::string{put.error().message()}));
+  REQUIRE(put.has_value());
+  CHECK(scalar(db, "select count(*) from spec_comments where batch_id = '" + with_id(full).batch_id_ + "'") == 64);
+}
+
+TEST_CASE("a root run holds at most 64 batches, orphans included", "[store][spec][batch]") {
+  directory const dir;
+  auto            db = opened(dir);
+  for (auto index = 0; index < 64; ++index) {
+    auto put = put_batch(db, "root", "conductor-1", sample_batch(std::format("{}", index)));
+    REQUIRE(put.has_value());
+    CHECK(put->created_);
+  }
+  auto refused = put_batch(db, "root", "conductor-1", sample_batch("64"));
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == store::error_code::too_many_batches);
+  CHECK(scalar(db, "select count(*) from spec_batches where run_id = 'root'") == 64);
+  CHECK(scalar(db, "select count(*) from spec_comments where run_id = 'root'") == 192);
+
+  // A batch already stored is still a no-op at the cap, another root has its own count, and so has a batch of another
+  // conductor (the cap is by root).
+  auto repeat = put_batch(db, "root", "conductor-1", sample_batch("0"));
+  REQUIRE(repeat.has_value());
+  CHECK_FALSE(repeat->created_);
+  CHECK(put_batch(db, "other", "conductor-1", sample_batch("64")).has_value());
+  auto another = put_batch(db, "root", "conductor-2", sample_batch("65", 'a', "conductor-2"));
+  REQUIRE_FALSE(another.has_value());
+  CHECK(another.error().code() == store::error_code::too_many_batches);
+}
+
+TEST_CASE("a batch is read only for its own conductor and root", "[store][spec][batch]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch();
+  REQUIRE(put_batch(db, "root", "conductor-1", batch).has_value());
+
+  auto other_conductor = store::get_spec_batch(db, "root", "conductor-2", batch.batch_id_);
+  REQUIRE(other_conductor.has_value());
+  CHECK_FALSE(other_conductor->has_value());
+  auto other_root = store::get_spec_batch(db, "root-2", "conductor-1", batch.batch_id_);
+  REQUIRE(other_root.has_value());
+  CHECK_FALSE(other_root->has_value());
+  auto unknown = store::get_spec_batch(db, "root", "conductor-1", std::string(64, '0'));
+  REQUIRE(unknown.has_value());
+  CHECK_FALSE(unknown->has_value());
+}
+
+TEST_CASE("a stored batch whose rows no longer match its canonical form is reported, not returned", "[store][spec][batch]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch();
+  REQUIRE(put_batch(db, "root", "conductor-1", batch).has_value());
+  run(db, "update spec_comments set text = 'edited behind the store''s back' where comment_id = 'c3'");
+  auto read = store::get_spec_batch(db, "root", "conductor-1", batch.batch_id_);
+  REQUIRE_FALSE(read.has_value());
+  CHECK(read.error().code() == store::error_code::storage);
+  auto history = store::spec_history(db, "root");
+  REQUIRE_FALSE(history.has_value());
+  CHECK(history.error().code() == store::error_code::storage);
+}
+
+TEST_CASE("a spec version is recorded and read back", "[store][spec][version]") {
+  directory const dir;
+  auto            db = opened(dir);
+  auto const      v1 = sample_version();
+
+  auto put = store::put_spec_version(db, "root", "conductor-1", 1, v1, std::nullopt);
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+
+  auto read = store::get_spec_version(db, "root", "conductor-1", 1);
+  REQUIRE(read.has_value());
+  REQUIRE(read->has_value());
+  auto const& stored = **read;
+  CHECK(stored.run_id_ == "root");
+  CHECK(stored.conductor_run_id_ == "conductor-1");
+  CHECK(stored.revision_ == 1);
+  CHECK(stored.content_.path_ == "docs/spec.md");
+  CHECK(stored.content_.blob_ == blob_of('a'));
+  CHECK(stored.content_.bytes_ == static_cast<std::int64_t>(spec_text.size()));
+  CHECK(stored.content_.line_count_ == 4);
+  CHECK(stored.content_.text_ == spec_text);
+  CHECK_FALSE(stored.batch_id_.has_value());
+  CHECK(stored.answers_.empty());
+  CHECK(stored.recorded_at_ms_ > 0);
+}
+
+TEST_CASE("the latest version is read unless a revision is named", "[store][spec][version]") {
+  directory const dir;
+  auto            db = opened(dir);
+  REQUIRE(store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt).has_value());
+  REQUIRE(store::put_spec_version(db, "root", "c", 2, sample_version("# Spec 2\n", 'b'), std::nullopt).has_value());
+  REQUIRE(store::put_spec_version(db, "other", "c", 1, sample_version(), std::nullopt).has_value());
+
+  auto latest = store::get_spec_version(db, "root", "c", std::nullopt);
+  REQUIRE(latest.has_value());
+  REQUIRE(latest->has_value());
+  CHECK((*latest)->revision_ == 2);
+  CHECK((*latest)->content_.text_ == "# Spec 2\n");
+  auto first = store::get_spec_version(db, "root", "c", 1);
+  REQUIRE(first.has_value());
+  REQUIRE(first->has_value());
+  CHECK((*first)->content_.blob_ == blob_of('a'));
+  auto none = store::get_spec_version(db, "root", "c", 3);
+  REQUIRE(none.has_value());
+  CHECK_FALSE(none->has_value());
+  auto nobody = store::get_spec_version(db, "nobody", std::nullopt, std::nullopt);
+  REQUIRE(nobody.has_value());
+  CHECK_FALSE(nobody->has_value());
+
+  // A conductor left out resolves to the only one.
+  auto only = store::get_spec_version(db, "other", std::nullopt, std::nullopt);
+  REQUIRE(only.has_value());
+  REQUIRE(only->has_value());
+  CHECK((*only)->conductor_run_id_ == "c");
+}
+
+TEST_CASE("an identical version repeated is a no-op, other content under its key is a conflict", "[store][spec][version]") {
+  directory const dir;
+  auto            db = opened(dir);
+  REQUIRE(store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt).has_value());
+  auto const recorded = scalar(db, "select recorded_at_ms from spec_versions");
+  std::this_thread::sleep_for(std::chrono::milliseconds{15});
+
+  auto again = store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt);
+  REQUIRE(again.has_value());
+  CHECK_FALSE(again->created_);
+  CHECK(scalar(db, "select count(*) from spec_versions") == 1);
+  CHECK(scalar(db, "select recorded_at_ms from spec_versions") == recorded);
+
+  auto changed = store::put_spec_version(db, "root", "c", 1, sample_version("# Spec\nchanged\n", 'b'), std::nullopt);
+  REQUIRE_FALSE(changed.has_value());
+  CHECK(changed.error().code() == store::error_code::record_conflict);
+  auto other_path_version  = sample_version();
+  other_path_version.path_ = "docs/other.md";
+  auto moved               = store::put_spec_version(db, "root", "c", 1, other_path_version, std::nullopt);
+  REQUIRE_FALSE(moved.has_value());
+  CHECK(moved.error().code() == store::error_code::record_conflict);
+  CHECK(scalar(db, "select count(*) from spec_versions where blob = '" + blob_of('a') + "'") == 1);
+  CHECK(scalar(db, "select count(*) from spec_versions") == 1);
+}
+
+TEST_CASE("a version outside the bounds writes nothing", "[store][spec][version]") {
+  directory const dir;
+  auto            db     = opened(dir);
+  auto const      refuse = [&](std::int64_t revision, store::spec_version_record const& candidate, std::string_view why) {
+    INFO(why);
+    auto put = store::put_spec_version(db, "root", "c", revision, candidate, std::nullopt);
+    REQUIRE_FALSE(put.has_value());
+    CHECK(put.error().code() == store::error_code::invalid_input);
+    CHECK(scalar(db, "select count(*) from spec_versions") == 0);
+  };
+  refuse(0, sample_version(), "revision 0");
+  auto bad = sample_version();
+  bad.bytes_ += 1;
+  refuse(1, bad, "bytes that are not the size of the text");
+  bad = sample_version();
+  bad.line_count_ += 1;
+  refuse(1, bad, "lines that are not the lines of the text");
+  bad = sample_version(std::string_view{"a\0b\n", 4});
+  refuse(1, bad, "a NUL");
+  bad = sample_version("\xff\xfe\n");
+  refuse(1, bad, "text that is not UTF-8");
+  auto const big = std::string(store::max_spec_bytes + 1, 'x');
+  bad            = sample_version(big);
+  refuse(1, bad, "text over 64 KiB");
+  bad       = sample_version();
+  bad.blob_ = "xyz";
+  refuse(1, bad, "a blob that is not an object id");
+  bad       = sample_version();
+  bad.path_ = "../escape.md";
+  refuse(1, bad, "a path with ..");
+  bad       = sample_version();
+  bad.path_ = "";
+  refuse(1, bad, "no path");
+  CHECK(store::put_spec_version(db, "", "c", 1, sample_version(), std::nullopt).error().code() ==
+        store::error_code::invalid_input);
+  CHECK(store::put_spec_version(db, "r", "", 1, sample_version(), std::nullopt).error().code() ==
+        store::error_code::invalid_input);
+  CHECK(store::put_spec_version(db, std::string(129, 'r'), "c", 1, sample_version(), std::nullopt).error().code() ==
+        store::error_code::invalid_input);
+
+  // The bounds themselves are accepted: 64 KiB exactly, and an empty spec.
+  CHECK(store::put_spec_version(db, "root", "c", 1, sample_version(std::string(store::max_spec_bytes, 'x')), std::nullopt)
+            .has_value());
+  CHECK(store::put_spec_version(db, "root", "c", 2, sample_version(""), std::nullopt).has_value());
+}
+
+TEST_CASE("lines are counted as the library counts them", "[store][spec][version]") {
+  CHECK(store::count_lines("") == 0);
+  CHECK(store::count_lines("a") == 1);
+  CHECK(store::count_lines("a\n") == 1);
+  CHECK(store::count_lines("a\nb") == 2);
+  CHECK(store::count_lines("a\n\nb\n") == 3);
+  CHECK(store::count_lines("\n") == 1);
+}
+
+TEST_CASE("a version records the answers it gives, one for each comment of its batch, in one transaction",
+          "[store][spec][answers]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch("1", 'a', "c");
+  REQUIRE(store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt).has_value());
+  REQUIRE(put_batch(db, "root", "c", batch).has_value());
+
+  auto const v2                 = sample_version("# Spec\nbetter two\nbetter three\n", 'b');
+  auto       answered           = answers_for(batch);
+  answered.answers_[1].verdict_ = "declined";
+  answered.answers_[2].verdict_ = "answered";
+  std::ranges::reverse(answered.answers_);
+
+  auto put = store::put_spec_version(db, "root", "c", 2, v2, answered);
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+  CHECK(scalar(db, "select count(*) from spec_answers") == 3);
+
+  auto read = store::get_spec_version(db, "root", "c", 2);
+  REQUIRE(read.has_value());
+  REQUIRE(read->has_value());
+  CHECK((*read)->batch_id_ == std::optional<std::string>{batch.batch_id_});
+  REQUIRE((*read)->answers_.size() == 3);
+  // In the batch's comment order, whatever the order they were given in.
+  CHECK((*read)->answers_[0].comment_id_ == "c1");
+  CHECK((*read)->answers_[0].verdict_ == "applied");
+  CHECK((*read)->answers_[0].text_ == "Done for c1.");
+  CHECK((*read)->answers_[1].verdict_ == "declined");
+  CHECK((*read)->answers_[2].verdict_ == "answered");
+
+  SECTION("the same call again is a no-op, in any order of the answers") {
+    auto again = store::put_spec_version(db, "root", "c", 2, v2, answered);
+    REQUIRE(again.has_value());
+    CHECK_FALSE(again->created_);
+    std::ranges::reverse(answered.answers_);
+    auto reordered = store::put_spec_version(db, "root", "c", 2, v2, answered);
+    REQUIRE(reordered.has_value());
+    CHECK_FALSE(reordered->created_);
+    CHECK(scalar(db, "select count(*) from spec_answers") == 3);
+    CHECK(scalar(db, "select count(*) from spec_versions") == 2);
+  }
+  SECTION("another answer text under the same key is a conflict and changes nothing") {
+    answered.answers_[0].text_ = "Done, differently.";
+    auto changed               = store::put_spec_version(db, "root", "c", 2, v2, answered);
+    REQUIRE_FALSE(changed.has_value());
+    CHECK(changed.error().code() == store::error_code::record_conflict);
+    CHECK(scalar(db, "select count(*) from spec_answers where text like '%differently%'") == 0);
+  }
+  SECTION("the same version without its answers is a conflict") {
+    auto without = store::put_spec_version(db, "root", "c", 2, v2, std::nullopt);
+    REQUIRE_FALSE(without.has_value());
+    CHECK(without.error().code() == store::error_code::record_conflict);
+  }
+  SECTION("a batch another revision has answered cannot be answered again") {
+    auto third = store::put_spec_version(db, "root", "c", 3, sample_version("# Spec\nthird\n", 'c'), answered);
+    REQUIRE_FALSE(third.has_value());
+    CHECK(third.error().code() == store::error_code::record_conflict);
+    CHECK(scalar(db, "select count(*) from spec_versions") == 2);
+    CHECK(scalar(db, "select count(*) from spec_answers") == 3);
+  }
+}
+
+TEST_CASE("answers that do not fit the batch are refused and nothing is written", "[store][spec][answers]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch("1", 'a', "c");
+  REQUIRE(store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt).has_value());
+  REQUIRE(put_batch(db, "root", "c", batch).has_value());
+  auto const v2 = sample_version("# Spec\nv2\n", 'b');
+
+  auto const refuse = [&](store::spec_answered const& answered, std::string_view why) {
+    INFO(why);
+    auto put = store::put_spec_version(db, "root", "c", 2, v2, answered);
+    REQUIRE_FALSE(put.has_value());
+    CHECK(put.error().code() == store::error_code::invalid_input);
+    CHECK(scalar(db, "select count(*) from spec_versions") == 1);
+    CHECK(scalar(db, "select count(*) from spec_answers") == 0);
+  };
+  auto answered = answers_for(batch);
+  answered.answers_.pop_back();
+  refuse(answered, "a missing answer");
+  answered = answers_for(batch);
+  answered.answers_.push_back({.comment_id_ = "c9", .verdict_ = "applied", .text_ = "No such comment."});
+  refuse(answered, "an answer to a comment the batch does not have");
+  answered                         = answers_for(batch);
+  answered.answers_[2].comment_id_ = "c1";
+  refuse(answered, "a repeated answer");
+  answered                      = answers_for(batch);
+  answered.answers_[0].verdict_ = "maybe";
+  refuse(answered, "a verdict");
+  answered                   = answers_for(batch);
+  answered.answers_[0].text_ = "";
+  refuse(answered, "an empty answer");
+  answered                   = answers_for(batch);
+  answered.answers_[0].text_ = std::string(store::max_answer_bytes + 1, 'a');
+  refuse(answered, "an answer over 1,024 bytes");
+  answered                   = answers_for(batch);
+  answered.answers_[0].text_ = "  \n ";
+  refuse(answered, "a blank answer");
+  answered                   = answers_for(batch);
+  answered.answers_[0].text_ = "bell\a";
+  refuse(answered, "a control character");
+  answered.answers_.clear();
+  refuse(answered, "no answers");
+  answered           = answers_for(batch);
+  answered.batch_id_ = std::string(64, '0');
+  refuse(answered, "a batch that is not stored");
+  answered           = answers_for(batch);
+  answered.batch_id_ = "short";
+  refuse(answered, "a batch id that is not a digest");
+
+  // A batch of another conductor is not this conductor's to answer, though it is stored under the same root.
+  auto const foreign = sample_batch("2", 'a', "c-other");
+  REQUIRE(put_batch(db, "root", "c-other", foreign).has_value());
+  refuse(answers_for(foreign), "a batch of another conductor");
+
+  // The bound itself is accepted.
+  auto bounded              = answers_for(batch);
+  bounded.answers_[0].text_ = std::string(store::max_answer_bytes, 'a');
+  CHECK(store::put_spec_version(db, "root", "c", 2, v2, bounded).has_value());
+}
+
+TEST_CASE("two conductors under one root do not collide", "[store][spec][conductors]") {
+  directory const dir;
+  auto            db     = opened(dir);
+  auto const      first  = sample_batch("1", 'a', "conductor-a");
+  auto const      second = sample_batch("1", 'a', "conductor-b");
+  REQUIRE(store::put_spec_version(db, "root", "conductor-a", 1, sample_version(), std::nullopt).has_value());
+  REQUIRE(store::put_spec_version(db, "root", "conductor-b", 1, sample_version("# Other spec\n", 'b'), std::nullopt).has_value());
+  REQUIRE(put_batch(db, "root", "conductor-a", first).has_value());
+  REQUIRE(put_batch(db, "root", "conductor-b", second).has_value());
+  REQUIRE(store::put_spec_version(db, "root", "conductor-a", 2, sample_version("# Spec\nv2a\n", 'c'), answers_for(first))
+              .has_value());
+
+  SECTION("a conductor left out is ambiguous and the message lists both") {
+    auto read = store::get_spec_version(db, "root", std::nullopt, std::nullopt);
+    REQUIRE_FALSE(read.has_value());
+    CHECK(read.error().code() == store::error_code::ambiguous_conductor);
+    CHECK(read.error().message().contains("conductor-a"));
+    CHECK(read.error().message().contains("conductor-b"));
+  }
+  SECTION("each conductor reads its own versions") {
+    auto a = store::get_spec_version(db, "root", "conductor-a", std::nullopt);
+    auto b = store::get_spec_version(db, "root", "conductor-b", std::nullopt);
+    REQUIRE((a.has_value() && a->has_value() && b.has_value() && b->has_value()));
+    CHECK((*a)->revision_ == 2);
+    CHECK((*b)->revision_ == 1);
+    CHECK((*b)->content_.text_ == "# Other spec\n");
+  }
+  SECTION("a conductor does not read, or answer, the batch of another") {
+    auto read = store::get_spec_batch(db, "root", "conductor-b", first.batch_id_);
+    REQUIRE(read.has_value());
+    CHECK_FALSE(read->has_value());
+    auto foreign = store::put_spec_version(db, "root", "conductor-b", 2, sample_version("# B2\n", 'd'), answers_for(first));
+    REQUIRE_FALSE(foreign.has_value());
+    CHECK(foreign.error().code() == store::error_code::invalid_input);
+  }
+  SECTION("the history groups by conductor") {
+    auto history = store::spec_history(db, "root");
+    REQUIRE(history.has_value());
+    REQUIRE(history->conductors_.size() == 2);
+    CHECK(history->conductors_[0].conductor_run_id_ == "conductor-a");
+    CHECK(history->conductors_[0].versions_.size() == 2);
+    CHECK(history->conductors_[0].batches_.size() == 1);
+    CHECK(history->conductors_[1].conductor_run_id_ == "conductor-b");
+    CHECK(history->conductors_[1].versions_.size() == 1);
+    CHECK(history->conductors_[1].batches_.size() == 1);
+  }
+}
+
+TEST_CASE("the history lists versions by revision, batches by send, with the answers", "[store][spec][history]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      first = sample_batch("1", 'a', "c");
+  REQUIRE(store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt).has_value());
+  REQUIRE(put_batch(db, "root", "c", first).has_value());
+  std::this_thread::sleep_for(std::chrono::milliseconds{5});
+  auto const second = sample_batch("2", 'b', "c");
+  REQUIRE(put_batch(db, "root", "c", second).has_value());
+  REQUIRE(store::put_spec_version(db, "root", "c", 2, sample_version("# Spec\nv2\n", 'b'), answers_for(first)).has_value());
+  REQUIRE(put_batch(db, "elsewhere", "c", sample_batch("3", 'a', "c")).has_value());
+
+  auto history = store::spec_history(db, "root");
+  REQUIRE(history.has_value());
+  CHECK(history->run_id_ == "root");
+  REQUIRE(history->conductors_.size() == 1);
+  auto const& entry = history->conductors_[0];
+  REQUIRE(entry.versions_.size() == 2);
+  CHECK(entry.versions_[0].revision_ == 1);
+  CHECK(entry.versions_[1].revision_ == 2);
+  CHECK(entry.versions_[1].answers_.size() == 3);
+  REQUIRE(entry.batches_.size() == 2);
+  CHECK(entry.batches_[0].content_.batch_id_ == first.batch_id_);
+  CHECK(entry.batches_[1].content_.batch_id_ == second.batch_id_);
+  CHECK(entry.batches_[0].content_.comments_.size() == 3);
+
+  auto empty = store::spec_history(db, "nobody");
+  REQUIRE(empty.has_value());
+  CHECK(empty->conductors_.empty());
+}
+
+TEST_CASE("rows may precede and outlive their run: nothing joins the engine's file", "[store][spec][rules]") {
+  directory const dir;
+  auto            db = opened(dir);
+  // A batch is recorded before any version of its run exists, and a version before the batch that it answers.
+  auto const batch = sample_batch("1", 'a', "c");
+  REQUIRE(put_batch(db, "run-that-is-not-in-any-engine-file", "c", batch).has_value());
+  CHECK(scalar(db, "select count(*) from pragma_database_list") == 1);
+  CHECK(scalar(db, "select count(distinct id) from pragma_foreign_key_list('spec_comments')") == 1);
+  CHECK(scalar(db, "select count(distinct id) from pragma_foreign_key_list('spec_answers')") == 2);
+  CHECK(scalar(db, "select count(*) from pragma_foreign_key_list('spec_versions')") == 0);
+  // A batch names its gate, a row of Centurion's own `gates` table, by one composite key: the only key that leaves the spec
+  // tables.
+  CHECK(scalar(db, "select count(distinct id) from pragma_foreign_key_list('spec_batches')") == 1);
+  CHECK(scalar(db, "select count(*) from pragma_foreign_key_list('spec_batches') where \"table\" <> 'gates'") == 0);
+  CHECK(scalar(db,
+               "select count(*) from pragma_foreign_key_list('spec_answers') where \"table\" not like 'spec\\_%' escape '\\'") ==
+        0);
+  CHECK(scalar(db, "select count(*) from pragma_foreign_key_list('spec_comments') where \"table\" <> 'spec_batches'") == 0);
+}
+
+TEST_CASE("the foreign keys and checks of the spec tables hold inside the file", "[store][spec][rules]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch("1", 'a', "c");
+  REQUIRE(store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt).has_value());
+  REQUIRE(put_batch(db, "root", "c", batch).has_value());
+  REQUIRE(store::put_spec_version(db, "root", "c", 2, sample_version("# Spec\nv2\n", 'b'), answers_for(batch)).has_value());
+  auto const fails = [&](std::string_view sql) {
+    return !sqlite::execute_sql(db.native_handle(), sql, "constraint").has_value();
+  };
+
+  CHECK(fails("insert into spec_comments values ('root', 'no-such-batch', 1, 'c1', 'remark', 1, 1, '', null, 't', null)"));
+  CHECK(fails("insert into spec_answers values ('root', 'c', 2, '" + batch.batch_id_ + "', 'no-such-comment', 'applied', 't')"));
+  CHECK(fails("insert into spec_answers values ('root', 'c', 9, '" + batch.batch_id_ + "', 'c1', 'applied', 't')"));
+  CHECK(fails("update spec_answers set verdict = 'maybe'"));
+  CHECK(fails("update spec_answers set text = ''"));
+  CHECK(fails("update spec_comments set kind = 'edit'"));
+  CHECK(fails("update spec_comments set replacement = null where comment_id = 'c1'"));
+  CHECK(fails("update spec_comments set replacement = 'x' where comment_id = 'c3'"));
+  CHECK(fails("update spec_comments set line_end = 0 where comment_id = 'c1'"));
+  CHECK(fails("update spec_batches set actor_kind = 'robot'"));
+  CHECK(fails("update spec_versions set revision = 0 where revision = 1"));
+  CHECK(fails("update spec_versions set bytes = bytes + 1 where revision = 1"));
+  // A batch that has been answered cannot be deleted from under its answers; one that has not can, with its comments.
+  CHECK(fails("delete from spec_batches"));
+  auto const unanswered = sample_batch("2", 'a', "c");
+  REQUIRE(put_batch(db, "root", "c", unanswered).has_value());
+  run(db, "delete from spec_batches where batch_id = '" + unanswered.batch_id_ + "'");
+  CHECK(scalar(db, "select count(*) from spec_comments") == 3);
+}
+
+TEST_CASE("the store's sources and migrations name no engine table, no ATTACH and no engine migrator", "[store][rules]") {
+  auto const here       = fs::path{std::source_location::current().file_name()};
+  auto const store_dir  = here.parent_path();
+  auto const migrations = store_dir.parent_path().parent_path() / "migrations";
+  REQUIRE(fs::is_directory(store_dir));
+  REQUIRE(fs::is_directory(migrations));
+
+  // The tables of the engine's database (its migrations 0001 to 0012), and the calls that would reach them.
+  static constexpr std::array engine_tables{"activities",
+                                            "activity_attempt_resource_reservations",
+                                            "activity_attempts",
+                                            "activity_contracts",
+                                            "activity_effect_records",
+                                            "activity_lua_modules",
+                                            "activity_lua_sources",
+                                            "activity_park_deadlines",
+                                            "bundle_run_admissions",
+                                            "capability_calls",
+                                            "durable_timers",
+                                            "engine_requests",
+                                            "interactions",
+                                            "lua_module_sources",
+                                            "run_capability_grants",
+                                            "run_control_outcomes",
+                                            "run_effect_settings",
+                                            "run_owners",
+                                            "run_resource_budgets",
+                                            "workflow_bundle_grants",
+                                            "workflow_bundle_lifecycle",
+                                            "workflow_bundles",
+                                            "workflow_child_groups",
+                                            "workflow_child_items",
+                                            "workflow_definition_modules",
+                                            "workflow_definitions",
+                                            "workflow_events",
+                                            "workflow_runs",
+                                            "workflow_signal_waits",
+                                            "workflow_signals",
+                                            "_sqlx_migrations"};
+  auto                        inspected = 0;
+  for (auto const& directory : {store_dir, migrations}) {
+    for (auto const& entry : fs::directory_iterator{directory}) {
+      auto const name = entry.path().filename().string();
+      if (!entry.is_regular_file() || name.ends_with(".t.cpp") || name == "CMakeLists.txt" || name.ends_with(".md")) {
+        continue;
+      }
+      ++inspected;
+      INFO(name);
+      auto const text  = file_bytes(entry.path());
+      auto const words = words_of(text);
+      CHECK_FALSE(words.contains("attach"));
+      CHECK_FALSE(words.contains("detach"));
+      CHECK_FALSE(words.contains("engine::migrate"));
+      CHECK_FALSE(words.contains("migrate::run"));
+      for (auto const* table : engine_tables) {
+        INFO(table);
+        CHECK_FALSE(words.contains(table));
+      }
+    }
+  }
+  CHECK(inspected >= 5);
 }

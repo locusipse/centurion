@@ -527,7 +527,11 @@ void migrate_with(bench const&                                            space,
 TEST_CASE("pr show and review show read an older store as it is, and refuse a newer one", "[pr][review][cli]") {
   auto const space = bench{};
   SECTION("a store from before the delivery records has none, and stays as it is") {
-    migrate_with(space, [](std::string_view name) { return !name.starts_with("0006_") && !name.starts_with("0007_"); });
+    // The migrations up to the gates, the steering notes and the snapshots: the delivery records and the later ones (the
+    // delivery request, the spec) are not there.
+    migrate_with(space, [](std::string_view name) {
+      return !name.starts_with("0006_") && !name.starts_with("0007_") && !name.starts_with("0008_");
+    });
     CHECK(space.cli({"pr", "show", "run-1"}).code_ == 1);
     CHECK(space.cli({"review", "show", "run-1"}).code_ == 1);
     CHECK(space.cli({"request", "show", "run-1"}).code_ == 1);
@@ -541,7 +545,7 @@ TEST_CASE("pr show and review show read an older store as it is, and refuse a ne
   }
   SECTION("a store a newer Centurion wrote") {
     migrate_with(space, [](std::string_view) { return true; },
-                 {{"0008_later.up.sql", "create table later (a integer);"}, {"0008_later.down.sql", "drop table later;"}});
+                 {{"0009_later.up.sql", "create table later (a integer);"}, {"0009_later.down.sql", "drop table later;"}});
     auto const pr = space.cli({"pr", "show", "run-1"});
     CHECK(pr.code_ == 2);
     CHECK(pr.err_.contains("newer centurion"));
@@ -549,7 +553,7 @@ TEST_CASE("pr show and review show read an older store as it is, and refuse a ne
     CHECK(space.cli({"request", "show", "run-1"}).code_ == 2);
   }
   SECTION("a store from before the delivery request has the pull request and no request") {
-    migrate_with(space, [](std::string_view name) { return !name.starts_with("0007_"); });
+    migrate_with(space, [](std::string_view name) { return !name.starts_with("0007_") && !name.starts_with("0008_"); });
     CHECK(space.cli({"request", "show", "run-1"}).code_ == 1);
     CHECK(space.cli({"pr", "show", "run-1"}).code_ == 1);
   }
