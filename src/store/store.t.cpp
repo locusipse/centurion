@@ -187,6 +187,58 @@ TEST_CASE("openers racing on a fresh file all succeed and leave one version row"
   }
 }
 
+namespace {
+
+/// Makes a migrator lose the race at every migration: when the migrating connection begins a transaction, another
+/// connection applies the next migration first, so the script it is about to run finds its tables already made.
+struct lost_races {
+  fs::path                                         path_;
+  std::vector<std::pair<std::string, std::string>> scripts_;
+  int                                              applied_ = 0;
+  int                                              failed_  = 0;
+
+  void other_wins() {
+    // The scripts come as pairs (up, down) in version order; the other connection applies one more pair each time.
+    auto const wanted = static_cast<std::size_t>(applied_ + 1) * 2;
+    if (wanted > scripts_.size()) {
+      return;
+    }
+    auto const prefix = std::vector<std::pair<std::string, std::string>>(scripts_.begin(),
+                                                                         scripts_.begin() + static_cast<std::ptrdiff_t>(wanted));
+    auto       other  = raw_open(path_);
+    if (migrator_for(prefix).run(other).has_value()) {
+      ++applied_;
+    } else {
+      ++failed_;
+    }
+  }
+};
+
+int lose_at_begin(void* user, int action, char const* first, char const*, char const*, char const*) {
+  if (action == SQLITE_TRANSACTION && first != nullptr && std::string_view{first} == "BEGIN") {
+    static_cast<lost_races*>(user)->other_wins();
+  }
+  return SQLITE_OK;
+}
+
+} // namespace
+
+TEST_CASE("a migrator that loses the race at every migration still finishes", "[store][migrate][race]") {
+  directory const dir;
+  auto            races = lost_races{.path_ = dir.path(), .scripts_ = owned_scripts()};
+  std::ranges::sort(races.scripts_);
+  REQUIRE(races.scripts_.size() == migration_count * 2);
+  auto db = raw_open(dir.path());
+  REQUIRE(sqlite3_set_authorizer(db.native_handle(), lose_at_begin, &races) == SQLITE_OK);
+  auto migrated = store::migrate(db);
+  sqlite3_set_authorizer(db.native_handle(), nullptr, nullptr);
+  INFO(std::string{migrated.has_value() ? std::string_view{} : std::string_view{migrated.error().message()}});
+  CHECK(migrated.has_value());
+  CHECK(races.failed_ == 0);
+  CHECK(races.applied_ == migration_count);
+  CHECK(scalar(db, "select count(*) from _centurion_migrations") == migration_count);
+}
+
 TEST_CASE("reverting every migration and applying them again restores the tables", "[store][migrate]") {
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
