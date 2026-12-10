@@ -17,16 +17,86 @@ needed to qualify the workflow.
 2. Author fresh Lua for this spec. Use the [Lua authoring reference](references/lua.md)
    and the activity contracts registered by the target host. Keep decisions
    deterministic and route effects through supported activities. Make the
-   workflow succeed only after its required checks pass.
+   workflow succeed only after its required checks pass. Run builds and
+   tests with `centurion.check@1`, as the [Lua reference](references/lua.md#run-a-build-or-test-with-centurioncheck1)
+   describes, and test its `passed` value.
 3. Write the bundle directory or directories. Keep a snapshot of the spec
    and acceptance checks alongside the candidate, with a handoff mapping
    each requirement to the relevant workflow and verification evidence.
    Include the requested grants, budget, and attachment paths in the
-   handoff. Use only fields supported by the target manifest schema.
+   handoff. A `process.exec` grant follows the
+   [grant rules](references/validation.md#grant-processexec-for-centurioncheck1).
+   Use only fields supported by the target manifest schema.
 4. Check the candidate with the target runtime. Exercise success and the
    relevant failure paths with fakes or a disposable effect-free bundle.
    Report which checks ran, which are outstanding, and what would be
    required for authorized submission.
+
+When the workflow needs a model to read or change a repository, use the
+`centurion.agent@1` activity, one headless Claude Code call per activity.
+The [Lua reference](references/lua.md#the-agent-activity)
+has its input and result. It is read-only by default (`Read`, `Grep`,
+`Glob`); `Bash` is refused, and `Edit` and `Write` are opt-in per call and
+must be in the bundle's `agent.run` grant. Decide on the outcome in the
+result, never retry it, and keep secrets out of prompts, which stay in the
+history. Declare the grant and its limits as the
+[validation reference](references/validation.md#grant-the-agent-activity)
+says, and check the candidate with the fake `claude`, never a real one. The
+[agent-answer example](examples/agent-answer/main.lua) is a starting point. For fan-out (several calls at once, then a join), use the workflow library:
+`require("centurion.workflow")` with `parallel` and `phase`, as the
+[Lua reference](references/lua.md#the-workflow-library) and the
+[review example](examples/review/main.lua) show. Install its child bundle,
+[`library/agent-call`](library/agent-call/bundle.json), beside the workflow.
+A Claude Code workflow script (JavaScript) becomes a bundle with the translator,
+[`translate/js2lua.py`](translate/js2lua.py); its [translation reference](references/translation.md)
+lists what translates, what must be ported by hand and what changes meaning (ADR-0090). Review the translator's
+`meaning_changes` with the grant before you install the bundle, and never give `Edit` or `Write` to a call that
+reads another agent's output.
+
+Checklist for agent calls in a bundle:
+
+- Use `require("centurion.workflow")` for agent calls, not a direct
+  `workflow.activity` call, unless the call needs the raw reply.
+- `wf.agent(prompt, opts)` returns `answer, reply` (the reply's `cost_usd` is the
+  recorded cost), or `nil` and the reply when the outcome is not `completed`;
+  test for `nil`.
+- `wf.parallel(thunks)` takes thunks that return a prompt and options, reads
+  to `results.n` with nil slots, and returns `failures` and `costs` (`costs.total`); its items are
+  read-only or write disjoint paths.
+- Count the calls against the tree-wide 16, and check with the checks in
+  [library bundles](references/validation.md#check-a-bundle-that-uses-the-workflow-library).
+- `wf.gate(name, summary)` stops for a person and returns `approved, answer`;
+  any answer that is not an approval rejects. It records the gate in Centurion's
+  store, so the bundle needs `store.put` for `gate` and `gate_settlement` and
+  `store.read` for `gate_answer` and `steering_note`, and must be installed from
+  a file (a script run cannot gate). It is sequential only, allowed in
+  child runs, has no expiry, and needs a run deadline that covers the human
+  wait (the default 30 minutes is absolute). `wf.steering()` returns the notes
+  sent to the run, read from the store; the conductor, the root run, drains it between stages. A
+  person answers with `centurion gate approve|reject` and steers with
+  `centurion steer`; you and any skill that watches a run never do.
+  Details and checks:
+  [Lua reference](references/lua.md#gates-and-steering),
+  [validation](references/validation.md#check-a-bundle-that-uses-gates-and-steering).
+
+- `wf.changes(label)` returns a read-only snapshot of what the agents
+  changed in the run's worktree (files, counts and a capped diff that includes new
+  files), or `nil` and a reply, and records it in Centurion's store, where
+  `centurion workspace history` reads it. Call it before each gate so the person who answers
+  sees what changed. It needs a `workspace.changes` grant beside `agent.run`, is
+  sequential only, and its text is untrusted.
+  [Lua reference](references/lua.md#the-workspace-snapshot),
+  [validation](references/validation.md#check-a-bundle-that-calls-wfchanges).
+- `require("centurion.delivery")` holds the delivery chain's plan, findings and
+  verdict schemas, their fail-closed validators and `decide`, and the spec revision
+  loop's data layer; the six stage bundles that use it (spec, plan, build, review,
+  decide, revise) are in
+  [`plugins/centurion/delivery/`](../../delivery/README.md), with their install
+  guide. [Lua reference](references/lua.md#the-delivery-chains-module-and-stage-bundles).
+- The conductor that runs the stages, with its gates, bounds and security model, is
+  described in the [delivery chain reference](references/delivery-chain.md). Start it only
+  with `centurion delivery start`. The [hold-for-review example](examples/hold-for-review/main.lua)
+  uses `wf.changes`, `wf.gate` and `wf.steering` on their own.
 
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths

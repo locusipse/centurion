@@ -1,0 +1,68 @@
+/// @file
+/// @brief Runs one headless Claude Code call of the agent activity in the run tree's worktree (ADR-0085 sections 4 and 6).
+///
+/// The runner takes an explicit `scope` instead of an engine `capability_context`, so it needs nothing from the engine
+/// that is not pinned today. The capability that adapts the context to the scope comes in a later step. On a build
+/// without `CENTURION_IMPULSOR_SESSION` the runner is a stub that always reports `launch_failure`.
+export module centurion.host.agent_run;
+
+import std;
+import centurion.host.agent_contract;
+
+namespace centurion::host::agent_run {
+
+/// Who is calling, as the engine reports it for one attempt.
+export struct scope {
+  std::string root_run_id_; ///< The root of the run tree, a UUID. One worktree belongs to it.
+  std::string run_id_;      ///< The calling run, a path-safe id. Names the evidence directory.
+  std::string activity_id_; ///< The calling activity, a path-safe id. Names the cast.
+  std::string origin_;      ///< Origin of the calling definition. Only "file" (an installed bundle) is admitted.
+  std::chrono::steady_clock::time_point deadline_{std::chrono::steady_clock::time_point::max()}; ///< The attempt deadline.
+  std::stop_token                       stop_{};                                                 ///< Cancels the call.
+};
+
+/// Host-owned settings. An empty path means "resolve from the environment".
+export struct options {
+  std::filesystem::path claude_{};         ///< Absolute `claude`; else CENTURION_CLAUDE, else `PATH`.
+  std::filesystem::path git_{};            ///< Absolute `git`; else /usr/bin/git.
+  std::filesystem::path worktrees_root_{}; ///< Absolute; else CENTURION_WORKTREES, else $HOME/.local/state/centurion/worktrees.
+  std::filesystem::path evidence_root_{};  ///< Absolute; else `evidence` beside the worktrees root.
+  std::vector<std::pair<std::string, std::string>> environment_{}; ///< Extra child variables, for tests.
+};
+
+/// A refusal before anything ran. It is an activity failure, not a result.
+export struct refusal {
+  std::string code_;   ///< `agent_admission_refused`.
+  std::string reason_; ///< Fixed host text.
+};
+
+/// Runs one call. It blocks until the call ends: the capability calls it on a dedicated thread so that the Lua home
+/// executor is never blocked. Admission (origin "file") is checked first; then `claude` is resolved and its version
+/// checked, the run tree's worktree is created or verified under a file lock, and one `claude -p` runs in it through
+/// `session_process::run` with an explicit environment, a 1 MiB stdout bound, a 32 KiB cast and a deadline of the
+/// smaller of the call's and the scope's. The stdout is parsed by `agent_contract::parse`. Every other end is a result
+/// with an outcome, never a refusal.
+/// @param where The caller's identity and the cancellation token.
+/// @param call A call validated against `granted`.
+/// @param granted The validated grant limits.
+/// @param settings Host settings.
+/// @return The result (not yet encoded), or a refusal when the origin is not admitted.
+export [[nodiscard]] auto run(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted,
+                              options const& settings) -> std::expected<agent_contract::result, refusal>;
+
+/// Where the worktree of a run tree is, or would be made: the worktrees root of @p settings (else CENTURION_WORKTREES, else
+/// `$HOME/.local/state/centurion/worktrees`) and the root run id. It checks nothing on disk. The read-only
+/// `workspace.changes` capability uses it, so both name one directory.
+/// @param root_run_id The root run's UUID.
+/// @param settings Host settings.
+/// @return The absolute path, or nothing when the id is not a UUID or no absolute root is known.
+export [[nodiscard]] auto worktree_path(std::string_view root_run_id, options const& settings)
+    -> std::optional<std::filesystem::path>;
+
+/// Compares dotted version numbers.
+/// @param text A version such as "2.1.339" or "2.1.339 (Claude Code)"; only the leading `N.N.N` is read.
+/// @param minimum A `N.N.N` string.
+/// @return True when `text` starts with a version at least `minimum`.
+export [[nodiscard]] auto version_at_least(std::string_view text, std::string_view minimum) -> bool;
+
+} // namespace centurion::host::agent_run

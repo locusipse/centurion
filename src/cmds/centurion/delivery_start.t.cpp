@@ -1,0 +1,291 @@
+// `centurion delivery start` (ADR-0091 section 2): a run started through it holds the delivery budget, a plain `run start`
+// keeps the defaults, and a run that waits at a gate for longer than the default deadline still runs its next activity.
+#include <catch2/catch_test_macros.hpp>
+
+#include <unistd.h>
+
+import std;
+import centurion.cmd.centurion.application;
+import centurion.engine.async;
+import centurion.engine.extension;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.engine.transport;
+import centurion.host;
+import centurion.process.install;
+
+namespace {
+
+namespace app    = centurion::cmd::centurion;
+namespace engine = centurion::engine;
+namespace fs     = std::filesystem;
+namespace json   = centurion::engine::json;
+namespace st     = centurion::engine::store;
+
+auto write(fs::path const& path, std::string_view text) -> void {
+  fs::create_directories(path.parent_path());
+  auto file = std::ofstream{path, std::ios::binary | std::ios::trunc};
+  file << text;
+  REQUIRE(file.good());
+}
+
+struct outcome {
+  int         code_{};
+  std::string out_;
+  std::string err_;
+};
+
+auto string_at(std::string const& text, std::string_view pointer) -> std::string {
+  INFO(text);
+  auto parsed = json::document::parse(text);
+  REQUIRE(parsed.has_value());
+  auto found = parsed->root().at_pointer(pointer).and_then([](json::value v) { return v.get<std::string>(); });
+  REQUIRE(found.has_value());
+  return *found;
+}
+
+/// A database, an installed bundle that holds at a gate and then runs a check, and Centurion's registry with the process
+/// install, as the binary composes them.
+class bench {
+  fs::path                                     _root;
+  engine::async::thread_executor               _executor;
+  std::shared_ptr<engine::extension::registry> _registry;
+  engine::runtime::runtime_options             _options;
+  engine::async::thread_executor               _client_executor;
+  std::shared_ptr<engine::extension::registry> _client_registry;
+  engine::runtime::runtime_options             _client_options;
+
+public:
+  /// @param short_root Whether the directory is under /tmp, so that a socket path beside the database fits.
+  explicit bench(bool short_root = false) {
+    auto pattern = ((short_root ? fs::path{"/tmp"} : fs::temp_directory_path()) / "cd-XXXXXX").string();
+    REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+    _root = fs::canonical(pattern);
+    fs::create_directories(_root / "wt");
+    auto made = centurion::host::make_extensions(_executor);
+    REQUIRE(made.has_value());
+    _registry = std::move(*made);
+    REQUIRE(centurion::host::add_store_activity(*_registry).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(*_registry).has_value());
+    _options = centurion::host::runtime_options(_root / "centurion.db", _registry);
+    REQUIRE(centurion::process::install(*_registry, _options).has_value());
+    // A client process has a registry of its own, apart from the one a daemon's runtime serves.
+    auto client = centurion::host::make_extensions(_client_executor);
+    REQUIRE(client.has_value());
+    _client_registry = std::move(*client);
+    REQUIRE(centurion::host::add_store_activity(*_client_registry).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(*_client_registry).has_value());
+    _client_options = centurion::host::runtime_options(_root / "centurion.db", _client_registry);
+    REQUIRE(centurion::process::install(*_client_registry, _client_options).has_value());
+    install_bundle();
+  }
+  bench(bench const&)                    = delete;
+  auto operator=(bench const&) -> bench& = delete;
+  ~bench() {
+    auto error = std::error_code{};
+    fs::remove_all(_root, error);
+  }
+
+  [[nodiscard]] auto options() const -> engine::runtime::runtime_options const& {
+    return _options;
+  }
+
+  /// The bundle: it asks one gate, then runs `/bin/sh -c true` through `centurion.check@1` and completes.
+  void install_bundle() const {
+    auto const bundle = _root / "bundle";
+    write(bundle / "bundle.json",
+          std::format(R"({{"schema_version":1,"name":"hold-then-check","version":1,"entry":"main.lua","lua_version":"5.5",)"
+                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+                      R"("required":{{}}}},"authorized_principals":["local"],"grants":[)"
+                      R"({{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/sh"],)"
+                      R"("max_deadline_ms":60000,"max_output_bytes":4096}}}},)"
+                      R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
+                      R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
+                      (_root / "wt").string()));
+    write(bundle / "main.lua", R"lua(
+local wf = require("centurion.workflow")
+wf.gate("hold", "wait here for as long as it takes")
+local ran = json.decode(workflow.activity("after-gate", "centurion.check@1",
+  json.encode({ name = "after", argv = { "/bin/sh", "-c", "true" } })))
+return workflow.complete(json.encode({ passed = ran.passed }))
+)lua");
+    auto const installed = cli({"bundle", "install", bundle.string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
+  }
+
+  [[nodiscard]] auto cli(std::vector<std::string> words, bool as_client = false) const -> outcome {
+    words.insert(words.begin(), {"centurion", "--database", (_root / "centurion.db").string()});
+    auto pointers = std::vector<char const*>{};
+    for (auto const& word : words) {
+      pointers.push_back(word.c_str());
+    }
+    auto application = app::make_application(as_client ? _client_options : _options);
+    REQUIRE(application.has_value());
+    auto out  = std::ostringstream{};
+    auto err  = std::ostringstream{};
+    auto code = application->run(pointers, out, err);
+    return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+  }
+
+  /// Starts the bundle with @p start (`delivery start` or `run start`), in-process, and waits until it holds at its gate.
+  [[nodiscard]] auto start(std::vector<std::string> start, std::string const& key) const -> std::string {
+    start.insert(start.end(), {"hold-then-check", "--key", key, "--local", "--wait", "--timeout", "30"});
+    start.insert(start.begin(), "--json");
+    auto const ran = cli(std::move(start));
+    INFO(ran.out_ << ran.err_);
+    REQUIRE(string_at(ran.out_, "/status") == "waiting_user");
+    return string_at(ran.out_, "/id");
+  }
+
+  /// Approves the run's one gate, then evaluates the run with a clock @p later than the real one, as a daemon would after
+  /// the wait, until it settles. Returns the run as stored.
+  [[nodiscard]] auto continue_after(std::string const& run, std::chrono::hours later) const -> st::workflow_run {
+    auto const approved = cli({"gate", "approve", run, "--key", "approve-" + run});
+    INFO(approved.out_ << approved.err_);
+    REQUIRE(approved.code_ == 0);
+    auto host = engine::runtime::runtime::open(_options);
+    REQUIRE(host.has_value());
+    REQUIRE(host->recover().has_value());
+    auto const clock = [later] { return engine::runtime::utc_now() + later; };
+    for (auto tries = 0; tries < 400; ++tries) {
+      REQUIRE(host->drain(clock).has_value());
+      auto const read = host->workflows().run(run);
+      REQUIRE(read.has_value());
+      REQUIRE(read->has_value());
+      if (auto const status = (**read).status_; status == st::run_status::completed || status == st::run_status::failed) {
+        return **read;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    FAIL("the run did not settle");
+    return {};
+  }
+
+  /// The run as stored, and the effect settings it was started with.
+  [[nodiscard]] auto stored(std::string const& run) const -> std::pair<st::workflow_run, st::effect_settings> {
+    auto host = engine::runtime::runtime::open(_options);
+    REQUIRE(host.has_value());
+    auto const read = host->workflows().run(run);
+    REQUIRE(read.has_value());
+    REQUIRE(read->has_value());
+    auto const settings = host->effects().settings(run);
+    REQUIRE(settings.has_value());
+    return {**read, *settings};
+  }
+};
+
+} // namespace
+
+TEST_CASE("the delivery profile has the values ADR-0091 names, each inside the engine's bounds", "[delivery][start]") {
+  auto const budget = app::delivery_budget();
+  CHECK(budget.run_deadline_ == std::chrono::hours{24});
+  CHECK(budget.attempt_ceiling_ == std::optional<std::uint64_t>{4096});
+  CHECK(budget.input_bytes_ == std::optional<std::uint64_t>{16U << 20U});
+  CHECK(budget.result_bytes_ == std::optional<std::uint64_t>{16U << 20U});
+  CHECK(budget.evidence_bytes_ == std::optional<std::uint64_t>{16U << 20U});
+  CHECK(budget.effect_log_bytes_ == std::optional<std::uint64_t>{256U << 20U});
+  CHECK(budget.activity_concurrency_ == std::optional<std::uint64_t>{4});
+  auto const resolved = engine::runtime::resolve_budget({}, budget);
+  CHECK(resolved.has_value());
+}
+
+TEST_CASE("a run started with delivery start holds the delivery budget, and a plain run start keeps the defaults",
+          "[delivery][start]") {
+  auto const space    = bench{};
+  auto const delivery = space.start({"delivery", "start"}, "delivery");
+  auto const plain    = space.start({"run", "start"}, "plain");
+
+  auto const [chosen, chosen_effects] = space.stored(delivery);
+  auto const expected                 = engine::runtime::resolve_budget({}, app::delivery_budget());
+  REQUIRE(expected.has_value());
+  CHECK(chosen.budget_snapshot_json_ == st::admission_snapshots(*expected).second);
+  CHECK(chosen.budget_snapshot_json_.contains(R"("run_deadline_ms":86400000)"));
+  CHECK(chosen.budget_snapshot_json_.contains(R"("attempt_ceiling":4096)"));
+  CHECK(chosen.policy_snapshot_json_.contains(R"("attempt_ceiling":"invocation")"));
+  CHECK(chosen_effects.byte_ceiling_ == std::uint64_t{256} << 20U);
+
+  auto const [kept, kept_effects] = space.stored(plain);
+  CHECK(kept.budget_snapshot_json_ == st::default_admission_snapshots().second);
+  CHECK(kept.budget_snapshot_json_.contains(R"("run_deadline_ms":1800000)"));
+  CHECK(kept_effects.byte_ceiling_ == st::default_effect_log_bytes);
+}
+
+TEST_CASE("delivery start refuses what run start refuses", "[delivery][start]") {
+  auto const space   = bench{};
+  auto const missing = space.cli({"delivery", "start", "no-such-bundle", "--local"});
+  CHECK(missing.code_ != 0);
+  CHECK(missing.err_.contains("not_found"));
+  auto const bad_input = space.cli({"delivery", "start", "hold-then-check", "--local", "--input", "not json"});
+  CHECK(bad_input.code_ == 2);
+  CHECK(bad_input.err_.contains("--input is not JSON"));
+  auto const bad_effects = space.cli({"delivery", "start", "hold-then-check", "--local", "--effects", "{"});
+  CHECK(bad_effects.code_ == 2);
+  auto const bad_version = space.cli({"delivery", "start", "hold-then-check@x", "--local"});
+  CHECK(bad_version.code_ == 2);
+}
+
+TEST_CASE("a gate wait past 30 minutes under delivery start still runs the next activity", "[delivery][start][clock]") {
+  auto const space = bench{};
+  auto const run   = space.start({"delivery", "start"}, "long-wait");
+  auto const done  = space.continue_after(run, std::chrono::hours{2});
+  INFO(done.error_json_.value_or(""));
+  CHECK(done.status_ == st::run_status::completed);
+  CHECK(done.result_json_.value_or("").contains(R"("passed":true)"));
+}
+
+TEST_CASE("the same wait under a plain run start ends at the next activity with run_deadline_exceeded",
+          "[delivery][start][clock]") {
+  auto const space = bench{};
+  auto const run   = space.start({"run", "start"}, "default-wait");
+  auto const done  = space.continue_after(run, std::chrono::hours{2});
+  CHECK(done.status_ == st::run_status::failed);
+  CHECK(done.error_json_.value_or("").contains("run_deadline_exceeded"));
+}
+
+TEST_CASE("a wait past the delivery deadline ends the run too", "[delivery][start][clock]") {
+  auto const space = bench{};
+  auto const run   = space.start({"delivery", "start"}, "too-long");
+  auto const done  = space.continue_after(run, std::chrono::hours{25});
+  CHECK(done.status_ == st::run_status::failed);
+  CHECK(done.error_json_.value_or("").contains("run_deadline_exceeded"));
+}
+
+TEST_CASE("through a daemon the start sends the delivery budget, and a plain start does not", "[delivery][start][daemon]") {
+  auto const space = bench{true};
+  auto const db    = space.options().database_.path_;
+  auto       lock  = engine::transport::daemon_lock::acquire(db);
+  REQUIRE(lock.has_value());
+  auto host = engine::runtime::runtime::open(space.options());
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  auto serving = engine::transport::server::start(*host, *lock, {});
+  REQUIRE(serving.has_value());
+  REQUIRE(host->start().has_value());
+  REQUIRE(engine::transport::served_by(db).has_value());
+
+  auto const delivery = space.cli({"--json", "delivery", "start", "hold-then-check", "--key", "d-1"}, true);
+  INFO(delivery.out_ << delivery.err_);
+  REQUIRE(delivery.code_ == 0);
+  auto const plain = space.cli({"--json", "run", "start", "hold-then-check", "--key", "p-1"}, true);
+  INFO(plain.out_ << plain.err_);
+  REQUIRE(plain.code_ == 0);
+  // --local is refused while the daemon serves the database, as for run start.
+  CHECK(space.cli({"delivery", "start", "hold-then-check", "--local"}, true).code_ == 1);
+
+  auto const expected = engine::runtime::resolve_budget({}, app::delivery_budget());
+  REQUIRE(expected.has_value());
+  auto const chosen = host->workflows().run(string_at(delivery.out_, "/id"));
+  REQUIRE(chosen.has_value());
+  REQUIRE(chosen->has_value());
+  CHECK((**chosen).budget_snapshot_json_ == st::admission_snapshots(*expected).second);
+  auto const kept = host->workflows().run(string_at(plain.out_, "/id"));
+  REQUIRE(kept.has_value());
+  REQUIRE(kept->has_value());
+  CHECK((**kept).budget_snapshot_json_ == st::default_admission_snapshots().second);
+  auto const settings = host->effects().settings(string_at(delivery.out_, "/id"));
+  REQUIRE(settings.has_value());
+  CHECK(settings->byte_ceiling_ == std::uint64_t{256} << 20U);
+  static_cast<void>(host->stop());
+}

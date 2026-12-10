@@ -92,6 +92,18 @@ auto wait(session::local::local_host& terminal, std::string_view id, request con
       if (output && output->state_ == session::stdout_state::limit_exceeded) {
         return {outcome::output_limit, code};
       }
+      if (profile.stdout_sink_) {
+        // The caller classifies its own stdout: report only the lifecycle.
+        if (output && output->state_ == session::stdout_state::running) {
+          std::this_thread::sleep_for(5ms);
+          continue;
+        }
+        auto const complete = output && output->state_ == session::stdout_state::complete;
+        if (complete) {
+          profile.stdout_sink_(output->bytes_);
+        }
+        return {code != 0 ? outcome::nonzero_exit : complete ? outcome::completed : outcome::invalid_stdout, code};
+      }
       if (code != 0) {
         return {outcome::nonzero_exit, code};
       }

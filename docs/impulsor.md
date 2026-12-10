@@ -27,6 +27,12 @@ target platforms default to this setting. A build that distributes a binary
 linked with the local session library must stage the Impulsor
 `terminal-licenses` component with it.
 
+`session_process::request` has an opt-in `stdout_sink_` for a caller that
+classifies its own stdout, which the agent runner
+([ADR-0085](adr/0085-the-agent-activity.md), proposed) uses: it receives the
+complete captured bytes once and `run` reports only the lifecycle. The Colours
+path leaves it empty, so its receipts still carry no output.
+
 The host tests use synthetic processes to exercise the PTY, private
 headless stdout, and guarded terminal recording. A separate test drives
 the native session activity and checks the retained effect receipt,
@@ -49,4 +55,4 @@ Both runs execute a fixed local command that exits 1 on its first attempt and
 metadata run omits recorded output. Each directory contains `centurion.db`.
 Serve that database and point Explorer's `EXPLORER_RECORDINGS_DIR` at its
 directory to inspect the attempts. The automated browser check is documented
-in [Explorer](https://github.com/locusipse/centurion-explorer#play-a-session-recording).
+in [Explorer](https://github.com/locusipse/centurion-explorer/blob/main/docs/guides/session-recordings.md).

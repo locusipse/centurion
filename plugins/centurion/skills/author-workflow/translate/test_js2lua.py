@@ -1,0 +1,1062 @@
+"""Check the workflow script translator (ADR-0090): the translated Lua for the fixtures, the named list of unsupported
+constructs, and, when the centurion binary exists, that translated bundles install and run to completion with the fake
+claude. Run with `python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py`."""
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import js2lua  # noqa: E402
+
+REPO = HERE.parents[4]
+LIBRARY = HERE.parent / "library" / "agent-call"
+FAKE_CLAUDE = REPO / "src" / "host" / "testdata" / "fake-claude"
+CENTURION = Path(os.environ.get("CENTURION_BIN", REPO / "build" / "debug" / "bin" / "centurion"))
+
+
+def fixture(name):
+    return (HERE / "fixtures" / (name + ".js")).read_text(encoding="utf-8")
+
+
+class TranslationTest(unittest.TestCase):
+    def test_review_uses_thunks_and_the_verify_call(self):
+        result = js2lua.translate(fixture("review"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        main = result["files"]["main.lua"]
+        self.assertIn('require("centurion.workflow")', main)
+        self.assertIn("js_parallel(js_map(concerns, function(c)", main)
+        self.assertIn('wf.agent(("Check findings ok-verdict: "', main)
+        self.assertIn('wf.phase("Review")', main)
+        self.assertIn("local args = json.decode(workflow.input())", main)
+        self.assertNotIn("setmetatable", main)  # not available in a bundle
+        manifest = json.loads(result["files"]["bundle.json"])
+        self.assertEqual(manifest["name"], "example-review-js")
+        limits = manifest["grants"][0]["limits"]
+        self.assertEqual(sorted(limits), ["efforts", "max_budget_usd", "max_deadline_ms", "models", "repository",
+                                          "tools", "vendors"])
+        self.assertEqual(limits["models"], ["haiku"])
+        self.assertEqual(limits["tools"], ["Glob", "Grep", "Read"])
+        self.assertEqual(limits["max_budget_usd"], 1)  # the default covers the calls that name none
+
+    def test_then_becomes_a_post_function_run_on_every_slot(self):
+        result = js2lua.translate(fixture("then-parallel"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        main = result["files"]["main.lua"]
+        self.assertIn("function(r)", main)
+        self.assertIn("js_or(r, function() return {status = \"incomplete\"} end)", main)
+
+    def test_sequence_loops_and_logs(self):
+        result = js2lua.translate(fixture("sequence"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        main = result["files"]["main.lua"]
+        self.assertIn("for _i", main)
+        self.assertIn("wf.log(", main)
+        manifest = json.loads(result["files"]["bundle.json"])
+        self.assertEqual(manifest["grants"][0]["limits"]["tools"], ["Glob", "Grep", "Read"])
+
+    def test_unsupported_constructs_are_named_and_no_bundle_is_written(self):
+        result = js2lua.translate(fixture("unsupported"), "unsupported-js", 1, "/abs/repo")
+        self.assertFalse(result["ok"])
+        constructs = sorted({c for c, _ in result["problems"]})
+        for expected in ("unsupported_option:agentType", "global_call:Promise.all", "pipeline", "try_catch",
+                         "global_call:Date.now"):
+            self.assertIn(expected, constructs)
+        self.assertNotIn("files", result)
+
+    def test_unreadable_script_is_an_error_not_a_list(self):
+        result = js2lua.translate("const = ;", "x", 1, "/abs/repo")
+        self.assertFalse(result["ok"])
+        self.assertIn("cannot read the script", result["error"])
+
+    def test_grant_needs_a_repository_when_agents_run(self):
+        result = js2lua.translate(fixture("review"), None, 1, None)
+        self.assertFalse(result["ok"])
+        self.assertIn("--repository", result["error"])
+
+    def test_lua_strings_are_quoted_safely(self):
+        self.assertEqual(js2lua.lua_quote('a"b\\c\nd'), '"a\\"b\\\\c\\nd"')
+        self.assertEqual(js2lua.lua_name("end"), "u_end")
+        self.assertEqual(js2lua.lua_name("wf"), "u_wf")
+
+    def test_the_fixtures_translate_to_the_same_text_each_time(self):
+        first = js2lua.translate(fixture("review"), None, 1, "/abs/repo")["files"]["main.lua"]
+        second = js2lua.translate(fixture("review"), None, 1, "/abs/repo")["files"]["main.lua"]
+        self.assertEqual(first, second)
+
+
+def names_of(items):
+    """The construct names of a `(name, line)` list: `problems` and `meaning_changes` have the same shape."""
+    return {name for name, _ in items}
+
+
+def call_source(options, prompt="Look at the repository."):
+    """A one-call script whose only variable is the options object of the call."""
+    return ("export const meta = { name: 'probe-js', description: 'probe' }\n"
+            f"const note = await agent({prompt!r}, {options})\n"
+            "if (!note) throw new Error('no note')\n"
+            "return { note }\n")
+
+
+class ReviewFindingsTest(unittest.TestCase):
+    """Bugs found in review of the translator (ADR-0090, sections 3 to 5): recorded as failing tests first, fixed since."""
+
+    def test_a_description_with_a_newline_stays_one_comment_line(self):
+        result = js2lua.translate(fixture("inject"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        lines = result["files"]["main.lua"].split("\n")
+        header = lines[:lines.index('local wf = require("centurion.workflow")')]
+        self.assertTrue(all(line.startswith("--") for line in header), header)
+        self.assertEqual(sum("Harmless text" in line for line in header), 1)
+        for line in lines:
+            if "os.execute" in line:
+                self.assertTrue(line.startswith("--"), line)  # a statement from the description would run
+
+    def test_a_missing_run_binary_fails_the_run_test_when_it_is_required(self):
+        environ = dict(os.environ, CENTURION_REQUIRE_RUN="1", CENTURION_BIN=str(HERE / "no-such-centurion"))
+        run = subprocess.run([sys.executable, "-m", "unittest", "test_js2lua.RunTest"], cwd=HERE, env=environ,
+                             capture_output=True, text=True, check=False)
+        self.assertNotEqual(run.returncode, 0, "the run test skipped instead of failing: " + run.stderr)
+        self.assertNotIn("skipped", run.stderr)
+
+    def test_a_call_without_a_model_or_an_effort_is_unsupported_without_defaults(self):
+        result = js2lua.translate(call_source("{ tools: ['Read'] }"), None, 1, "/abs/repo")
+        self.assertFalse(result["ok"], result)
+        self.assertLessEqual({"implicit_model", "implicit_effort"}, names_of(result["problems"]))
+        self.assertNotIn("files", result)
+
+    def test_a_tool_the_host_refuses_is_unsupported(self):
+        result = js2lua.translate(call_source("{ model: 'haiku', effort: 'low', tools: ['Read', 'Bash'] }"), None, 1,
+                                  "/abs/repo")
+        self.assertFalse(result["ok"], result)
+        self.assertIn("unsupported_tool:Bash", names_of(result["problems"]))
+
+    def test_a_call_without_tools_is_a_meaning_change(self):
+        result = js2lua.translate(fixture("meaning"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertIn("implicit_tools", names_of(result.get("meaning_changes", [])))
+
+    def test_a_prompt_that_asks_for_a_shell_is_a_meaning_change(self):
+        result = js2lua.translate(fixture("meaning"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertIn("prompt_needs_shell", names_of(result.get("meaning_changes", [])))
+
+    def test_a_prompt_that_names_a_path_outside_the_repository_is_a_meaning_change(self):
+        result = js2lua.translate(fixture("meaning"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertIn("path_outside_repository", names_of(result.get("meaning_changes", [])))
+
+    def test_another_agents_output_in_a_writing_call_is_a_meaning_change(self):
+        result = js2lua.translate(fixture("meaning"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertIn("untrusted_input_with_write", names_of(result.get("meaning_changes", [])))
+
+    def test_a_read_agent_result_without_a_check_ends_the_run_through_wf_fail(self):
+        source = ("export const meta = { name: 'probe-js', description: 'probe' }\n"
+                  "const note = await agent('Summarise.', { model: 'haiku', effort: 'low', tools: ['Read'],\n"
+                  "  schema: { type: 'object', required: ['items'], properties: { items: { type: 'array' } } } })\n"
+                  "return { count: note.items.length }\n")
+        result = js2lua.translate(source, None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertRegex(result["files"]["main.lua"], r'if note == nil then\s+wf\.fail\("agent_failed"')
+
+    def test_the_review_fixtures_translate(self):
+        for name in ("inject", "meaning"):
+            result = js2lua.translate(fixture(name), None, 1, "/abs/repo")
+            self.assertTrue(result["ok"], (name, result))
+
+
+def probe(body, options="{ model: 'haiku', effort: 'low', tools: ['Read'] }", head=""):
+    """A script with one call of the given options and a body that follows it."""
+    return ("export const meta = { name: 'probe-js', description: 'probe' }\n" + head +
+            f"const note = await agent('Look at the repository.', {options})\n" + body)
+
+
+def translate_probe(source, **kwargs):
+    return js2lua.translate(source, None, 1, "/abs/repo", **kwargs)
+
+
+def with_prompt(source, prompt):
+    return source.replace("'Look at the repository.'", repr(prompt))
+
+
+class SafetyTest(unittest.TestCase):
+    """Text from the script never enters main.lua unsanitised (ADR-0090 section 3)."""
+
+    def test_construct_names_use_only_the_safe_characters(self):
+        hostile = "x\"\n--[[ \u2028 \u00e9 " + "y" * 200
+        source = probe("return { note }\n", options="{ model: 'haiku', effort: 'low', tools: ['Read'], " +
+                       json.dumps(hostile) + ": 1 }")
+        result = translate_probe(source)
+        self.assertFalse(result["ok"])
+        names = names_of(result["problems"])
+        self.assertTrue(any(name.startswith("agent_option:") for name in names), names)
+        for name in names:
+            self.assertRegex(name, r"^[A-Za-z0-9_:.-]{1,80}$")
+
+    def test_safe_name_replaces_everything_outside_the_set_and_cuts_at_80(self):
+        self.assertEqual(js2lua.safe_name("a b\n\"c\u00e9.d-e_f:g"), "a_b__c_.d-e_f:g")
+        self.assertEqual(len(js2lua.safe_name("z" * 500)), 80)
+
+    def test_operator_names_are_words(self):
+        result = js2lua.translate("const a = 1 | 2\nconst b = a == 1\nreturn { a, b }\n", "x", 1, None)
+        self.assertEqual(sorted(names_of(result["problems"])), ["loose_equality", "operator:or"])
+
+    def test_the_header_carries_script_text_as_one_ascii_comment_line(self):
+        source = ("export const meta = { name: 'inject-js', description: 'a\\u2028b\\u0085c\\r\\n-- d " + "q" * 300 +
+                  "' }\n" + "const note = await agent('x', { model: 'haiku', effort: 'low', tools: ['Read'] })\n"
+                  "if (!note) throw new Error('none')\nreturn { note }\n")
+        main = translate_probe(source)["files"]["main.lua"]
+        lines = main.split("\n")
+        header = lines[:lines.index('local wf = require("centurion.workflow")')]
+        self.assertTrue(all(line.startswith("--") and line.isascii() and len(line) < 200 for line in header), header)
+        self.assertIn("-- workflow script: a b c -- d q", main)
+
+    def test_no_path_enters_main_lua(self):
+        result = js2lua.translate(fixture("review"), None, 1, "/abs/repo")
+        self.assertNotIn("/abs/repo", result["files"]["main.lua"])
+        self.assertIn("/abs/repo", result["files"]["bundle.json"])
+
+    def test_lua_strings_escape_every_byte_outside_printable_ascii(self):
+        self.assertEqual(js2lua.lua_quote("caf\u00e9"), '"caf\\195\\169"')
+        self.assertEqual(js2lua.lua_quote("\x011"), '"\\0011"')  # a digit after the escape cannot join it
+        self.assertEqual(js2lua.lua_quote("a\u2028b"), '"a\\226\\128\\168b"')
+        self.assertTrue(js2lua.lua_quote("\x00\x7f\u0085\ud800").isascii())
+
+    def test_a_script_that_cannot_be_read_is_an_error_not_a_crash(self):
+        for source in ("const \u00e9 = 1\n", "const a = \u00b2\n", "const a = '\\xZZ'\n", "const a = '\\u12'\n"):
+            result = js2lua.translate(source, "x", 1, None)
+            self.assertFalse(result["ok"], source)
+            self.assertIn("cannot read the script", result["error"])
+
+    def test_a_bundle_name_outside_the_rule_is_an_unsupported_construct(self):
+        for bad in ("Has Space", "1starts", "x" * 65, "a\nb", "under_score"):
+            result = js2lua.translate(fixture("inject"), bad, 1, "/abs/repo")
+            self.assertFalse(result["ok"], bad)
+            self.assertIn("invalid_bundle_name", names_of(result["problems"]))
+        self.assertTrue(js2lua.translate(fixture("inject"), "a" + "b" * 63, 1, "/abs/repo")["ok"])
+
+    def test_an_odd_number_option_is_reported_not_a_crash(self):
+        for number in ("1e999", "0x10"):
+            options = f"{{ model: 'haiku', effort: 'low', tools: ['Read'], deadline_ms: {number} }}"
+            result = translate_probe(probe("return { note }\n", options=options))
+            self.assertFalse(result["ok"], number)
+
+
+class MeaningTest(unittest.TestCase):
+    """The differences of meaning that a translation reports (ADR-0090 section 8)."""
+
+    def test_a_model_or_effort_outside_the_host_rules_is_an_unsupported_construct(self):
+        options = "{ model: 'bad model', effort: 'extreme', tools: ['Read'] }"
+        result = translate_probe(probe("return { note }\n", options=options))
+        self.assertFalse(result["ok"])
+        self.assertLessEqual({"invalid_option_value:model", "invalid_option_value:effort"},
+                             names_of(result["problems"]))
+
+    def test_a_default_model_and_effort_stand_in_and_are_recorded(self):
+        source = probe("if (!note) throw new Error('none')\nreturn { note }\n", options="{ tools: ['Read'] }")
+        result = translate_probe(source, default_model="sonnet", default_effort="medium")
+        self.assertTrue(result["ok"], result)
+        self.assertLessEqual({"default_model:sonnet", "default_effort:medium"}, names_of(result["meaning_changes"]))
+        main = result["files"]["main.lua"]
+        self.assertIn('model = "sonnet"', main)
+        self.assertIn('effort = "medium"', main)
+        self.assertIn("default_model:sonnet", main.split("local wf = ")[0])
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual((limits["models"], limits["efforts"]), (["sonnet"], ["medium"]))
+
+    def test_a_call_with_no_options_takes_the_defaults_too(self):
+        source = ("export const meta = { name: 'probe-js', description: 'probe' }\n"
+                  "const note = await agent('Look.')\nif (!note) throw new Error('none')\nreturn { note }\n")
+        result = translate_probe(source, default_model="haiku", default_effort="low")
+        self.assertTrue(result["ok"], result)
+        self.assertIn('wf.agent("Look.", {model = "haiku", effort = "low"})', result["files"]["main.lua"])
+
+    def test_the_command_line_validates_the_defaults(self):
+        script = str(HERE / "fixtures" / "meaning.js")
+        for flag, value in (("--default-model", "bad model"), ("--default-model", "x" * 65),
+                            ("--default-effort", "extreme")):
+            self.assertEqual(js2lua.main([script, flag, value, "--repository", "/abs/repo"]), 1, (flag, value))
+        with TemporaryDirectory() as out:
+            self.assertEqual(js2lua.main([script, "--default-model", "haiku", "--default-effort", "low",
+                                          "--repository", "/abs/repo", "--out", out]), 0)
+
+    def test_strict_makes_a_meaning_change_block(self):
+        source = probe("if (!note) throw new Error('none')\nreturn { note }\n",
+                       options="{ model: 'haiku', effort: 'low' }")
+        loose = translate_probe(source)
+        self.assertTrue(loose["ok"])
+        self.assertIn("implicit_tools", names_of(loose["meaning_changes"]))
+        strict = translate_probe(source, strict=True)
+        self.assertFalse(strict["ok"])
+        self.assertTrue(strict["blocked_by_strict"])
+        self.assertNotIn("files", strict)
+
+    def test_the_command_line_reports_meaning_changes_in_text_and_json(self):
+        script = str(HERE / "fixtures" / "meaning.js")
+        with TemporaryDirectory() as root:
+            out = Path(root) / "out"
+            self.assertEqual(js2lua.main([script, "--out", str(out), "--repository", "/abs/repo"]), 0)
+            self.assertTrue((out / "main.lua").exists())
+            strict = Path(root) / "strict"
+            self.assertEqual(js2lua.main([script, "--out", str(strict), "--repository", "/abs/repo", "--strict"]), 2)
+            self.assertFalse(strict.exists())
+            run = subprocess.run([sys.executable, str(HERE / "js2lua.py"), script, "--repository", "/abs/repo",
+                                  "--json"], capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        report = json.loads(run.stdout)
+        names = {item["construct"] for item in report["meaning_changes"]}
+        self.assertLessEqual({"implicit_tools", "prompt_needs_shell", "path_outside_repository",
+                              "untrusted_input_with_write"}, names)
+        self.assertEqual(report["unsupported"], [])
+
+    def test_the_meaning_names_are_in_the_header_as_comments(self):
+        main = translate_probe(fixture("meaning"))["files"]["main.lua"]
+        header = main.split("local wf = ")[0]
+        for name in ("implicit_tools", "prompt_needs_shell", "path_outside_repository", "untrusted_input_with_write"):
+            self.assertIn(name, header)
+        self.assertTrue(all(line.startswith("--") for line in header.strip().split("\n")))
+
+    def test_shell_prompts_are_found_and_plain_ones_are_not(self):
+        shell = ("Run the tests with npm test", "execute the build script", "Use git diff to see the change",
+                 "run `make test`", "$ ls -la", "Use the command line")
+        plain = ("Review the correctness of the code.", "Summarise the repository layout.", "Make sure the docs agree.",
+                 "Check the tests directory for gaps.", "Describe how git is used here.")
+        for prompt in shell:
+            result = translate_probe(with_prompt(probe("return { note }\n"), prompt))
+            self.assertIn("prompt_needs_shell", names_of(result["meaning_changes"]), prompt)
+        for prompt in plain:
+            result = translate_probe(with_prompt(probe("return { note }\n"), prompt))
+            self.assertNotIn("prompt_needs_shell", names_of(result["meaning_changes"]), prompt)
+
+    def test_paths_outside_the_repository_are_found_and_inside_ones_are_not(self):
+        outside = ("Read /etc/hosts", "Read ../secrets/notes.txt", "Read ~/notes", "Read /tmp", "Look in /opt/data/x")
+        inside = ("Read /abs/repo/src/main.c", "Read src/main.c", "see https://example.com/a/b/c", "a/b or and/or",
+                  "Read ./notes")
+        for prompt in outside:
+            result = translate_probe(with_prompt(probe("return { note }\n"), prompt))
+            self.assertIn("path_outside_repository", names_of(result["meaning_changes"]), prompt)
+        for prompt in inside:
+            result = translate_probe(with_prompt(probe("return { note }\n"), prompt))
+            self.assertNotIn("path_outside_repository", names_of(result["meaning_changes"]), prompt)
+
+    def test_a_prompt_held_in_a_constant_is_read_too(self):
+        source = probe("return { note }\n", head="const PROMPT = 'Run the test suite'\n").replace(
+            "agent('Look at the repository.'", "agent(PROMPT")
+        self.assertIn("prompt_needs_shell", names_of(translate_probe(source)["meaning_changes"]))
+
+    def test_untrusted_output_reaches_a_writing_call_only_when_the_call_can_write(self):
+        writer = ("const found = await agent('List.', { model: 'haiku', effort: 'low', tools: ['Read'] })\n"
+                  "if (!found) throw new Error('none')\n")
+        forms = ["`Apply ${found}`", "'Apply ' + found.items", "'Apply ' + JSON.stringify(found)", "String(found)",
+                 "found"]
+        for form in forms:
+            write = f"await agent({form}, {{ model: 'haiku', effort: 'low', tools: ['Write'] }})\n"
+            result = translate_probe(probe(writer + write))
+            self.assertIn("untrusted_input_with_write", names_of(result["meaning_changes"]), form)
+        near = [("`Apply ${args.x}`", "['Write']"), ("`Apply ${found}`", "['Read']"), ("'Apply the change'", "['Edit']")]
+        for form, tools in near:
+            call = f"await agent({form}, {{ model: 'haiku', effort: 'low', tools: {tools} }})\n"
+            result = translate_probe(probe(writer + call))
+            self.assertNotIn("untrusted_input_with_write", names_of(result["meaning_changes"]), (form, tools))
+
+    def test_untrusted_output_is_followed_through_loops_names_and_callbacks(self):
+        source = probe(
+            "if (!note) throw new Error('none')\nconst parts = []\nfor (const p of note.items) parts.push(p)\n"
+            "const joined = parts.join(', ')\nconst items = note.items.map(i => i.name)\n"
+            "await agent(`Fix ${joined}`, { model: 'haiku', effort: 'low', tools: ['Edit'] })\n"
+            "await parallel(items.map(i => () => agent(`Fix ${i}`, { model: 'haiku', effort: 'low', tools: ['Write'] })))\n"
+            "return { note }\n")
+        result = translate_probe(source)
+        self.assertTrue(result["ok"], result)
+        lines = [line for name, line in result["meaning_changes"] if name == "untrusted_input_with_write"]
+        self.assertEqual(len(lines), 2, result["meaning_changes"])
+
+    def test_a_writing_call_inside_parallel_is_a_meaning_change(self):
+        source = ("export const meta = { name: 'probe-js', description: 'probe' }\n"
+                  "const done = await parallel(['a', 'b'].map(x => () => agent(`Edit ${x}`, "
+                  "{ model: 'haiku', effort: 'low', tools: ['Edit'] })))\nreturn { done }\n")
+        result = translate_probe(source)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("parallel_write", names_of(result["meaning_changes"]))
+        self.assertNotIn("untrusted_input_with_write", names_of(result["meaning_changes"]))
+
+    def test_an_agent_result_the_script_checks_gets_no_added_check(self):
+        for check in ("if (!note) throw new Error('none')", "if (note === null) { log('none') }",
+                      "const v = note || 'x'", "const v = note ? note.a : 'x'", "if (!(note)) log('none')"):
+            result = translate_probe(probe(check + "\nreturn { note }\n"))
+            self.assertTrue(result["ok"], (check, result))
+            self.assertNotIn("agent_failed", result["files"]["main.lua"], check)
+            self.assertNotIn("unchecked_agent_result", names_of(result["meaning_changes"]), check)
+
+    def test_a_check_that_comes_after_a_read_of_the_result_does_not_count(self):
+        for body in ("log(note.text)\nif (!note) throw new Error('none')\nreturn {}\n",
+                     "const t = note.text\nconst v = note || 'x'\nreturn { t, v }\n",
+                     "return { n: note.items.length, ok: note ? true : false }\n"):
+            result = translate_probe(probe(body))
+            self.assertTrue(result["ok"], (body, result))
+            self.assertRegex(result["files"]["main.lua"], r'if note == nil then\s+wf\.fail\("agent_failed"', body)
+
+    def test_a_check_before_the_first_read_of_the_result_counts(self):
+        for body in ("if (!note) throw new Error('none')\nlog(note.text)\nreturn {}\n",
+                     "const t = note ? note.text : 'x'\nreturn { t }\n",
+                     "const t = note && note.text\nreturn { t }\n"):
+            result = translate_probe(probe(body))
+            self.assertTrue(result["ok"], (body, result))
+            self.assertNotIn("agent_failed", result["files"]["main.lua"], body)
+
+    def test_an_unchecked_agent_result_ends_the_run_through_wf_fail(self):
+        for body in ("return { count: note.items.length }\n", "return { note }\n", "log(`got ${note}`)\nreturn {}\n",
+                     "return {}\n"):
+            result = translate_probe(probe(body))
+            self.assertTrue(result["ok"], (body, result))
+            self.assertRegex(result["files"]["main.lua"], r'if note == nil then\s+wf\.fail\("agent_failed"', body)
+            self.assertNotIn("unchecked_agent_result", names_of(result["meaning_changes"]), body)
+
+    def test_a_dropped_or_returned_agent_result_is_checked_on_a_temporary(self):
+        for statement in ("await agent('x', { model: 'haiku', effort: 'low', tools: ['Read'] })",
+                          "return await agent('x', { model: 'haiku', effort: 'low', tools: ['Read'] })"):
+            source = "export const meta = { name: 'probe-js', description: 'probe' }\n" + statement + "\n"
+            result = translate_probe(source)
+            self.assertTrue(result["ok"], result)
+            self.assertRegex(result["files"]["main.lua"], r'if _v\d+ == nil then\s+wf\.fail\("agent_failed"')
+
+    def test_an_agent_result_the_translator_cannot_follow_is_recorded(self):
+        source = ("export const meta = { name: 'probe-js', description: 'probe' }\n"
+                  "const out = { a: await agent('x', { model: 'haiku', effort: 'low', tools: ['Read'] }) }\n"
+                  "const f = () => agent('y', { model: 'haiku', effort: 'low', tools: ['Read'] })\n"
+                  "return { out, f }\n")
+        result = translate_probe(source)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([name for name, _ in result["meaning_changes"]].count("unchecked_agent_result"), 2)
+
+    def test_the_check_is_emitted_for_a_call_in_a_helper_too(self):
+        source = ("export const meta = { name: 'probe-js', description: 'probe' }\n"
+                  "async function ask(q) {\n"
+                  "  const r = await agent(q, { model: 'haiku', effort: 'low', tools: ['Read'] })\n"
+                  "  return r.text\n}\nreturn { a: await ask('x') }\n")
+        result = translate_probe(source)
+        self.assertTrue(result["ok"], result)
+        self.assertRegex(result["files"]["main.lua"], r'if r == nil then\s+wf\.fail\("agent_failed"')
+
+
+def script(body, head=""):
+    """A script with the given body and no agent call, unless the body makes one."""
+    return "export const meta = { name: 'probe-js', description: 'probe' }\n" + head + body
+
+
+def translate_script(body, head="", **kwargs):
+    return js2lua.translate(script(body, head), None, 1, "/abs/repo", **kwargs)
+
+
+def main_of(body, head="", **kwargs):
+    result = translate_script(body, head, **kwargs)
+    assert result["ok"], result
+    return result["files"]["main.lua"]
+
+
+class ArrayConstructTest(unittest.TestCase):
+    """Array spread, flatMap, sorting and Object.keys and entries (ADR-0090 section 5)."""
+
+    def test_array_spread_joins_runs_and_spread_parts_in_order(self):
+        main = main_of("const a = [1, 2]\nconst b = [0, ...a, 3, ...a]\nreturn { b }\n")
+        self.assertIn("js_spread({{run = {0}}, {spread = a}, {run = {3}}, {spread = a}})", main)
+        self.assertNotIn("array_spread", names_of(translate_script("const a = [1]\nreturn { b: [...a] }\n")["problems"]))
+
+    def test_the_spreads_that_stay_unsupported_are_still_named(self):
+        for body, construct in (("const a = [1]\nreturn { n: Math.max(...a) }\n", "spread_argument"),
+                                ("const a = [1]\nconst [x] = a\nreturn { x }\n", "array_destructuring"),
+                                ("const a = [1, , 2]\nreturn { a }\n", "array_hole")):
+            result = translate_script(body)
+            self.assertFalse(result["ok"], body)
+            self.assertIn(construct, names_of(result["problems"]), body)
+
+    def test_a_spread_item_is_not_a_parallel_thunk(self):
+        result = translate_script("const thunks = []\nconst r = await parallel([...thunks])\nreturn { r }\n")
+        self.assertIn("parallel_item_not_thunk", names_of(result["problems"]))
+
+    def test_an_array_literal_with_an_item_that_may_be_missing_is_sized(self):
+        """A table with a hole at the front has no length in Lua and `js_is_array` would take it for an object."""
+        main = main_of("const xs = [args.a, 1]\nconst ys = [null, 1]\nconst zs = [1, 2]\nconst ws = [...xs, args.b]\n"
+                       "return { xs, ys, zs, ws, f: xs.flatMap(x => [x, args.c]), s: [args.a, 'b'].sort() }\n")
+        self.assertIn("xs = js_sized({args.a, 1}, 2)", main)
+        self.assertIn("ys = js_sized({nil, 1}, 2)", main)
+        self.assertIn("zs = {1, 2}", main)  # known values need no size
+        self.assertIn("{run = js_sized({args.b}, 1)}", main)
+        self.assertIn("js_sized({x, args.c}, 2)", main)
+        self.assertIn("js_sort(js_sized({args.a, \"b\"}, 2))", main)
+
+    def test_a_set_over_an_item_that_may_be_missing_is_checked_when_the_run_has_it(self):
+        main = main_of("const s = new Set([args.a, 1])\nreturn { n: s.size }\n")
+        self.assertIn("js_set_new(js_sized({args.a, 1}, 2))", main)
+
+    def test_flat_map_flattens_one_level_of_arrays(self):
+        main = main_of("const xs = [[1], [2, 3]]\nreturn { n: xs.flatMap(x => x) }\n")
+        self.assertIn("js_flatMap(xs, function(x)", main)
+        self.assertIn("local function js_is_array", main)
+        result = translate_script("const xs = [1]\nreturn { n: xs.flat() }\n")
+        self.assertIn("method:flat", names_of(result["problems"]))
+        result = translate_script("const xs = [1]\nreturn { n: xs.flatMap(x => x, 1) }\n")
+        self.assertIn("method:flatMap", names_of(result["problems"]))
+
+    def test_sort_without_a_comparator_records_string_order_unless_the_values_are_ascii(self):
+        result = translate_script("const xs = args.words\nreturn { s: xs.sort() }\n")
+        self.assertTrue(result["ok"], result)
+        self.assertIn("js_sort(xs)", result["files"]["main.lua"])
+        self.assertIn("string_order", names_of(result["meaning_changes"]))
+        for literal in ("['b', 'a']", "[10, 9, 1]", "['b', 2]"):
+            result = translate_script(f"return {{ s: {literal}.sort() }}\n")
+            self.assertTrue(result["ok"], result)
+            self.assertNotIn("string_order", names_of(result["meaning_changes"]), literal)
+        result = translate_script("return { s: ['b', '\\u00e9'].sort() }\n")
+        self.assertIn("string_order", names_of(result["meaning_changes"]))
+
+    def test_sort_with_a_comparator_is_unsupported(self):
+        result = translate_script("const xs = [3, 1]\nreturn { s: xs.sort((a, b) => a - b) }\n")
+        self.assertFalse(result["ok"])
+        self.assertIn("method:sort", names_of(result["problems"]))
+
+    def test_object_keys_and_entries_record_key_order(self):
+        for call in ("Object.keys(o)", "Object.entries(o)"):
+            result = translate_script(f"const o = {{ b: 1, a: 2 }}\nreturn {{ r: {call} }}\n")
+            self.assertTrue(result["ok"], result)
+            self.assertIn("key_order", names_of(result["meaning_changes"]), call)
+        for call in ("Object.values(o)", "Object.keys(o, 1)", "Object.assign(o, o)"):
+            result = translate_script(f"const o = {{ b: 1 }}\nreturn {{ r: {call} }}\n")
+            self.assertFalse(result["ok"], call)
+            self.assertTrue(any(name.startswith("global_call:Object.") for name in names_of(result["problems"])), call)
+
+
+class StringifyTest(unittest.TestCase):
+    """JSON.stringify with an indent (ADR-0090 sections 5 and 8)."""
+
+    def test_every_stringify_records_json_format(self):
+        for call, helper in (("JSON.stringify(o)", "js_stringify(o)"), ("JSON.stringify(o, null, 2)", "js_stringify(o, 2)"),
+                             ("JSON.stringify(o, undefined, '\\t')", 'js_stringify(o, "\\t")'),
+                             ("JSON.stringify(o, null)", "js_stringify(o)")):
+            result = translate_script(f"const o = {{ a: [] }}\nreturn {{ text: {call} }}\n")
+            self.assertTrue(result["ok"], (call, result))
+            self.assertIn(helper, result["files"]["main.lua"], call)
+            self.assertIn("json_format", names_of(result["meaning_changes"]), call)
+
+    def test_a_replacer_and_a_fourth_argument_are_unsupported(self):
+        for call, construct in (("JSON.stringify(o, ['a'])", "json_replacer"),
+                                ("JSON.stringify(o, (k, v) => v, 2)", "json_replacer"),
+                                ("JSON.stringify(o, null, 2, 3)", "global_call:JSON.stringify"),
+                                ("JSON.stringify()", "global_call:JSON.stringify")):
+            result = translate_script(f"const o = {{ a: 1 }}\nreturn {{ text: {call} }}\n")
+            self.assertFalse(result["ok"], call)
+            self.assertIn(construct, names_of(result["problems"]), call)
+
+    def test_stringify_keeps_the_untrusted_input_check(self):
+        source = probe("if (!note) throw new Error('none')\n"
+                       "await agent(`Apply ${JSON.stringify(note, null, 2)}`, "
+                       "{ model: 'haiku', effort: 'low', tools: ['Write'] })\nreturn { note }\n")
+        self.assertIn("untrusted_input_with_write", names_of(translate_probe(source)["meaning_changes"]))
+
+
+class SetTest(unittest.TestCase):
+    """`new Set` over strings, numbers and booleans, read through a spread, for-of, `.size`, `.has` and `.add`."""
+
+    def test_the_set_shapes_translate(self):
+        main = main_of("const s = new Set(['a', 'b', 'a'])\ns.add('c')\n"
+                       "const list = [...s]\nlet n = 0\nfor (const x of s) { n += 1 }\n"
+                       "return { size: s.size, has: s.has('a'), list, n, copy: [...new Set(list)], "
+                       "lone: new Set(list).size }\n")
+        self.assertIn('s = js_set_new({"a", "b", "a"})', main)
+        self.assertIn('js_set_add(s, "c")', main)
+        self.assertIn("js_len(s)", main)
+        self.assertIn('js_includes(s, "a")', main)
+        self.assertIn("{spread = s}", main)
+        self.assertIn("{spread = js_set_new(list)}", main)
+        self.assertIn("js_len(js_set_new(list))", main)
+
+    def test_an_empty_set_and_a_set_of_a_set(self):
+        main = main_of("const a = new Set()\nconst b = new Set(a)\nb.add(1)\nreturn { n: b.size }\n")
+        self.assertIn("a = js_set_new()", main)
+        self.assertIn("b = js_set_new(a)", main)
+
+    def test_a_set_of_objects_arrays_or_functions_is_reported(self):
+        for source in ("new Set([{ a: 1 }])", "new Set([[1], [2]])", "new Set([() => 1])",
+                       "new Set(xs.map(x => ({ id: x })))", "new Set(xs.map(x => [x]).filter(Boolean))",
+                       "new Set([1, { a: 1 }])"):
+            result = translate_script(f"const xs = args.xs\nconst s = {source}\nreturn {{ n: s.size }}\n")
+            self.assertFalse(result["ok"], source)
+            self.assertIn("set_of_non_primitive", names_of(result["problems"]), source)
+
+    def test_a_source_of_unknown_values_is_checked_when_the_run_has_it(self):
+        main = main_of("const xs = args.xs\nconst s = new Set(xs.map(x => x.id))\nreturn { n: s.size }\n")
+        self.assertIn("js_set_new(js_map(xs", main)
+        self.assertIn('wf.fail("set_of_non_primitive"', main)
+
+    def test_a_set_that_leaves_the_shapes_above_is_reported_as_a_value(self):
+        for use in ("return { s }\n", "return { n: JSON.stringify(s) }\n", "const t = s\nreturn { t }\n",
+                    "s = [1]\nreturn { n: 1 }\n"):
+            result = translate_script("let s = new Set([1])\n" + use)
+            self.assertFalse(result["ok"], use)
+            self.assertIn("set_used_as_value", names_of(result["problems"]), use)
+        result = translate_script("return { s: new Set([1]) }\n")
+        self.assertIn("set_used_as_value", names_of(result["problems"]))
+
+    def test_other_set_methods_and_arities_are_reported(self):
+        for method in ("delete(1)", "clear()", "map(x => x)", "forEach(x => x)"):
+            result = translate_script(f"const s = new Set([1])\ns.{method}\nreturn {{ n: s.size }}\n")
+            self.assertIn("set_method:" + method.split("(")[0], names_of(result["problems"]), method)
+        result = translate_script("const s = new Set([1], [2])\nreturn { n: 1 }\n")
+        self.assertIn("new_expression", names_of(result["problems"]))
+        for source in ("new Map()", "new Date()", "new WeakSet()"):
+            result = translate_script(f"const m = {source}\nreturn {{ m }}\n")
+            self.assertIn("new_expression", names_of(result["problems"]), source)
+
+    def test_a_name_that_is_not_the_set_keeps_its_own_meaning(self):
+        main = main_of("const s = new Set([1])\nconst f = s => s.size\nreturn { n: [{ size: 3 }].map(f), m: s.size }\n")
+        self.assertIn("function(s)\n  return s.size", main)
+        main = main_of("const s = new Set([1])\nfunction g(s) { return s.has }\nreturn { m: s.size }\n")
+        self.assertNotIn("set_used_as_value", main)
+
+
+TRY_AGENT = "{ model: 'haiku', effort: 'low', tools: ['Read'] }"
+
+
+def try_script(attempt="x = await agent('Look.', " + TRY_AGENT + ")", handler="x = 'none'", head="let x = null\n",
+               catch="catch (e)", tail="return { x }\n", finally_=""):
+    return translate_script(head + "try {\n  " + attempt + "\n} " + catch + " {\n  " + handler + "\n}" + finally_ +
+                            "\n" + tail)
+
+
+class TryFallbackTest(unittest.TestCase):
+    """The one `try` that translates, and its near misses (ADR-0090 section 5)."""
+
+    def test_the_fallback_assigns_the_result_and_then_the_default(self):
+        for catch in ("catch (e)", "catch"):
+            result = try_script(catch=catch)
+            self.assertTrue(result["ok"], (catch, result))
+            main = result["files"]["main.lua"]
+            self.assertRegex(main, r'x = wf\.agent\("Look\.", .*\)\nif x == nil then\n  x = "none"\nend', catch)
+            self.assertIn("try_fallback", names_of(result["meaning_changes"]))
+            self.assertNotIn("agent_failed", main)
+            self.assertNotIn("unchecked_agent_result", names_of(result["meaning_changes"]))
+
+    def test_the_fallback_value_may_be_any_expression_without_a_call_to_the_agent(self):
+        for handler in ("x = null", "x = []", "x = { status: 'incomplete', n: args.n }", "x = `none ${args.n}`"):
+            self.assertTrue(try_script(handler=handler)["ok"], handler)
+
+    def test_a_catch_that_names_the_error_but_never_reads_it_is_the_same_shape(self):
+        self.assertTrue(try_script(catch="catch (error)", handler="x = 'none'")["ok"])
+
+    def test_the_fallback_works_in_a_helper_a_loop_and_after_a_phase(self):
+        main = main_of("async function ask(q) {\n  let r = null\n  try {\n    r = await agent(q, " + TRY_AGENT +
+                       ")\n  } catch (e) {\n    r = ''\n  }\n  return r\n}\nconst out = []\n"
+                       "for (const q of ['a', 'b']) { out.push(await ask(q)) }\nreturn { out }\n")
+        self.assertIn("if r == nil then\n    r = \"\"\n  end", main)
+
+    def test_near_misses_stay_try_catch(self):
+        cases = {
+            "a finally": dict(finally_=" finally {\n  log('done')\n}"),
+            "a catch that reads the error": dict(handler="x = String(e)"),
+            "a catch that reads the error in a template": dict(handler="x = `failed: ${e.message}`"),
+            "a catch that assigns another name": dict(handler="y = 'none'", head="let x = null\nlet y = null\n"),
+            "a catch of two statements": dict(handler="log('failed')\n  x = 'none'"),
+            "a catch of one call": dict(handler="log('failed')"),
+            "a catch that calls the agent again": dict(handler="x = await agent('Again.', " + TRY_AGENT + ")"),
+            "a catch that compounds": dict(handler="x += 'none'"),
+            "a try of two statements": dict(attempt="log('start')\n  x = await agent('Look.', " + TRY_AGENT + ")"),
+            "a try that declares": dict(attempt="const x2 = await agent('Look.', " + TRY_AGENT + ")"),
+            "a try that does not call the agent": dict(attempt="x = args.value"),
+            "a try that wraps the call in an expression": dict(attempt="x = [await agent('Look.', " + TRY_AGENT + ")]"),
+            "a name that is not declared": dict(head=""),
+            "a destructured catch parameter": dict(catch="catch ({ message })", handler="x = 'none'"),
+            "a compound assignment in the try": dict(attempt="x += await agent('Look.', " + TRY_AGENT + ")"),
+        }
+        for label, kwargs in cases.items():
+            result = try_script(**kwargs)
+            self.assertFalse(result["ok"], label)
+            self.assertIn("try_catch", names_of(result["problems"]), label)
+
+    def test_a_try_without_a_catch_and_a_catch_over_an_empty_block_stay_try_catch(self):
+        for source in ("let x = null\ntry { x = await agent('Look.', " + TRY_AGENT + ") } finally { log('done') }\n",
+                       "let x = null\ntry { x = await agent('Look.', " + TRY_AGENT + ") } catch (e) { }\n"):
+            result = translate_script(source + "return { x }\n")
+            self.assertIn("try_catch", names_of(result["problems"]), source)
+
+    def test_a_shadowed_agent_is_not_the_agent(self):
+        result = translate_script("const agent = async q => q\nlet x = null\ntry { x = await agent('a') } "
+                                  "catch (e) { x = 'none' }\nreturn { x }\n")
+        self.assertIn("try_catch", names_of(result["problems"]))
+
+
+# A stand-in for the host's `json` and `wf`, to run a translated main.lua under the plain `lua` binary. The encoder
+# mimics the host's: it ignores js_lengths (a table counts as an array by its border), and it refuses a table with a
+# hole in it, as the host does.
+LUA_HARNESS = r"""
+local arrays = setmetatable({}, { __mode = "k" })
+local json = {}
+function json.array(t) arrays[t] = true; return t end
+function json.decode(_) return {} end
+local function escape(s)
+  return (s:gsub('[%c"\\]', function(c) return string.format("\\u%04x", c:byte()) end))
+end
+function json.encode(v)
+  local t = type(v)
+  if v == nil then return "null" end
+  if t == "string" then return '"' .. escape(v) .. '"' end
+  if t == "number" then return math.type(v) == "integer" and tostring(v) or string.format("%.14g", v) end
+  if t == "boolean" then return tostring(v) end
+  if t ~= "table" then error("json.encode: unsupported " .. t) end
+  local count = 0
+  for _ in pairs(v) do count = count + 1 end
+  if count == 0 then return arrays[v] and "[]" or "{}" end
+  if #v == count then
+    local parts = {}
+    for i = 1, #v do parts[i] = json.encode(v[i]) end
+    return "[" .. table.concat(parts, ",") .. "]"
+  end
+  local keys = {}
+  for k in pairs(v) do
+    if type(k) ~= "string" then error("json.encode: a table with a hole in it") end
+    keys[#keys + 1] = k
+  end
+  table.sort(keys)
+  local parts = {}
+  for i, k in ipairs(keys) do parts[i] = json.encode(k) .. ":" .. json.encode(v[k]) end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+_G.json = json
+_G.workflow = { input = function() return "{}" end }
+local result
+package.preload["centurion.workflow"] = function()
+  return {
+    finish = function(v) result = v; return v end,
+    fail = function(code, message) error({ fail = code }, 0) end,
+  }
+end
+local ok, err = pcall(dofile, arg[1])
+if not ok then
+  if type(err) == "table" then print("FAIL " .. err.fail) else print("ERROR " .. tostring(err)) end
+  os.exit(0)
+end
+local keys = {}
+for k in pairs(result or {}) do keys[#keys + 1] = k end
+table.sort(keys)
+for _, k in ipairs(keys) do
+  local v = result[k]
+  if type(v) == "string" then v = '"' .. v:gsub("[\\\\\"]", "\\%0"):gsub("\n", "\\n") .. '"' else v = tostring(v) end
+  print(k .. " " .. v)
+end
+"""
+
+
+class LuaTestCase(unittest.TestCase):
+    """Run a translated script's main.lua under the plain `lua` binary, with the stand-ins above. Needs `lua`; the
+    gate (`make test-all`, CENTURION_REQUIRE_RUN=1) fails without it, and a bare run skips."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lua = shutil.which("lua")
+        if cls.lua is None:
+            if os.environ.get("CENTURION_REQUIRE_RUN") == "1":
+                raise AssertionError("CENTURION_REQUIRE_RUN=1 and there is no `lua` on the path")
+            raise unittest.SkipTest("needs a `lua` binary")
+
+    def run_main(self, body, head=""):
+        """The translated script's returned fields, or the string 'FAIL <code>' when it ends through wf.fail."""
+        main = main_of(body, head)
+        with TemporaryDirectory() as root:
+            (Path(root) / "main.lua").write_text(main, encoding="utf-8")
+            (Path(root) / "harness.lua").write_text(LUA_HARNESS, encoding="utf-8")
+            done = subprocess.run([self.lua, str(Path(root) / "harness.lua"), str(Path(root) / "main.lua")],
+                                  capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = done.stdout.splitlines()
+        if len(lines) == 1 and lines[0].startswith(("FAIL ", "ERROR ")):
+            return lines[0]
+        fields = {}
+        for line in lines:
+            key, _, value = line.partition(" ")
+            fields[key] = json.loads(value) if value.startswith('"') else value
+        return fields
+
+
+class StringifyHoleTest(LuaTestCase):
+    """Every JSON.stringify writes every item of an array, a missing one as null, and never ends in a bare Lua error."""
+
+    def test_the_plain_form_writes_the_items_after_a_missing_one(self):
+        fields = self.run_main("return {\n"
+                               "  flat: JSON.stringify([{ a: 1 }].flatMap(x => [x.a, x.b])),\n"
+                               "  missing: JSON.stringify([1, args.missing]),\n"
+                               "  nulled: JSON.stringify([1, null]),\n"
+                               "  lead: JSON.stringify([null, 1]),\n"
+                               "  inner: JSON.stringify({ k: [null, 2] }),\n"
+                               "  deep: JSON.stringify([[1, null], { z: [args.missing] }]),\n"
+                               "  replacerless: JSON.stringify([1, args.missing], null),\n"
+                               "}\n")
+        self.assertEqual(fields, {"flat": "[1,null]", "missing": "[1,null]", "nulled": "[1,null]",
+                                  "lead": "[null,1]", "inner": '{"k":[null,2]}', "deep": '[[1,null],{"z":[null]}]',
+                                  "replacerless": "[1,null]"})
+
+    def test_an_indent_of_zero_or_an_empty_string_is_the_compact_form_with_every_item(self):
+        fields = self.run_main("return {\n"
+                               "  zero: JSON.stringify([1, null], null, 0),\n"
+                               "  empty: JSON.stringify([1, null], null, ''),\n"
+                               "  lead: JSON.stringify([null, 1], undefined, 0),\n"
+                               "  object: JSON.stringify({ b: [1, args.missing], a: 2 }, null, 0),\n"
+                               "}\n")
+        self.assertEqual(fields, {"zero": "[1,null]", "empty": "[1,null]", "lead": "[null,1]",
+                                  "object": '{"a":2,"b":[1,null]}'})
+
+    def test_the_pretty_and_the_plain_form_agree_on_the_items(self):
+        fields = self.run_main("return { pretty: JSON.stringify([1, args.missing, [null]], null, 1) }\n")
+        self.assertEqual(fields, {"pretty": '[\n 1,\n null,\n [\n  null\n ]\n]'})
+
+    def test_empty_arrays_and_objects_stay_different_in_both_forms(self):
+        fields = self.run_main("return { plain: JSON.stringify({ l: [], m: {} }), "
+                               "pretty: JSON.stringify({ l: [], m: {} }, null, 1) }\n")
+        self.assertEqual(fields, {"plain": '{"l":[],"m":{}}', "pretty": '{\n "l": [],\n "m": {}\n}'})
+
+    def test_no_stringify_hands_a_table_to_the_encoder(self):
+        for call in ("JSON.stringify(o)", "JSON.stringify(o, null)", "JSON.stringify(o, null, 0)",
+                     "JSON.stringify(o, null, 2)"):
+            main = main_of(f"const o = [args.a, 1]\nreturn {{ text: {call} }}\n")
+            self.assertNotIn("json.encode(o", main, call)
+
+
+class SortHoleTest(LuaTestCase):
+    """A missing item in a sort without a comparator ends the run through wf.fail, as ADR-0090 section 5 says."""
+
+    def test_a_missing_item_ends_the_run_wherever_it_is(self):
+        for items in ("[args.missing, 'b', 'a']", "['b', args.missing, 'a']", "['b', 'a', args.missing]",
+                      "[null, 'b']", "[undefined, 1]", "[args.missing]"):
+            fields = self.run_main(f"const s = {items}.sort()\nreturn {{ n: s.length }}\n")
+            self.assertEqual(fields, "FAIL sort_of_non_primitive", items)
+
+    def test_a_list_of_strings_numbers_and_booleans_still_sorts(self):
+        fields = self.run_main("return { text: JSON.stringify(['b', 'a', true, 10, 9].sort()), "
+                               "none: JSON.stringify([].sort()) }\n")
+        self.assertEqual(fields, {"text": '[10,9,"a","b",true]', "none": "[]"})
+
+    def test_an_object_or_an_array_item_still_ends_the_run(self):
+        for items in ("[{ a: 1 }, 'b']", "[[1], 'b']"):
+            fields = self.run_main(f"const s = {items}.sort()\nreturn {{ n: s.length }}\n")
+            self.assertEqual(fields, "FAIL sort_of_non_primitive", items)
+
+
+class StringFormTest(LuaTestCase):
+    """A template literal, String(x) and string + turn an array or an object into text as JavaScript does (ADR-0090
+    section 5): an array joins its items' string forms with a comma, a hole or null is empty, an object is
+    [object Object]."""
+
+    def test_an_array_joins_its_items_with_commas(self):
+        fields = self.run_main("const xs = ['a', 'b']\nreturn { template: `${xs}`, coerced: String(xs), "
+                               "plus: 'list=' + xs, number: `${[1, 2.5, true]}` }\n")
+        self.assertEqual(fields, {"template": "a,b", "coerced": "a,b", "plus": "list=a,b", "number": "1,2.5,true"})
+
+    def test_a_hole_or_a_null_item_is_empty_and_nothing_ends_the_run(self):
+        fields = self.run_main("const holes = [1, args.missing, 3]\nconst lead = [null, 'z']\n"
+                               "return { holes: `${holes}`, lead: `${lead}`, last: `${[1, args.missing]}` }\n")
+        self.assertEqual(fields, {"holes": "1,,3", "lead": ",z", "last": "1,"})
+
+    def test_a_nested_array_flattens_through_its_own_string_form(self):
+        fields = self.run_main("const nested = [[1, 2], [3], []]\nreturn { text: `${nested}` }\n")
+        self.assertEqual(fields, {"text": "1,2,3,"})
+
+    def test_an_empty_array_is_empty_text_and_an_empty_object_is_not(self):
+        fields = self.run_main("const none = []\nconst o = {}\nreturn { a: `[${none}]`, b: `${o}` }\n")
+        self.assertEqual(fields, {"a": "[]", "b": "[object Object]"})
+
+    def test_an_object_is_object_object_alone_and_inside_an_array(self):
+        fields = self.run_main("const o = { k: 1 }\nreturn { alone: `${o}`, plus: 'o=' + o, inside: `${[o, 'q']}` }\n")
+        self.assertEqual(fields, {"alone": "[object Object]", "plus": "o=[object Object]",
+                                  "inside": "[object Object],q"})
+
+    def test_scalars_keep_their_forms(self):
+        fields = self.run_main("return { a: `${1}`, b: `${1.5}`, c: `${true}`, d: `${args.missing}`, e: 'x' + 2 }\n")
+        self.assertEqual(fields, {"a": "1", "b": "1.5", "c": "true", "d": "null", "e": "x2"})
+
+
+class RunTest(unittest.TestCase):
+    """Install the translated bundles and run them to completion with the fake claude (ADR-0085 test double).
+
+    Without the built binary the test is skipped, unless CENTURION_REQUIRE_RUN=1: the gate (`make test-all`) sets it, and
+    then a missing binary or a missing fake claude is a failure (ADR-0090 section 12)."""
+
+    @classmethod
+    def setUpClass(cls):
+        missing = [str(path) for path in (CENTURION, FAKE_CLAUDE) if not path.exists()]
+        if not missing:
+            return
+        if os.environ.get("CENTURION_REQUIRE_RUN") == "1":
+            raise AssertionError("CENTURION_REQUIRE_RUN=1 and these are missing: " + ", ".join(missing))
+        raise unittest.SkipTest("needs the centurion binary and the fake claude: " + ", ".join(missing))
+
+    def centurion(self, database, *args, **env):
+        environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), **env)
+        return subprocess.run([str(CENTURION), "--database", database, *args], capture_output=True, text=True,
+                              env=environ, check=False)
+
+    def result_of(self, run):
+        """The run's result, from the `result:` line of `run start --wait`, or None."""
+        for line in run.stdout.splitlines():
+            if line.startswith("  result: "):
+                return json.loads(line[len("  result: "):])
+        return None
+
+    def test_translated_bundles_complete(self):
+        """The fixtures are R72's three common shapes (fan-out and verify, sequential steps, plan, build and fix
+        rounds) and the constructs of ADR-0090 section 5, each run to `completed` against the fake claude."""
+        cases = [("review", '{"focus":"ok-findings"}', self.check_review),
+                 ("sequence", '{"repos":["alpha","beta"]}', None),
+                 ("then-parallel", '{"repos":["alpha","beta"]}', None),
+                 ("plan-build-fix", '{"goal":"a change"}', self.check_plan_build_fix),
+                 ("shapes", "{}", self.check_shapes),
+                 ("edges", "{}", self.check_edges),
+                 ("holes", "{}", self.check_holes),
+                 ("stringify-holes", '{"present":1}', self.check_stringify_holes)]
+        with TemporaryDirectory() as root:
+            root = Path(root)
+            repo = (root / "repo")
+            repo.mkdir()
+            repo = repo.resolve()
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+            worktrees = root / "worktrees"
+            worktrees.mkdir()
+            database = str(root / "centurion.db")
+            env = {"CENTURION_WORKTREES": str(worktrees)}
+            self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
+            self.assertEqual(self.centurion(database, "bundle", "install", str(LIBRARY), **env).returncode, 0)
+            for name, payload, check in cases:
+                out = root / ("bundle-" + name)
+                result = js2lua.main([str(HERE / "fixtures" / (name + ".js")), "--out", str(out),
+                                      "--repository", str(repo), "--name", "fixture-" + name])
+                self.assertEqual(result, 0, name)
+                installed = self.centurion(database, "bundle", "install", str(out), **env)
+                self.assertEqual(installed.returncode, 0, installed.stderr)
+                bundle = json.loads((out / "bundle.json").read_text())
+                run = self.centurion(database, "run", "start", f"{bundle['name']}@1", "--input", payload, "--wait",
+                                     "--timeout", "60", "--local", **env)
+                self.assertIn("completed", run.stdout, name + ": " + run.stdout + run.stderr)
+                if check is not None:
+                    outcome = self.result_of(run)
+                    self.assertIsNotNone(outcome, name + ": " + run.stdout)
+                    check(outcome)
+            # A Set holds only strings, numbers and booleans: a missing item ends the run, and says so.
+            out = root / "bundle-hole-set"
+            self.assertEqual(js2lua.main([str(HERE / "fixtures" / "hole-set.js"), "--out", str(out),
+                                          "--repository", str(repo), "--name", "fixture-hole-set"]), 0)
+            self.assertEqual(self.centurion(database, "bundle", "install", str(out), **env).returncode, 0)
+            run = self.centurion(database, "run", "start", "fixture-hole-set@1", "--input", "{}", "--wait",
+                                 "--timeout", "60", "--local", **env)
+            self.assertNotIn("completed", run.stdout)
+            self.assertIn("set_of_non_primitive", run.stdout + run.stderr)
+            # A sort without a comparator over a missing item ends the run too, and says so.
+            out = root / "bundle-hole-sort"
+            self.assertEqual(js2lua.main([str(HERE / "fixtures" / "hole-sort.js"), "--out", str(out),
+                                          "--repository", str(repo), "--name", "fixture-hole-sort"]), 0)
+            self.assertEqual(self.centurion(database, "bundle", "install", str(out), **env).returncode, 0)
+            run = self.centurion(database, "run", "start", "fixture-hole-sort@1", "--input", "{}", "--wait",
+                                 "--timeout", "60", "--local", **env)
+            self.assertNotIn("completed", run.stdout)
+            self.assertIn("sort_of_non_primitive", run.stdout + run.stderr)
+
+    def test_string_forms_follow_javascript(self):
+        """A template literal over an array or an object gives JavaScript's text through the host's own encoder."""
+        with TemporaryDirectory() as root:
+            root = Path(root)
+            repo = root / "repo"
+            repo.mkdir()
+            repo = repo.resolve()
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+            worktrees = root / "worktrees"
+            worktrees.mkdir()
+            database = str(root / "centurion.db")
+            env = {"CENTURION_WORKTREES": str(worktrees)}
+            self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
+            out = root / "bundle"
+            self.assertEqual(js2lua.main([str(HERE / "fixtures" / "string-forms.js"), "--out", str(out),
+                                          "--repository", str(repo), "--name", "fixture-string-forms"]), 0)
+            self.assertEqual(self.centurion(database, "bundle", "install", str(out), **env).returncode, 0)
+            run = self.centurion(database, "run", "start", "fixture-string-forms@1", "--input", "{}", "--wait",
+                                 "--timeout", "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            result = self.result_of(run)["result"]
+            self.assertEqual(result, {"template": "a,b", "coerced": "a,b", "plus": "list=a,b", "holes": "1,,3",
+                                      "nulls": ",z", "nested": "1,2,3", "none": "[]", "object": "[object Object]",
+                                      "objectPlus": "o=[object Object]", "inArray": "[object Object],q",
+                                      "plain": "x1.5true"})
+
+    def check_review(self, outcome):
+        self.assertEqual(outcome["result"]["reviewed"], 3)
+
+    def check_plan_build_fix(self, outcome):
+        # Round 1 does not pass (ok-findings has no `done`), round 2 does, and the loop breaks there.
+        self.assertEqual(outcome["result"]["passed"], True)
+        self.assertEqual(outcome["result"]["rounds"], 2)
+        self.assertEqual([line for line in outcome["logs"] if line.startswith("phase: ")],
+                         ["phase: Plan", "phase: Build 1", "phase: Verify 1", "phase: Build 2", "phase: Verify 2"])
+        self.assertIn("round 1 did not pass", outcome["logs"])
+        self.assertNotIn("round 2 did not pass", outcome["logs"])
+
+    def check_shapes(self, outcome):
+        result = outcome["result"]
+        self.assertEqual(result["repos"], ["alpha", "beta"])  # de-duplicated, then sorted
+        self.assertEqual(result["everything"], 5)
+        self.assertEqual(result["unique"], 3)  # two titles from the flatMap, plus the one added
+        self.assertEqual(result["hasExtra"], True)
+        self.assertEqual(result["keys"], ["alpha", "beta"])
+        self.assertEqual(result["entries"], 2)
+        self.assertEqual(json.loads(result["report"]), {"repos": ["alpha", "beta"], "flat": [1, 2, 3]})
+        self.assertTrue(result["report"].startswith('{\n  "flat": [\n    1,'))
+        logged = [line for line in outcome["logs"] if line.startswith("{")]
+        self.assertEqual(json.loads(logged[0])["notes"], {"alpha": "the answer", "beta": "the answer"})
+
+    def check_holes(self, outcome):
+        result = outcome["result"]
+        # An array literal that starts with null or undefined is still an array.
+        self.assertEqual(result["flatLen"], 4)
+        self.assertEqual(result["prettyNull"], '[\n  null,\n  1\n]')
+        self.assertEqual(result["prettyMissing"], '[\n  null,\n  1\n]')
+        self.assertEqual(result["spreadLen"], 3)
+        self.assertEqual(result["inner"], 2)
+
+    def check_stringify_holes(self, outcome):
+        # Every stringify, with or without an indent, writes every item and a missing one as null.
+        result = outcome["result"]
+        self.assertEqual(result["flat"], "[1,null]")
+        self.assertEqual(result["zero"], "[1,null]")
+        self.assertEqual(result["empty"], "[1,null]")
+        self.assertEqual(result["missing"], "[1,null]")
+        self.assertEqual(result["lead"], "[null,1]")
+        self.assertEqual(result["inner"], '{"k":[null,2]}')
+        self.assertEqual(result["pretty"], '[\n  1,\n  null\n]')
+
+    def check_edges(self, outcome):
+        result = outcome["result"]
+        # An empty array and an empty object stay different, in the pretty form and in the plain one.
+        self.assertEqual(result["empty"], '{\n  "list": [],\n  "map": {},\n  "nested": [\n    [],\n    {}\n  ]\n}')
+        self.assertEqual(result["none"], "[]")
+        self.assertEqual(result["filtered"], "[]")
+        # Integers stay integers, and a fraction keeps its digits; keys are sorted, as the encoder writes them.
+        self.assertEqual(result["numbers"],
+                         '{\n "big": 1000000,\n "frac": 1.5,\n "int": 3,\n "neg": -2\n}')
+        # Text outside ASCII is written as it is.
+        self.assertEqual(result["text"], '{\n  "s": "caf\u00e9 \u4e2d"\n}')
+        self.assertEqual(result["tabbed"], '[\n\t1,\n\t{\n\t\t"a": 1\n\t}\n]')
+        self.assertEqual(result["compact"], '{"a":[1]}')
+        # The default sort is by string, by byte; for text outside the first plane it is not JavaScript's order.
+        self.assertEqual(result["words"], ["10", "9", "Z", "a", "b", "\u00e9"])
+        self.assertEqual(result["numbersSorted"], [1, 10, 100, 9])
+        self.assertEqual(result["astral"], ["\uff21", "\U0001f600"])
+        self.assertEqual(result["flat"], "[1,2,[3]]")
+        self.assertEqual(result["size"], 4)  # 1, "1", "a" and true: 1.0 is 1
+        self.assertEqual(result["keys"], ["a", "b", "c"])
+        self.assertEqual((result["first"], result["second"]), ("a", 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

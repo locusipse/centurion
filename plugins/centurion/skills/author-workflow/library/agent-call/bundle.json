@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "name": "centurion-agent-call",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": true,
+    "required": {}
+  },
+  "engine_version": "lua-5.5-v11",
+  "authorized_principals": [
+    "local"
+  ]
+}

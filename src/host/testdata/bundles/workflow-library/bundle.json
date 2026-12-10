@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "name": "workflow-library",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {
+      "mode": "string"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "grants": [
+    {
+      "capability": "agent.run",
+      "limits": {
+        "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH",
+        "vendors": ["claude"],
+        "models": ["haiku"],
+        "efforts": ["low"],
+        "tools": ["Read", "Grep", "Glob"],
+        "max_budget_usd": 0.5,
+        "max_deadline_ms": 120000
+      }
+    }
+  ]
+}

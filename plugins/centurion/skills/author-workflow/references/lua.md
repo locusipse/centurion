@@ -1,8 +1,12 @@
 # Centurion Lua authoring reference
 
 Use the [target engine's Lua surface and manifest schema](validation.md#use-the-target-build)
-to choose the version. The examples here use the v7 host surface and
-require no activities or capability grants.
+to choose the version. The examples here use the v7 host surface. The
+sequence and fan-out examples need no activities or capability grants. The
+[check example](../examples/check/main.lua) calls `centurion.check@1` under a
+`process.exec` grant, and the
+[agent-answer example](../examples/agent-answer/main.lua) calls
+`centurion.agent@1` under an `agent.run` grant.
 
 ## Workflow decisions
 
@@ -27,14 +31,620 @@ Workflows call activities. An activity or its host can invoke capabilities
 under the run's grants. Before authoring an activity call, get the exact
 `type@version`, input and output contracts, retry behavior, and required
 grants from the target host's activity definitions or its maintainer.
-Centurion's default CLI currently has an empty extension activity registry.
-A fixture activity or a capability name alone does not establish an
-activity contract.
+Centurion's default CLI registers two activities: `centurion.agent@1`
+(ADR-0085), over the `agent.run` capability, and `centurion.check@1`
+([below](#run-a-build-or-test-with-centurioncheck1)). A fixture activity or
+a capability name alone does not establish an activity contract.
 
 A bundle declares its root grants and the host decides whether to admit them.
 Child runs inherit grants from the parent. On v11 and newer, a child can
 narrow the inherited set where supported. For Impulsor work, see the
 [session admission boundary](validation.md#hand-off-for-submission).
+
+## Start a long run with `centurion delivery start`
+
+A run that waits at gates for hours needs more than the default budget of 30
+minutes and 16 attempts. `centurion delivery start <bundle> --input JSON` starts
+a run of an installed bundle like `run start` does, with the delivery budget for
+that start only: a 24-hour run deadline, 4096 attempts, 16 MiB each of input,
+result and evidence, a 256 MiB effect log and 4 live attempts
+([ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+section 2, proposed). The deadline is absolute from the run's creation and counts
+the time spent at a gate. Other starts keep the defaults. `--wait` with
+`--local` returns at the first gate; `centurion serve` continues the run after the
+gate is answered.
+
+## Run a build or test with `centurion.check@1`
+
+[`centurion.check@1`](https://github.com/locusipse/centurion/blob/main/docs/adr/0087-check-activity-and-process-exec-contract.md)
+runs one granted command in the run's worktree and says whether it passed.
+It needs a `process.exec` grant in the bundle (see
+[the grant block](validation.md#grant-processexec-for-centurioncheck1)).
+Without the grant the attempt fails with `capability_not_granted` before Lua
+runs.
+
+Input is a JSON object. Unknown keys are refused with `invalid_input`.
+
+| Field | Meaning |
+|---|---|
+| `argv` | Required. 1 to 256 strings, no NUL, 256 KiB in total. `argv[0]` is a granted absolute path or a bare name equal to the basename of exactly one granted program. `PATH` is never searched. |
+| `cwd` | Optional. A path relative to the grant's worktree, default `"."`. It must stay inside the worktree. With the root-run form of the grant (`"worktree": {"root_run": true, "repository": ...}`) the worktree is the one `centurion.agent@1` made for this run, so a check that runs before the run's first agent call fails with `worktree_missing`. |
+| `env` | Optional. `{NAME: value}` for names the grant's `env.allow` lists, 64 KiB in total. Never put a secret here: the engine records the input verbatim. |
+| `stdin` | Optional. UTF-8, at most 1 MiB. Absent, the program reads `/dev/null`. |
+| `deadline_ms` | Optional. At most the grant's `max_deadline_ms`, which is also the default. |
+| `name` | Optional. A string of at most 128 bytes, returned unchanged as `name`. Use it to label the check in results. |
+
+Output is a JSON object with `name` (the input's, or `null`), `passed`,
+`exit_status`, `signal`, `timed_out`, `stdout` and `stderr`. `passed` is
+`exit_status == 0 and not timed_out`. `exit_status` is an integer, or `null`
+when a signal ended the command, and `signal` is the number or `null`. Each
+stream is `{text, truncated, lossy, bytes}`: `text` is valid UTF-8 bounded by
+the grant's `max_output_bytes`, `lossy` says invalid bytes were replaced, and
+`bytes` counts everything the command wrote.
+
+```lua
+local build = json.decode(workflow.activity("build", "centurion.check@1",
+  json.encode({ name = "build", argv = { "make", "build" } })))
+if not build.passed then
+  return workflow.fail(json.encode({ code = "build_failed", stderr = build.stderr.text }))
+end
+```
+
+`passed = false` is a value, not a failure. A command that exits nonzero, is
+killed by a signal or hits its deadline still returns normally, so the
+workflow decides what that means. Check `passed` (or `timed_out` and
+`exit_status`) before the workflow goes on. A raised failure means the call
+itself could not run: `invalid_input`, `invalid_grant`, `program_not_granted`,
+`cwd_outside_worktree`, `env_not_granted`, `deadline_over_ceiling`,
+`worktree_missing`, `worktree_mismatch`, `spawn_failed`, `termination_unconfirmed`, `supervisor_error` or `cancelled`.
+Every one of them has `retryable = false` except `cancelled`. Use
+`workflow.try_activity` to handle a raised failure as a value.
+
+A cancelled check may have run. `centurion.check@1` raises `cancelled` with
+`retryable = true`, because the activity passes `again = true` and so declares
+every program in the grant safe to repeat. Retrying it runs the command a
+second time. Do not list a program that must never repeat in a grant that a
+`centurion.check` workflow uses.
+
+The [check example](../examples/check/main.lua) runs a build script and then a
+test script this way and fails the workflow with the failing step's code.
+
+## Commit a step with `centurion.commit@1`
+
+[`centurion.commit@1`](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+(proposed) commits the run's worktree once and says which commit it made. It is
+the only way a workflow runs `git`: the input is data, never argv, and every
+git call runs with hooks, the file-system monitor and signing off, as Centurion,
+without a sign-off line. It never fetches, pushes or names a remote. It needs
+the root-run `process.exec` grant (see
+[the grant block](validation.md#grant-processexec-for-centurioncheck1)) with `git` in
+`programs`, so it too fails with `worktree_missing` before the run's first agent
+call.
+
+| Field | Meaning |
+|---|---|
+| `message` | Required. 1 to 16384 bytes of UTF-8, not blank. A line that starts with `Centurion-Step:` (any case) is refused, because the activity adds that trailer itself. |
+| `step_key` | Required. 1 to 160 characters of `A-Z a-z 0-9 . _ / -`. It names the step: the commit gets the trailer `Centurion-Step: <step_key>`. Make it unique within the branch's history, for example from the branch name, the stage and the step id. |
+| `branch` | Optional. A plain branch name (at most 128 characters, no `..`, no `//`, no leading `-`, no `.lock` end). If HEAD is not that branch the activity creates it with `git switch -c`; if HEAD is on it already, nothing happens; if it exists elsewhere the call fails `branch_exists`. |
+
+Output: `{step_key, commit, branch, created}`. `created` is `true` when a commit
+carries the step's trailer, whether this call made it or an earlier one did (a
+repeat returns the same hash and changes nothing). `created = false` means the
+tree was clean: `commit` is HEAD. `branch` is HEAD's branch, or `null` when HEAD
+is detached.
+
+```lua
+local made = json.decode(workflow.activity("commit-step-1", "centurion.commit@1",
+  json.encode({ message = "feat: add the parser\n\nWhy it is needed.", step_key = "feat-x/build/step-1",
+                branch = "feat/x" })))
+```
+
+The activity commits everything the worktree holds that git does not ignore
+(`git add -A`, with the user's global excludes and attributes files off, as the
+gate's snapshot reads), so run the step's checks first. It refuses, and stages
+nothing, when a tracked path changed type (a symlink replaced by a file or the
+reverse: `type_change`), when a changed path is longer than 100 bytes or needs
+quoting (`path_not_listable`) or when more than 64 paths changed (`too_many_paths`),
+because the delivery gates name at most 64 paths of 100 bytes; a person makes such a
+commit. An optional `base` (the snapshot's `base_commit`) counts the paths since that
+commit, as the build does, so a run of commits stays within one gate's list; with it a commit that would
+remove, or return to its base content, a path an earlier commit since the base changed is refused
+(`path_dropped`), because no gate would name that path. The commit call is `once`: if
+its outcome is unclear after a crash the activity parks and a person decides.
+Failures are `{code, message, retryable = false}`: `invalid_input`, `branch_exists`,
+`type_change`, `path_not_listable`, `too_many_paths`, `path_dropped`, `git_failed`, and the `process.exec` codes. Never call `centurion.check@1` with
+`git` as a program: a check declares its programs safe to repeat, which a commit is not (the delivery conductor's one use is a
+read-only `git diff --name-only`, to name the committed paths at a gate).
+
+## The agent activity
+
+`centurion.agent@1` runs one headless Claude Code call on a prompt, in a git
+worktree of the repository the bundle's grant names. Call it on `lua-5.5-v7`
+or newer from a bundle that holds an `agent.run` grant
+([manifest grant](validation.md#grant-the-agent-activity)).
+
+```lua
+local reply = json.decode(workflow.activity("ask", "centurion.agent@1", json.encode(request),
+  { attempt_timeout_ms = request.deadline_ms + 60000 }))
+```
+
+The input is a closed object; an unknown key is `agent_input_refused`.
+
+| Field | Rule |
+|---|---|
+| `vendor` | Required, `"claude"`. |
+| `prompt` | Required, 1 to 65,536 UTF-8 bytes. |
+| `model` | Required, in the grant's `models`. |
+| `effort` | Required: `low`, `medium`, `high`, `xhigh` or `max`, in the grant's `efforts`. |
+| `tools` | Optional. Default `["Read","Grep","Glob"]`. `Edit` and `Write` are opt-in and must be in the grant's `tools`. `Bash` and every other tool are refused. |
+| `schema` | Optional JSON Schema object, at most 16,384 bytes. |
+| `system` | Optional extra system prompt, at most 16,384 bytes. |
+| `max_budget_usd` | Required, above 0 and at most the grant's. |
+| `deadline_ms` | Required, 1,000 up to the grant's `max_deadline_ms`. |
+
+The result is a value, whatever happened. Check `outcome` before using the
+rest: it is `completed` only when Claude finished without a denied tool, an
+error or an unmet schema. The others are `blocked` (a tool was denied),
+`schema_unmet`, `vendor_failed`, `invalid_stdout`, `output_limit`,
+`answer_limit`, `nonzero_exit`, `timed_out`, `cancelled`, `evidence_failure`
+and `launch_failure` (its `reason` says why, for example `worktree_failed`
+when the grant's repository is not a work tree). The workflow decides what a
+non-`completed` outcome means, as the example does with `workflow.fail`.
+
+- **The answer.** Without a `schema`, a completed result has `answer`, a
+  string. With one, it has `structured`, the object Claude returned for that
+  schema, and no `answer`. Read `structured` fields only after the outcome
+  check. Decode the result with `json.decode`; an empty array or object in it
+  stays one.
+- **Also in the result:** `workspace.path` and `workspace.base_commit`,
+  `model`, `session_id`, `num_turns`, `duration_ms`, `usage`, `cost_usd`,
+  `permission_denials`, and the evidence `recording` with its digest.
+- **No retry policy.** Do not pass `retry`. A refusal
+  (`agent_input_refused`, `agent_admission_refused`,
+  `capability_not_granted`) is not retryable, and a retry after a failed
+  attempt returns the recorded call without launching Claude again. A call
+  whose outcome is unclear fails with `effect_outcome_unknown` and never
+  launches twice. To ask again, use a new activity key and a new request.
+- **Set `attempt_timeout_ms` above `deadline_ms`,** by 60,000 or more. The
+  call stops at `deadline_ms`, and the attempt must outlast it.
+- **Stable keys.** The activity key and the request are part of the recorded
+  decision. Derive both from the workflow input and earlier results, in a
+  fixed order, so replay makes the same call.
+- **Prompts and answers are history.** They are stored in the run history and
+  the effect log, and anyone who can read the database can read them. Do not
+  put a secret in a prompt, a system text or a schema, and do not ask Claude to
+  print one.
+- **Run budgets.** One root run, with its children, admits at most 16
+  attempts and takes no new attempt 30 minutes after it starts, so one call's
+  deadline stays below 25 minutes. All results of a run share 1 MiB, and one
+  agent result can be up to 96 KiB, so about ten large calls fit. The
+  command line cannot raise these.
+- **One worktree per root run,** shared by its child runs and made from the
+  repository's `HEAD`: uncommitted changes are not in it. It is never removed
+  automatically.
+
+## The workflow library
+
+`require("centurion.workflow")` offers Claude Code's dynamic workflow calls
+over the agent activity and child runs
+([ADR-0088](../../../../../docs/adr/0088-the-workflow-library.md)). The host
+embeds it, so a bundle needs no copy. It needs `lua-5.5-v11` and an
+`agent.run` grant, and a `parallel` call also needs the child bundle
+[`centurion-agent-call@1`](../library/agent-call/bundle.json) installed beside
+the bundle.
+
+| Call | Use |
+|---|---|
+| `wf.agent(prompt, opts)` | One agent call, one attempt. Returns `answer, reply` when the outcome is `completed`: the text, or the `structured` object when `opts.schema` is given, and the reply, whose `reply.cost_usd` is the recorded cost (a workflow that sums it replays the same spend). For any other outcome it returns `nil` and the reply (`reply.outcome`, `reply.reason`). |
+| `wf.parallel(thunks, opts)` | Runs each thunk's call as a child run and returns `results, failures, costs`. A thunk is a function that returns the prompt and, optionally, the options. It must not call `wf.agent`. `results.n` is the number of thunks and a slot is `nil` when that call's outcome was not `completed`; `failures` lists `{index, outcome, reason}`. `costs` holds the recorded `cost_usd` of each call (0 when none), `costs.n` and the sum `costs.total`, for every outcome. `opts.concurrency` is 1 to 256, default 4. |
+| `wf.compact(results)` | The non-nil values of a `parallel` result, in order. |
+| `wf.phase(title)` | Starts a phase. Later call keys carry its number, so the history shows which phase made each call. |
+| `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`, or in the failure of `wf.fail`. |
+| `wf.fail(code, message)` | Ends the run as failed with `{code, message, retryable = false, logs, phase}`. |
+| `wf.gate(name, summary, opts)` | Stops for a person. Returns `approved, answer` (see [Gates and steering](#gates-and-steering)). `opts.revise = true` also takes a `revise` answer (see [Spec versions and comments](#spec-versions-and-comments)). |
+| `wf.steering()` | Reads the notes people sent to the run, from Centurion's store. Returns a list of `{note, by_claimed, note_id}`. |
+| `wf.changes(label)` | Reads what the agents changed in the run's worktree. Returns a snapshot, or `nil, reply` (see [The workspace snapshot](#the-workspace-snapshot)). |
+| `wf.spec_version(path, answered)` | Records one spec file of the worktree as a version in Centurion's store, named by its git blob id. Returns the version, or `nil, reply` (see [Spec versions and comments](#spec-versions-and-comments)). |
+| `wf.spec_batch(batch_id)` | Reads the stored comment batch a person's `revise` answer names. Returns the batch, or `nil, reply`. |
+
+Read a `parallel` result with `for i = 1, results.n`: a nil slot ends `ipairs`
+and `#` early.
+
+Options for `agent` and `parallel` items are `model` (default `haiku`),
+`effort` (default `low`), `tools`, `system`, `schema`, `max_budget_usd`
+(default 1) and `deadline_ms` (default 600000). Each must lie within the
+grant, as the table in the [agent activity](#the-agent-activity) section says.
+`label` and `phase` are accepted, logged and never sent. `agentType` and
+`isolation` are refused with `unsupported_option`, and any other key with
+`invalid_options`.
+
+What ends the run through `workflow.fail`, so the code and the log reach the
+record: an activity failure of a call (`agent_input_refused`,
+`agent_admission_refused`, `capability_not_granted`, `effect_outcome_unknown`,
+`attempt_timed_out`), with the cause's code and the call's key; a child that settled other than `completed`, as `parallel_child_failed`
+with its item, status and error; and a library refusal (`invalid_options`,
+`unsupported_option`, `invalid_prompt`, `invalid_thunks`, `invalid_phase`,
+`invalid_log`, `agent_in_thunk`, and the gate, steering and changes codes below). An engine limit ends the run directly with
+the engine's own error and without the library's logs and phase: the attempt
+ceiling's `resource_exhausted` and `run_deadline_exceeded` on a sequential
+`agent` call (inside `parallel` they fail the child, so the run ends with
+`parallel_child_failed`). The library does not raise a Lua error for its own
+refusals; `parallel` only re-raises an error a thunk itself raised, after
+resetting its guard.
+
+The engine bounds the whole run tree, and the library counts none of it: 16
+calls (each `agent` call and each `parallel` item is one), 4 live at once, a
+30-minute deadline (about 2 sequential default calls), 1 MiB of results (an
+item costs its reply plus its value), 1 MiB of inputs (pass paths, not file
+contents) and 64 owned children. Every child shares the run's one worktree, so
+keep `parallel` calls read-only, or write disjoint paths, and keep build and fix
+rounds sequential. A call that takes earlier agent output in its prompt keeps
+read-only tools.
+
+```lua
+local wf = require("centurion.workflow")
+
+wf.phase("Review")
+local reviews = wf.parallel({
+  function() return "Review the change for correctness.", { schema = FINDINGS } end,
+  function() return "Review the change for tests.", { schema = FINDINGS } end,
+})
+
+wf.phase("Verify")
+local verdict = wf.agent("Keep only the findings that hold: " .. json.encode(wf.compact(reviews)), { schema = VERDICT })
+if verdict == nil then
+  return wf.fail("verify_not_completed", "the verify call did not complete")
+end
+return wf.finish({ verdict = verdict })
+```
+
+Keys are fixed by the order of the calls, so replay makes the same calls. A
+child run holds the parent's `agent.run` grant and no more. The engine has no
+log sink, so `wf.log` lines are durable only through the result or the failure. The
+[review example](../examples/review/main.lua) is the full shape: parallel
+reviewers, then one verify call. A thunk describes its call; it does not make
+it, which is why a script that calls `agent` inside `parallel` must be
+rewritten this way.
+
+### Gates and steering
+
+`wf.gate` and `wf.steering` let a person stop and steer a run
+([ADR-0089](../../../../../docs/adr/0089-gates-steering-and-the-workspace-snapshot.md),
+proposed). Both are sequential calls with keys from the same counter
+(`phase-N.gate-M`, `phase-N.steer-M`), so replay makes the same calls. Neither
+may run inside a `parallel` thunk (`gate_in_thunk`, `steering_in_thunk`), and
+both end the run through `workflow.fail` when refused. Both are allowed in a
+child run.
+
+```lua
+local approved, answer = wf.gate("spec", "Spec drafted at specs/spec.md. Approve the build?")
+if not approved then
+  -- The reason is the person's and stays in Centurion's store: name the gate and where to read it, never the reason.
+  return wf.fail("spec_rejected", "the spec gate (" .. answer.key .. ") was rejected: centurion gate list <run>")
+end
+local notes = wf.steering()
+```
+
+- **`wf.gate(name, summary, opts)`** writes the gate (name, summary, the decisions it
+  accepts) to Centurion's store, then records one engine `question` interaction
+  whose prompt is only the reference `centurion gate <key>` (the key is
+  `phase-N.gate-M`), and the run waits in `waiting_user`, holding no worker and
+  no lease. `name` is 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`, and
+  `summary` a non-empty UTF-8 string of at most 16 KiB (`invalid_gate`). It
+  returns `approved, answer`, where `answer` is
+  `{decision, key, reason, by_claimed, interaction_id}`; `decision` is `approve` or
+  `reject`, `key` is the gate's key in the store (`phase-N.gate-M`), and the other
+  fields are `nil` when there is none. Do not copy `reason` into `wf.fail` or
+  `wf.log`: the engine stores both in the run's failure and completion record,
+  and the reason is application data that belongs to the store (`centurion gate
+  list`). The summary may quote agent output, so a reader treats it as untrusted
+  text, and no code reads it as protocol. An option other than `revise`, or one
+  that is not a boolean, is refused (`invalid_gate`).
+- **Grants and installation.** A bundle that gates declares `store.put` with
+  `{"records": ["gate", "gate_settlement"]}` and `store.read` with
+  `{"records": ["gate_answer", "steering_note"]}` beside its other grants (a
+  child that gates names both capabilities in the parent's `grants` list), and
+  is installed from a file: a script run cannot gate. `wf.gate` makes up to four
+  store calls (the record, up to two to read the answer, the outcome), so a
+  workflow that counts attempts reserves 4 for each gate. A store that cannot be
+  used ends the run `store_unavailable`, `record_conflict` or `store_mismatch`,
+  before the gate is asked.
+- **The decision fails closed.** The engine's answer is read for its decision
+  only: a JSON object `{"decision": "approve" | "reject", "interaction_id"?,
+  "answer_id"?}` (what `centurion gate approve|reject` sends), or the plain text
+  `approve`. Any other text, and a JSON object without a valid decision, is a
+  reject. A typo can stop a run and cannot approve one. The reason and
+  `by_claimed` come from the answer attempt the command recorded in the store,
+  which `wf.gate` reads when the engine's answer names one and uses only if it
+  names the same decision and interaction. `by_claimed` is the principal that
+  answered: a copy, not an authority, until the daemon stamps actors. An answer
+  from the engine's own `interaction answer` settles the decision and has no
+  reason, since the text of a raw answer is not read as a reason. The outcome is
+  recorded in the store either way.
+- **No expiry.** A gate waits until it is answered or the run is cancelled.
+- **The run deadline must cover the wait.** The run deadline (default 30
+  minutes) is absolute and is checked when an activity is claimed. A gate held
+  open past it lets the run go on, and the next `wf.agent` call ends it with
+  `run_deadline_exceeded` (a bare engine error, with no library logs). A run
+  that waits at a gate needs a `run_deadline_ms` that covers the human wait;
+  until the host's budget profile does, gates suit only short waits.
+- **`wf.steering()`** reads the `centurion.steer` signals sent to the run and
+  returns the notes they point at, oldest first, as `{note, by_claimed,
+  note_id}`. `centurion steer` records the note in Centurion's store and the
+  signal carries only its id, so the drain reads the ids with one `store.read`
+  call (up to two attempts; a workflow that counts attempts reserves 2 for each
+  drain that may receive a note) and needs `store.read` for `steering_note`. It
+  reads without waiting and stops at an empty inbox or 32 signals. A signal that
+  has no note id (a raw `run signal` with text), a repeated id, and an id with
+  no note addressed to this run are logged and skipped. A store that cannot be
+  read ends the run `store_unavailable` or `store_mismatch`. A note sent after a
+  call waits for the next call. The **conductor** (the root run) owns the drain: call it
+  between stages and pass the notes to children as input. A child does not
+  drain, because the signal goes to the root run. `wf.steering` takes no
+  argument (`invalid_steering`). Notes are untrusted text.
+- **Answer from a terminal.** A person lists a run tree's gates with
+  `centurion gate list <run>`, answers one with `centurion gate approve <id>` or
+  `centurion gate reject <id> --reason '...'` (the command records the answer in
+  the store first), and steers with
+  `centurion steer <run> '<note>'`. A gate is named by its interaction id; a
+  run id works only when exactly one gate is pending in its tree (`--gate NAME`
+  picks by name), and the command prints the id it took. `by_claimed` is the
+  acting principal, set by the command and never by a flag. `centurion gate list
+  <run> --json` is `centurion.gates.v1`, from the store. The engine's own
+  `interaction answer` and `run signal` accept any text for any interaction and
+  stay a way around these commands; none of them is a rule about who may
+  approve (ADR-0089 section 5). A workflow author, a skill or a sub-agent never
+  runs these commands to answer or steer.
+
+### The workspace snapshot
+
+`wf.changes(label)` reads what the run's agents changed in the shared worktree,
+read-only
+([ADR-0089](../../../../../docs/adr/0089-gates-steering-and-the-workspace-snapshot.md)
+section 7, proposed). It is one `centurion.workspace@1` call under the key
+`phase-N.changes-M`, which it also passes as the snapshot's key, and the bundle's manifest needs a second grant,
+`workspace.changes`, with the same repository as `agent.run`:
+
+```json
+{ "capability": "workspace.changes", "limits": { "repository": "/abs/path/to/repo" } }
+```
+
+```lua
+wf.phase("Review")
+local snapshot, err = wf.changes("after the build")
+if snapshot == nil then
+  wf.log("no snapshot: " .. err.error) -- "no_worktree" or "git_failed"
+end
+local approved = wf.gate("build", "Review the change before the merge step")
+```
+
+- **Call it before each gate,** so the person who answers sees what changed.
+  `label` is optional text of at most 128 bytes without control characters
+  (`invalid_changes`); it names the snapshot in the store, and it is not an input
+  to git.
+- **The store is the record**
+  ([ADR-0095](../../../../../docs/adr/0095-workspace-snapshots-in-the-store.md),
+  proposed). A successful snapshot is written to Centurion's store by the
+  capability, under the root run, this run and the key; the first snapshot under
+  a key stays, so a repeated call returns it. `centurion workspace history ROOT
+  [--run R] [--json]` reads it (`centurion.workspace.v1`), and a reader reads that
+  command, never `run effects`, which holds a reference only. You grant nothing
+  for it: the store is written by the capability, and no `store.put` grant can
+  write a snapshot. A store that cannot record the snapshot ends the run
+  `store_unavailable`; `no_worktree` and `git_failed` record nothing.
+- **It returns** `{base_commit, head, files, diff, truncated}`. `files` has at
+  most 256 entries of `{path, status, added, removed}` (`status` is `A`, `M`, `D`,
+  `T`, or `?` for a new file that is not ignored; a path cut at 1,024 bytes has
+  `path_truncated`). `diff` is the unified diff against `base_commit`, new files
+  included, ignored files never, at most 32 KiB, so `truncated` can be true and a
+  large change can hide in it. Read `truncated` before trusting the diff.
+- **A value, not a failure.** `nil, reply` with `reply.error` `no_worktree` (no
+  agent call has made the worktree yet, and this call does not make one) or
+  `git_failed`. A missing grant, a script run or a malformed call ends the run
+  (`capability_not_granted`, `workspace_admission_refused`).
+- **A branch probe, for the first call of a run.** A raw `centurion.workspace@1` call with `{label, branch}` (a plain branch
+  name) asks the repository whether that local branch exists and returns `{branch_exists = true | false}`; it reads no
+  worktree, so it works before any agent call made one. `wf.changes` does not send it. The delivery conductor uses it to
+  refuse a branch a rejected run left behind. A raw call that is not a probe needs `{label, key}`, with a key of 1 to
+  64 characters of letters, digits and `._-`.
+- **Sequential only.** It is refused inside a `parallel` thunk
+  (`changes_in_thunk`). It describes the whole shared worktree, so the writes of
+  parallel children are mixed in it.
+- **Untrusted text.** The diff holds file contents the agent wrote. Do not
+  put it into a prompt that has `Edit` or `Write`, and know that a secret an agent
+  wrote lands in Centurion's store and in the run's history (the activity's
+  result). Replay returns the recorded snapshot and reads nothing.
+
+### Reading what the CLI recorded
+
+`centurion.store-read@1` reads rows of Centurion's own store that a workflow
+cannot write: a gate's answers and steering notes
+([ADR-0094](../../../../../docs/adr/0094-gates-answers-and-steering-in-the-store.md)
+section 2, proposed). `wf.gate` and `wf.steering` will use it; a bundle that calls
+it directly declares the grant
+
+```json
+{ "capability": "store.read", "limits": { "records": ["gate_answer", "steering_note"] } }
+```
+
+```lua
+local body = workflow.activity("phase-1.gate-1.answer", "centurion.store-read@1",
+  json.encode({ record = "gate_answer", keys = { "phase-1.gate-1/" .. answer_id } }))
+local read = json.decode(body)  -- {record, run_id, items = {{key, sha256, value}}, missing = {...}}
+```
+
+- **Keys.** 1 to 32 distinct keys. A gate answer's key is the gate key, a slash
+  and the answer id; a steering note's key is its note id.
+- **Scope.** Your own root run's rows only. A gate answer is found only under a gate
+  that run itself opened, and a note only when it is addressed to that run. Anything
+  else, and anything that does not exist, is in `missing`; the call does not say
+  which.
+- **It changes nothing and repeats safely.** A replayed run does not read again,
+  and the result is a by-product in the history: the store is the record. A grant
+  naming another kind, or none, is refused when the run starts.
+- **Failures** end the run unless you use `try_activity`: `store_mismatch` (the
+  store belongs to another engine database), `store_unavailable` (no store, or
+  one a newer Centurion wrote), `record_not_granted`, `invalid_input`.
+
+### Spec versions and comments
+
+A chain that lets a person comment on a spec records each version of it in Centurion's
+store, opens its gate to a `revise` answer and reads the comments from the store
+([ADR-0092](../../../../../docs/adr/0092-spec-annotations-and-the-revision-loop.md),
+proposed). The bundle's manifest needs the grant `store.document` with the same
+repository as `agent.run`. The activity `centurion.store-document@1` writes each version to Centurion's
+store, a file the host names and no bundle can change, and reads a stored batch from it.
+
+```lua
+local version = wf.spec_version("docs/spec.md")        -- {run_id, revision, path, blob, bytes, lines, text, created}
+local approved, answer = wf.gate("spec", "Spec v1, blob " .. version.blob, { revise = true })
+if answer.decision == "revise" then
+  local batch, info = wf.spec_batch(answer.batch)       -- the batch the person stored, or nil
+  if batch then
+    local valid, code, why = delivery.validate_batch(batch, version, answer.key)
+  end
+end
+```
+
+- **`wf.spec_version(path, answered)`** reads `path`, a relative path in the
+  root run's worktree, through `centurion.store-document@1` under the key `phase-N.document-M`,
+  and writes the version to Centurion's store under the root run and this run
+  before the call completes. The version's `blob` is the git blob id of the file's
+  bytes in the repository's object format, the id the spec commit holds; `lines` is
+  the line count; `text` is the file (UTF-8, at most 64 KiB, untrusted); `revision`
+  counts the versions this run recorded, from 1; `run_id` is the root run's id, the
+  one `centurion annotate` takes; `created` is false when the identical version was
+  already stored, as after a retry past the commit. `answered` is `{batch_id,
+  answers = {{id, verdict, text}, ...}}` (verdict `applied`, `declined` or
+  `answered`): the stored batch this version answers and exactly one answer for each
+  of its comments, written in the same transaction and not echoed. It returns `nil,
+  reply` with `reply.error` `no_worktree`, `git_failed`, `spec_unreadable` (a link,
+  a missing or non-regular file, not UTF-8), `spec_too_large`, `store_unavailable`
+  (no store is configured, or it cannot be opened or written) or `record_conflict`
+  (this revision is stored with other content, as when the file changed between a
+  committed write and its retry); a failed call uses no revision. A path with `..`
+  or a `.git` segment, or an `answered` that does not match a batch of this run's
+  store, fails the run (`spec_input_refused`); a bad path or `answered` shape is
+  `invalid_spec`.
+- **`wf.gate(..., { revise = true })`** records the gate in the store with the
+  answers `approve`, `reject` and `revise`; the gate's row is what makes it a
+  revise gate, the summary is stored as written and the engine's prompt stays the
+  reference `centurion gate <key>`. It reads
+  `{"decision":"revise","batch":<64 hex digits>,"interaction_id"?,"answer_id"?}` as a
+  third answer: it returns `false, answer` with `answer.decision == "revise"`,
+  `answer.batch` and `answer.key`. The answer carries no comments, and `by_claimed`
+  comes from the attempt `annotate send` recorded in the store. Without the option, or
+  with a batch that is not an id, `revise` is an unrecognised answer and rejects.
+- **`wf.spec_batch(batch_id)`** reads the stored batch of this root run and this
+  run whose id is `batch_id`, with one activity call under the key `phase-N.document-M`,
+  and returns it, or `nil, {error = "batch_missing"}` when the store holds none
+  (another run's batch, a batch that was never stored and a store file that does not
+  exist yet are all missing), or `{error = "store_unavailable"}`. A batch is a
+  record, not a message: reading it twice finds it twice, and there is no signal to
+  drain. The batch is unvalidated and its text is untrusted.
+- **`delivery.validate_batch(batch, version, gate_key)`** returns the batch, or `nil,
+  code, message`: `invalid_batch` (a shape or bound: kinds `delete`, `insert`,
+  `replace`, `remark`; at most 64 comments and 60 KiB; text at most 2 KiB;
+  replacement required for `insert` and `replace` and refused otherwise) or
+  `stale_version` (another blob, spec path or gate key; a range past the version; a
+  quote that is not the lines' text). `gate_key` is the `answer.key` of the revise
+  answer. A batch names its gate by `gate_run_id` (the conductor) and `gate_key`;
+  `wf.spec_batch` reads only the batches of the calling run, so the run is already
+  the caller's.
+- **Sequential only.** Both calls are refused inside a `parallel` thunk
+  (`spec_in_thunk`).
+- **A person sends comments with `centurion annotate`** (ADR-0092 section 6):
+  `show RUN [--conductor ID]` prints the latest spec version, read from Centurion's
+  store without migrating it (no daemon, no effect capture; `no_version` when none
+  is recorded); `history RUN [--json]` prints everything the store holds of the run's
+  spec, as `centurion.spec.v1`; `add RUN --lines A[-B]
+  --kind K --text T [--with R]`, `list RUN [--json]` (the drafts, then the sent batches with each
+  comment's answer, from the store) and `drop RUN ID` keep drafts
+  in a file on the client's machine (the `quote` is taken from the version;
+  `by_claimed` is the principal, with no `--by`); `send RUN` builds one batch of
+  the drafts, checks that the store holds the gate's conductor's latest version with
+  the drafts' blob, stores the batch, then answers the pending revise gate by its
+  interaction id with `{"decision":"revise","batch":id,"interaction_id","answer_id"}`
+  after recording that attempt in the store; it prints the store's path.
+  Every check comes before any write, and a send refuses with `no_revise_gate` (no
+  pending spec gate whose record in the store takes `revise`; nothing is stored),
+  `no_version` (the store holds no version of this gate's conductor with the drafts'
+  blob: nothing to comment on, or `CENTURION_STORE` names a store the run does not
+  write; no file is created), `stale_version` (a draft is on an older version),
+  `too_many_comments`, `batch_too_large`, `too_many_batches` or `ambiguous_gate`. A
+  batch binds the gate it answers and is stored under its id, so a rerun after a
+  failure writes nothing new: the batch is already there and the gate is answered
+  under the same key. A rerun decides from the store, never from an engine answer's
+  text. The drafts are dropped only when the revise is known to have taken effect:
+  the gate's recorded outcome is this send's revise and the store holds a version
+  that answers the batch. When the outcome is this send's revise but no such version
+  exists yet, the rerun reports it pending and keeps the drafts and the send record.
+  When the engine's question is answered and the run has not recorded the outcome
+  yet (the workflow writes it after it resumes), the gate is `unsettled`: the rerun
+  sends nothing, keeps the drafts and exits 0, to be run again once the run has
+  continued. When the gate was settled otherwise (rejected, or answered with another
+  batch's revise), the revise took no effect: the rerun fails with `gate_answered`,
+  keeps the drafts and clears the send record. The
+  same holds when another answer settles the gate between the stored batch and the
+  revise answer: the engine refuses the revise answer as a conflict, or as an
+  illegal state when the gate expired, was cancelled or its run cannot take an answer
+  now, and the command reports `gate_answered` at once. An identical revise answer
+  that was already committed, as an earlier attempt of the same command would leave
+  it, counts as sent (`already answered`). A test stores a batch with
+  `centurion.store`'s `put_spec_batch` under the run's id as root and conductor.
+- **The revision loop** is the delivery conductor's use of these calls
+  ([ADR-0092](../../../../../docs/adr/0092-spec-annotations-and-the-revision-loop.md)
+  section 7, and the [delivery chain reference](delivery-chain.md#comment-on-the-spec)).
+  Copy its shape for a gate that revises something else: record the version, open the gate with `{revise = true}`
+  (only while revisions are left: the gate after the last drops the option), on `revise` read the stored batch with `wf.spec_batch`, validate
+  with `delivery.validate_batch(batch, version, answer.key)`, ask the gate again with the reason when the
+  batch is missing or stale (at most `delivery.MAX_REASKS` in a row), run a child that holds `agent.run` only and
+  returns answers, check them with `delivery.validate_revision(answers, batch.comments)` (exactly one for each comment id),
+  check with `delivery.revision_in_bounds(before, after, path)` that only the spec changed between two `wf.changes`
+  snapshots, record the next version with `wf.spec_version(path, {batch_id = batch.batch_id, answers = revised.answers})` and ask
+  again with `delivery.render_answers` and `delivery.render_spec_change`. Put the comments in the child's prompt with
+  `delivery.render_comments`, which quotes every line of them as data.
+
+## The delivery chain's module and stage bundles
+
+[`require("centurion.delivery")`](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
+(proposed, ADR-0091 sections 4 and 5) is the pure data layer of the delivery
+chain: the schemas the stages pass to the agent, fail-closed validators and
+`decide`. The host embeds it beside `centurion.workflow`. Its functions never
+raise for bad data: a validator returns the normalized value, or `nil` and a
+message.
+
+| Function | Use |
+|---|---|
+| `delivery.schemas.plan`, `.findings`, `.verdict` | The JSON schemas (each under 16 KiB) for the `schema` option of `wf.agent`. A reply is validated again: a schema is a request, not a guarantee. |
+| `delivery.validate_plan(plan, {check_programs, attempts_left?, fix_rounds?, acceptance?, lenses?})` | A plan is `{summary, steps}` of 1 to 12 steps, each `{id, title, instructions, commit, paths, checks}` with at most 4 checks `{name, argv}`. Refused: an unknown key, a duplicate id, an absolute path, a `..` or `.git` segment, an `argv[1]` that is not a bare name from `check_programs` or is `git`, a bound exceeded, and a worst case of attempts above `attempts_left`. |
+| `delivery.worst_case_attempts(plan, opts)`, `delivery.step_attempts(step, fix_rounds)` | The attempts a round costs at most: per step `(checks + 3) * (1 + fix_rounds) + 2`, plus the acceptance checks and a review (`1 + lenses`). |
+| `delivery.render_plan(plan, limit?)` | The plan as text for the plan gate, cut to 12 KiB on a character boundary. |
+| `delivery.render_gate({before, snapshot}, limit)`, `delivery.listing_problem(snapshot)` | The text of a gate that shows the worktree: `before`, then every changed path by name (at most `delivery.LISTED_PATHS` = 64, each at most `delivery.LISTED_PATH_BYTES` = 100 bytes), then the diff, which alone is cut to `limit`. `listing_problem` returns `too_many_paths` or `path_not_listable` and a message when a snapshot has more or longer paths (`render_gate` then returns `nil`, the code and the message): end the run instead of asking. |
+| `delivery.validate_findings(reply)` | `{summary, findings}`, at most 64 findings of `{severity: blocking, major, minor, nit; scope: build, plan; title; detail; path?; line?}`. |
+| `delivery.validate_verdict(verdict)`, `delivery.merge_findings(lists)` | A verdict is the merged findings with the `actor` (`name@version`) that gave it. |
+| `delivery.schemas.batch`, `delivery.validate_batch(batch, version, gate)`, `delivery.spec_lines(text)` | A spec comment batch's schema and validator (see [Spec versions and comments](#spec-versions-and-comments)); `spec_lines` splits a version's text on line feeds. |
+| `delivery.schemas.revision`, `delivery.revise_input(input)`, `delivery.validate_revision(value, comments)`, `delivery.render_comments(comments)`, `delivery.render_answers(answers, comments, limit)`, `delivery.render_spec_change(before_text, after_text, limit)`, `delivery.revision_in_bounds(before, after, spec_path)` | The spec revision loop's data layer (ADR-0092 section 7; see the revision loop above): the agent's answer schema and the revise stage's input, a validator that wants exactly one answer for each comment (text cut to 1 KiB and cleaned), the comments as quoted untrusted text for a prompt, the answers and the changed lines as gate text, and the check that only the spec differs between two snapshots. |
+| `delivery.decide(state)` | `done`, `rework_build`, `rework_plan` or `escalate` from `{acceptance, steps, verdict, incomplete?, round, max_rounds, block_on_major?}`. Anything it cannot read, or a rework past the last round, is `escalate`; a failing acceptance check never gives `done`. |
+
+The six stage bundles are in
+[`plugins/centurion/delivery/`](../../../delivery/README.md) with the
+placeholders to fill in and the grant each stage needs. Read them as examples of
+a stage that fails closed: an input it refuses ends the run with
+`invalid_input`, and each stage names the code it fails with. The conductor, its
+input and its gates are in the [delivery chain reference](delivery-chain.md).
+
+The conductor's helpers in the module: `delivery.conductor_input(input)` (the
+normalized input with its defaults, or `nil` and a message),
+`delivery.stage_bounds(stage, opts)` (the most calls, attempts and child runs a
+stage uses; `comments` and `revise` are the spec revision loop's), `delivery.rework_findings(state)` (the findings that send a round back,
+validated, so a rework never starts from nothing), `delivery.render_pr(state)` (the
+title and the body of the pull request, an escalated one starting with what failed; the
+title is the prompt's first line cut at 72 bytes between words),
+`delivery.cut_words(text, max)` (cuts to `max` bytes between words on a character boundary
+and drops the spaces, commas, semicolons and colons the cut leaves),
+`delivery.clean_text(text, max, fallback?)` (cuts to `max` bytes first, then drops control
+characters, so it is cheap on any text) and `delivery.note_text(note)`.
 
 ## Run the examples
 
@@ -55,7 +665,70 @@ centurion --database "$db" --json run start example-fan-out@1 --input '{"fail":t
 The [sequence](../examples/sequence/main.lua) returns `["red","blue"]`.
 The [fan-out](../examples/fan-out/main.lua) returns three keyed results
 with `fail:false`. With `fail:true` the command exits nonzero and the
-parent reports a structured failure for the count branch. Use
-`centurion --database "$db" --json run history RUN_ID` with the returned
+parent reports a structured failure for the count branch.
+Use `centurion --database "$db" --json run history RUN_ID` with the returned
 `id` to see child request and resolution events. Use live activity timing
 to establish actual overlap in a Workbench run.
+
+Installing the examples directory also installs `example-check@1` with its
+placeholder worktree, which fails at the start of a run. To run the
+[check example](../examples/check/bundle.json), copy it, replace
+`/absolute/path/to/worktree` with a real directory holding `build.sh` and
+`test.sh`, and install the copy in a fresh database.
+
+```sh
+check=$trial/check
+checkdb="$trial/check.db"
+mkdir -p "$check" "$trial/wt"
+cp "$examples/check/bundle.json" "$examples/check/main.lua" "$check/"
+sed -i.bak "s#/absolute/path/to/worktree#$trial/wt#" "$check/bundle.json" && rm "$check/bundle.json.bak"
+printf 'echo building\n' > "$trial/wt/build.sh"
+printf 'echo testing\n' > "$trial/wt/test.sh"
+centurion --database "$checkdb" db migrate
+centurion --database "$checkdb" bundle install "$check"
+centurion --database "$checkdb" --json run start example-check@1 --wait --local
+```
+
+It completes with `passed: true`, `build: "building\n"` and
+`test: "testing\n"`. A `test.sh` that exits nonzero makes the run fail with
+`test_failed`.
+
+The [review](../examples/review/main.lua) example needs the agent-call child
+bundle as well as its own repository path. Install
+[`library/agent-call`](../library/agent-call/bundle.json) with it, in the same
+directory of bundles, and replace the placeholder in `review/bundle.json` as the
+agent-answer steps below do. Run it against the fake `claude` with
+`{"focus":"ok-findings"}`: three reviewers and one verify call complete, and
+`reviewed` is 3. A focus without the marker leaves every reviewer's outcome
+`invalid_stdout`, so every slot is nil and the run fails with
+`no_review_completed`.
+
+The [agent-answer](../examples/agent-answer/main.lua) example needs a real
+repository path in its grant. Check a candidate with the repository's fake
+`claude`: a real call costs money, and whether to make one is the operator's
+decision. Copy the example, replace the placeholder with the repository's real path
+(`pwd -P`, with no symlink in it), and run it:
+
+```sh
+trial=$(cd "$(mktemp -d)" && pwd -P)
+repo="$trial/repo"
+git init -q -b main "$repo"
+echo "The sky is teal." >"$repo/NOTES.md"
+git -C "$repo" add -A
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init
+mkdir "$trial/bundles"
+cp -R "$examples/agent-answer" "$trial/bundles/"
+sed -i.bak "s#/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH#$repo#" "$trial/bundles/agent-answer/bundle.json"
+rm "$trial/bundles/agent-answer/bundle.json.bak"
+export CENTURION_CLAUDE="$PWD/src/host/testdata/fake-claude" CENTURION_WORKTREES="$trial/worktrees"
+db="$trial/agent.db"
+centurion --database "$db" db migrate
+centurion --database "$db" bundle install "$trial/bundles"
+centurion --database "$db" --json run start example-agent-answer@1 --input '{"question":"ok-summary"}' --wait --local
+```
+
+The fake `claude` answers by a marker in the prompt, so the question
+`ok-summary` makes it return `{"summary": ...}`; the run completes with that
+summary. Installing the whole `examples` directory also installs the example
+with its placeholder; a run of it then ends with the `launch_failure` outcome
+and the workflow's `agent_not_completed` failure.

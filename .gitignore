@@ -8,7 +8,7 @@
 *.swp
 
 # C++ build (CMake presets build into build/<preset>)
-build/
+/build/
 CMakeUserPresets.json
 compile_commands.json
 Testing/
@@ -20,3 +20,6 @@ doxygen-lint-output/
 /*.db
 /*.db-wal
 /*.db-shm
+
+# Python bytecode of the translator tests
+plugins/centurion/skills/author-workflow/translate/__pycache__/

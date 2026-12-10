@@ -1,0 +1,31 @@
+/// @file
+/// @brief The `process.exec` capability: runs one granted command in the run's worktree (ADR-0060, ADR-0087 section 2).
+///
+/// Centurion's implementation of the engine's capability interface over the supervisor. It enforces the grant on every
+/// call, builds the child's environment from the grant and nothing else, and runs the blocking supervisor on a thread
+/// of its own for each call, so that nothing blocks the Lua home thread. It is not a sandbox: a granted command is
+/// trusted with the host.
+export module centurion.process.exec;
+
+import std;
+import centurion.engine.capability;
+
+namespace centurion::process::exec {
+
+/// How the capability is built.
+export struct options {
+  /// How long a group has after SIGTERM before SIGKILL. Production uses five seconds; a test may shorten it.
+  std::chrono::milliseconds grace_{5000};
+  /// The worktree path of a root run, by its id, or none when this runtime cannot name one (ADR-0091 section 1). A grant
+  /// with `worktree: {"root_run": true, "repository": ...}` needs it. The path is checked on every call: it is missing
+  /// (`worktree_missing`) until the run's first agent call makes it, and a path that is not a work tree of the granted
+  /// repository is `worktree_mismatch`.
+  std::function<std::optional<std::filesystem::path>(std::string_view)> worktree_for_root_run_{};
+};
+
+/// Builds the capability, with default `once` and implementation `real`.
+/// @param settings How it is built.
+/// @return The capability, ready to register.
+export [[nodiscard]] auto make_capability(options settings = {}) -> std::shared_ptr<engine::capability::capability>;
+
+} // namespace centurion::process::exec

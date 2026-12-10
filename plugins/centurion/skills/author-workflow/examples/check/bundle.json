@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "name": "example-check",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v7",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {}
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "grants": [
+    {
+      "capability": "process.exec",
+      "limits": {
+        "worktree": "/absolute/path/to/worktree",
+        "programs": [
+          "/bin/sh"
+        ],
+        "max_deadline_ms": 600000,
+        "max_output_bytes": 1048576
+      }
+    }
+  ]
+}

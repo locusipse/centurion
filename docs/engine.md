@@ -9,7 +9,7 @@ does. That is ADR-0058's recorded exception to the dependency convention, for
 the first-party engine only: the engine has no releases, and features Centurion
 needs land there first.
 
-**Pinned:** `a145a4e` (engine 0.1.0 with [authorized bundle inspection](https://github.com/locusipse/centurion-engine/blob/a145a4e46391c020d93ad232b94dcfaf9cc12bb2/docs/protocol.md#bundleget)). Centurion’s read-only socket serves the frozen Lua entry and named modules to Explorer under the bundle’s existing scope.
+**Pinned:** `4b9669b` (engine 0.1.0 with [calling run provenance in the capability context](https://github.com/locusipse/centurion-engine/blob/4b9669bf76cca7a3fb32408e0b73b72b9c71ac36/docs/adr/0036-calling-run-provenance-in-capability-context.md), ADR-0036). A capability sees the root of the calling run's tree, the executing definition's id, name, version, source digest and origin, and who fixed the run's grants; the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)) uses them for one worktree per tree and admission of installed bundles.
 Bump the pin in its own change, and say in the pull request what the bump
 brings.
 
@@ -35,7 +35,7 @@ git -C extern/centurion-engine checkout <commit>
 git add extern/centurion-engine
 ```
 
-Pin a commit on the engine's `master`, or on an open engine pull request this
+Pin a commit on the engine's `main`, or on an open engine pull request this
 change depends on; say which in the pull request.
 
 ## How it builds
@@ -73,4 +73,4 @@ party.
   Centurion's activities, plus its own `version`. The database is
   `--database`, else `$CENTURION_DATABASE`, else `centurion.db`. The commands
   are documented once, in the engine's
-  [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md).
+  [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md).

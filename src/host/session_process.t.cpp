@@ -81,6 +81,55 @@ TEST_CASE("the headless transport separates stdout and suppresses raw cast conte
   CHECK(result.recording_sha256_ == centurion::engine::crypto::sha256_hex(cast));
 }
 
+TEST_CASE("the opt-in stdout sink hands the bytes over without classifying them and the Colours path does not set it",
+          "[host][session]") {
+  auto const directory = scratch{};
+  auto       request   = process::request{.vendor_          = "claude",
+                                          .fixture_         = directory.path(),
+                                          .recording_       = directory.path() / "turn.cast",
+                                          .argv_            = {"/bin/sh", "-c", fixture_process},
+                                          .environment_     = {},
+                                          .deadline_        = std::chrono::steady_clock::now() + 3s,
+                                          .stop_            = {},
+                                          .stdout_limit_    = 4096,
+                                          .recording_limit_ = 4096};
+  CHECK_FALSE(request.stdout_sink_);
+  auto bytes           = std::optional<std::string>{};
+  auto calls           = 0;
+  auto expected        = process::outcome::completed;
+  request.stdout_sink_ = [&](std::string_view received) {
+    bytes = std::string{received};
+    ++calls;
+  };
+  SECTION("complete stdout is delivered once and not classified") {
+    request.argv_.back() += "\nexit 0";
+    request.argv_.back().replace(request.argv_.back().find("\"type\":\"result\""), 15, "\"type\":\"other\"");
+  }
+  SECTION("a nonzero exit still delivers its stdout") {
+    request.argv_.back() += "\nexit 7";
+    expected = process::outcome::nonzero_exit;
+  }
+  SECTION("oversized output is not delivered") {
+    request.stdout_limit_ = 8;
+    expected              = process::outcome::output_limit;
+  }
+  auto const result = process::run(request);
+  CHECK(result.outcome_ == expected);
+  CHECK_FALSE(result.usage_.cost_usd_);
+  if (expected == process::outcome::output_limit) {
+    CHECK(calls == 0);
+  } else {
+    REQUIRE(calls == 1);
+    REQUIRE(bytes);
+    CHECK(bytes->contains("raw stdout marker"));
+    CHECK_FALSE(bytes->contains("raw transcript marker"));
+  }
+  auto const cast = read(request.recording_);
+  CHECK_FALSE(cast.contains("raw stdout marker"));
+  CHECK_FALSE(cast.contains("raw transcript marker"));
+  CHECK(result.recording_sha256_ == centurion::engine::crypto::sha256_hex(cast));
+}
+
 TEST_CASE("the native process registers its owned terminal and only publishes approved projections", "[host][session]") {
   namespace live       = centurion::host::live_terminal;
   auto const directory = scratch{};

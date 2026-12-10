@@ -1,0 +1,746 @@
+// The process.exec capability against the supervisor's fixture tool and temporary worktrees. No shell, network or vendor
+// binary. Timing-dependent cases use deadlines of a few hundred milliseconds and the default 5 s grace only where SIGTERM
+// ends the command at once.
+#include <catch2/catch_test_macros.hpp>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+import std;
+import centurion.engine.async;
+import centurion.engine.capability;
+import centurion.engine.json;
+import centurion.process.exec;
+
+namespace {
+
+namespace async = centurion::engine::async;
+namespace cap   = centurion::engine::capability;
+namespace fs    = std::filesystem;
+namespace json  = centurion::engine::json;
+using namespace std::chrono_literals;
+
+constexpr auto fixture = std::string_view{CENTURION_SUPERVISOR_FIXTURE};
+
+/// A worktree and its surroundings, for one test.
+class tree {
+  fs::path _root;
+
+public:
+  tree() {
+    auto pattern = (fs::temp_directory_path() / "centurion-process-exec-XXXXXX").string();
+    REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+    _root = fs::canonical(pattern);
+    fs::create_directories(_root / "wt/sub");
+    fs::create_directories(_root / "wt2");
+  }
+  tree(tree const&)                    = delete;
+  auto operator=(tree const&) -> tree& = delete;
+  ~tree() {
+    auto error = std::error_code{};
+    fs::remove_all(_root, error);
+  }
+  [[nodiscard]] auto root() const -> fs::path {
+    return _root;
+  }
+  [[nodiscard]] auto worktree() const -> fs::path {
+    return _root / "wt";
+  }
+};
+
+auto quote(std::string_view text) -> std::string {
+  auto result = std::string{"\""};
+  for (auto const c : text) {
+    if (c == '"' || c == '\\') {
+      result += '\\';
+    }
+    result += c;
+  }
+  return result + '"';
+}
+
+auto list(std::vector<std::string> const& items) -> std::string {
+  auto result = std::string{"["};
+  for (auto const& item : items) {
+    result += (result.size() > 1 ? "," : "") + quote(item);
+  }
+  return result + ']';
+}
+
+/// A grant of the fixture in `worktree`, with `extra` members spliced in. Defaults: 600 s, 1 MiB.
+auto grant(fs::path const& worktree, std::string_view extra = {}, std::string_view deadline = "600000",
+           std::string_view output = "1048576", std::vector<std::string> programs = {std::string{fixture}}) -> std::string {
+  return std::format(R"({{"worktree":{},"programs":{},"max_deadline_ms":{},"max_output_bytes":{}{}{}}})",
+                     quote(worktree.string()), list(programs), deadline, output, extra.empty() ? "" : ",", extra);
+}
+
+/// The fixture's input, with `extra` members spliced in.
+auto input(std::vector<std::string> const& flags, std::string_view extra = {}) -> std::string {
+  auto argv = std::vector<std::string>{std::string{fixture}};
+  argv.insert(argv.end(), flags.begin(), flags.end());
+  return std::format(R"({{"argv":{}{}{}}})", list(argv), extra.empty() ? "" : ",", extra);
+}
+
+/// What one call did, and where it ran.
+struct observed {
+  std::optional<cap::call_outcome> outcome_;
+  std::thread::id                  before_;
+  std::thread::id                  after_;
+};
+
+auto invoke(cap::capability& capability, std::string const& call_input, std::string const& limits, std::stop_token stop = {},
+            std::optional<std::chrono::steady_clock::time_point> deadline = {}, std::string root_run = {}) -> observed {
+  auto const data         = json::document::parse(call_input);
+  auto const grant_limits = json::document::parse(limits);
+  INFO(call_input);
+  INFO(limits);
+  REQUIRE(data.has_value());
+  REQUIRE(grant_limits.has_value());
+  auto caller  = async::thread_executor{};
+  auto scope   = async::task_scope{caller};
+  auto seen    = observed{};
+  auto consume = [&]() -> async::task<void> {
+    auto context          = cap::capability_context{};
+    context.cancellation_ = stop;
+    context.deadline_     = deadline;
+    context.root_run_id_  = root_run;
+    seen.before_          = std::this_thread::get_id();
+    seen.outcome_         = co_await capability.call(std::move(context), data->root(), grant_limits->root());
+    seen.after_           = std::this_thread::get_id();
+  };
+  REQUIRE(scope.spawn(consume()));
+  REQUIRE(scope.join().failures_.empty());
+  REQUIRE(seen.outcome_.has_value());
+  return seen;
+}
+
+auto run(std::string const& call_input, std::string const& limits, std::shared_ptr<cap::capability> capability = nullptr)
+    -> cap::call_outcome {
+  if (!capability) {
+    capability = centurion::process::exec::make_capability();
+  }
+  return std::move(*invoke(*capability, call_input, limits).outcome_);
+}
+
+auto text(cap::capability_result const& result, std::string_view stream) -> std::string {
+  return std::string{result.value_.at_pointer("/" + std::string{stream} + "/text")->get<std::string_view>().value()};
+}
+
+auto number(cap::capability_result const& result, std::string_view pointer) -> std::int64_t {
+  return result.value_.at_pointer(pointer)->get<std::int64_t>().value();
+}
+
+auto flag(cap::capability_result const& result, std::string_view pointer) -> bool {
+  return result.value_.at_pointer(pointer)->get<bool>().value();
+}
+
+auto is_null(cap::capability_result const& result, std::string_view pointer) -> bool {
+  return result.value_.at_pointer(pointer)->type() == json::value_type::null;
+}
+
+/// Checks a refusal: its code, and that no refusal may be retried.
+auto refused(cap::call_outcome const& outcome, std::string_view code) -> void {
+  REQUIRE_FALSE(outcome.has_value());
+  CHECK(outcome.error().code_ == code);
+  CHECK_FALSE(outcome.error().retryable_);
+  CHECK_FALSE(outcome.error().message_.empty());
+}
+
+/// Sets an environment variable of this process for one test.
+class host_variable {
+  std::string _name;
+
+public:
+  host_variable(std::string name, std::string_view value) : _name(std::move(name)) {
+    ::setenv(_name.c_str(), std::string{value}.c_str(), 1);
+  }
+  host_variable(host_variable const&)                    = delete;
+  auto operator=(host_variable const&) -> host_variable& = delete;
+  ~host_variable() {
+    ::unsetenv(_name.c_str());
+  }
+};
+
+auto lines(std::string const& output) -> std::set<std::string> {
+  auto result = std::set<std::string>{};
+  auto begin  = std::size_t{};
+  while (begin < output.size()) {
+    auto const end = output.find('\n', begin);
+    result.insert(output.substr(begin, end == std::string::npos ? std::string::npos : end - begin));
+    begin = end == std::string::npos ? output.size() : end + 1;
+  }
+  return result;
+}
+
+} // namespace
+
+TEST_CASE("process.exec describes itself", "[process][exec]") {
+  auto const  capability = centurion::process::exec::make_capability();
+  auto const& d          = capability->descriptor();
+  CHECK(d.name_ == "process.exec");
+  CHECK(d.version_ == 1);
+  CHECK(d.default_ == cap::call_default::once);
+  CHECK(d.implementation_ == "real");
+  CHECK_FALSE(d.input_schema_digest_.empty());
+  CHECK_FALSE(d.output_schema_digest_.empty());
+  CHECK_FALSE(d.limits_schema_digest_.empty());
+}
+
+TEST_CASE("a granted command runs and its result is the value and the record", "[process][exec]") {
+  auto const dir    = tree{};
+  auto const result = run(input({"--out", "hello", "--err", "warn"}), grant(dir.worktree()));
+  REQUIRE(result.has_value());
+  CHECK(number(*result, "/exit_status") == 0);
+  CHECK(is_null(*result, "/signal"));
+  CHECK_FALSE(flag(*result, "/timed_out"));
+  CHECK(text(*result, "stdout") == "hello");
+  CHECK(text(*result, "stderr") == "warn");
+  CHECK(number(*result, "/stdout/bytes") == 5);
+  CHECK_FALSE(flag(*result, "/stdout/truncated"));
+  CHECK_FALSE(flag(*result, "/stdout/lossy"));
+  CHECK(json::minify(result->value_.root()).value() == json::minify(result->recorded_.root()).value());
+}
+
+TEST_CASE("a nonzero exit is a value, and a signal ends the leader with a null status", "[process][exec]") {
+  auto const dir    = tree{};
+  auto const exited = run(input({"--err", "fail", "--exit", "3"}), grant(dir.worktree()));
+  REQUIRE(exited.has_value());
+  CHECK(number(*exited, "/exit_status") == 3);
+  CHECK(text(*exited, "stderr") == "fail");
+  CHECK_FALSE(flag(*exited, "/timed_out"));
+
+  auto const killed = run(input({"--kill-self", "9"}), grant(dir.worktree()));
+  REQUIRE(killed.has_value());
+  CHECK(is_null(*killed, "/exit_status"));
+  CHECK(number(*killed, "/signal") == 9);
+}
+
+TEST_CASE("argv[0] is an exact entry or a unique basename, never PATH", "[process][exec]") {
+  auto const dir  = tree{};
+  auto const base = fs::path{fixture}.filename().string();
+  auto const bare = run(R"({"argv":[")" + base + R"(","--out","x"]})", grant(dir.worktree()));
+  REQUIRE(bare.has_value());
+  CHECK(text(*bare, "stdout") == "x");
+
+  refused(run(R"({"argv":["nothing"]})", grant(dir.worktree())), "program_not_granted");
+  refused(run(R"({"argv":["/bin/echo","x"]})", grant(dir.worktree())), "program_not_granted");
+  refused(run(R"({"argv":["./)" + base + R"("]})", grant(dir.worktree())), "program_not_granted");
+
+  // Two entries with the same basename: a bare name is refused, a full path is not.
+  auto const copy = dir.root() / "other" / base;
+  fs::create_directories(copy.parent_path());
+  fs::copy_file(fixture, copy);
+  auto const both      = grant(dir.worktree(), {}, "600000", "1048576", {std::string{fixture}, copy.string()});
+  auto const ambiguous = run(R"({"argv":[")" + base + R"("]})", both);
+  refused(ambiguous, "program_not_granted");
+  CHECK(ambiguous.error().message_.contains("2 granted programs"));
+  auto const exact = run(R"({"argv":[")" + copy.string() + R"(","--out","copy"]})", both);
+  REQUIRE(exact.has_value());
+  CHECK(text(*exact, "stdout") == "copy");
+}
+
+TEST_CASE("a grant naming a vendor agent or a credential is refused on every call", "[process][exec]") {
+  auto const dir    = tree{};
+  auto const vendor = dir.root() / "claude";
+  std::ofstream{vendor} << "#!/bin/sh\n";
+  ::chmod(vendor.c_str(), 0755);
+  refused(run(input({}), grant(dir.worktree(), {}, "600000", "1048576", {vendor.string()})), "invalid_grant");
+  refused(run(input({}), grant(dir.worktree(), {}, "600000", "1048576", {"/x/codex"})), "invalid_grant");
+  refused(run(input({}), grant(dir.worktree(), R"("env":{"pass":["ANTHROPIC_API_KEY"]})")), "invalid_grant");
+  refused(run(input({}), grant(dir.worktree(), R"("env":{"allow":["OPENAI_API_KEY"]})")), "invalid_grant");
+  refused(run(input({}), grant(dir.worktree(), R"("env":{"allow":["CC"],"pass":["CC"]})")), "invalid_grant");
+  refused(run(input({}), grant(dir.root() / "missing")), "invalid_grant");
+  refused(run(input({}), "[]"), "invalid_grant");
+  refused(run(input({}),
+              R"({"worktree":"/","programs":[")" + std::string{fixture} + R"("],"max_deadline_ms":1,"max_output_bytes":1})"),
+          "invalid_grant");
+  refused(run(input({}), grant(dir.worktree(), R"("sandbox":true)")), "invalid_grant");
+}
+
+TEST_CASE("the input is checked against its schema and bounds", "[process][exec]") {
+  auto const dir    = tree{};
+  auto const limits = grant(dir.worktree(), R"("env":{"allow":["CC"]})");
+  auto const bad    = [&](std::string const& body) {
+    INFO(body.substr(0, 120));
+    refused(run(body, limits), "invalid_input");
+  };
+  auto const quoted = quote(std::string{fixture});
+  bad("[]");
+  bad("{}");
+  bad(R"({"argv":[]})");
+  bad(R"({"argv":"make"})");
+  bad(R"({"argv":[5]})");
+  bad(R"({"argv":[)" + quoted + R"(],"shell":true})");
+  bad(R"({"argv":[)" + quoted + R"(],"cwd":5})");
+  bad(R"({"argv":[)" + quoted + R"(],"cwd":""})");
+  bad(R"({"argv":[)" + quoted + R"(],"env":[]})");
+  bad(R"({"argv":[)" + quoted + R"(],"env":{"CC":5}})");
+  bad(R"({"argv":[)" + quoted + R"(],"env":{"A-B":"x"}})");
+  bad(R"({"argv":[)" + quoted + R"(],"stdin":5})");
+  bad(R"({"argv":[)" + quoted + R"(],"deadline_ms":0})");
+  bad(R"({"argv":[)" + quoted + R"(],"deadline_ms":"5"})");
+  bad(R"({"argv":[)" + quoted + R"(],"deadline_ms":1.5})");
+  bad(R"({"argv":[)" + quoted + R"(,"a\u0000b"]})");
+  bad(R"({"argv":[)" + quoted + R"(],"env":{"CC":"a\u0000b"}})");
+  bad(R"({"argv":[)" + quoted + R"(],"cwd":"a\u0000b"})");
+
+  SECTION("argv holds at most 256 strings and 256 KiB") {
+    auto many = std::string{R"({"argv":[)"} + quoted;
+    for (auto index = 0; index < 255; ++index) {
+      many += R"(,"x")";
+    }
+    auto const at_limit = run(many + "]}", limits);
+    REQUIRE(at_limit.has_value());
+    bad(many + R"(,"x"]})");
+    auto const large = std::string(100 * 1024, 'a');
+    bad(R"({"argv":[)" + quoted + R"(,")" + large + R"(",")" + large + R"(",")" + large + R"("]})");
+  }
+  SECTION("stdin holds at most 1 MiB") {
+    auto const exact =
+        run(input({"--read-stdin"}, R"("stdin":")" + std::string(1024 * 1024, 'a') + R"(")"), grant(dir.worktree()));
+    REQUIRE(exact.has_value());
+    CHECK(number(*exact, "/stdout/bytes") == 1024 * 1024);
+    bad(input({"--read-stdin"}, R"("stdin":")" + std::string(1024 * 1024 + 1, 'a') + R"(")"));
+  }
+  SECTION("the input's env holds at most 64 KiB") {
+    bad(input({}, R"("env":{"CC":")" + std::string(64 * 1024, 'a') + R"("})"));
+  }
+}
+
+TEST_CASE("stdin reaches the command, and a command that never reads it is not an error", "[process][exec]") {
+  auto const dir  = tree{};
+  auto const read = run(input({"--read-stdin"}, R"("stdin":"ping")"), grant(dir.worktree()));
+  REQUIRE(read.has_value());
+  CHECK(text(*read, "stdout") == "ping");
+
+  auto const unread =
+      run(input({"--exit-before-stdin"}, R"("stdin":")" + std::string(512 * 1024, 'z') + R"(")"), grant(dir.worktree()));
+  REQUIRE(unread.has_value());
+  CHECK(number(*unread, "/exit_status") == 0);
+
+  auto const none = run(input({"--read-stdin"}), grant(dir.worktree()));
+  REQUIRE(none.has_value());
+  CHECK(text(*none, "stdout").empty());
+}
+
+TEST_CASE("the command's working directory is inside the worktree", "[process][exec]") {
+  auto const dir    = tree{};
+  auto const limits = grant(dir.worktree());
+
+  SECTION("the default is the worktree and a subdirectory is allowed") {
+    auto const top = run(input({"--print-cwd"}), limits);
+    REQUIRE(top.has_value());
+    CHECK(text(*top, "stdout") == dir.worktree().string() + "\n");
+    auto const sub = run(input({"--print-cwd"}, R"("cwd":"sub")"), limits);
+    REQUIRE(sub.has_value());
+    CHECK(text(*sub, "stdout") == (dir.worktree() / "sub").string() + "\n");
+    auto const dotted = run(input({"--print-cwd"}, R"("cwd":"sub/../sub/.")"), limits);
+    REQUIRE(dotted.has_value());
+    CHECK(text(*dotted, "stdout") == (dir.worktree() / "sub").string() + "\n");
+  }
+  SECTION("the worktree may be given by a symlink") {
+    fs::create_symlink(dir.worktree(), dir.root() / "alias");
+    auto const result = run(input({"--print-cwd"}), grant(dir.root() / "alias"));
+    REQUIRE(result.has_value());
+    CHECK(text(*result, "stdout") == dir.worktree().string() + "\n");
+  }
+  SECTION("an absolute path, even one inside the worktree") {
+    refused(run(input({}, R"("cwd":"/")"), limits), "cwd_outside_worktree");
+    refused(run(input({}, R"("cwd":"/etc")"), limits), "cwd_outside_worktree");
+    refused(run(input({}, R"("cwd":)" + quote((dir.worktree() / "sub").string())), limits), "cwd_outside_worktree");
+  }
+  SECTION("dot-dot") {
+    refused(run(input({}, R"("cwd":"..")"), limits), "cwd_outside_worktree");
+    refused(run(input({}, R"("cwd":"../wt2")"), limits), "cwd_outside_worktree");
+    refused(run(input({}, R"("cwd":"sub/../..")"), limits), "cwd_outside_worktree");
+    refused(run(input({}, R"("cwd":"../nothing")"), limits), "cwd_outside_worktree");
+  }
+  SECTION("a symlink that leaves the worktree, including to a sibling that shares its prefix") {
+    fs::create_symlink("..", dir.worktree() / "up");
+    fs::create_symlink(dir.root() / "wt2", dir.worktree() / "sibling");
+    fs::create_symlink("/", dir.worktree() / "rootlink");
+    refused(run(input({}, R"("cwd":"up")"), limits), "cwd_outside_worktree");
+    refused(run(input({}, R"("cwd":"sibling")"), limits), "cwd_outside_worktree");
+    refused(run(input({}, R"("cwd":"rootlink/etc")"), limits), "cwd_outside_worktree");
+    fs::create_symlink("sub", dir.worktree() / "inside");
+    auto const inside = run(input({"--print-cwd"}, R"("cwd":"inside")"), limits);
+    REQUIRE(inside.has_value());
+    CHECK(text(*inside, "stdout") == (dir.worktree() / "sub").string() + "\n");
+  }
+  SECTION("a path that is missing or not a directory") {
+    refused(run(input({}, R"("cwd":"nothing")"), limits), "invalid_input");
+    std::ofstream{dir.worktree() / "file"} << "x";
+    refused(run(input({}, R"("cwd":"file")"), limits), "invalid_input");
+  }
+}
+
+TEST_CASE("the environment is exactly what the grant passes and allows", "[process][exec]") {
+  auto const dir    = tree{};
+  auto const marker = host_variable{"CENTURION_PROCESS_TEST_PASS", "from-host"};
+  auto const other  = host_variable{"CENTURION_PROCESS_TEST_OTHER", "not-granted"};
+
+  SECTION("no variable by default") {
+    auto const result = run(input({"--print-env"}), grant(dir.worktree()));
+    REQUIRE(result.has_value());
+    CHECK(text(*result, "stdout").empty());
+  }
+  SECTION("passed names are copied when set, and the input sets the allowed ones") {
+    auto const result =
+        run(input({"--print-env"}, R"("env":{"CC":"clang"})"),
+            grant(dir.worktree(), R"("env":{"allow":["CC"],"pass":["CENTURION_PROCESS_TEST_PASS","CENTURION_UNSET"]})"));
+    REQUIRE(result.has_value());
+    CHECK(lines(text(*result, "stdout")) == std::set<std::string>{"CENTURION_PROCESS_TEST_PASS=from-host", "CC=clang"});
+  }
+  SECTION("the input may not set a name that is not allowed, nor one that is passed") {
+    auto const limits = grant(dir.worktree(), R"("env":{"allow":["CC"],"pass":["CENTURION_PROCESS_TEST_PASS"]})");
+    refused(run(input({}, R"("env":{"CXX":"clang++"})"), limits), "env_not_granted");
+    refused(run(input({}, R"("env":{"CENTURION_PROCESS_TEST_PASS":"other"})"), limits), "env_not_granted");
+    refused(run(input({}, R"("env":{"CC":"ok","CENTURION_PROCESS_TEST_OTHER":"x"})"), limits), "env_not_granted");
+    refused(run(input({}, R"("env":{"PATH":"/tmp"})"), grant(dir.worktree())), "env_not_granted");
+  }
+  SECTION("HOME is the host's and only when the grant lists it") {
+    auto const result = run(input({"--print-env"}), grant(dir.worktree(), R"("env":{"pass":["HOME"]})"));
+    REQUIRE(result.has_value());
+    if (auto const* home = std::getenv("HOME")) {
+      CHECK(lines(text(*result, "stdout")) == std::set<std::string>{std::string{"HOME="} + home});
+    }
+  }
+}
+
+TEST_CASE("a secret is scrubbed from both streams, in the value and in the record", "[process][exec]") {
+  auto const dir    = tree{};
+  auto const secret = host_variable{"CENTURION_PROCESS_TEST_TOKEN", "hunter2-hunter2"};
+  auto const limits =
+      grant(dir.worktree(), R"("env":{"pass":["CENTURION_PROCESS_TEST_TOKEN"],"secret":["CENTURION_PROCESS_TEST_TOKEN"]})");
+
+  auto const result = run(input({"--print-env", "--err", "leak hunter2-hunter2 here"}), limits);
+  REQUIRE(result.has_value());
+  CHECK(text(*result, "stdout") == "CENTURION_PROCESS_TEST_TOKEN=[redacted:CENTURION_PROCESS_TEST_TOKEN]\n");
+  CHECK(text(*result, "stderr") == "leak [redacted:CENTURION_PROCESS_TEST_TOKEN] here");
+  for (auto const* document : {&result->value_, &result->recorded_}) {
+    auto const written = json::minify(document->root()).value();
+    CHECK_FALSE(written.contains("hunter2"));
+    CHECK(written.contains("[redacted:CENTURION_PROCESS_TEST_TOKEN]"));
+  }
+  CHECK(json::minify(result->value_.root()).value() == json::minify(result->recorded_.root()).value());
+
+  SECTION("a secret that is not set in the host is not passed and nothing is scrubbed") {
+    auto const absent =
+        run(input({"--print-env"}),
+            grant(dir.worktree(), R"("env":{"pass":["CENTURION_PROCESS_TEST_NONE"],"secret":["CENTURION_PROCESS_TEST_NONE"]})"));
+    REQUIRE(absent.has_value());
+    CHECK(text(*absent, "stdout").empty());
+  }
+}
+
+TEST_CASE("a secret shorter than 8 bytes fails the call", "[process][exec]") {
+  auto const dir = tree{};
+  auto const limits =
+      grant(dir.worktree(), R"("env":{"pass":["CENTURION_PROCESS_TEST_SHORT"],"secret":["CENTURION_PROCESS_TEST_SHORT"]})");
+  {
+    auto const seven  = host_variable{"CENTURION_PROCESS_TEST_SHORT", "1234567"};
+    auto const result = run(input({"--print-env"}), limits);
+    refused(result, "invalid_grant");
+    CHECK(result.error().message_.contains("shorter than 8"));
+  }
+  {
+    auto const empty = host_variable{"CENTURION_PROCESS_TEST_SHORT", ""};
+    refused(run(input({}), limits), "invalid_grant");
+  }
+  {
+    auto const eight = host_variable{"CENTURION_PROCESS_TEST_SHORT", "12345678"};
+    CHECK(run(input({}), limits).has_value());
+  }
+}
+
+TEST_CASE("output is bounded by the grant, and the count includes what was dropped", "[process][exec]") {
+  auto const dir    = tree{};
+  auto const result = run(input({"--bytes", "100"}), grant(dir.worktree(), {}, "600000", "10"));
+  REQUIRE(result.has_value());
+  CHECK(text(*result, "stdout") == "aaaaaaaaaa");
+  CHECK(flag(*result, "/stdout/truncated"));
+  CHECK(number(*result, "/stdout/bytes") == 100);
+  CHECK_FALSE(flag(*result, "/stderr/truncated"));
+
+  auto const lossy = run(input({"--invalid-utf8"}), grant(dir.worktree()));
+  REQUIRE(lossy.has_value());
+  CHECK(flag(*lossy, "/stdout/lossy"));
+  CHECK(text(*lossy, "stdout").contains("\xEF\xBF\xBD"));
+
+  auto const big = run(input({"--bytes", "3000000"}), grant(dir.worktree(), {}, "600000", "4194304"));
+  REQUIRE(big.has_value());
+  CHECK(number(*big, "/stdout/bytes") == 3000000);
+  CHECK_FALSE(flag(*big, "/stdout/truncated"));
+}
+
+TEST_CASE("the deadline is the shortest of the input's, the grant's and the attempt's", "[process][exec]") {
+  auto const dir = tree{};
+
+  SECTION("the input's") {
+    auto const result = run(input({"--sleep", "20000"}, R"("deadline_ms":200)"), grant(dir.worktree()));
+    REQUIRE(result.has_value());
+    CHECK(flag(*result, "/timed_out"));
+    CHECK(number(*result, "/signal") == 15);
+  }
+  SECTION("the grant's ceiling when the input gives none") {
+    auto const result = run(input({"--sleep", "20000"}), grant(dir.worktree(), {}, "200"));
+    REQUIRE(result.has_value());
+    CHECK(flag(*result, "/timed_out"));
+  }
+  SECTION("the attempt's own deadline") {
+    auto const capability = centurion::process::exec::make_capability();
+    auto const seen =
+        invoke(*capability, input({"--sleep", "20000"}), grant(dir.worktree()), {}, std::chrono::steady_clock::now() + 300ms);
+    REQUIRE(seen.outcome_->has_value());
+    CHECK(flag(**seen.outcome_, "/timed_out"));
+  }
+  SECTION("an attempt deadline that has passed fails the call") {
+    auto const capability = centurion::process::exec::make_capability();
+    auto const seen       = invoke(*capability, input({}), grant(dir.worktree()), {}, std::chrono::steady_clock::now() - 1s);
+    refused(*seen.outcome_, "deadline_over_ceiling");
+  }
+  SECTION("a deadline over the ceiling is refused") {
+    refused(run(input({}, R"("deadline_ms":601)"), grant(dir.worktree(), {}, "600")), "deadline_over_ceiling");
+    CHECK(run(input({}, R"("deadline_ms":600)"), grant(dir.worktree(), {}, "600")).has_value());
+  }
+  SECTION("a command that ignores SIGTERM ends by SIGKILL after the grace") {
+    auto const capability = centurion::process::exec::make_capability({.grace_ = 200ms});
+    auto const result =
+        run(input({"--ignore-term", "--sleep", "20000"}, R"("deadline_ms":200)"), grant(dir.worktree()), capability);
+    REQUIRE(result.has_value());
+    CHECK(flag(*result, "/timed_out"));
+    CHECK(number(*result, "/signal") == 9);
+  }
+}
+
+TEST_CASE("a command that cannot be started is spawn_failed", "[process][exec]") {
+  auto const dir    = tree{};
+  auto const broken = dir.root() / "broken";
+  std::ofstream{broken} << "";
+  ::chmod(broken.c_str(), 0755);
+  auto const result =
+      run(R"({"argv":[)" + quote(broken.string()) + "]}", grant(dir.worktree(), {}, "600000", "1048576", {broken.string()}));
+  refused(result, "spawn_failed");
+}
+
+TEST_CASE("a cancelled call fails with cancelled, which is not retryable", "[process][exec]") {
+  auto const dir        = tree{};
+  auto const capability = centurion::process::exec::make_capability();
+
+  SECTION("before it starts") {
+    auto source = std::stop_source{};
+    source.request_stop();
+    auto const seen = invoke(*capability, input({"--out", "no"}), grant(dir.worktree()), source.get_token());
+    refused(*seen.outcome_, "cancelled");
+  }
+  SECTION("while the command runs") {
+    auto       source    = std::stop_source{};
+    auto       canceller = std::jthread{[&] {
+      std::this_thread::sleep_for(300ms);
+      source.request_stop();
+    }};
+    auto const started   = std::chrono::steady_clock::now();
+    auto const seen      = invoke(*capability, input({"--sleep", "20000"}), grant(dir.worktree()), source.get_token());
+    refused(*seen.outcome_, "cancelled");
+    CHECK(std::chrono::steady_clock::now() - started < 10s);
+  }
+}
+
+TEST_CASE("the call resumes on the caller's executor, and the supervisor runs off it", "[process][exec]") {
+  auto const dir        = tree{};
+  auto const capability = centurion::process::exec::make_capability();
+  auto const seen       = invoke(*capability, input({"--sleep", "100"}), grant(dir.worktree()));
+  REQUIRE(seen.outcome_->has_value());
+  CHECK(seen.before_ == seen.after_);
+  CHECK(seen.before_ != std::this_thread::get_id());
+
+  // A slow command does not hold the caller: a second task on the same executor makes progress while it runs.
+  auto const data   = json::document::parse(input({"--sleep", "500"}));
+  auto const limits = json::document::parse(grant(dir.worktree()));
+  REQUIRE(data.has_value());
+  REQUIRE(limits.has_value());
+  auto caller  = async::thread_executor{};
+  auto scope   = async::task_scope{caller};
+  auto ticks   = std::atomic<int>{};
+  auto running = std::atomic<bool>{true};
+  auto slow    = [&]() -> async::task<void> {
+    auto const result = co_await capability->call(cap::capability_context{}, data->root(), limits->root());
+    CHECK(result.has_value());
+    running = false;
+  };
+  auto tick = [&]() -> async::task<void> {
+    while (running) {
+      ++ticks;
+      co_await async::sleep_for(20ms);
+    }
+  };
+  REQUIRE(scope.spawn(slow()));
+  REQUIRE(scope.spawn(tick()));
+  REQUIRE(scope.join().failures_.empty());
+  CHECK(ticks.load() >= 5);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The root run's own worktree, `worktree: {"root_run": true, "repository": ...}` (ADR-0091 section 1).
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// A repository and the linked work trees of it that tests lay out the way `git worktree add` does, without git.
+class linked_repository {
+  fs::path _repository;
+
+public:
+  explicit linked_repository(fs::path const& repository) : _repository(repository) {
+    fs::create_directories(_repository / ".git/worktrees");
+  }
+  [[nodiscard]] auto repository() const -> fs::path const& {
+    return _repository;
+  }
+  /// Makes the work tree @p top with its admin directory @p name: the `.git` file, `commondir` and the back pointer.
+  auto add(fs::path const& top, std::string const& name) const -> void {
+    auto const admin = _repository / ".git/worktrees" / name;
+    fs::create_directories(admin);
+    fs::create_directories(top);
+    std::ofstream{top / ".git"} << "gitdir: " << admin.string() << '\n';
+    std::ofstream{admin / "commondir"} << "../..\n";
+    std::ofstream{admin / "gitdir"} << (top / ".git").string() << '\n';
+  }
+};
+
+/// A grant of the fixture in the root run's own worktree of @p repository.
+auto root_run_grant(fs::path const& repository) -> std::string {
+  return std::format(
+      R"({{"worktree":{{"root_run":true,"repository":{}}},"programs":{},"max_deadline_ms":600000,"max_output_bytes":1048576}})",
+      quote(repository.string()), list({std::string{fixture}}));
+}
+
+constexpr auto first_run  = std::string_view{"11111111-1111-4111-8111-111111111111"};
+constexpr auto second_run = std::string_view{"22222222-2222-4222-8222-222222222222"};
+
+/// A capability whose resolver is a table from root run to path, and the ids it was asked for.
+struct resolving {
+  std::map<std::string, fs::path, std::less<>> paths_;
+  std::vector<std::string>                     asked_;
+  std::shared_ptr<cap::capability>             capability_ = centurion::process::exec::make_capability(
+      {.worktree_for_root_run_ = [this](std::string_view id) -> std::optional<fs::path> {
+        asked_.emplace_back(id);
+        auto const found = paths_.find(id);
+        return found == paths_.end() ? std::nullopt : std::optional{found->second};
+      }});
+  resolving()                                    = default;
+  resolving(resolving const&)                    = delete;
+  auto operator=(resolving const&) -> resolving& = delete;
+
+  auto call(std::string_view root_run, std::string const& limits, std::vector<std::string> const& flags = {"--print-cwd"}) const
+      -> cap::call_outcome {
+    return std::move(*invoke(*capability_, input(flags), limits, {}, {}, std::string{root_run}).outcome_);
+  }
+};
+
+} // namespace
+
+TEST_CASE("a root-run worktree is resolved for each call by the calling root run", "[process][exec][worktree]") {
+  auto const dir  = tree{};
+  auto const repo = linked_repository{dir.root() / "repo"};
+  auto       host = resolving{};
+  auto const wt1  = dir.root() / "state/one";
+  auto const wt2  = dir.root() / "state/two";
+  repo.add(wt1, "one");
+  repo.add(wt2, "two");
+  host.paths_[std::string{first_run}]  = wt1;
+  host.paths_[std::string{second_run}] = wt2;
+  auto const limits                    = root_run_grant(repo.repository());
+
+  // One grant, two root runs: each command runs in the worktree of the run that asked, and in a subdirectory of it.
+  fs::create_directories(wt2 / "sub");
+  auto const one = host.call(first_run, limits);
+  REQUIRE(one.has_value());
+  CHECK(text(*one, "stdout") == wt1.string() + "\n");
+  auto const two = host.call(second_run, limits);
+  REQUIRE(two.has_value());
+  CHECK(text(*two, "stdout") == wt2.string() + "\n");
+  auto const sub = std::move(
+      *invoke(*host.capability_, input({"--print-cwd"}, R"("cwd":"sub")"), limits, {}, {}, std::string{second_run}).outcome_);
+  REQUIRE(sub.has_value());
+  CHECK(text(*sub, "stdout") == (wt2 / "sub").string() + "\n");
+  CHECK(host.asked_ == std::vector<std::string>{std::string{first_run}, std::string{second_run}, std::string{second_run}});
+
+  // The cwd rules still hold inside it.
+  refused(
+      std::move(
+          *invoke(*host.capability_, input({"--print-cwd"}, R"("cwd":"..")"), limits, {}, {}, std::string{first_run}).outcome_),
+      "cwd_outside_worktree");
+}
+
+TEST_CASE("a root-run worktree that does not exist yet is worktree_missing, and then is found once made",
+          "[process][exec][worktree]") {
+  auto const dir    = tree{};
+  auto const repo   = linked_repository{dir.root() / "repo"};
+  auto       host   = resolving{};
+  auto const limits = root_run_grant(repo.repository());
+  auto const wt     = dir.root() / "state/one";
+
+  // No resolver entry (a runtime that cannot name one), then a name for a directory the first agent call has not made.
+  refused(host.call(first_run, limits), "worktree_missing");
+  host.paths_[std::string{first_run}] = wt;
+  refused(host.call(first_run, limits), "worktree_missing");
+  repo.add(wt, "one");
+  auto const found = host.call(first_run, limits);
+  REQUIRE(found.has_value());
+  CHECK(text(*found, "stdout") == wt.string() + "\n");
+
+  // A capability built without a resolver never finds one.
+  auto const bare = centurion::process::exec::make_capability();
+  refused(std::move(*invoke(*bare, input({"--print-cwd"}), limits, {}, {}, std::string{first_run}).outcome_), "worktree_missing");
+}
+
+TEST_CASE("a root-run worktree that is not a work tree of the repository is worktree_mismatch", "[process][exec][worktree]") {
+  auto const dir    = tree{};
+  auto const repo   = linked_repository{dir.root() / "repo"};
+  auto const other  = linked_repository{dir.root() / "other"};
+  auto       host   = resolving{};
+  auto const limits = root_run_grant(repo.repository());
+  auto const wt     = dir.root() / "state/one";
+  repo.add(wt, "one");
+  host.paths_[std::string{first_run}] = wt;
+  REQUIRE(host.call(first_run, limits).has_value());
+
+  SECTION("a symlink to a filesystem root") {
+    fs::remove_all(wt);
+    fs::create_symlink("/", wt);
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a symlink to another real directory, even a work tree of the repository") {
+    auto const real = dir.root() / "state/real";
+    repo.add(real, "real");
+    fs::remove_all(wt);
+    fs::create_symlink(real, wt);
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a .git file rewritten to another repository's gitdir") {
+    other.add(dir.root() / "state/elsewhere", "one");
+    std::ofstream{wt / ".git", std::ios::trunc} << "gitdir: " << (other.repository() / ".git/worktrees/one").string() << '\n';
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a .git file rewritten to the admin directory of another work tree of the same repository") {
+    repo.add(dir.root() / "state/two", "two");
+    std::ofstream{wt / ".git", std::ios::trunc} << "gitdir: " << (repo.repository() / ".git/worktrees/two").string() << '\n';
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a .git file whose admin directory points elsewhere in its commondir") {
+    std::ofstream{repo.repository() / ".git/worktrees/one/commondir", std::ios::trunc} << other.repository().string() + "/.git\n";
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a .git file that is not a gitdir pointer, and a .git directory of its own") {
+    std::ofstream{wt / ".git", std::ios::trunc} << "not a pointer\n";
+    refused(host.call(first_run, limits), "worktree_mismatch");
+    fs::remove(wt / ".git");
+    fs::create_directories(wt / ".git");
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a directory that was never a work tree") {
+    host.paths_[std::string{second_run}] = dir.root() / "wt";
+    refused(host.call(second_run, limits), "worktree_mismatch");
+  }
+}
