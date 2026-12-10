@@ -226,6 +226,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0088 — The workflow library: agent, parallel, phase and log over the agent activity and child runs](0088-the-workflow-library.md) (proposed; ratification pending)
 - [0089 — Gates, steering and the recorded workspace snapshot](0089-gates-steering-and-the-workspace-snapshot.md) (proposed; ratification pending)
 - [0091 — The delivery chain: conductor, stage workflows and their host contracts](0091-the-delivery-chain.md) (proposed; ratification pending)
+- [0092 — Spec annotations and the spec revision loop](0092-spec-annotations-and-the-revision-loop.md) (proposed; ratification pending)
 - [0093 — Centurion's store and the plan table](0093-centurions-store-and-the-plan-table.md) (proposed; ratification pending)
 - [0094 — Gates, answers and steering notes in Centurion's store, and the store's read path](0094-gates-answers-and-steering-in-the-store.md) (proposed; ratification pending)
 - [0095 — Workspace snapshots in Centurion's store](0095-workspace-snapshots-in-the-store.md) (proposed; ratification pending)
