@@ -26,6 +26,24 @@ local response = workflow.interact(key, json.encode({ version = 1, type = "quest
 '''
 CMDS = '''auto sent = signal_send{.name_ = "centurion.steer", .payload_json_ = *payload};
 '''
+DELIVERY_LIBRARY = '''-- A plan is data, a tool a plan names is a word in a comment only.
+local delivery = {}
+delivery.PLAN_BUNDLE = "centurion-delivery-plan@1"
+delivery.REVIEW_ACTOR = "centurion-delivery-review@1"
+return delivery
+'''
+CONDUCTOR = '''-- A spec gate, a plan gate and a comment about a tool, in comments only.
+local COMMIT_ACTIVITY = "centurion.commit@1"
+local function run_stage(name, bundle, request)
+  local group = "stage-" .. stage_number
+  workflow.children(group, { workflow = bundle })
+end
+local function commit_document() return call("commit.document", COMMIT_ACTIVITY, {}, 3) end
+local function record_plan(revision, plan) return record("record-r" .. revision .. ".store", "plan", tostring(revision), plan, "the plan", "") end
+local spec = stage("spec", "centurion-delivery-spec@1", {}, {})
+local made = stage("plan", "centurion-delivery-plan@1", {}, {})
+call("acceptance.r" .. round .. "." .. index, CHECK_ACTIVITY, { name = check.name }, 1)
+'''
 STORE = '''/// Nothing here attaches the engine's file or calls the engine's migrator.
 import centurion.engine.store.sqlite;
 '''
@@ -42,6 +60,8 @@ def fixture(root: Path) -> None:
     write(root, "src/host/host.cpp", HOST)
     write(root, "lua/workflow.lua", WORKFLOW)
     write(root, "src/cmds/centurion/gates.cpp", CMDS)
+    write(root, "lua/delivery.lua", DELIVERY_LIBRARY)
+    write(root, "plugins/centurion/delivery/conductor/main.lua", CONDUCTOR)
     write(root, "src/store/store.cpp", STORE)
     write(root, "migrations/0001_gates.up.sql", SQL)
 
@@ -122,6 +142,49 @@ class BoundaryTest(unittest.TestCase):
                      'if (row.payload_json_ == "{}") {}\n'):
             found = self.check(lambda r, text=text: write(r, "src/cmds/centurion/gates.cpp", CMDS + text))
             self.assertEqual([line.split("\t")[0] for line in found], ["cmds"], text)
+
+    def delivery(self, text: str, path: str = "plugins/centurion/delivery/conductor/main.lua") -> list[str]:
+        return self.check(lambda r: write(r, path, text))
+
+    def test_delivery_activity_key_with_a_forbidden_word(self):
+        for key in ('"commit.spec"', '"plan-r" .. revision .. ".store"', '"tool." .. n', '"token-" .. n .. ".record"'):
+            found = self.delivery(CONDUCTOR + f"local x = call({key}, COMMIT_ACTIVITY, {{}}, 3)\n")
+            self.assertEqual(len(found), 1, key)
+            self.assertEqual(found[0].split("\t")[0], "vocabulary", key)
+
+    def test_delivery_record_key_and_try_activity_key(self):
+        found = self.delivery(CONDUCTOR + 'local x = record("spec-r" .. n .. ".store", "plan", "1", {}, "x", "")\n')
+        self.assertIn('"spec"', found[0])
+        found = self.delivery(CONDUCTOR + 'local y = workflow.try_activity("plan.store", STORE_ACTIVITY, "{}", {})\n')
+        self.assertIn('"plan"', found[0])
+
+    def test_delivery_child_group_name_with_a_forbidden_word(self):
+        found = self.delivery(CONDUCTOR + 'local group = "stage-" .. stage_number .. "-" .. name .. "-plan"\n')
+        self.assertIn('"plan"', found[0])
+        found = self.delivery(CONDUCTOR + 'workflow.children("stage-spec", { workflow = bundle })\n')
+        self.assertIn('"spec"', found[0])
+
+    def test_delivery_bundle_constant_and_bundle_names(self):
+        found = self.delivery(DELIVERY_LIBRARY + 'delivery.REVIEW_BUNDLE = "centurion-delivery-comment@1"\n',
+                              "lua/delivery.lua")
+        self.assertEqual(len(found), 1)
+        self.assertIn('"comment"', found[0])
+        found = self.delivery(CONDUCTOR + 'local x = stage("tool", "centurion-delivery-tool@1", {}, {})\n')
+        self.assertIn('"tool"', found[0])
+
+    def test_the_two_bundle_names_the_owner_has_not_ruled_on_are_accepted(self):
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.delivery(CONDUCTOR + 'local s = stage("spec", "centurion-delivery-spec@2", {}, {})\n'), [])
+
+    def test_a_delivery_bundle_manifest_name_is_checked(self):
+        found = self.check(lambda r: write(r, "plugins/centurion/delivery/token/bundle.json",
+                                           '{"name": "centurion-delivery-token", "version": 1}\n'))
+        self.assertIn('"token"', found[0])
+        self.assertEqual(self.check(lambda r: write(r, "plugins/centurion/delivery/plan/bundle.json",
+                                                    '{"name": "centurion-delivery-plan", "version": 1}\n')), [])
+
+    def test_words_in_a_delivery_comment_or_in_a_record_kind_are_not_keys(self):
+        self.assertEqual(self.delivery(CONDUCTOR + '-- call("commit.spec", x)\nlocal k = record("record-r1.store", "plan", "1", {})\n'), [])
 
     def test_main_exit_codes(self):
         with TemporaryDirectory() as directory:

@@ -119,6 +119,18 @@ auto has(json::document const& document, std::string_view pointer) -> bool {
   return document.root().at_pointer(pointer).has_value();
 }
 
+/// The run's log lines in the engine's record of it, as one text: the lines of a finished run's result, or of a failed run's
+/// error.
+auto log_lines(json::document const& document) -> std::string {
+  auto text = std::string{};
+  for (auto const* base : {"/result/logs", "/error/logs"}) {
+    for (auto index = 0; has(document, std::format("{}/{}", base, index)); ++index) {
+      text += string_at(document, std::format("{}/{}", base, index)) + '\n';
+    }
+  }
+  return text;
+}
+
 auto count_of(std::string const& haystack, std::string_view needle) -> std::size_t {
   auto count = std::size_t{};
   for (auto at = haystack.find(needle); at != std::string::npos; at = haystack.find(needle, at + needle.size())) {
@@ -403,8 +415,42 @@ public:
     return advance(run);
   }
 
+  /// The reason recorded in Centurion's store for the answer to gate @p name, as `gate list --json` prints it.
+  [[nodiscard]] auto gate_reason(std::string const& run, std::string_view name) const -> std::string {
+    auto const listed = cli({"--json", "gate", "list", run});
+    INFO(listed.out_ << listed.err_);
+    REQUIRE(listed.code_ == 0);
+    auto const rows = parse(listed.out_);
+    for (auto index = 0; has(rows, std::format("/gates/{}/name", index)); ++index) {
+      if (string_at(rows, std::format("/gates/{}/name", index)) == name) {
+        return string_at(rows, std::format("/gates/{}/settlement/reason", index));
+      }
+    }
+    FAIL("no gate " << name);
+    return {};
+  }
+
   /// The recorded capability calls of the last run and of every run under it, as `run effects --json` prints them.
   [[nodiscard]] auto effects() const -> std::string {
+    return per_run("effects");
+  }
+
+  /// The event histories of the last run and of every run under it, as `run history --json` prints them: the keys, the child
+  /// group names and the log lines the engine stored.
+  [[nodiscard]] auto histories() const -> std::string {
+    return per_run("history");
+  }
+
+  /// What the engine records of the run, as `run show --json` prints it: its status, its result or its failure, and the log
+  /// lines in them. A reader that reads the record of an application's data reads it here, so the data must not be here.
+  [[nodiscard]] auto engine_record(std::string const& run) const -> std::string {
+    auto const shown = cli({"--json", "run", "show", run});
+    INFO(shown.out_ << shown.err_);
+    REQUIRE(shown.code_ == 0);
+    return shown.out_;
+  }
+
+  [[nodiscard]] auto per_run(std::string const& command) const -> std::string {
     auto const listed = cli({"--json", "run", "list", "--all"});
     REQUIRE(listed.code_ == 0);
     auto const rows = parse(listed.out_);
@@ -419,7 +465,7 @@ public:
       if (*root != last_run_) {
         continue;
       }
-      auto const shown = cli({"--json", "run", "effects", string_at(rows, std::format("/{}/id", index))});
+      auto const shown = cli({"--json", "run", command, string_at(rows, std::format("/{}/id", index))});
       INFO(shown.out_ << shown.err_);
       REQUIRE(shown.code_ == 0);
       text += shown.out_;
@@ -856,13 +902,35 @@ TEST_CASE("when the rounds run out the chain escalates, and approve presents the
   CHECK(body.starts_with("## Escalated: the chain did not accept this change"));
   CHECK(body.contains("- failed step: r1/one"));
   CHECK(body.contains("- failing check: files-exist"));
+  // The engine's log lines of the run say what the decide stage did and not why: the reason is in Centurion's store.
+  auto const lines = log_lines(finished);
+  CHECK(lines.contains("round 2: escalate"));
+  CHECK_FALSE(lines.contains("ends with"));
+  CHECK_FALSE(lines.contains("failed after its fix rounds"));
   // Only the specification was committed: no step passed.
   CHECK(space.git("log --format=%s feat/chain") == "docs: add the specification\ninit");
   check_no_network_git(space.effects());
 #endif
 }
 
-TEST_CASE("a rejected escalation ends the run with its reason", "[delivery][chain][escalate]") {
+TEST_CASE("the keys and group names the engine stores for the chain hold no boundary word", "[delivery][chain][boundary]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("happy")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  static_cast<void>(space.only_gate(run, "pr"));
+  auto const kept = space.histories() + space.effects();
+  // The stage groups are numbered and the records and commits are named for what they hold, not for the application's words.
+  CHECK(kept.contains("stage-1"));
+  for (auto const* key : {"stage-1-spec", "stage-2-plan", "commit.spec", "plan-r1.store"}) {
+    CAPTURE(key);
+    CHECK_FALSE(kept.contains(key));
+  }
+#endif
+}
+
+TEST_CASE("a rejected escalation ends the run, and its reason stays in the store", "[delivery][chain][escalate]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
   auto const run   = string_at(space.start(conductor_input("broken-forever", R"(,"max_rounds":1)")), "/id");
@@ -872,24 +940,32 @@ TEST_CASE("a rejected escalation ends the run with its reason", "[delivery][chai
   auto const ended = space.answer(run, "escalate", false, "not worth a branch");
   REQUIRE(status_of(ended) == "failed");
   CHECK(string_at(ended, "/error/code") == "escalation_rejected");
-  CHECK(string_at(ended, "/error/message").contains("not worth a branch"));
+  // The reason is the person's, kept in Centurion's store; the engine's failure record names the gate and where to read it.
+  CHECK_FALSE(space.engine_record(run).contains("not worth a branch"));
+  CHECK(string_at(ended, "/error/message").contains("centurion gate list"));
+  // Nor does the decision's own reason reach the engine's failure record or its log lines.
+  CHECK_FALSE(space.engine_record(run).contains("ends with"));
+  CHECK(space.gate_reason(run, "escalate") == "not worth a branch");
 #endif
 }
 
-TEST_CASE("a rejected spec gate ends the run with the reason and commits nothing", "[delivery][chain][gates]") {
+TEST_CASE("a rejected spec gate ends the run, keeps its reason in the store and commits nothing", "[delivery][chain][gates]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
   auto const run   = string_at(space.start(conductor_input("happy")), "/id");
   auto const ended = space.answer(run, "spec", false, "the spec misses the error cases");
   REQUIRE(status_of(ended) == "failed");
   CHECK(string_at(ended, "/error/code") == "spec_rejected");
-  CHECK(string_at(ended, "/error/message").contains("the spec misses the error cases"));
+  CHECK_FALSE(space.engine_record(run).contains("the spec misses the error cases"));
+  CHECK(string_at(ended, "/error/message").contains("centurion gate list"));
+  CHECK(space.gate_reason(run, "spec") == "the spec misses the error cases");
   CHECK(space.git("rev-list --count --all") == "1");
   CHECK(space.logged("[stage:plan]") == 0);
 #endif
 }
 
-TEST_CASE("a rejected plan gate and a rejected pr gate end the run with their reasons", "[delivery][chain][gates]") {
+TEST_CASE("a rejected plan gate and a rejected pr gate end the run, and their reasons stay in the store",
+          "[delivery][chain][gates]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   {
     auto const space = chain_bench{};
@@ -898,7 +974,9 @@ TEST_CASE("a rejected plan gate and a rejected pr gate end the run with their re
     auto const ended = space.answer(run, "plan", false, "too many steps");
     REQUIRE(status_of(ended) == "failed");
     CHECK(string_at(ended, "/error/code") == "plan_rejected");
-    CHECK(string_at(ended, "/error/message").contains("too many steps"));
+    CHECK_FALSE(space.engine_record(run).contains("too many steps"));
+    CHECK(string_at(ended, "/error/message").contains("centurion gate list"));
+    CHECK(space.gate_reason(run, "plan") == "too many steps");
     CHECK(space.logged("[stage:build]") == 0);
   }
   {
@@ -909,7 +987,9 @@ TEST_CASE("a rejected plan gate and a rejected pr gate end the run with their re
     auto const ended = space.answer(run, "pr", false, "needs a squash first");
     REQUIRE(status_of(ended) == "failed");
     CHECK(string_at(ended, "/error/code") == "pr_rejected");
-    CHECK(string_at(ended, "/error/message").contains("needs a squash first"));
+    CHECK_FALSE(space.engine_record(run).contains("needs a squash first"));
+    CHECK(string_at(ended, "/error/message").contains("centurion gate list"));
+    CHECK(space.gate_reason(run, "pr") == "needs a squash first");
     // The branch stays for the person.
     CHECK(space.git("rev-list --count feat/chain") == "4");
   }
