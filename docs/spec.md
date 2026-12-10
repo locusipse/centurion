@@ -1085,7 +1085,7 @@ store key, before it asks the `plan` gate; a re-plan is a new revision. The cond
 the plan digest (cut at 12 KiB, naming `centurion plan show <run> --revision R` when it is cut) and a line
 `Recorded as plan revision R of run <run>: centurion plan show <run> --revision R`, so the person reads the full plan from the
 store with [`plan show`](#plan-show). The plan also sits in the plan stage's result, in the store activity's input and in the
-effect log's call record: those are by-products of the engine, and nothing in Centurion reads them. The write is one attempt
+effect log's call record: those are by-products of the engine, and no Centurion reader reads them. The write is one attempt
 inside the plan stage's reserved bounds (`delivery.STORE_ATTEMPTS`, 1), so every revision reserves it, and it costs no USD.
 Every gate reserves `delivery.GATE_ATTEMPTS` (4) attempts for its store calls ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md) section 8):
 the spec and plan stages include the gate that follows them in their bounds (5 + 4 and 6 + 4 attempts, plus 2 for the steering drain before each), and the escalate and pr gates,

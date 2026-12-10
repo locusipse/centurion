@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Check the boundary between centurion-engine and Centurion, the application layer.
+
+The owner's rule (ADR-0084, ADR-0093, ADR-0094): the engine carries ids and opaque payloads only, and
+Centurion's application data lives in Centurion's own store. Three classes of finding enforce it:
+
+  store       src/store and migrations/ name ATTACH, the engine's migrator (`engine::migrate`,
+              `engine::store::migrate`, `import centurion.engine.store;`) or an engine table, so the store would
+              read or change the engine's file.
+  vocabulary  a registration the engine sees (an activity, a capability, a signal, a bundle or module name, an
+              interaction's type or prompt) contains plan, spec, comment, annotation, model, prompt, token or tool.
+              The registrations are the strings in the host's C++ (host.cpp and the capability files) and the
+              registration constants and workflow-call literals in lua/workflow.lua.
+  cmds        src/cmds parses the gate marker `[gate ` or reads a signal payload (steering notes are read from the
+              store, never from a payload).
+
+Usage:
+  scripts/check-boundary.py [--root DIR]    check a checkout (default: this one); exit 1 on a finding
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+FORBIDDEN_WORDS = ("plan", "spec", "comment", "annotation", "model", "prompt", "token", "tool")
+
+# Engine tables, for a checkout whose engine submodule is absent. The check also reads every `CREATE TABLE` of the
+# engine's own migrations when `extern/centurion-engine` is present, so a table a pin bump adds is caught.
+FALLBACK_ENGINE_TABLES = (
+    "workflow_runs", "workflow_events", "workflow_signals", "workflow_signal_waits", "workflow_definitions",
+    "workflow_bundles", "workflow_child_groups", "workflow_child_items", "activities", "activity_attempts",
+    "activity_contracts", "activity_effect_records", "capability_calls", "interactions", "durable_timers",
+    "run_owners", "run_control_outcomes", "engine_requests", "run_capability_grants", "_engine_migrations",
+)
+
+STORE_FORBIDDEN = (
+    ("ATTACH", re.compile(r"\b(?:ATTACH|DETACH)\b", re.IGNORECASE)),
+    ("engine::migrate", re.compile(r"engine::(?:store::)?migrate\b")),
+    ("an import of the engine's store module", re.compile(r"\bimport\s+centurion\.engine\.store\s*;")),
+)
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def source_files(directory: Path, suffixes: tuple[str, ...], skip_tests: bool = False) -> list[Path]:
+    if not directory.is_dir():
+        return []
+    found = []
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file() or path.suffix not in suffixes:
+            continue
+        if skip_tests and (path.name.endswith(".t.cpp") or "testdata" in path.parts):
+            continue
+        found.append(path)
+    return found
+
+
+def lines_matching(path: Path, pattern: re.Pattern[str]):
+    for number, line in enumerate(read(path).splitlines(), 1):
+        match = pattern.search(line)
+        if match:
+            yield number, match
+
+
+def engine_tables(root: Path) -> set[str]:
+    tables = set(FALLBACK_ENGINE_TABLES)
+    migrations = root / "extern" / "centurion-engine" / "migrations"
+    if migrations.is_dir():
+        for path in migrations.glob("*.up.sql"):
+            for name in re.findall(r"create\s+table\s+(?:if\s+not\s+exists\s+)?(\w+)", read(path), re.IGNORECASE):
+                if not name.endswith("_rebuilt"):
+                    tables.add(name)
+    return tables
+
+
+def check_store(root: Path) -> list[str]:
+    findings = []
+    files = source_files(root / "src" / "store", (".cpp", ".cppm"), skip_tests=True)
+    files += source_files(root / "migrations", (".sql",))
+    names = sorted(engine_tables(root), key=len, reverse=True)
+    table_pattern = re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b", re.IGNORECASE)
+    for path in files:
+        rel = path.relative_to(root)
+        for label, pattern in STORE_FORBIDDEN:
+            for number, _ in lines_matching(path, pattern):
+                findings.append(f"store\t{rel}:{number}\tnames {label}")
+        for number, match in lines_matching(path, table_pattern):
+            findings.append(f"store\t{rel}:{number}\tnames the engine table {match.group(1)}")
+    return findings
+
+
+def forbidden_in(text: str) -> list[str]:
+    """The forbidden words in a registration string, as whole words (a plural counts) split on punctuation."""
+    found = []
+    for token in re.split(r"[^A-Za-z0-9]+", text):
+        word = token.lower()
+        for banned in FORBIDDEN_WORDS:
+            if word in (banned, banned + "s") and banned not in found:
+                found.append(banned)
+    return found
+
+
+HOST_STRINGS = (
+    re.compile(r"\.(?:namespace_|name_)\s*=\s*\"([^\"]*)\""),
+    re.compile(r"capability\.call\(\"([^\"]*)\""),
+    re.compile(r"capability_\s*==\s*\"([^\"]*)\""),
+    re.compile(r"(?:capability_name|implementation)\s*=\s*\"([^\"]*)\""),
+    re.compile(r"\b\w*_module\s*=\s*std::string_view\{\"([^\"]*)\"\}"),
+)
+
+LUA_CONSTANT = re.compile(r"^\s*(?:local\s+)?(?:wf\.)?[A-Z][A-Z0-9_]*(?:ACTIVITY|BUNDLE|SIGNAL|PREFIX)\s*=\s*\"([^\"]*)\"")
+LUA_CALL = re.compile(r"\bworkflow\.(?:interact|receive|signal|try_activity|activity|child\w*|require)\b")
+LUA_LITERAL = re.compile(r"\"([^\"]*)\"")
+
+
+def strip_lua_comment(line: str) -> str:
+    """The code of a Lua line: everything before a `--` that is not inside a double-quoted string."""
+    quoted = False
+    for index, char in enumerate(line):
+        if char == '"' and (index == 0 or line[index - 1] != "\\"):
+            quoted = not quoted
+        elif char == "-" and not quoted and line.startswith("--", index):
+            return line[:index]
+    return line
+
+
+def check_vocabulary(root: Path) -> list[str]:
+    findings = []
+
+    def flag(rel: Path, number: int, value: str) -> None:
+        for word in forbidden_in(value):
+            findings.append(f"vocabulary\t{rel}:{number}\tthe registration \"{value}\" contains \"{word}\"")
+
+    for path in source_files(root / "src" / "host", (".cpp", ".cppm"), skip_tests=True):
+        for number, line in enumerate(read(path).splitlines(), 1):
+            for pattern in HOST_STRINGS:
+                for value in pattern.findall(line):
+                    flag(path.relative_to(root), number, value)
+    workflow = root / "lua" / "workflow.lua"
+    if workflow.is_file():
+        for number, line in enumerate(read(workflow).splitlines(), 1):
+            code = strip_lua_comment(line)
+            constant = LUA_CONSTANT.match(code)
+            if constant:
+                flag(workflow.relative_to(root), number, constant.group(1))
+            if LUA_CALL.search(code):
+                for value in LUA_LITERAL.findall(code):
+                    flag(workflow.relative_to(root), number, value)
+    return findings
+
+
+CMDS_GATE_MARKER = re.compile(r"\[gate ")
+CMDS_PAYLOAD_READ = re.compile(r"\bpayload_json_\b(?!\s*=(?!=))|[\"']payload[\"']")
+
+
+def check_cmds(root: Path) -> list[str]:
+    findings = []
+    for path in source_files(root / "src" / "cmds", (".cpp", ".cppm"), skip_tests=True):
+        rel = path.relative_to(root)
+        for number, _ in lines_matching(path, CMDS_GATE_MARKER):
+            findings.append(f"cmds\t{rel}:{number}\tmentions the gate prompt marker `[gate `")
+        for number, _ in lines_matching(path, CMDS_PAYLOAD_READ):
+            findings.append(f"cmds\t{rel}:{number}\treads a signal payload")
+    return findings
+
+
+def check(root: Path) -> list[str]:
+    return check_store(root) + check_vocabulary(root) + check_cmds(root)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    arguments = parser.parse_args(argv)
+    findings = check(arguments.root)
+    for finding in findings:
+        print(finding)
+    if findings:
+        print(f"boundary: {len(findings)} finding(s)", file=sys.stderr)
+        return 1
+    print("boundary: the store, the registrations and the commands keep the engine boundary")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

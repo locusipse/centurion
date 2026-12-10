@@ -297,3 +297,27 @@ For the owner to decide before this ADR is accepted:
    be deleted.
 8. How Explorer migrates from `run.effects` and the prompt regex to
    `gate list --json`.
+
+Found by the boundary check (`scripts/check-boundary.py`, which runs in `make test`;
+see [architecture](../architecture.md#boundary-with-the-engine)):
+
+9. The check covers names, not opaque content. It finds no violation in the
+   store, its migrations, the host's registrations, `lua/workflow.lua` or
+   `src/cmds`. It cannot see what the engine holds as opaque JSON: the record
+   kinds in a bundle's grant (`records: ["plan", ...]`), the `record` and `key`
+   of each `store.put` and `store.read` input (activity keys such as
+   `plan-r1.store`) and the agent calls' prompts and models in their inputs. These
+   are inputs and grants the engine stores without reading them, so they are
+   by-products and not registrations; whether the owner wants the grant's
+   record kinds to be opaque too (for example numbered or hashed) is open.
+10. The delivery bundles are registered with the names
+    `centurion-delivery-spec` and `centurion-delivery-plan` (installed beside the
+    conductor), which the engine stores as bundle names. The check does not cover
+    bundle names, which are the plugin's, not the host's. Renaming them is a
+    plugin change with its own migration for installed bundles, left to the owner.
+11. The check is a set of line patterns, not a parser: it finds the registrations
+    by the shapes the host and `workflow.lua` use today (`.name_ =`,
+    `capability.call("...")`, the `*_ACTIVITY`, `*_BUNDLE`, `*_SIGNAL` and
+    `*_PREFIX` constants, the string literals of a `workflow.*` call). A
+    registration written in another shape escapes it until the pattern is
+    extended; its self-test plants each shape it knows.

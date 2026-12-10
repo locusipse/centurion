@@ -93,10 +93,21 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
 
 ## Rules
 
-- **Engine boundary.** The engine never learns the words model, prompt,
-  token or tool. A feature an application with no AI in it could not use
-  belongs here, not in the engine. A feature Centurion needs from the engine
-  lands there first, then the pin moves here in its own change.
+- **Engine boundary.** The engine never learns the words plan, spec,
+  comment, annotation, model, prompt, token or tool. A feature an application
+  with no AI in it could not use belongs here, not in the engine. A feature
+  Centurion needs from the engine lands there first, then the pin moves here in
+  its own change. Application data (plans, gates and their answers, steering
+  notes, snapshots, delivery records) lives in Centurion's own store
+  ([ADR-0084](docs/adr/0084-centurion-keeps-its-own-store.md)): the engine
+  carries ids and opaque payloads, and readers read the store.
+  `scripts/check-boundary.py` fails when the store or its migrations name
+  `ATTACH`, the engine's migrator or an engine table, when a registration the
+  engine sees (an activity, capability, signal or interaction prompt in
+  `host.cpp`, the capability files or `lua/workflow.lua`) contains one of those
+  words, or when `src/cmds` parses `[gate ` or reads a signal payload. It runs
+  in `make test` as `centurion.docs.boundary`, with a self-test that plants each
+  violation.
 - **ADR first** for anything that changes Centurion's own contracts: activity
   contracts (model call, tools, sandbox), capabilities and their grants, the
   content-block message format and provider adapters, the run-event stream,
@@ -159,7 +170,7 @@ For the separate authenticated Codex exec qualification, use the [Codex exec gue
 git submodule update --init extern/centurion-engine extern/impulsor
 make -C extern/impulsor git-setup
 make build                    # PRESET=debug|asan|tsan|release, default debug
-make test-all                 # unit and docs tests, discovery, format check, doc lint, SQL lint
+make test-all                 # unit and docs tests (the ADR and engine-boundary checks), discovery, format check, doc lint, SQL lint
 make test PRESET=asan
 make sql-lint                 # SQLFluff (sqlite dialect) over migrations/; part of test-all
 ```

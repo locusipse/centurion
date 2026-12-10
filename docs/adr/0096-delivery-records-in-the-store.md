@@ -135,3 +135,9 @@ For the owner to decide before this ADR is accepted:
 3. Principal scoping of `pr show` and `review show` when no engine is
    reachable (ADR-0094 open point 3).
 4. Closes [ADR-0091](0091-the-delivery-chain.md) open point 21, if accepted.
+5. The boundary check finds no application word in the registrations these
+   records add (they are `store.put` kinds, carried as opaque input). The kinds
+   `pull_request`, `review` and `decision` appear in the conductor's grant as
+   opaque JSON (ADR-0094 open point 9).
+6. The delivery stage bundles keep the names `centurion-delivery-spec` and
+   `centurion-delivery-plan` (ADR-0094 open point 10).

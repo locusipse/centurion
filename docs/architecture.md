@@ -14,8 +14,21 @@ durable workflow engine
 **The engine-boundary test.** If an application with no AI in it (media-vault
 is the standing example) cannot use a feature, the feature belongs in
 Centurion, not the engine. The engine never learns the words model, prompt,
-token or tool. A feature Centurion needs from the engine lands there first,
-with an engine ADR where the engine's guide requires one.
+token or tool, nor plan, spec, comment or annotation: Centurion's application
+data lives in [Centurion's own store](#centurions-store), and the engine carries
+ids and opaque payloads only ([ADR-0084](adr/0084-centurion-keeps-its-own-store.md),
+[ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md)). A feature Centurion
+needs from the engine lands there first, with an engine ADR where the engine's
+guide requires one.
+
+The separation is checked by `scripts/check-boundary.py`, run by `make test` as
+`centurion.docs.boundary` with a self-test that plants each violation. It fails
+when `src/store` or `migrations/` name `ATTACH`, the engine's migrator or an
+engine table; when a registration the engine sees (the activities, capabilities,
+signal and interaction prompt registered in `src/host` and `lua/workflow.lua`)
+contains one of those words; and when `src/cmds` parses the old `[gate ` prompt
+marker or reads a signal payload. What an activity result, a signal or a prompt
+carries into the engine's history is a by-product: the store is the record.
 
 | The engine ships | Centurion implements |
 |---|---|

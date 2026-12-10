@@ -120,3 +120,6 @@ For the owner to decide before this ADR is accepted:
 5. `ROOT` is the root run's identifier. A run id of a child is not resolved to
    its root, so `workspace history CHILD` finds nothing. The reader could walk to
    the root with the engine when it is reachable, as `gate list` does.
+6. The boundary check finds no application word in the capability's registration
+   (`workspace.changes`, `centurion.workspace@1`). The snapshot's `label` and the
+   call `key` are opaque inputs in history (ADR-0094 open point 9).
