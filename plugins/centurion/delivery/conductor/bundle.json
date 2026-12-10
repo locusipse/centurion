@@ -87,6 +87,12 @@
       "limits": {
         "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"
       }
+    },
+    {
+      "capability": "store.document",
+      "limits": {
+        "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"
+      }
     }
   ]
 }
