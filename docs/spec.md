@@ -1224,9 +1224,10 @@ id with no note for this run are logged and skipped. `wf.changes(label)` gives t
 
 ## The delivery chain
 
-Status: the conductor and the stage workflows are built and tested offline; no live run has been made
-([ADR-0091](adr/0091-the-delivery-chain.md), proposed, holds the contracts, the
-bounds and the reasons). The chain turns a task into a branch of reviewed
+Status: the conductor and the stage workflows are built and tested offline, and
+two dogfood sessions ran the chain with a live Claude Code on 2026-12-09
+([ADR-0091](adr/0091-the-delivery-chain.md) section 7, proposed, records them
+and holds the contracts, the bounds and the reasons). The chain turns a task into a branch of reviewed
 commits and a pull-request body, and a person pushes: no stage pushes.
 
 | Piece | What it is | Status |
