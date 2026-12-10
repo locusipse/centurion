@@ -217,7 +217,7 @@ column.
 | What the run was asked to do: task, specification path, branch, limits | `delivery_requests` ([ADR-0096](0096-delivery-records-in-the-store.md) section 4) | The run's input, which also feeds the stages |
 | A gate and its outcome | `gates`, `gate_settlements` ([ADR-0094](0094-gates-answers-and-steering-in-the-store.md)) | The `store.put` inputs in history; the interaction carries a reference and the approve or reject decision |
 | Gate answers and their reasons | `gate_answers` (ADR-0094) | The interaction's answer holds the decision and the answer id; the `store.read` result in the effect log holds the reason |
-| Steering notes | `steering_notes` (ADR-0094) | The `centurion.steer` signal carries the note id only; the `store.read` result in the effect log holds the text |
+| Steering notes | `steering_notes` (ADR-0094) | The `centurion.steer` signal carries the note id only; the `store.read` result in the effect log holds the text, and the conductor passes the notes it read to the build, review and decide stage children as input, so the text is also in their inputs and agent prompts |
 | The workspace snapshot | `workspace_snapshots` ([ADR-0095](0095-workspace-snapshots-in-the-store.md)) | The workspace activity's result, which keeps the full snapshot as `value_` |
 | Review findings and verdicts | `reviews`, `review_findings` (ADR-0096) | The review child's result and the `store.put` input |
 | Decide decisions and rework findings | `decisions` (ADR-0096) | The decide child's result and the `store.put` input |
@@ -227,9 +227,6 @@ column.
 The approve or reject decision and the identifiers are control data and stay
 with the engine. A failed run's failure message holds an end code and the gate
 key, never a reason (ADR-0094 section 4).
-
-The approve or reject decision and the identifiers are control data and stay
-with the engine.
 
 ### 7. Reading
 

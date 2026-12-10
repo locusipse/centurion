@@ -332,9 +332,8 @@ see [architecture](../architecture.md#boundary-with-the-engine)):
    too (for example numbered or hashed) is open.
 10. The delivery bundles are registered with the names
     `centurion-delivery-spec` and `centurion-delivery-plan` (installed beside the
-    conductor), which the engine stores as bundle names. The check does not cover
-    bundle names, which are the plugin's, not the host's. Renaming them is a
-    plugin change with its own migration for installed bundles, left to the owner.
+    conductor), which the engine stores as bundle names. Renaming them is a plugin
+    change with its own migration for installed bundles, left to the owner.
     The check scans the bundles' manifest names and the `centurion-delivery-*`
     names in the conductor and flags a new one with a boundary word; it accepts
     exactly these two by name until the owner rules.
