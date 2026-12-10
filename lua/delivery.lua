@@ -1378,6 +1378,32 @@ function delivery.store_decision(state)
   return value
 end
 
+-- What a person asked the run to do, as the value of the `delivery_request` record (ADR-0096 section 4). @p input is the
+-- conductor's validated input (delivery.conductor_input), defaults included. The two sums of money are whole micro-USD, so the
+-- record holds no fraction.
+function delivery.store_request(input)
+  local function micro_usd(dollars)
+    return math.floor(dollars * 1000000 + 0.5)
+  end
+  local lenses = {}
+  for index, lens in ipairs(input.lenses) do
+    lenses[index] = lens
+  end
+  return {
+    prompt = input.prompt,
+    spec_path = input.spec_path,
+    branch = input.branch,
+    shape_name = input.shape.name,
+    max_rounds = input.max_rounds,
+    fix_rounds = input.fix_rounds,
+    attempt_budget = input.attempt_budget,
+    budget_micro_usd = micro_usd(input.budget_usd),
+    max_call_micro_usd = micro_usd(input.max_call_usd),
+    lenses = array(lenses),
+    block_on_major = input.block_on_major,
+  }
+end
+
 -- The pull request text as the value of the `pull_request` record. `state`: verdict, reason, title, body, branch and head (nil when
 -- no worktree was ever read).
 function delivery.store_pull_request(state)
@@ -1560,9 +1586,13 @@ function delivery.stage_bounds(stage, opts)
     fix_rounds = 1
   end
   if stage == "spec" then
-    -- The stage's own attempt and the conductor's, the steering drain before it and the spec gate that follows it (ADR-0094
-    -- section 8).
-    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.GATE_ATTEMPTS, children = 1 }
+    -- The stage's own attempt and the conductor's, the record of the request that opens the run (ADR-0096 section 4), the
+    -- steering drain before the stage and the spec gate that follows it (ADR-0094 section 8).
+    return {
+      calls = 1,
+      attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.RECORD_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.GATE_ATTEMPTS,
+      children = 1,
+    }
   elseif stage == "plan" then
     -- The stage's own attempt and the conductor's, the steering drain before it, the one that records the plan revision in the
     -- store (ADR-0093), and the plan gate that follows it.

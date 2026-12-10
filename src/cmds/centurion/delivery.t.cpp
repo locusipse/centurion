@@ -250,6 +250,16 @@ public:
   }
   /// The pull requests, reviews and decisions Centurion's store holds under @p run (ADR-0096); empty lists when there is no
   /// store.
+  [[nodiscard]] auto stored_requests(std::string const& run) const -> std::vector<centurion::store::stored_delivery_request> {
+    auto reader = centurion::store::open_reader(store_file(), centurion::store::identity_of(_root / "centurion.db"));
+    REQUIRE(reader.has_value());
+    if (!*reader) {
+      return {};
+    }
+    auto found = centurion::store::list_delivery_requests((*reader)->connection_, run, std::nullopt);
+    REQUIRE(found.has_value());
+    return std::move(*found);
+  }
   [[nodiscard]] auto stored_pull_requests(std::string const& run) const -> std::vector<centurion::store::stored_pull_request> {
     auto reader = centurion::store::open_reader(store_file(), centurion::store::identity_of(_root / "centurion.db"));
     REQUIRE(reader.has_value());
@@ -519,11 +529,12 @@ private:
     if (!_bench.plan_grant_) {
       auto const     file = bundles / "delivery-conductor" / "bundle.json";
       auto           text = read(file);
-      constexpr auto all =
-          std::string_view{R"("records": ["plan", "gate", "gate_settlement", "pull_request", "review", "decision"])"};
+      constexpr auto all  = std::string_view{
+          R"("records": ["plan", "gate", "gate_settlement", "delivery_request", "pull_request", "review", "decision"])"};
       auto const from = text.find(all);
       REQUIRE(from != std::string::npos);
-      text.replace(from, all.size(), R"("records": ["gate", "gate_settlement", "pull_request", "review", "decision"])");
+      text.replace(from, all.size(),
+                   R"("records": ["gate", "gate_settlement", "delivery_request", "pull_request", "review", "decision"])");
       write(file, text);
     }
     copy_bundle(fs::path{CENTURION_TEST_BUNDLES} / "delivery-module", bundles / "delivery-module", repository().string(), _git);
@@ -591,6 +602,28 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
   auto const started = space.start(conductor_input("happy"));
   REQUIRE(status_of(started) == "waiting_user");
   auto const run = string_at(started, "/id");
+
+  // The first thing the run did was to record what it was asked to do, with its limits; `centurion request show` reads it from
+  // the store alone (ADR-0096 section 4).
+  auto const asked = space.stored_requests(run);
+  REQUIRE(asked.size() == 1);
+  CHECK(asked[0].writer_run_id_ == run);
+  CHECK(asked[0].content_.prompt_ == "Add two files. @fake:happy");
+  CHECK(asked[0].content_.spec_path_ == "docs/spec.md");
+  CHECK(asked[0].content_.branch_ == "feat/chain");
+  CHECK(asked[0].content_.shape_name_ == "lightweight");
+  CHECK(asked[0].content_.max_rounds_ == 2);
+  CHECK(asked[0].content_.fix_rounds_ == 1);
+  CHECK(asked[0].content_.attempt_budget_ == 4096);
+  CHECK(asked[0].content_.budget_micro_usd_ == 20'000'000);
+  CHECK(asked[0].content_.max_call_micro_usd_ == 500'000);
+  CHECK(asked[0].content_.lenses_ == std::vector<std::string>{"correctness", "coverage", "risk"});
+  CHECK_FALSE(asked[0].content_.block_on_major_);
+  auto const shown_request = space.cli({"--json", "request", "show", run});
+  INFO(shown_request.err_);
+  REQUIRE(shown_request.code_ == 0);
+  CHECK(shown_request.out_.contains(R"("prompt":"Add two files. @fake:happy")"));
+  CHECK(shown_request.out_.contains(R"("budget_micro_usd":20000000)"));
 
   // The spec gate shows the file; a rejected or an approved answer is the person's. Approve commits the specification.
   auto const spec_gate = space.only_gate(run, "spec");
@@ -708,26 +741,24 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
 #endif
 }
 
-// The store is the record of a gate and of the plan: when it cannot be written the run ends by name before the gate is asked
-// (ADR-0094 section 3). The spec stage has spent by then, and nothing is committed or built.
-TEST_CASE("a conductor that cannot use the store ends the run store_unavailable before its first gate",
+// The store is the record of a gate and of the plan: when it cannot be written the run ends by name before anything is spent
+// (ADR-0096 section 4: the request is the first record). Nothing is committed or built.
+TEST_CASE("a conductor that cannot use the store ends the run store_unavailable before its first agent call",
           "[delivery][chain][store]") {
 #ifdef CENTURION_IMPULSOR_SESSION
-  // Without the grant the conductor itself fails when it records the gate. With a store that cannot be opened the spec stage
-  // fails first: its workspace snapshot is recorded by the capability (ADR-0095), and that call is refused.
-  for (auto const& [name, bench, where] :
-       {std::tuple{"no store grant", bench_options{.store_grant_ = false}, "recording gate spec"},
-        std::tuple{"a store that cannot be opened", bench_options{.store_reachable_ = false},
-                   "changes call phase-1.changes-2"}}) {
+  // Without the grant the conductor fails when it records the request, its first write. With a store that cannot be opened the
+  // write is refused by the capability the same way.
+  for (auto const& [name, bench] : {std::tuple{"no store grant", bench_options{.store_grant_ = false}},
+                                    std::tuple{"a store that cannot be opened", bench_options{.store_reachable_ = false}}}) {
     CAPTURE(name);
     auto const space = chain_bench{bench};
     auto const ended = space.start(conductor_input("happy"));
     REQUIRE(status_of(ended) == "failed");
     CHECK(string_at(ended, "/error/code") == "store_unavailable");
-    CHECK(string_at(ended, "/error/message").contains(where));
+    CHECK(string_at(ended, "/error/message").contains("the delivery request could not be recorded"));
+    CHECK(string_at(ended, "/error/message").contains("Nothing was spent"));
     CHECK(space.pending(string_at(ended, "/id")).empty());
-    CHECK(space.logged("[stage:spec]") == 1);
-    CHECK(space.logged("[stage:plan]") == 0);
+    CHECK(space.logged("[stage:spec]") == 0);
     CHECK(space.git("log --format=%s main") == "init");
   }
 #endif
@@ -1041,14 +1072,14 @@ TEST_CASE("the spend bound escalates before a stage that might not fit, and the 
 TEST_CASE("the attempt bound escalates before the round that would pass it", "[delivery][chain][bounds]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
-  // Round 1 reserves 68 of 80 attempts (spec 11 and plan 12 with the steering drain before each, the gate that follows each and
-  // the store write, build 26, acceptance 1, review 11 and decide 7 with the store writes of their records); the rework build
-  // needs 18.
-  auto const run = string_at(space.start(conductor_input("block-once", R"(,"attempt_budget":80)")), "/id");
+  // Round 1 reserves 69 of 81 attempts (spec 12 with the record of the request, the steering drain before it and the gate that
+  // follows it, plan 12 with the same and the store write, build 26, acceptance 1, review 11 and decide 7 with the store writes
+  // of their records); the rework build needs 18.
+  auto const run = string_at(space.start(conductor_input("block-once", R"(,"attempt_budget":81)")), "/id");
   REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
   REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
   auto const gate = space.only_gate(run, "escalate");
-  CHECK(gate.summary_.contains("the build stage needs up to 18 attempts with 68 used, over the 80 the run may use"));
+  CHECK(gate.summary_.contains("the build stage needs up to 18 attempts with 69 used, over the 81 the run may use"));
   CHECK(gate.summary_.contains("The file is wrong"));
   // Round 1 has its decision (sent back); the escalation before round 2's build is round 2's decision.
   auto const decisions = space.stored_decisions(run);
@@ -1056,7 +1087,7 @@ TEST_CASE("the attempt bound escalates before the round that would pass it", "[d
   CHECK(decisions[0].content_.action_ == "rework_build");
   CHECK(decisions[1].round_ == 2);
   CHECK(decisions[1].content_.action_ == "escalate");
-  CHECK(decisions[1].content_.reason_.contains("with 68 used, over the 80"));
+  CHECK(decisions[1].content_.reason_.contains("with 69 used, over the 81"));
   REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
   auto const finished = space.answer(run, "pr", true);
   REQUIRE(status_of(finished) == "completed");
@@ -1112,23 +1143,23 @@ TEST_CASE("the last two gates and the reads that name the committed paths are he
           "[delivery][chain][bounds]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
-  // A round reserves 68 attempts (spec 11 and plan 12 with the steering drain before each, the gate that follows each and the
-  // store write, build 26, acceptance 1, review 11, decide 7). The escalate and pr gates (4 each), the two reads that name the
-  // committed paths before them (1 each), the decision an escalation records and the pull request's record (1 each) come after
-  // it: 12 are held back from every stage. With a budget of 73 the review stage (50 used and 11 needed) fits, and the decide
-  // stage (61 used and 7 needed) fits the budget but not what is held, so the run escalates before it, and the end of the run
-  // (4 + 1 + 1 + 4 + 1 + 1 more) fits.
-  auto const run = string_at(space.start(conductor_input("happy", R"(,"attempt_budget":73)")), "/id");
+  // A round reserves 69 attempts (spec 12 with the record of the request, plan 12, both with the steering drain before them, the
+  // gate that follows each and, for the plan, the store write; build 26, acceptance 1, review 11, decide 7). The escalate and pr
+  // gates (4 each), the two reads that name the committed paths before them (1 each), the decision an escalation records and the
+  // pull request's record (1 each) come after it: 12 are held back from every stage. With a budget of 74 the review stage (51
+  // used and 11 needed) fits, and the decide stage (62 used and 7 needed) fits the budget but not what is held, so the run
+  // escalates before it, and the end of the run (4 + 1 + 1 + 4 + 1 + 1 more) fits.
+  auto const run = string_at(space.start(conductor_input("happy", R"(,"attempt_budget":74)")), "/id");
   REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
   REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
   auto const gate = space.only_gate(run, "escalate");
-  CHECK(gate.summary_.contains("the decide stage needs up to 7 attempts with 61 used and 12 held for the escalate and pr gates, "
-                               "their records and the reads of the committed paths, over the 73 the run may use"));
+  CHECK(gate.summary_.contains("the decide stage needs up to 7 attempts with 62 used and 12 held for the escalate and pr gates, "
+                               "their records and the reads of the committed paths, over the 74 the run may use"));
   REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
   auto const finished = space.answer(run, "pr", true);
   REQUIRE(status_of(finished) == "completed");
   CHECK(string_at(finished, "/result/verdict") == "escalated");
-  // 61 reserved, then the escalate gate, its decision, a read, the pr record, the pr gate and a read: 73 of the 73.
+  // 62 reserved, then the escalate gate, its decision, a read, the pr record, the pr gate and a read: 74 of the 74.
   CHECK(count_of(space.effects(), "paths committed since the base") <= 2);
 #endif
 }
@@ -1138,16 +1169,16 @@ TEST_CASE("the review the conductor synthesizes for a failed step is reserved li
           "[delivery][chain][bounds]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
-  // Round 1 reserves 50 attempts before its review (spec 11, plan 12, build 26, acceptance 1). The step fails, so no review stage
+  // Round 1 reserves 51 attempts before its review (spec 12, plan 12, build 26, acceptance 1). The step fails, so no review stage
   // runs and the conductor records the review it synthesizes: that is one more attempt (centurion.store@1), reserved before the
-  // write. The decide stage (7) then needs 51 + 7 + 12 held = 70, over the 69: the run escalates before it. Without the
-  // reservation the record is a 51st attempt that nothing counted, and the decide stage fits at 50 + 7 + 12.
-  auto const run = string_at(space.start(conductor_input("broken-forever", R"(,"attempt_budget":69)")), "/id");
+  // write. The decide stage (7) then needs 52 + 7 + 12 held = 71, over the 70: the run escalates before it. Without the
+  // reservation the record is a 52nd attempt that nothing counted, and the decide stage fits at 51 + 7 + 12.
+  auto const run = string_at(space.start(conductor_input("broken-forever", R"(,"attempt_budget":70)")), "/id");
   REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
   REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
   auto const gate = space.only_gate(run, "escalate");
-  CHECK(gate.summary_.contains("the decide stage needs up to 7 attempts with 51 used and 12 held for the escalate and pr gates, "
-                               "their records and the reads of the committed paths, over the 69 the run may use"));
+  CHECK(gate.summary_.contains("the decide stage needs up to 7 attempts with 52 used and 12 held for the escalate and pr gates, "
+                               "their records and the reads of the committed paths, over the 70 the run may use"));
   // The synthesized review is recorded, and the escalation before the decide stage is round 1's decision.
   auto const decisions = space.stored_decisions(run);
   REQUIRE(decisions.size() == 1);
@@ -1506,8 +1537,9 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
     return int_at(bounds, std::format("/result/results/{}/value/{}", index, field));
   };
   CHECK(at(0, "calls") == 1);
-  // The spec stage reserves the steering drain before it (2 attempts) and the gate that follows it (4): ADR-0094 section 8.
-  CHECK(at(0, "attempts") == 5 + 2 + 4);
+  // The spec stage reserves the record of the request (1 attempt) that opens the run, the steering drain before it (2 attempts)
+  // and the gate that follows it (4): ADR-0094 section 8, ADR-0096 section 4.
+  CHECK(at(0, "attempts") == 5 + 1 + 2 + 4);
   // The plan stage also reserves the attempt that records each revision in Centurion's store, and its gate.
   CHECK(at(1, "attempts") == 6 + 2 + 4);
   CHECK(at(2, "calls") == 8);
@@ -1619,6 +1651,29 @@ TEST_CASE("the records the conductor writes are plain copies of the closed rows 
   CHECK_FALSE(has(decisions, "/result/results/0/value/rework/findings/0/lens"));
   CHECK(string_at(decisions, "/result/results/1/value/reason") == "no reason given");
   CHECK_FALSE(has(decisions, "/result/results/1/value/rework"));
+#endif
+}
+
+TEST_CASE("the request the conductor records is a plain copy of its input, with the money in whole micro-USD",
+          "[delivery][module][store]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{};
+  auto const request = space.module(
+      "store_request",
+      cases_of({
+          R"({"a":{"prompt":"P","shape":{"name":"n","instructions":"i","template":"t"},"spec_path":"s.md","branch":"b","max_rounds":3,"fix_rounds":0,"attempt_budget":100,"budget_usd":1.25,"max_call_usd":0.1,"lenses":["risk"],"block_on_major":true,"model":"x","junk":1}})",
+          R"({"a":{"prompt":"P","shape":{"name":"n","instructions":"i","template":"t"},"spec_path":"s.md","branch":"b","max_rounds":2,"fix_rounds":1,"attempt_budget":4096,"budget_usd":20,"max_call_usd":0.5,"lenses":["correctness","coverage","risk"],"block_on_major":false}})",
+      }));
+  CHECK(string_at(request, "/result/results/0/value/prompt") == "P");
+  CHECK(string_at(request, "/result/results/0/value/shape_name") == "n");
+  CHECK(int_at(request, "/result/results/0/value/max_rounds") == 3);
+  CHECK(int_at(request, "/result/results/0/value/budget_micro_usd") == 1'250'000);
+  CHECK(int_at(request, "/result/results/0/value/max_call_micro_usd") == 100'000);
+  CHECK(string_at(request, "/result/results/0/value/lenses/0") == "risk");
+  CHECK_FALSE(has(request, "/result/results/0/value/model"));
+  CHECK_FALSE(has(request, "/result/results/0/value/junk"));
+  CHECK(int_at(request, "/result/results/1/value/budget_micro_usd") == 20'000'000);
+  CHECK(string_at(request, "/result/results/1/value/lenses/2") == "risk");
 #endif
 }
 

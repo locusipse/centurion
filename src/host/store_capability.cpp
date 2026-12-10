@@ -23,11 +23,11 @@ constexpr auto pool_workers  = std::size_t{2};
 constexpr auto pool_capacity = std::size_t{16};
 
 constexpr auto input_schema = std::string_view{
-    R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","pull_request","review","decision"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
+    R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","required":["record","run_id","key","sha256","created"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","pull_request","review","decision"]},"run_id":{"type":"string"},"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"created":{"type":"boolean"}}})"};
+    R"({"type":"object","required":["record","run_id","key","sha256","created"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision"]},"run_id":{"type":"string"},"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"created":{"type":"boolean"}}})"};
 constexpr auto limits_schema = std::string_view{
-    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan","gate","gate_settlement","pull_request","review","decision"]}}}})"};
+    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision"]}}}})"};
 
 // The failures a call returns. `invalid_input` and the others are the codes a workflow sees.
 auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
@@ -262,6 +262,15 @@ auto optional_integer_at(json::value const& element, std::string_view key, std::
   return std::optional<std::int64_t>{*number};
 }
 
+auto integer_at(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::int64_t, std::string> {
+  auto number = element.at_key(key).and_then([](json::value const& v) { return v.get<std::int64_t>(); });
+  if (!number) {
+    return std::unexpected(std::format("{} {} must be an integer", where, key));
+  }
+  return *number;
+}
+
 auto flag_at(json::value const& element, std::string_view key, std::string_view where) -> std::expected<bool, std::string> {
   auto flag = element.at_key(key).and_then([](json::value const& v) { return v.get<bool>(); });
   if (!flag) {
@@ -333,6 +342,60 @@ auto parse_findings(json::value const& element, std::string_view key, std::strin
     findings.push_back(std::move(*finding));
   }
   return findings;
+}
+
+// The value of a delivery request: {prompt, spec_path, branch, shape_name, max_rounds, fix_rounds, attempt_budget,
+// budget_micro_usd, max_call_micro_usd, lenses, block_on_major}.
+auto parse_delivery_request(json::value const& element) -> std::expected<store::delivery_request, std::string> {
+  if (auto closed = keys_within(element,
+                                {"prompt", "spec_path", "branch", "shape_name", "max_rounds", "fix_rounds", "attempt_budget",
+                                 "budget_micro_usd", "max_call_micro_usd", "lenses", "block_on_major"},
+                                {}, "value");
+      !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto prompt    = text_at(element, "prompt", "value");
+  auto spec_path = text_at(element, "spec_path", "value");
+  auto branch    = text_at(element, "branch", "value");
+  auto shape     = text_at(element, "shape_name", "value");
+  for (auto const* problem : {&prompt, &spec_path, &branch, &shape}) {
+    if (!*problem) {
+      return std::unexpected(problem->error());
+    }
+  }
+  auto rounds   = integer_at(element, "max_rounds", "value");
+  auto fixes    = integer_at(element, "fix_rounds", "value");
+  auto attempts = integer_at(element, "attempt_budget", "value");
+  auto budget   = integer_at(element, "budget_micro_usd", "value");
+  auto per_call = integer_at(element, "max_call_micro_usd", "value");
+  for (auto const* problem : {&rounds, &fixes, &attempts, &budget, &per_call}) {
+    if (!*problem) {
+      return std::unexpected(problem->error());
+    }
+  }
+  auto lenses = list_at(element, "lenses", 3, "value");
+  if (!lenses) {
+    return std::unexpected(std::move(lenses.error()));
+  }
+  auto names = words_at(element, "lenses", "value");
+  if (!names) {
+    return std::unexpected(std::move(names.error()));
+  }
+  auto major = flag_at(element, "block_on_major", "value");
+  if (!major) {
+    return std::unexpected(std::move(major.error()));
+  }
+  return store::delivery_request{.prompt_             = std::move(*prompt),
+                                 .spec_path_          = std::move(*spec_path),
+                                 .branch_             = std::move(*branch),
+                                 .shape_name_         = std::move(*shape),
+                                 .max_rounds_         = *rounds,
+                                 .fix_rounds_         = *fixes,
+                                 .attempt_budget_     = *attempts,
+                                 .budget_micro_usd_   = *budget,
+                                 .max_call_micro_usd_ = *per_call,
+                                 .lenses_             = std::move(*names),
+                                 .block_on_major_     = *major};
 }
 
 // The value of a pull request: {verdict, reason, title, body, branch, head?}.
@@ -499,8 +562,8 @@ auto parse_decision(json::value const& element) -> std::expected<store::decision
 }
 
 /// What one call writes: the parsed value of its kind.
-using record_value =
-    std::variant<store::plan, store::gate, store::gate_settlement, store::pull_request, store::review, store::decision>;
+using record_value = std::variant<store::plan, store::gate, store::gate_settlement, store::delivery_request, store::pull_request,
+                                  store::review, store::decision>;
 
 // A plan's key is its revision: digits, no leading zero, at most nine of them.
 auto revision_of(std::string_view key) -> std::optional<std::int64_t> {
@@ -604,6 +667,8 @@ class store_put_capability final : public cap::capability {
             return store::put_gate(*opened, run_id, writer_run_id, key, content);
           } else if constexpr (std::is_same_v<content_type, store::gate_settlement>) {
             return store::put_gate_settlement(*opened, run_id, writer_run_id, key, content);
+          } else if constexpr (std::is_same_v<content_type, store::delivery_request>) {
+            return store::put_delivery_request(*opened, run_id, writer_run_id, content);
           } else if constexpr (std::is_same_v<content_type, store::pull_request>) {
             return store::put_pull_request(*opened, run_id, writer_run_id, content);
           } else if constexpr (std::is_same_v<content_type, store::review>) {
@@ -735,6 +800,20 @@ public:
       content = record_value{std::move(*parsed_settlement)};
       break;
     }
+    case record_kind::delivery_request: {
+      auto parsed_request = parse_delivery_request(*body);
+      if (!parsed_request) {
+        co_return refuse("invalid_input", std::move(parsed_request.error()));
+      }
+      if (auto valid = store::validate(*parsed_request); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      if (*key != "request") {
+        co_return refuse("invalid_input", "key must be request");
+      }
+      content = record_value{std::move(*parsed_request)};
+      break;
+    }
     case record_kind::pull_request: {
       auto parsed_request = parse_pull_request(*body);
       if (!parsed_request) {
@@ -802,6 +881,8 @@ auto record_name(record_kind kind) -> std::string_view {
     return "gate";
   case record_kind::gate_settlement:
     return "gate_settlement";
+  case record_kind::delivery_request:
+    return "delivery_request";
   case record_kind::pull_request:
     return "pull_request";
   case record_kind::review:
@@ -819,9 +900,9 @@ auto record_name(record_kind kind) -> std::string_view {
 }
 
 auto record_kind_named(std::string_view name) -> std::optional<record_kind> {
-  for (auto const kind :
-       {record_kind::plan, record_kind::gate, record_kind::gate_settlement, record_kind::pull_request, record_kind::review,
-        record_kind::decision, record_kind::gate_answer, record_kind::steering_note, record_kind::workspace_snapshot}) {
+  for (auto const kind : {record_kind::plan, record_kind::gate, record_kind::gate_settlement, record_kind::delivery_request,
+                          record_kind::pull_request, record_kind::review, record_kind::decision, record_kind::gate_answer,
+                          record_kind::steering_note, record_kind::workspace_snapshot}) {
     if (record_name(kind) == name) {
       return kind;
     }
@@ -831,7 +912,8 @@ auto record_kind_named(std::string_view name) -> std::optional<record_kind> {
 
 auto workflow_writes(record_kind kind) -> bool {
   return kind == record_kind::plan || kind == record_kind::gate || kind == record_kind::gate_settlement ||
-         kind == record_kind::pull_request || kind == record_kind::review || kind == record_kind::decision;
+         kind == record_kind::delivery_request || kind == record_kind::pull_request || kind == record_kind::review ||
+         kind == record_kind::decision;
 }
 
 auto workflow_reads(record_kind kind) -> bool {

@@ -24,7 +24,11 @@
 -- other failure `store_unavailable`, as the plan's does. The results of the stages and this run's own result keep the same data,
 -- which is history and a by-product: readers (`centurion pr show`, `centurion review show`) read the store.
 --
--- Step 0 comes first: one read of the repository's refs (a `workspace.changes` call with the branch, which needs no worktree)
+-- The request comes before everything: the task, the specification path, the branch and the limits are recorded in Centurion's
+-- store (ADR-0096 section 4) as the run's first attempt of `centurion.store@1`, with the same failure codes. The run's input keeps
+-- the same data as history and a by-product.
+--
+-- Step 0 follows: one read of the repository's refs (a `workspace.changes` call with the branch, which needs no worktree)
 -- ends the run with `branch_exists` when the branch is already there, before any agent call, so a restart onto the branch of a
 -- rejected or failed run spends nothing.
 --
@@ -52,7 +56,7 @@
 -- a gate that hides some, and the branch stays as it is.
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
 -- run's worktree: git for the commits and the check programs), workspace.changes, store.put (records: plan, gate, gate_settlement,
--- pull_request, review, decision) and store.read (records: gate_answer, steering_note), which wf.gate needs (ADR-0094). Its children hold less: spec and
+-- delivery_request, pull_request, review, decision) and store.read (records: gate_answer, steering_note), which wf.gate needs (ADR-0094). Its children hold less: spec and
 -- review agent.run and workspace.changes, plan agent.run, build all three, decide none. Narrowing drops capabilities and not
 -- limits (engine ADR-0030), so read-only review and git only through centurion.commit@1 are rules of the stage bundles.
 -- Checks run code the agent wrote, on the host: this is not a sandbox.
@@ -192,6 +196,14 @@ local function record(activity_key, kind, key, value, what, after)
   end
   store_run = stored.run_id
   return stored.run_id
+end
+
+-- Records what the person asked for (the task, the specification path, the branch and the limits) in Centurion's store
+-- (ADR-0096 section 4): the first thing the run does, before it reads the repository, so a run that ends at once still has its
+-- request on record. The run's input holds the same data as history, a by-product; `centurion pr show` reads the record.
+local function record_request()
+  record("request.store", "delivery_request", "request", delivery.store_request(input), "the delivery request",
+    "Nothing was spent.")
 end
 
 -- Records plan revision @p revision in Centurion's store (ADR-0093), under this run: the store is the record of the plan and a
@@ -574,6 +586,9 @@ end
 -- The chain: returns what the run completes with. Every way out of it is a return of that table or an end of the run through
 -- wf.fail, which never returns.
 local function chain()
+  -- Before anything is read or spent, the request is on record.
+  record_request()
+
   -- 0. The branch is free. A rejected or failed run leaves its branch in the repository, and the commit after the spec gate would
   -- refuse it (`branch_exists`) only after the spec stage had spent. No worktree exists before the first agent call, so this asks
   -- the repository: one read of its refs, the first thing the run does.

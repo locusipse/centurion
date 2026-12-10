@@ -668,7 +668,8 @@ TEST_CASE("a workflow cannot write an answer, a note or a snapshot, whatever it 
     REQUIRE_FALSE(outcome.has_value());
     return outcome.error().code_;
   };
-  auto const everything = R"({"records":["plan","gate","gate_settlement","pull_request","review","decision"]})";
+  auto const everything =
+      R"({"records":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision"]})";
   for (auto const* kind : {"gate_answer", "steering_note", "workspace_snapshot"}) {
     CAPTURE(kind);
     CHECK(code(invoke(*store, put_input(R"({"decision":"approve"})", "phase-1.gate-1", kind), everything)) ==
@@ -764,6 +765,13 @@ TEST_CASE("a store that belongs to another engine database refuses a host's writ
 
 namespace {
 
+/// The JSON text of a delivery request value.
+auto request_value(std::string_view prompt = "Add two files.") -> std::string {
+  return std::format(
+      R"({{"prompt":"{}","spec_path":"docs/spec.md","branch":"feat/chain","shape_name":"baseline","max_rounds":2,"fix_rounds":1,"attempt_budget":4096,"budget_micro_usd":2500000,"max_call_micro_usd":500000,"lenses":["correctness","risk"],"block_on_major":false}})",
+      prompt);
+}
+
 /// The JSON text of a pull request value.
 auto pull_request_value(std::string_view title = "Add two files", bool head = true) -> std::string {
   return std::format(
@@ -829,6 +837,74 @@ TEST_CASE("a granted bundle records the pull request, a review and a decision un
   CHECK(decisions->at(0).content_.steps_.at(1).failure_ == std::optional<std::string>{"checks_failed"});
   CHECK(decisions->at(0).content_.acceptance_.at(1).passed_ == false);
   CHECK(decisions->at(1).content_.action_ == "escalate");
+}
+
+TEST_CASE("a granted bundle records the delivery request under its own key, once", "[host][store][delivery][request]") {
+  auto       test = bench{};
+  auto const run  = test.run(calls_input({put_input(request_value(), "request", "delivery_request"),
+                                          put_input(request_value(), "request", "delivery_request"),
+                                          put_input(request_value("Another task."), "request", "delivery_request")}));
+  INFO(run.error_json_.value_or("") << run.result_json_.value_or(""));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+  auto const result = parse(*run.result_json_);
+  CHECK(text_at(result, "/replies/0/record") == "delivery_request");
+  CHECK(text_at(result, "/replies/0/key") == "request");
+  CHECK(flag(result, "/replies/0/created"));
+  CHECK_FALSE(flag(result, "/replies/1/created"));
+  CHECK(flag(result, "/replies/2/failed"));
+  CHECK(text_at(result, "/replies/2/error").contains("record_conflict"));
+
+  auto reader = store::open_reader(test.store_file(), engine_identity(test.store_file()));
+  REQUIRE((reader.has_value() && reader->has_value()));
+  auto const requests = store::list_delivery_requests((*reader)->connection_, run.id_, std::nullopt);
+  REQUIRE(requests.has_value());
+  REQUIRE(requests->size() == 1);
+  CHECK(requests->front().writer_run_id_ == run.id_);
+  CHECK(requests->front().sha256_ == text_at(result, "/replies/0/sha256"));
+  CHECK(requests->front().content_.prompt_ == "Add two files.");
+  CHECK(requests->front().content_.budget_micro_usd_ == 2'500'000);
+}
+
+TEST_CASE("a delivery request that breaks its shape, its bounds or its key is refused and nothing is written",
+          "[host][store][delivery][request]") {
+  auto const space = directory{};
+  auto const file  = space.path("store.db");
+  auto const probe = std::make_shared<sc::probe>();
+  auto       store = sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = probe});
+  auto const grant = R"({"records":["delivery_request"]})";
+  auto const code  = [&](std::string_view input) {
+    auto const outcome = invoke(*store, input, grant);
+    REQUIRE_FALSE(outcome.has_value());
+    return outcome.error().code_;
+  };
+  auto const with = [](std::string_view from, std::string_view to) {
+    auto text = request_value();
+    auto at   = text.find(from);
+    REQUIRE(at != std::string::npos);
+    text.replace(at, from.size(), to);
+    return text;
+  };
+  CHECK(code(put_input(request_value(), "pr", "delivery_request")) == "invalid_input");
+  CHECK(code(put_input(request_value(), "1", "delivery_request")) == "invalid_input");
+  CHECK(code(put_input(R"({"prompt":"p"})", "request", "delivery_request")) == "invalid_input");
+  CHECK(code(put_input(with(R"("block_on_major":false)", R"("block_on_major":false,"extra":1)"), "request",
+                       "delivery_request")) == "invalid_input");
+  CHECK(code(put_input(with(R"("max_rounds":2)", R"("max_rounds":"2")"), "request", "delivery_request")) == "invalid_input");
+  CHECK(code(put_input(with(R"("max_rounds":2)", R"("max_rounds":9)"), "request", "delivery_request")) == "invalid_input");
+  CHECK(code(put_input(with(R"("budget_micro_usd":2500000)", R"("budget_micro_usd":0)"), "request", "delivery_request")) ==
+        "invalid_input");
+  CHECK(code(put_input(with(R"("lenses":["correctness","risk"])", R"("lenses":[])"), "request", "delivery_request")) ==
+        "invalid_input");
+  CHECK(code(put_input(with(R"("lenses":["correctness","risk"])", R"("lenses":["a","b","c","d"])"), "request",
+                       "delivery_request")) == "invalid_input");
+  CHECK(code(put_input(with(R"("block_on_major":false)", R"("block_on_major":"no")"), "request", "delivery_request")) ==
+        "invalid_input");
+  CHECK(code(put_input(with("Add two files.", ""), "request", "delivery_request")) == "invalid_input");
+  auto const not_granted = invoke(*store, put_input(request_value(), "request", "delivery_request"), R"({"records":["review"]})");
+  REQUIRE_FALSE(not_granted.has_value());
+  CHECK(not_granted.error().code_ == "record_not_granted");
+  CHECK(probe->puts_.load() == 0);
+  CHECK_FALSE(fs::exists(file));
 }
 
 TEST_CASE("the delivery records repeat as no-ops, and other content is a conflict", "[host][store][delivery]") {

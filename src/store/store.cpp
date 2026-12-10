@@ -1938,6 +1938,32 @@ auto stored_pull_request_of(sqlite3_stmt* row) -> std::expected<stored_pull_requ
                                                                              : std::optional<std::string>{column_text(row, 7)}}};
 }
 
+constexpr auto request_columns =
+    std::string_view{"run_id, writer_run_id, prompt, spec_path, branch, shape_name, max_rounds, fix_rounds, attempt_budget, "
+                     "budget_micro_usd, max_call_micro_usd, lenses_json, block_on_major, sha256, recorded_at_ms"};
+
+auto stored_delivery_request_of(sqlite3_stmt* row) -> std::expected<stored_delivery_request, error> {
+  auto lenses = answers_of(column_text(row, 11));
+  if (!lenses) {
+    return std::unexpected(std::move(lenses.error()));
+  }
+  return stored_delivery_request{.run_id_         = column_text(row, 0),
+                                 .writer_run_id_  = column_text(row, 1),
+                                 .sha256_         = column_text(row, 13),
+                                 .recorded_at_ms_ = sqlite3_column_int64(row, 14),
+                                 .content_        = delivery_request{.prompt_             = column_text(row, 2),
+                                                                     .spec_path_          = column_text(row, 3),
+                                                                     .branch_             = column_text(row, 4),
+                                                                     .shape_name_         = column_text(row, 5),
+                                                                     .max_rounds_         = sqlite3_column_int64(row, 6),
+                                                                     .fix_rounds_         = sqlite3_column_int64(row, 7),
+                                                                     .attempt_budget_     = sqlite3_column_int64(row, 8),
+                                                                     .budget_micro_usd_   = sqlite3_column_int64(row, 9),
+                                                                     .max_call_micro_usd_ = sqlite3_column_int64(row, 10),
+                                                                     .lenses_             = std::move(*lenses),
+                                                                     .block_on_major_     = sqlite3_column_int64(row, 12) != 0}};
+}
+
 constexpr auto decision_columns = std::string_view{
     "run_id, writer_run_id, round, action, reason, blocking, acceptance_json, steps_json, rework_json, sha256, recorded_at_ms"};
 
@@ -2000,6 +2026,45 @@ auto findings_of(sqlite3* connection, std::string_view run_id, std::string_view 
 }
 
 } // namespace
+
+auto validate(delivery_request const& value) -> std::expected<void, error> {
+  if (auto problem = text_problem(value.prompt_, max_request_prompt_bytes, true)) {
+    return invalid(std::format("prompt {}", *problem));
+  }
+  if (auto problem = token_problem(value.spec_path_, max_request_path_bytes)) {
+    return invalid(std::format("spec_path {}", *problem));
+  }
+  if (auto problem = token_problem(value.branch_, max_branch_bytes)) {
+    return invalid(std::format("branch {}", *problem));
+  }
+  if (auto problem = text_problem(value.shape_name_, max_request_shape_bytes, false)) {
+    return invalid(std::format("shape_name {}", *problem));
+  }
+  if (value.max_rounds_ < 1 || value.max_rounds_ > 5) {
+    return invalid("max_rounds must be 1 to 5");
+  }
+  if (value.fix_rounds_ < 0 || value.fix_rounds_ > 3) {
+    return invalid("fix_rounds must be 0 to 3");
+  }
+  if (value.attempt_budget_ < 1 || value.attempt_budget_ > 4096) {
+    return invalid("attempt_budget must be 1 to 4096");
+  }
+  if (value.budget_micro_usd_ < 1 || value.budget_micro_usd_ > max_request_budget_micro_usd) {
+    return invalid(std::format("budget_micro_usd must be 1 to {}", max_request_budget_micro_usd));
+  }
+  if (value.max_call_micro_usd_ < 1 || value.max_call_micro_usd_ > max_request_call_micro_usd) {
+    return invalid(std::format("max_call_micro_usd must be 1 to {}", max_request_call_micro_usd));
+  }
+  if (value.lenses_.empty() || value.lenses_.size() > 3) {
+    return invalid("lenses must be 1 to 3 names");
+  }
+  for (auto const& lens : value.lenses_) {
+    if (auto problem = token_problem(lens, 32)) {
+      return invalid(std::format("a lens {}", *problem));
+    }
+  }
+  return {};
+}
 
 auto validate(pull_request const& value) -> std::expected<void, error> {
   if (value.verdict_ != "done" && value.verdict_ != "escalated") {
@@ -2131,6 +2196,40 @@ auto validate(decision const& value) -> std::expected<void, error> {
   return {};
 }
 
+auto canonical(delivery_request const& value) -> std::string {
+  json::writer out;
+  out.begin_object()
+      .key("prompt")
+      .value(std::string_view{value.prompt_})
+      .key("spec_path")
+      .value(std::string_view{value.spec_path_})
+      .key("branch")
+      .value(std::string_view{value.branch_})
+      .key("shape_name")
+      .value(std::string_view{value.shape_name_})
+      .key("max_rounds")
+      .value(value.max_rounds_)
+      .key("fix_rounds")
+      .value(value.fix_rounds_)
+      .key("attempt_budget")
+      .value(value.attempt_budget_)
+      .key("budget_micro_usd")
+      .value(value.budget_micro_usd_)
+      .key("max_call_micro_usd")
+      .value(value.max_call_micro_usd_)
+      .key("lenses")
+      .begin_array();
+  for (auto const& lens : value.lenses_) {
+    out.value(std::string_view{lens});
+  }
+  out.end_array().key("block_on_major").value(value.block_on_major_).end_object();
+  return text_of(out);
+}
+
+auto digest(delivery_request const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
 auto canonical(pull_request const& value) -> std::string {
   json::writer out;
   out.begin_object()
@@ -2206,6 +2305,56 @@ auto canonical(decision const& value) -> std::string {
 
 auto digest(decision const& value) -> std::string {
   return digest_of(canonical(value));
+}
+
+auto put_delivery_request(database& target, std::string_view run_id, std::string_view writer_run_id,
+                          delivery_request const& value) -> std::expected<put_result, error> {
+  if (auto checked = check_writer_identity(run_id, writer_run_id); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a delivery request"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto stored = find_digest(*connection, "select sha256 from delivery_requests where run_id = ?1 and writer_run_id = ?2",
+                            {run_id, writer_run_id}, "look for the delivery request");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict("the delivery request", std::format("run {} by writer {}", run_id, writer_run_id));
+  }
+  auto const lenses = string_list_text(value.lenses_);
+  if (auto inserted =
+          execute(*connection,
+                  "insert into delivery_requests (run_id, writer_run_id, prompt, spec_path, branch, shape_name, "
+                  "max_rounds, fix_rounds, attempt_budget, budget_micro_usd, max_call_micro_usd, lenses_json, "
+                  "block_on_major, sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, "
+                  "?12, ?13, ?14, ?15)",
+                  {run_id, writer_run_id, std::string_view{value.prompt_}, std::string_view{value.spec_path_},
+                   std::string_view{value.branch_}, std::string_view{value.shape_name_}, value.max_rounds_, value.fix_rounds_,
+                   value.attempt_budget_, value.budget_micro_usd_, value.max_call_micro_usd_, std::string_view{lenses},
+                   std::int64_t{value.block_on_major_ ? 1 : 0}, std::string_view{sha256}, now_ms()},
+                  "record a delivery request");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a delivery request"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
 }
 
 auto put_pull_request(database& target, std::string_view run_id, std::string_view writer_run_id, pull_request const& value)
@@ -2400,6 +2549,22 @@ auto put_decision(database& target, std::string_view run_id, std::string_view wr
   return put_result{.sha256_ = std::move(sha256), .created_ = true};
 }
 
+auto list_delivery_requests(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id)
+    -> std::expected<std::vector<stored_delivery_request>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto all = query_rows_in<stored_delivery_request>(
+      *connection, "delivery_requests",
+      std::format("select {} from delivery_requests where run_id = ?1 order by recorded_at_ms, writer_run_id", request_columns),
+      {run_id}, "list delivery requests", stored_delivery_request_of);
+  if (all && writer_run_id) {
+    std::erase_if(*all, [&](stored_delivery_request const& item) { return item.writer_run_id_ != *writer_run_id; });
+  }
+  return all;
+}
+
 auto list_pull_requests(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id)
     -> std::expected<std::vector<stored_pull_request>, error> {
   auto const connection = handle_of(source);
@@ -2485,7 +2650,7 @@ auto list_delivery_writers(database& source, std::string_view run_id) -> std::ex
   }
   using first_write = std::pair<std::int64_t, std::string>;
   auto found        = std::vector<first_write>{};
-  for (auto const* table : {"pull_requests", "reviews", "decisions"}) {
+  for (auto const* table : {"delivery_requests", "pull_requests", "reviews", "decisions"}) {
     auto rows = query_rows_in<first_write>(
         *connection, table,
         std::format("select min(recorded_at_ms), writer_run_id from {} where run_id = ?1 group by writer_run_id", table),

@@ -189,7 +189,7 @@ result.
 
 ### 6. What the engine still holds
 
-> **Amended, if accepted:** the table below becomes the list of by-products. [ADR-0094](0094-gates-answers-and-steering-in-the-store.md), [ADR-0095](0095-workspace-snapshots-in-the-store.md) and [ADR-0096](0096-delivery-records-in-the-store.md) (all proposed) move steering notes, gate answers, the workspace snapshot, review findings and verdicts, decide decisions and the pull request text to Centurion's store. What stays in the engine is a by-product that no reader reads.
+> **Amended, if accepted:** the table below is the list of by-products. [ADR-0094](0094-gates-answers-and-steering-in-the-store.md), [ADR-0095](0095-workspace-snapshots-in-the-store.md) and [ADR-0096](0096-delivery-records-in-the-store.md) (all proposed) move steering notes, gate answers, the workspace snapshot, review findings and verdicts, decide decisions and the pull request text to Centurion's store. What stays in the engine is a by-product that no reader reads.
 
 The plan also sits in three places in the engine:
 
@@ -205,17 +205,28 @@ means control flow and identifiers. Whether that is a partial supersession
 is open point 2. If the owner says yes, ADR-0084's status line gets
 "superseded in part by 0093" and its text is otherwise unchanged.
 
-Application data that is still only in the engine, each an open point that
-needs its own record ADR before it moves:
+Every kind of application data the delivery chain produces has a table in
+Centurion's store, and the engine keeps a copy of each as a by-product that no
+reader reads. The table lists the data, where the record is, and the copy the
+engine is left with. The ADR that decides each table is named in the second
+column.
 
-| Data | Where it lives now |
-|---|---|
-| Steering notes | The `centurion.steer` signal payload ([ADR-0089](0089-gates-steering-and-the-workspace-snapshot.md)) |
-| Gate answer reasons | The interaction answer in the history |
-| Review findings and verdicts | The review child's result and the conductor's state |
-| Decide decisions and rework findings | The decide child's result and the conductor's state |
-| The pull request title and body | The conductor's result |
-| Spec versions, comment batches and answers (piece f) | Not yet written; designed for the store |
+| Data | Record: store table and ADR | Engine copy left as a by-product |
+|---|---|---|
+| The plan, by revision | `plans`, `plan_steps` (this ADR) | The plan stage's child result, the `store.put` call's input in history and in the effect log |
+| What the run was asked to do: task, specification path, branch, limits | `delivery_requests` ([ADR-0096](0096-delivery-records-in-the-store.md) section 4) | The run's input, which also feeds the stages |
+| A gate and its outcome | `gates`, `gate_settlements` ([ADR-0094](0094-gates-answers-and-steering-in-the-store.md)) | The `store.put` inputs in history; the interaction carries a reference and the approve or reject decision |
+| Gate answers and their reasons | `gate_answers` (ADR-0094) | The interaction's answer holds the decision and the answer id; the `store.read` result in the effect log holds the reason |
+| Steering notes | `steering_notes` (ADR-0094) | The `centurion.steer` signal carries the note id only; the `store.read` result in the effect log holds the text |
+| The workspace snapshot | `workspace_snapshots` ([ADR-0095](0095-workspace-snapshots-in-the-store.md)) | The workspace activity's result, which keeps the full snapshot as `value_` |
+| Review findings and verdicts | `reviews`, `review_findings` (ADR-0096) | The review child's result and the `store.put` input |
+| Decide decisions and rework findings | `decisions` (ADR-0096) | The decide child's result and the `store.put` input |
+| The pull request title and body | `pull_requests` (ADR-0096) | The `store.put` input and the conductor's completion result (`pr_title`, `pr_body`) |
+| Spec versions, comment batches and answers (piece f) | Not yet written; designed for the store, each in its own ADR | None yet |
+
+The approve or reject decision and the identifiers are control data and stay
+with the engine. A failed run's failure message holds an end code and the gate
+key, never a reason (ADR-0094 section 4).
 
 The approve or reject decision and the identifiers are control data and stay
 with the engine.
@@ -302,10 +313,11 @@ For the owner to decide before this ADR is accepted:
    resolved path to capabilities, an engine change.
 2. Whether the reading of ADR-0084 rule 5 in the Context is a partial
    supersession. If yes, ADR-0084's status line is the only edit to it.
-3. The inventory of section 6: each item needs its own record ADR. The owner
-   may judge that leaving steering notes, gate reasons, findings and verdicts
-   and the pull request text only in the engine is not acceptable for the
-   delivery chain's first merge.
+3. The inventory of section 6: each item has its own record ADR (0094 to
+   0096). Piece f's data (spec versions, comment batches, answers) needs its
+   own, and the owner may judge that the engine copies of the table are
+   acceptable as by-products or want the largest of them (the stage results)
+   narrowed.
 4. How Explorer reads the store: this JSON, or a `centuriond` read operation.
 5. Retention: a prune through engine operations, and the backup of two files.
 6. The pull request body and the review still take `plan_summary` from the

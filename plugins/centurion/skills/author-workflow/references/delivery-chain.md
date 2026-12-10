@@ -64,9 +64,9 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
   section 7) spent 0.02 to 0.12 USD a call with sonnet at `low` effort, a two-step plan with no fix pass spent 0.57 USD
   in all, and a ceiling of 0.4 USD fit a two-step plan in 3.5 USD where 0.5 USD escalated before the build.
 - Size `attempt_budget` only if you lower it from its default of 4096. The store calls count: 4 for each gate, 2 for each
-  steering drain, 1 for each review, decision and plan or pull request record (ADR-0094, ADR-0096), on top of the stages' calls and
+  steering drain, 1 for the request, each review, decision and plan or pull request record (ADR-0094, ADR-0096), on top of the stages' calls and
   the 12 attempts held back for the escalate and pr gates. The example's two-step plan (one check a step, one fix round, three
-  lenses) reserves about 11 for the spec stage, 12 for the plan, and 26, 1, 11 and 7 for the build, acceptance, review and decide
+  lenses) reserves about 12 for the spec stage, 12 for the plan, and 26, 1, 11 and 7 for the build, acceptance, review and decide
   of a round: about 130 in all for two rounds. Below that the conductor escalates before a stage it cannot fit.
 
 ## The gates
@@ -106,11 +106,11 @@ decide) also includes 2 attempts for the drain's store read (`delivery.STEER_ATT
 Every gate is recorded in the same store before it is asked (name, summary, the decisions it accepts), and so is each answer
 (the reason and who gave it) and each outcome; the engine's interaction carries only a reference to the gate, and `centurion gate
 list RUN --json` (`centurion.gates.v1`) reads the gates from the store. The conductor's manifest holds `store.put` for the records
-`plan`, `gate`, `gate_settlement`, `pull_request`, `review` and `decision`, and `store.read` for `gate_answer` and `steering_note`: keep them if you edit it. A gate whose
+`plan`, `gate`, `gate_settlement`, `delivery_request`, `pull_request`, `review` and `decision`, and `store.read` for `gate_answer` and `steering_note`: keep them if you edit it. A gate whose
 record cannot be written ends the run `store_unavailable` (or `record_conflict`, `store_mismatch`) before it is asked.
 
 The plan is recorded in Centurion's own store, not only in the run: before every `plan` gate the conductor writes the validated
-plan through `centurion.store@1` (the grant `{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement", "pull_request", "review", "decision"]}}` is in the
+plan through `centurion.store@1` (the grant `{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement", "delivery_request", "pull_request", "review", "decision"]}}` is in the
 conductor's manifest; keep it if you edit the manifest). Read a revision with `centurion plan show RUN --revision R`
 (`--json` for the `centurion.plan.v1` contract). The store is a file beside the engine's database (`CENTURION_STORE`, else
 `<database stem>-store.db`), read with no daemon; the plan in the run's history is a by-product that no Centurion reader reads. When the plan
@@ -118,7 +118,7 @@ cannot be recorded the run ends before the gate, after the plan stage spent: `st
 that cannot be opened or written, a store written by a newer centurion) or `record_conflict` (other content under the same
 revision). The write counts as one attempt of the plan stage's reserve.
 
-The conductor records what it decides in the same store (ADR-0096): each round's review and its findings after the review stage
+The conductor records what it was asked and what it decides in the same store (ADR-0096): first the request (the task, the specification path, the branch and the limits, read with `centurion request show RUN [--json]`, `centurion.delivery_request.v1`), then each round's review and its findings after the review stage
 (including the verdict it synthesizes when a step failed and no review ran), each round's decision after the decide stage (the action,
 the reason, every acceptance check and step outcome, the findings sent back), a decision with the action `escalate` for an escalation
 before the decide stage, and the pull request text before the `pr` gate. Read them with `centurion pr show RUN [--writer W] --json`

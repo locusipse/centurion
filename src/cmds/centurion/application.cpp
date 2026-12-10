@@ -268,6 +268,17 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
       !added) {
     return std::unexpected(std::move(added.error()));
   }
+  application.describe({"request"}, "read what a delivery run was asked to do (ADR-0096)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"request", "show"},
+          .help_        = "show the recorded request of a delivery run (task, specification path, branch, limits) from "
+                          "Centurion's store (--json for centurion.delivery_request.v1)",
+          .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+          .options_     = {{.name_ = "writer", .help_ = "the conductor run that wrote it, when the root has more than one"}},
+          .handler_     = engine::commands::bind(base, request_show)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   application.describe({"review"}, "read the reviews and decisions a delivery run recorded (ADR-0096)");
   if (auto added = application.add(engine::cli::command{
           .path_ = {"review", "show"},

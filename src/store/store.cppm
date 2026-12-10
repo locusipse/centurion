@@ -536,6 +536,41 @@ export inline constexpr std::size_t max_decision_bytes = 98304;
 /// The most rounds a delivery run has.
 export inline constexpr std::int64_t max_round = 99;
 
+/// The most bytes of a delivery request's prompt.
+export inline constexpr std::size_t max_request_prompt_bytes = 40960;
+/// The most bytes of a delivery request's specification path.
+export inline constexpr std::size_t max_request_path_bytes = 256;
+/// The most bytes of the name of a delivery request's shape.
+export inline constexpr std::size_t max_request_shape_bytes = 64;
+/// The most micro-USD a delivery request's budget names (100 USD).
+export inline constexpr std::int64_t max_request_budget_micro_usd = 100'000'000;
+/// The most micro-USD a delivery request's per-call ceiling names (20 USD).
+export inline constexpr std::int64_t max_request_call_micro_usd = 20'000'000;
+
+/// What a person asked a delivery run to do, and the limits it was started with (ADR-0096 section 4).
+export struct delivery_request {
+  std::string              prompt_;                ///< The task, 1 to 40960 bytes of UTF-8, with newlines and tabs allowed.
+  std::string              spec_path_;             ///< Where the specification is written, 1 to 256 bytes.
+  std::string              branch_;                ///< The branch the work lands on, 1 to 255 bytes.
+  std::string              shape_name_;            ///< The name of the specification shape, one line of 1 to 64 bytes.
+  std::int64_t             max_rounds_{0};         ///< 1 to 5.
+  std::int64_t             fix_rounds_{0};         ///< 0 to 3.
+  std::int64_t             attempt_budget_{0};     ///< 1 to 4096.
+  std::int64_t             budget_micro_usd_{0};   ///< The run's budget in millionths of a US dollar, 1 to 100000000.
+  std::int64_t             max_call_micro_usd_{0}; ///< The per-call ceiling in millionths of a dollar, 1 to 20000000.
+  std::vector<std::string> lenses_;                ///< The review lenses, 1 to 3 names of 1 to 32 bytes.
+  bool                     block_on_major_{false}; ///< Whether a major finding blocks.
+};
+
+/// A delivery request as stored.
+export struct stored_delivery_request {
+  std::string      run_id_;         ///< The root run.
+  std::string      writer_run_id_;  ///< The conductor run that wrote it.
+  std::string      sha256_;         ///< The digest of the request.
+  std::int64_t     recorded_at_ms_; ///< When it was first written.
+  delivery_request content_;        ///< The request.
+};
+
 /// The pull request text a delivery run presents at its last gate (ADR-0096 section 1).
 export struct pull_request {
   std::string                verdict_; ///< `done` or `escalated`.
@@ -630,6 +665,18 @@ export struct stored_decision {
 /// @param value The pull request.
 /// @return Success, or `invalid_input` naming the first problem.
 export [[nodiscard]] auto validate(pull_request const& value) -> std::expected<void, error>;
+/// Checks a delivery request: the texts, the limits and the lenses.
+/// @param value The request.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(delivery_request const& value) -> std::expected<void, error>;
+/// The canonical serialization of a delivery request: compact JSON with fixed key order. The digest is taken over it.
+/// @param value The request.
+/// @return The text.
+export [[nodiscard]] auto canonical(delivery_request const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`, in lowercase hexadecimal.
+/// @param value The request.
+/// @return The digest.
+export [[nodiscard]] auto digest(delivery_request const& value) -> std::string;
 /// Checks a finding: severity, scope, title, detail, path, line and lens.
 /// @param value The finding.
 /// @return Success, or `invalid_input` naming the first problem.
@@ -667,6 +714,15 @@ export [[nodiscard]] auto canonical(decision const& value) -> std::string;
 /// @return The digest.
 export [[nodiscard]] auto digest(decision const& value) -> std::string;
 
+/// Records the request of the conductor run @p writer_run_id under the root run @p run_id, one per writer, the first thing
+/// the run does. The same digest again changes nothing; another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run.
+/// @param value The request.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_delivery_request(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                               delivery_request const& value) -> std::expected<put_result, error>;
 /// Records the pull request of the conductor run @p writer_run_id under the root run @p run_id, one per writer. The same
 /// digest again changes nothing; another digest is `record_conflict`.
 /// @param target A connection from `open_writer`.
@@ -696,6 +752,15 @@ export [[nodiscard]] auto put_review(database& target, std::string_view run_id, 
 export [[nodiscard]] auto put_decision(database& target, std::string_view run_id, std::string_view writer_run_id,
                                        std::int64_t round, decision const& value) -> std::expected<put_result, error>;
 
+/// Lists the delivery requests of a root run, oldest first, optionally those of one writer run. A store without the table
+/// has none.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run, or empty for every writer.
+/// @return The requests, or `storage`.
+export [[nodiscard]] auto list_delivery_requests(database& source, std::string_view run_id,
+                                                 std::optional<std::string_view> writer_run_id)
+    -> std::expected<std::vector<stored_delivery_request>, error>;
 /// Lists the pull requests of a root run, oldest first, optionally those of one writer run. A store without the table has
 /// none.
 /// @param source An open connection.

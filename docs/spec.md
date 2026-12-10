@@ -557,7 +557,7 @@ tables are in [architecture](architecture.md#centurions-store).
   is idempotent and the capability defaults to `run_again`.
 - **Input** `{"record": "plan", "key": "1", "value": {...}}`, closed keys. The
   engine sees a record kind, a key and an opaque value. `record` is a closed
-  list: `plan`, `gate`, `gate_settlement`, `pull_request`, `review` and
+  list: `plan`, `gate`, `gate_settlement`, `delivery_request`, `pull_request`, `review` and
   `decision`; each later kind needs its own ADR and table. `gate_answer`, `steering_note` and `workspace_snapshot` are known
   kinds that a workflow never writes (the CLI and the workspace capability do), so
   a call naming one fails `record_not_writable`, and no `store.put` grant can name
@@ -695,8 +695,9 @@ root run's identifier, the one the store keys its rows by.
 
 ### Pull request and review show
 
-`centurion pr show RUN [--writer W] [--json]` and `centurion review show RUN [--writer W] [--round N] [--json]`
-([ADR-0096](adr/0096-delivery-records-in-the-store.md) section 3, proposed) print what a delivery run recorded. `RUN` is the root run's
+`centurion pr show RUN [--writer W] [--json]`, `centurion review show RUN [--writer W] [--round N] [--json]` and
+`centurion request show RUN [--writer W] [--json]`
+([ADR-0096](adr/0096-delivery-records-in-the-store.md) sections 3 and 4, proposed) print what a delivery run recorded. `RUN` is the root run's
 identifier. Like `plan show` they read the store and nothing else: no daemon, no engine database, the same answer with
 `centurion serve` running or stopped, no file created or changed, text escaped as the gate commands do, and a store written by a newer
 Centurion refused (exit 2) while an older one is read as it is. A root can have more than one conductor run under it; when it does and
@@ -704,6 +705,10 @@ Centurion refused (exit 2) while an older one is read as it is. A root can have 
 
 - **`pr show --json`** is `centurion.pull_request.v1`: `{"format", "run_id", "writer_run_id", "verdict", "reason", "title", "body",
   "branch", "head" (null when no worktree was read), "sha256", "recorded_at_ms"}`.
+- **`request show --json`** is `centurion.delivery_request.v1`: `{"format", "run_id", "writer_run_id", "prompt", "spec_path", "branch",
+  "shape_name", "max_rounds", "fix_rounds", "attempt_budget", "budget_micro_usd", "max_call_micro_usd", "lenses", "block_on_major", "sha256",
+  "recorded_at_ms"}`: the task, the specification path, the branch and the limits the run was started with, recorded by the conductor as
+  its first call. It shows a run that ended before it had any other record.
 - **`review show --json`** is `centurion.review.v1`: `{"format", "root_run_id", "writer_run_id", "rounds": [{"round", "review": null | {"actor",
   "summary", "lenses", "truncated", "files_changed" (or null), "findings": [{"severity", "scope", "title", "detail", "path", "line", "lens"}],
   "sha256", "recorded_at_ms"}, "decision": null | {"action", "reason", "blocking", "acceptance": [{"name", "passed"}], "steps": [{"id",
@@ -1081,29 +1086,32 @@ bound reserves `delivery.STEER_ATTEMPTS` (2) attempts for it.
 ([ADR-0093](adr/0093-centurions-store-and-the-plan-table.md), proposed). After the plan stage returns a validated plan the
 conductor writes it through `centurion.store@1` under the activity key `record-r<revision>.store`, with the revision as the
 store key, before it asks the `plan` gate; a re-plan is a new revision. The conductor's bundle declares the grant
-`{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement", "pull_request", "review", "decision"]}}` (and `store.read` for `gate_answer` and `steering_note`, which `wf.gate` needs); a stage child never holds it. Every `plan` gate shows
+`{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement", "delivery_request", "pull_request", "review", "decision"]}}` (and `store.read` for `gate_answer` and `steering_note`, which `wf.gate` needs); a stage child never holds it. Every `plan` gate shows
 the plan digest (cut at 12 KiB, naming `centurion plan show <run> --revision R` when it is cut) and a line
 `Recorded as plan revision R of run <run>: centurion plan show <run> --revision R`, so the person reads the full plan from the
 store with [`plan show`](#plan-show). The plan also sits in the plan stage's result, in the store activity's input and in the
 effect log's call record: those are by-products of the engine, and no Centurion reader reads them. The write is one attempt
 inside the plan stage's reserved bounds (`delivery.STORE_ATTEMPTS`, 1), so every revision reserves it, and it costs no USD.
 Every gate reserves `delivery.GATE_ATTEMPTS` (4) attempts for its store calls ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md) section 8):
-the spec and plan stages include the gate that follows them in their bounds (5 + 4 and 6 + 4 attempts, plus 2 for the steering drain before each), and the escalate and pr gates,
+the spec and plan stages include the gate that follows them in their bounds (5 + 4 and 6 + 4 attempts, plus 2 for the steering drain before each, and 1 for the record of the request in the spec stage's), and the escalate and pr gates,
 which come at the end, are held back from every stage's bound with the two path reads and the two records they may write (an escalation's decision and the pull request: `delivery.HELD_ATTEMPTS`, 12).
 A gate whose store call fails ends the run `store_unavailable`, `record_conflict` or `store_mismatch` before the gate is asked.
 When it fails the run ends after the plan stage spent, before the gate: `record_conflict` for other content under the same
 revision key, and `store_unavailable` for a missing grant, a store that is not configured (`:memory:` without
 `CENTURION_STORE`) or cannot be opened or written, or a store written by a newer Centurion.
 
-**The delivery records** ([ADR-0096](adr/0096-delivery-records-in-the-store.md), proposed). What the chain decides is in the
-store too, not only in the stages' results. After the review stage the conductor records the round's review (the verdict the review
+**The delivery records** ([ADR-0096](adr/0096-delivery-records-in-the-store.md), proposed). What the chain was asked and what it decides
+are in the store too, not only in the run's input and the stages' results. Before it reads the repository the conductor records the
+request (the task, the specification path, the branch, the shape's name, the rounds, the attempt budget, the budget and per-call
+ceiling in micro-USD, the review lenses and whether a major finding blocks) as `delivery_request` under the activity key
+`request.store`; `centurion request show RUN` reads it. After the review stage the conductor records the round's review (the verdict the review
 stage gave, or the one it synthesizes when a step failed and no review ran) with its findings, under the activity key
 `review-r<round>.store`; after the decide stage it records the round's decision (the action, the reason, how many findings block, every
 acceptance check as `{name, passed}`, every build step as `{id, passed, commit?, failure?}` and, when the round is sent back, the
 findings sent back) under `decision-r<round>.store`, before it acts on it; an escalation before the decide stage (a bound that
 would be passed, or a decide stage that did not complete) records a decision with the action `escalate` and the bound's reason under
 the round that did not complete; and between rendering the pull request text and the `pr` gate it records the title, body, branch, head,
-verdict and reason as `pull_request` under `pr.store`. Each is one attempt (`delivery.RECORD_ATTEMPTS`, 1): the review stage's bound
+verdict and reason as `pull_request` under `pr.store`. Each is one attempt (`delivery.RECORD_ATTEMPTS`, 1): the spec stage's bound includes the request's, the review stage's bound
 includes its review's, the decide stage's its decision's, a round whose step failed (no review stage runs) reserves the synthesized review's one
 attempt itself, escalating when it does not fit, and the last stretch's two are held back. Other content under a key ends the
 run `record_conflict`, and any other failure `store_unavailable`, as the plan's does. The `pr` gate text names `centurion pr show RUN`

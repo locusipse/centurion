@@ -1,6 +1,7 @@
-// `centurion pr show` and `centurion review show` (ADR-0096 section 3): they read a delivery run's pull request, reviews and
-// decisions from Centurion's store alone, in text and as the `centurion.pull_request.v1` and `centurion.review.v1` JSON, and
-// refuse to choose between several conductor runs under one root.
+// `centurion pr show`, `centurion review show` and `centurion request show` (ADR-0096 sections 3 and 4): they read a delivery
+// run's pull request, reviews, decisions and request from Centurion's store alone, in text and as the
+// `centurion.pull_request.v1`, `centurion.review.v1` and `centurion.delivery_request.v1` JSON, and refuse to choose between
+// several conductor runs under one root.
 #include <catch2/catch_test_macros.hpp>
 
 #include <sqlite3.h>
@@ -159,6 +160,27 @@ void record(bench const& space, std::string_view run, std::string_view writer, s
   REQUIRE(store::put_decision(*opened, run, writer, round, sample_decision()).has_value());
 }
 
+auto sample_request() -> store::delivery_request {
+  return store::delivery_request{.prompt_             = "Add two files.\nKeep them small.",
+                                 .spec_path_          = "docs/spec.md",
+                                 .branch_             = "feat/chain",
+                                 .shape_name_         = "baseline",
+                                 .max_rounds_         = 2,
+                                 .fix_rounds_         = 1,
+                                 .attempt_budget_     = 4096,
+                                 .budget_micro_usd_   = 2'500'000,
+                                 .max_call_micro_usd_ = 500'000,
+                                 .lenses_             = {"correctness", "risk"},
+                                 .block_on_major_     = true};
+}
+
+/// Records a delivery request under @p run, written by @p writer.
+void record_request(bench const& space, std::string_view run, std::string_view writer) {
+  auto opened = store::open_writer(space.store_path(), store::identity_of(space.engine_database()));
+  REQUIRE(opened.has_value());
+  REQUIRE(store::put_delivery_request(*opened, run, writer, sample_request()).has_value());
+}
+
 auto parse(std::string const& text) -> json::document {
   INFO(text);
   auto parsed = json::document::parse(text);
@@ -267,6 +289,80 @@ TEST_CASE("pr show lists the writers when a root has more than one, and --writer
   auto const chosen = space.cli({"--json", "pr", "show", "run-1", "--writer", "writer-b"});
   REQUIRE(chosen.code_ == 0);
   CHECK(string_at(parse(chosen.out_), "/title") == "Second");
+}
+
+TEST_CASE("request show prints what the run was asked to do", "[request][cli]") {
+  auto const space = bench{};
+  record_request(space, "run-1", "writer-run");
+
+  auto const shown = space.cli({"request", "show", "run-1"});
+  INFO(shown.err_);
+  REQUIRE(shown.code_ == 0);
+  CHECK(shown.out_.starts_with("Delivery request of run run-1, recorded "));
+  CHECK(shown.out_.contains("by run writer-run"));
+  CHECK(shown.out_.contains("branch feat/chain  specification docs/spec.md  shape baseline"));
+  CHECK(shown.out_.contains("rounds 2  fix rounds 1  attempts 4096  budget 2.500000 USD  per call 0.500000 USD"));
+  CHECK(shown.out_.contains("review lenses correctness, risk  a major finding blocks"));
+  CHECK(shown.out_.contains("Task:\nAdd two files.\nKeep them small.\n"));
+  CHECK(shown.err_.empty());
+}
+
+TEST_CASE("request show --json is the centurion.delivery_request.v1 contract", "[request][cli]") {
+  auto const space = bench{};
+  record_request(space, "run-1", "writer-run");
+
+  auto const shown = space.cli({"--json", "request", "show", "run-1"});
+  INFO(shown.err_);
+  REQUIRE(shown.code_ == 0);
+  REQUIRE(shown.out_.ends_with("\n"));
+  auto const document = parse(shown.out_);
+  CHECK(string_at(document, "/format") == "centurion.delivery_request.v1");
+  CHECK(string_at(document, "/run_id") == "run-1");
+  CHECK(string_at(document, "/writer_run_id") == "writer-run");
+  CHECK(string_at(document, "/prompt") == "Add two files.\nKeep them small.");
+  CHECK(string_at(document, "/spec_path") == "docs/spec.md");
+  CHECK(string_at(document, "/branch") == "feat/chain");
+  CHECK(string_at(document, "/shape_name") == "baseline");
+  CHECK(number_at(document, "/max_rounds") == 2);
+  CHECK(number_at(document, "/fix_rounds") == 1);
+  CHECK(number_at(document, "/attempt_budget") == 4096);
+  CHECK(number_at(document, "/budget_micro_usd") == 2'500'000);
+  CHECK(number_at(document, "/max_call_micro_usd") == 500'000);
+  CHECK(string_at(document, "/lenses/1") == "risk");
+  CHECK(flag_at(document, "/block_on_major"));
+  CHECK(string_at(document, "/sha256") == store::digest(sample_request()));
+  CHECK(number_at(document, "/recorded_at_ms") > 0);
+  CHECK(shown.out_.starts_with(
+      R"({"format":"centurion.delivery_request.v1","run_id":"run-1","writer_run_id":"writer-run","prompt":)"));
+}
+
+TEST_CASE("request show reads a run that has nothing else recorded, says what is missing and needs no engine file",
+          "[request][cli]") {
+  auto const space = bench{};
+  SECTION("no store file") {
+    auto const shown = space.cli({"request", "show", "run-1"});
+    CHECK(shown.code_ == 1);
+    CHECK(shown.err_ == "error: no delivery request recorded for run-1\n");
+    CHECK_FALSE(fs::exists(space.store_path()));
+    CHECK_FALSE(fs::exists(space.engine_database()));
+  }
+  SECTION("the request alone is shown while pr show has nothing") {
+    record_request(space, "run-1", "writer-run");
+    CHECK(space.cli({"request", "show", "run-1"}).code_ == 0);
+    CHECK(space.cli({"pr", "show", "run-1"}).code_ == 1);
+    CHECK(space.cli({"request", "show", "run-2"}).code_ == 1);
+    CHECK(space.cli({"request", "show", "run-1", "--writer", "nobody"}).code_ == 1);
+    CHECK(space.cli({"request", "show", "run-1", "--writer", ""}).code_ == 2);
+    CHECK_FALSE(fs::exists(space.engine_database()));
+  }
+  SECTION("two conductor runs under one root are listed, and --writer chooses") {
+    record_request(space, "run-1", "writer-a");
+    record_request(space, "run-1", "writer-b");
+    auto const ambiguous = space.cli({"request", "show", "run-1"});
+    CHECK(ambiguous.code_ == 2);
+    CHECK(ambiguous.err_.contains("writer-a, writer-b"));
+    CHECK(space.cli({"request", "show", "run-1", "--writer", "writer-b"}).code_ == 0);
+  }
 }
 
 TEST_CASE("review show prints each round's review, findings and decision", "[review][cli]") {
@@ -431,9 +527,10 @@ void migrate_with(bench const&                                            space,
 TEST_CASE("pr show and review show read an older store as it is, and refuse a newer one", "[pr][review][cli]") {
   auto const space = bench{};
   SECTION("a store from before the delivery records has none, and stays as it is") {
-    migrate_with(space, [](std::string_view name) { return !name.starts_with("0006_"); });
+    migrate_with(space, [](std::string_view name) { return !name.starts_with("0006_") && !name.starts_with("0007_"); });
     CHECK(space.cli({"pr", "show", "run-1"}).code_ == 1);
     CHECK(space.cli({"review", "show", "run-1"}).code_ == 1);
+    CHECK(space.cli({"request", "show", "run-1"}).code_ == 1);
     auto opened = store::database::open(sqlite::options{.path_ = space.store_path()});
     REQUIRE(opened.has_value());
     auto query = sqlite::statement{};
@@ -444,10 +541,16 @@ TEST_CASE("pr show and review show read an older store as it is, and refuse a ne
   }
   SECTION("a store a newer Centurion wrote") {
     migrate_with(space, [](std::string_view) { return true; },
-                 {{"0007_later.up.sql", "create table later (a integer);"}, {"0007_later.down.sql", "drop table later;"}});
+                 {{"0008_later.up.sql", "create table later (a integer);"}, {"0008_later.down.sql", "drop table later;"}});
     auto const pr = space.cli({"pr", "show", "run-1"});
     CHECK(pr.code_ == 2);
     CHECK(pr.err_.contains("newer centurion"));
     CHECK(space.cli({"review", "show", "run-1"}).code_ == 2);
+    CHECK(space.cli({"request", "show", "run-1"}).code_ == 2);
+  }
+  SECTION("a store from before the delivery request has the pull request and no request") {
+    migrate_with(space, [](std::string_view name) { return !name.starts_with("0007_"); });
+    CHECK(space.cli({"request", "show", "run-1"}).code_ == 1);
+    CHECK(space.cli({"pr", "show", "run-1"}).code_ == 1);
   }
 }

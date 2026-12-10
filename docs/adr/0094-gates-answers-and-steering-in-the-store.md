@@ -85,7 +85,7 @@ that is older than the CLI keeps running.
 
 | Kind | Writer |
 |---|---|
-| `plan` ([ADR-0093](0093-centurions-store-and-the-plan-table.md)), `gate`, `gate_settlement`, and in [ADR-0096](0096-delivery-records-in-the-store.md) `pull_request`, `review`, `decision` | a workflow, through `store.put` |
+| `plan` ([ADR-0093](0093-centurions-store-and-the-plan-table.md)), `gate`, `gate_settlement`, and in [ADR-0096](0096-delivery-records-in-the-store.md) `delivery_request`, `pull_request`, `review`, `decision` | a workflow, through `store.put` |
 | `gate_answer`, `steering_note` | the CLI, directly |
 | `workspace_snapshot` | the workspace capability alone ([ADR-0095](0095-workspace-snapshots-in-the-store.md)) |
 
@@ -247,7 +247,8 @@ lenses, and 6 (decide). A failure ends the run `store_unavailable`, `record_conf
 > **Amended, if accepted:** [ADR-0096](0096-delivery-records-in-the-store.md) (proposed) adds one attempt for each review and
 > decision record and for the pull request's record (`delivery.RECORD_ATTEMPTS`). `stage_bounds` then gives 11 for a review of
 > three lenses and 7 (decide), and `HELD_ATTEMPTS` is 12: the two path reads, the two gates and the two records of the last
-> stretch (an escalation's decision and the pull request).
+> stretch (an escalation's decision and the pull request). It also adds one for the record of the request that opens the run, in the
+> spec stage's bound, which `stage_bounds` then gives as 12.
 
 ### 9. Visible changes
 

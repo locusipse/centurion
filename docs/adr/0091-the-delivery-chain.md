@@ -572,8 +572,9 @@ held for reading the committed paths, over the 47 the run may use").
 >
 > **Amended, if accepted:** [ADR-0096](0096-delivery-records-in-the-store.md) (proposed) adds one attempt for each review and decision
 > record (the review and decide stages' bounds, 11 and 7) and holds back two more for the last stretch (`RECORD_ATTEMPTS`,
-> `HELD_ATTEMPTS` 12), so that round reserves 68 and the message reads "with 61 used and 12 held for the escalate and pr gates, their
-> records and the reads of the committed paths".
+> `HELD_ATTEMPTS` 12), and one for the record of the request that opens the run (the spec stage's bound, 12), so that round reserves
+> 69 and the message reads "with 62 used and 12 held for the escalate and pr gates, their records and the reads of the committed
+> paths".
 
 **Steering** is drained before each stage (spec, plan, build, review, decide) and
 the last four notes, each cut to 1000 bytes and cleaned, go into the stage's input as

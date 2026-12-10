@@ -136,6 +136,15 @@ auto workspace_history(engine::cli::arguments const& args, engine::commands::con
 ///         written by a newer Centurion.
 auto pr_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
+/// Shows what a delivery run was asked to do and its limits, as its conductor recorded them first (`request show`, ADR-0096
+/// section 4; `--json` is `centurion.delivery_request.v1`). It reads the store alone, and shows the request of a run that ended
+/// before it had any other record.
+/// @param args The root run, and `--writer` (the conductor run that wrote it).
+/// @param invocation The database (which locates the store), `--json` and the output streams.
+/// @return 0 when found, 1 when none is recorded or no store is configured, 2 for several writers, a bad option or a store
+///         written by a newer Centurion.
+auto request_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
 /// Shows the reviews and decisions a delivery run recorded, by round (`review show`, ADR-0096 section 3; `--json` is
 /// `centurion.review.v1`, each round with its review, its findings and its decision). It reads the store alone.
 /// @param args The root run, `--writer` and `--round`.

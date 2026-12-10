@@ -267,17 +267,18 @@ migrates nothing and refuses a store a newer Centurion wrote. The store records
 which engine database it belongs to and refuses a writer for another one. A
 database of `:memory:` has no store unless `CENTURION_STORE` names one. Back up
 both files together. The `centurion.store@1` activity, over the `store.put`
-capability, writes a plan, a gate, a gate's outcome or a delivery record (pull
+capability, writes a plan, a gate, a gate's outcome or a delivery record (request, pull
 request, review, decision) to it; a bundle that calls it declares
 `{"capability": "store.put", "limits": {"records": ["plan", "gate",
 "gate_settlement"]}}`, naming the kinds it writes. The `centurion.store-read@1` activity, over `store.read`,
 reads what the CLI recorded for the run (a gate's answers, steering notes); its
 grant is `{"capability": "store.read", "limits": {"records": ["gate_answer",
 "steering_note"]}}`.
-`centurion pr show RUN [--writer W] [--json]` and `centurion review show RUN [--writer W]
-[--round N] [--json]` print what a delivery run recorded (the pull request text, each round's
-review with its findings and its decision; `centurion.pull_request.v1` and
-`centurion.review.v1`) from the store alone.
+`centurion pr show RUN [--writer W] [--json]`, `centurion review show RUN [--writer W]
+[--round N] [--json]` and `centurion request show RUN [--writer W] [--json]` print what a delivery run
+recorded (the pull request text, each round's review with its findings and its decision, and the
+request that started the run with its limits; `centurion.pull_request.v1`,
+`centurion.review.v1` and `centurion.delivery_request.v1`) from the store alone.
 `centurion plan show RUN [--revision N] [--json]` prints a recorded revision from
 the store alone, with no daemon and no engine database; `--json` is the
 `centurion.plan.v1` contract (exit 1: nothing recorded or no store configured; 2:

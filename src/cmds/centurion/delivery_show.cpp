@@ -126,6 +126,73 @@ auto write_pull_request_text(engine::commands::context& invocation, store::store
 }
 
 // ---------------------------------------------------------------------------
+// request show
+
+auto dollars(std::int64_t micro_usd) -> std::string {
+  return std::format("{}.{:06}", micro_usd / 1'000'000, micro_usd % 1'000'000);
+}
+
+auto write_request_json(engine::commands::context& invocation, store::stored_delivery_request const& stored) -> void {
+  auto const& request = stored.content_;
+  auto        out     = engine::json::writer{};
+  out.begin_object()
+      .key("format")
+      .value("centurion.delivery_request.v1")
+      .key("run_id")
+      .value(std::string_view{stored.run_id_})
+      .key("writer_run_id")
+      .value(std::string_view{stored.writer_run_id_})
+      .key("prompt")
+      .value(std::string_view{request.prompt_})
+      .key("spec_path")
+      .value(std::string_view{request.spec_path_})
+      .key("branch")
+      .value(std::string_view{request.branch_})
+      .key("shape_name")
+      .value(std::string_view{request.shape_name_})
+      .key("max_rounds")
+      .value(request.max_rounds_)
+      .key("fix_rounds")
+      .value(request.fix_rounds_)
+      .key("attempt_budget")
+      .value(request.attempt_budget_)
+      .key("budget_micro_usd")
+      .value(request.budget_micro_usd_)
+      .key("max_call_micro_usd")
+      .value(request.max_call_micro_usd_)
+      .key("lenses")
+      .begin_array();
+  for (auto const& lens : request.lenses_) {
+    out.value(std::string_view{lens});
+  }
+  out.end_array()
+      .key("block_on_major")
+      .value(request.block_on_major_)
+      .key("sha256")
+      .value(std::string_view{stored.sha256_})
+      .key("recorded_at_ms")
+      .value(stored.recorded_at_ms_)
+      .end_object();
+  invocation.out_ << out.finish().value_or("{}") << '\n';
+}
+
+auto write_request_text(engine::commands::context& invocation, store::stored_delivery_request const& stored) -> void {
+  auto const& request = stored.content_;
+  invocation.out_ << std::format("Delivery request of run {}, recorded {} by run {}\n", display(stored.run_id_),
+                                 stamp(stored.recorded_at_ms_), display(stored.writer_run_id_));
+  invocation.out_ << std::format("sha256 {}\n", stored.sha256_);
+  invocation.out_ << std::format("branch {}  specification {}  shape {}\n", display(request.branch_), display(request.spec_path_),
+                                 display(request.shape_name_));
+  invocation.out_ << std::format("rounds {}  fix rounds {}  attempts {}  budget {} USD  per call {} USD\n", request.max_rounds_,
+                                 request.fix_rounds_, request.attempt_budget_, dollars(request.budget_micro_usd_),
+                                 dollars(request.max_call_micro_usd_));
+  invocation.out_ << std::format("review lenses {}  a major finding {}\n", joined(request.lenses_),
+                                 request.block_on_major_ ? "blocks" : "does not block");
+  invocation.out_ << "\nTask:\n";
+  write_lines(invocation, "", request.prompt_);
+}
+
+// ---------------------------------------------------------------------------
 // review show
 
 auto write_finding_json(engine::json::writer& out, store::review_finding const& finding, bool with_lens) -> void {
@@ -357,6 +424,47 @@ auto pr_show(engine::cli::arguments const& args, engine::commands::context& invo
     write_pull_request_json(invocation, found->front());
   } else {
     write_pull_request_text(invocation, found->front());
+  }
+  return exit_code::ok;
+}
+
+auto request_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
+  auto const run    = *args.value("run");
+  auto const writer = args.value("writer");
+  if (writer && writer->empty()) {
+    invocation.err_ << "error: --writer is a run identifier\n";
+    return exit_code::usage;
+  }
+  auto none = [&] {
+    invocation.err_ << std::format("error: no delivery request recorded for {}\n", display(run));
+    return exit_code::failure;
+  };
+  auto opened = open_records(invocation);
+  if (!opened) {
+    return opened.error();
+  }
+  if (!*opened) {
+    return none();
+  }
+  auto found = store::list_delivery_requests((*opened)->connection_, run,
+                                             writer ? std::optional<std::string_view>{*writer} : std::nullopt);
+  if (!found) {
+    return storage_failed(invocation, found.error());
+  }
+  if (found->empty()) {
+    return none();
+  }
+  if (found->size() > 1) {
+    auto writers = std::vector<std::string>{};
+    for (auto const& item : *found) {
+      writers.push_back(item.writer_run_id_);
+    }
+    return ambiguous(invocation, run, "delivery requests", writers);
+  }
+  if (invocation.json_) {
+    write_request_json(invocation, found->front());
+  } else {
+    write_request_text(invocation, found->front());
   }
   return exit_code::ok;
 }

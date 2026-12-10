@@ -316,7 +316,9 @@ never calls the engine's migrator.
   the delivery records ([ADR-0096](adr/0096-delivery-records-in-the-store.md),
   proposed): `pull_requests` by (root run, writer run), `reviews` with their
   `review_findings` (foreign key, `on delete cascade`) and `decisions`, both by
-  (root run, writer run, round). Each has put, get and list functions in
+  (root run, writer run, round). Migration 0007 creates `delivery_requests`
+  (root run, writer run), the task and limits a delivery run was started with,
+  written first by the conductor. Each has put, get and list functions in
   `centurion.store`. Each further kind of record needs its own table, migration
   and ADR.
 
@@ -337,8 +339,8 @@ never calls the engine's migrator.
   `centurion.plan.v1` JSON ([spec](spec.md#plan-show)). It never opens the
   engine's database or contacts a daemon, so daemon mode and local mode read the
   same file. `main.cpp` and the handler both start from the engine's database
-  rule; a test checks that they agree. `centurion pr show` and `centurion review
-  show` (`src/cmds/centurion/delivery_show.cpp`, ADR-0096) read the delivery
+  rule; a test checks that they agree. `centurion pr show`, `centurion review
+  show` and `centurion request show` (`src/cmds/centurion/delivery_show.cpp`, ADR-0096) read the delivery
   records the same way, and list the writers instead of choosing when a root has
   more than one conductor run.
 

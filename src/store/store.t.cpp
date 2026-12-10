@@ -19,8 +19,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0006_delivery_records).
-constexpr auto migration_count = 6;
+/// How many migrations the store has (0001_plan to 0007_delivery_requests).
+constexpr auto migration_count = 7;
 
 /// A directory that exists for one test.
 class directory {
@@ -141,6 +141,7 @@ TEST_CASE("a fresh store is migrated under its own version table", "[store][migr
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'workspace_snapshots'") == 1);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('pull_requests', 'reviews', 'review_findings', "
                     "'decisions')") == 4);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'delivery_requests'") == 1);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name like '%engine%' or name like '_sqlx%'") == 0);
   CHECK(scalar(*db, "select count(*) from pragma_database_list") == 1);
   CHECK(scalar(*db, "pragma foreign_keys") == 1);
@@ -266,8 +267,9 @@ TEST_CASE("reverting every migration and applying them again restores the tables
     CHECK(reverted->value_or(0) == version);
   }
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('plans', 'plan_steps', 'gates', 'gate_answers')") == 0);
-  CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('gate_settlements', 'steering_notes', 'store_identity', "
-                    "'workspace_snapshots', 'pull_requests', 'reviews', 'review_findings', 'decisions')") == 0);
+  CHECK(scalar(*db,
+               "select count(*) from sqlite_master where name in ('gate_settlements', 'steering_notes', 'store_identity', "
+               "'workspace_snapshots', 'pull_requests', 'reviews', 'review_findings', 'decisions', 'delivery_requests')") == 0);
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == 0);
 
   REQUIRE(store::migrate(*db).has_value());
@@ -305,8 +307,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0007_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0007_later.down.sql", "drop table later;");
+    scripts.emplace_back("0008_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0008_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -747,8 +749,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0007_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0007_later.down.sql", "drop table later;");
+      scripts.emplace_back("0008_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0008_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -1240,6 +1242,20 @@ auto sample_pull_request(std::string_view title = "Add two files") -> store::pul
                              .head_    = std::string(40, 'c')};
 }
 
+auto sample_request(std::string_view prompt = "Add two files.") -> store::delivery_request {
+  return store::delivery_request{.prompt_             = std::string{prompt},
+                                 .spec_path_          = "docs/spec.md",
+                                 .branch_             = "feat/chain",
+                                 .shape_name_         = "baseline",
+                                 .max_rounds_         = 2,
+                                 .fix_rounds_         = 1,
+                                 .attempt_budget_     = 4096,
+                                 .budget_micro_usd_   = 2'500'000,
+                                 .max_call_micro_usd_ = 500'000,
+                                 .lenses_             = {"correctness", "risk"},
+                                 .block_on_major_     = true};
+}
+
 auto sample_review(std::string_view summary = "Two findings.") -> store::review {
   auto minor = store::review_finding{.severity_ = "minor",
                                      .scope_    = "build",
@@ -1352,6 +1368,107 @@ TEST_CASE("a pull request that breaks the bounds is refused and writes nothing",
   CHECK(store::put_pull_request(*db, "root", "writer", edge).has_value());
   CHECK_FALSE(store::put_pull_request(*db, "", "writer", edge).has_value());
   CHECK_FALSE(store::put_pull_request(*db, "root", "", edge).has_value());
+}
+
+TEST_CASE("a delivery request is recorded once per writer and read back", "[store][delivery][request]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto put = store::put_delivery_request(*db, "root", "writer", sample_request());
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+  CHECK(put->sha256_ == store::digest(sample_request()));
+
+  auto listed = store::list_delivery_requests(*db, "root", std::nullopt);
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 1);
+  auto const& row = listed->front();
+  CHECK(row.run_id_ == "root");
+  CHECK(row.writer_run_id_ == "writer");
+  CHECK(row.sha256_ == put->sha256_);
+  CHECK(row.recorded_at_ms_ > 0);
+  CHECK(row.content_.prompt_ == "Add two files.");
+  CHECK(row.content_.spec_path_ == "docs/spec.md");
+  CHECK(row.content_.branch_ == "feat/chain");
+  CHECK(row.content_.shape_name_ == "baseline");
+  CHECK(row.content_.max_rounds_ == 2);
+  CHECK(row.content_.fix_rounds_ == 1);
+  CHECK(row.content_.attempt_budget_ == 4096);
+  CHECK(row.content_.budget_micro_usd_ == 2'500'000);
+  CHECK(row.content_.max_call_micro_usd_ == 500'000);
+  CHECK(row.content_.lenses_ == std::vector<std::string>{"correctness", "risk"});
+  CHECK(row.content_.block_on_major_);
+
+  SECTION("the same request again changes nothing, and another is a conflict") {
+    auto again = store::put_delivery_request(*db, "root", "writer", sample_request());
+    REQUIRE(again.has_value());
+    CHECK_FALSE(again->created_);
+    auto other = store::put_delivery_request(*db, "root", "writer", sample_request("Another task."));
+    REQUIRE_FALSE(other.has_value());
+    CHECK(other.error().code() == store::error_code::record_conflict);
+    CHECK(scalar(*db, "select count(*) from delivery_requests") == 1);
+    CHECK(scalar(*db, "select recorded_at_ms from delivery_requests") == row.recorded_at_ms_);
+  }
+  SECTION("two writers under one root do not collide") {
+    REQUIRE(store::put_delivery_request(*db, "root", "other-writer", sample_request("Second.")).value().created_);
+    auto all = store::list_delivery_requests(*db, "root", std::nullopt);
+    REQUIRE(all.has_value());
+    CHECK(all->size() == 2);
+    auto mine = store::list_delivery_requests(*db, "root", std::string_view{"other-writer"});
+    REQUIRE(mine.has_value());
+    REQUIRE(mine->size() == 1);
+    CHECK(mine->front().content_.prompt_ == "Second.");
+  }
+  SECTION("a request is a record of its own and refers to no run of the engine") {
+    CHECK(scalar(*db, "select count(*) from pragma_foreign_key_list('delivery_requests')") == 0);
+  }
+}
+
+TEST_CASE("a delivery request that breaks the bounds is refused and writes nothing", "[store][delivery][request]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto const refused = [&](auto&& change) {
+    auto value = sample_request();
+    change(value);
+    auto result = store::put_delivery_request(*db, "root", "writer", value);
+    return !result.has_value() && result.error().code() == store::error_code::invalid_input;
+  };
+  CHECK(refused([](auto& v) { v.prompt_ = ""; }));
+  CHECK(refused([](auto& v) { v.prompt_ = std::string(store::max_request_prompt_bytes + 1, 'p'); }));
+  CHECK(refused([](auto& v) { v.prompt_ = "bad \x01 byte"; }));
+  CHECK(refused([](auto& v) { v.spec_path_ = ""; }));
+  CHECK(refused([](auto& v) { v.spec_path_ = std::string(store::max_request_path_bytes + 1, 's'); }));
+  CHECK(refused([](auto& v) { v.branch_ = ""; }));
+  CHECK(refused([](auto& v) { v.shape_name_ = "two\nlines"; }));
+  CHECK(refused([](auto& v) { v.shape_name_ = std::string(store::max_request_shape_bytes + 1, 'n'); }));
+  CHECK(refused([](auto& v) { v.max_rounds_ = 0; }));
+  CHECK(refused([](auto& v) { v.max_rounds_ = 6; }));
+  CHECK(refused([](auto& v) { v.fix_rounds_ = -1; }));
+  CHECK(refused([](auto& v) { v.fix_rounds_ = 4; }));
+  CHECK(refused([](auto& v) { v.attempt_budget_ = 0; }));
+  CHECK(refused([](auto& v) { v.attempt_budget_ = 4097; }));
+  CHECK(refused([](auto& v) { v.budget_micro_usd_ = 0; }));
+  CHECK(refused([](auto& v) { v.budget_micro_usd_ = store::max_request_budget_micro_usd + 1; }));
+  CHECK(refused([](auto& v) { v.max_call_micro_usd_ = 0; }));
+  CHECK(refused([](auto& v) { v.max_call_micro_usd_ = store::max_request_call_micro_usd + 1; }));
+  CHECK(refused([](auto& v) { v.lenses_ = {}; }));
+  CHECK(refused([](auto& v) { v.lenses_ = {"a", "b", "c", "d"}; }));
+  CHECK(refused([](auto& v) { v.lenses_ = {""}; }));
+  CHECK(scalar(*db, "select count(*) from delivery_requests") == 0);
+
+  // The edges are accepted: the fullest prompt, the loosest limits.
+  auto edge                = sample_request();
+  edge.prompt_             = std::string(store::max_request_prompt_bytes, 'p');
+  edge.max_rounds_         = 5;
+  edge.fix_rounds_         = 0;
+  edge.budget_micro_usd_   = store::max_request_budget_micro_usd;
+  edge.max_call_micro_usd_ = store::max_request_call_micro_usd;
+  edge.lenses_             = {"correctness"};
+  CHECK(store::put_delivery_request(*db, "root", "writer", edge).has_value());
+  CHECK_FALSE(store::put_delivery_request(*db, "", "writer", edge).has_value());
+  CHECK_FALSE(store::put_delivery_request(*db, "root", "", edge).has_value());
 }
 
 TEST_CASE("a review is recorded with its findings in order and read back", "[store][delivery]") {
@@ -1552,13 +1669,15 @@ TEST_CASE("the writers of the delivery records are listed in the order they firs
   CHECK(none->empty());
   REQUIRE(store::put_decision(*db, "root", "w-b", 1, sample_decision("done")).has_value());
   REQUIRE(store::put_pull_request(*db, "root", "w-a", sample_pull_request()).has_value());
+  REQUIRE(store::put_delivery_request(*db, "root", "w-d", sample_request()).has_value());
   run(*db, "update decisions set recorded_at_ms = 1");
   run(*db, "update pull_requests set recorded_at_ms = 2");
+  run(*db, "update delivery_requests set recorded_at_ms = 3");
   REQUIRE(store::put_review(*db, "root", "w-b", 1, sample_review()).has_value());
   REQUIRE(store::put_review(*db, "other", "w-c", 1, sample_review()).has_value());
   auto writers = store::list_delivery_writers(*db, "root");
   REQUIRE(writers.has_value());
-  CHECK(*writers == std::vector<std::string>{"w-b", "w-a"});
+  CHECK(*writers == std::vector<std::string>{"w-b", "w-a", "w-d"});
 }
 
 TEST_CASE("a store without the delivery tables has no delivery records", "[store][delivery]") {
@@ -1570,6 +1689,7 @@ TEST_CASE("a store without the delivery tables has no delivery records", "[store
   REQUIRE(reader.has_value());
   REQUIRE(reader->has_value());
   auto& connection = (*reader)->connection_;
+  CHECK(store::list_delivery_requests(connection, "root", std::nullopt).value().empty());
   CHECK(store::list_pull_requests(connection, "root", std::nullopt).value().empty());
   CHECK(store::list_reviews(connection, "root", std::nullopt, std::nullopt).value().empty());
   CHECK(store::list_decisions(connection, "root", std::nullopt, std::nullopt).value().empty());
@@ -1582,6 +1702,10 @@ TEST_CASE("the canonical forms of the delivery records are fixed", "[store][deli
   CHECK(
       store::canonical(request) ==
       R"({"verdict":"done","reason":"every acceptance check passed and no finding blocks","title":"Add two files","body":"## Summary\nAdd two files.\n\n## Files changed\n- one.txt\n","branch":"feat/chain"})");
+  CHECK(
+      store::canonical(sample_request()) ==
+      R"({"prompt":"Add two files.","spec_path":"docs/spec.md","branch":"feat/chain","shape_name":"baseline","max_rounds":2,"fix_rounds":1,"attempt_budget":4096,"budget_micro_usd":2500000,"max_call_micro_usd":500000,"lenses":["correctness","risk"],"block_on_major":true})");
+  CHECK(store::digest(sample_request("a")) != store::digest(sample_request("b")));
   CHECK(store::digest(sample_pull_request("a")) != store::digest(sample_pull_request("b")));
   CHECK(
       store::canonical(sample_decision("done")) ==

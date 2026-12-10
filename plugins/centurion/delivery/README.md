@@ -22,8 +22,8 @@ starting the chain.
 | `decide` | `done`, `rework_build`, `rework_plan` or `escalate`, from the round's data alone | none: input it cannot read is `escalate` | none |
 
 The conductor holds the union of the stages' grants (`agent.run` with the tools Read, Grep, Glob, Edit and Write,
-`process.exec` in the root-run form, `workspace.changes`, and `store.put` with the records `plan`, `gate`, `gate_settlement`, `pull_request`, `review` and `decision`, which only the conductor holds) and gives each child only what its stage needs, as the table
-says. Centurion's store is a file beside the engine's database (`CENTURION_STORE`, else `<database stem>-store.db`); a run whose store cannot be written ends with `store_unavailable` after the plan stage spent. A stage that did not complete is a failed child run: the conductor escalates a build, a review or a decide that
+`process.exec` in the root-run form, `workspace.changes`, and `store.put` with the records `plan`, `gate`, `gate_settlement`, `delivery_request`, `pull_request`, `review` and `decision`, which only the conductor holds) and gives each child only what its stage needs, as the table
+says. Centurion's store is a file beside the engine's database (`CENTURION_STORE`, else `<database stem>-store.db`); a run whose store cannot be written ends with `store_unavailable`: before anything is spent when it is the first write (the request, which `centurion request show RUN` reads), after the plan stage spent when it is the plan. A stage that did not complete is a failed child run: the conductor escalates a build, a review or a decide that
 did not complete, and ends the run with the stage's own code when the spec or the plan stage fails (`invalid_plan`,
 `spec_not_written`). The conductor's own end codes also include `store_unavailable`, `record_conflict`, `branch_exists`, `branch_unreadable`, the path codes and `workspace_unavailable` (see the [spec](../../../docs/spec.md#the-delivery-chain)). A step that failed after its fix
 passes, and a blocking finding of scope `plan`, are results of the build, not failures: `decide` reads them.
