@@ -38,6 +38,12 @@ auto main(int argc, char** argv) -> int {
     std::cerr << "error: " << added.error().message() << '\n';
     return 1;
   }
+  // Delivery chain piece f (ADR-0092): `centurion.store-document@1`, which records a spec version in Centurion's store and reads
+  // a comment batch from it.
+  if (auto added = centurion::host::add_store_document_activity(**extensions); !added) {
+    std::cerr << "error: " << added.error().message() << '\n';
+    return 1;
+  }
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the
   // three name one directory (ADR-0091 section 1).
   auto const agent = centurion::host::agent_run::options{};

@@ -25,14 +25,18 @@ centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/workflow.lua" centurion_host_work
 set(_centurion_delivery_cpp "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp")
 centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/delivery.lua" centurion_host_delivery_lua "${_centurion_delivery_cpp}")
 
+# The embedded Lua sources are one raw string each. A module that passes the 64 KiB a conforming compiler must accept (the
+# delivery module does) is still a plain string literal to clang, so the pedantic length warning is off for these two files.
+set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_delivery_cpp}" PROPERTIES COMPILE_OPTIONS "-Wno-overlength-strings")
+
 # Centurion's composition of the engine: the extension registry that serves its activities, and the runtime
 # options a Centurion process opens the engine with (ADR-0058).
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES retained_artifact.cppm agent_contract.cppm agent_run.cppm agent_capability.cppm workspace_changes.cppm workspace_capability.cppm store_capability.cppm store_read_capability.cppm host.cppm colours_fixture.cppm colours_session.cppm live_terminal.cppm live_terminal_discovery.cppm live_terminal_feed.cppm live_terminal_socket.cppm session_claude_observer.cppm session_codex_observer.cppm session_profile.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
+  INTERFACES retained_artifact.cppm agent_contract.cppm agent_run.cppm agent_capability.cppm workspace_changes.cppm workspace_capability.cppm store_capability.cppm store_read_capability.cppm spec_annotations.cppm spec_capability.cppm host.cppm colours_fixture.cppm colours_session.cppm live_terminal.cppm live_terminal_discovery.cppm live_terminal_feed.cppm live_terminal_socket.cppm session_claude_observer.cppm session_codex_observer.cppm session_profile.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES retained_artifact.cpp agent_contract.cpp agent_run.cpp agent_capability.cpp workspace_changes.cpp workspace_capability.cpp store_capability.cpp store_read_capability.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" colours_fixture.cpp colours_session.cpp live_terminal.cpp live_terminal_discovery.cpp live_terminal_feed.cpp live_terminal_socket.cpp session_claude_observer.cpp session_codex_observer.cpp session_profile.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
+  SOURCES retained_artifact.cpp agent_contract.cpp agent_run.cpp agent_capability.cpp workspace_changes.cpp workspace_capability.cpp store_capability.cpp store_read_capability.cpp spec_annotations.cpp spec_capability.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" colours_fixture.cpp colours_session.cpp live_terminal.cpp live_terminal_discovery.cpp live_terminal_feed.cpp live_terminal_socket.cpp session_claude_observer.cpp session_codex_observer.cpp session_profile.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion_engine::async

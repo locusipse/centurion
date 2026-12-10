@@ -61,6 +61,15 @@ export [[nodiscard]] auto add_store_activity(engine::extension::registry& regist
 export [[nodiscard]] auto add_store_read_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
+/// Registers and authorizes the spec activity `centurion.store-document@1` (ADR-0092): a Lua activity over the `store.document`
+/// capability, which a runtime opened with `runtime_options` serves. Its `version` call reads one spec file of the root run's
+/// existing worktree and records it, with the answers it gives, as a version in Centurion's store; its `batch` call returns a
+/// comment batch the store holds for the calling run. It creates no worktree.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_store_document_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
 /// The resolver of a root run's worktree, for `process.exec`'s root-run grant (ADR-0091 section 1): the directory
 /// `agent.run` makes or reuses for that root run, from the same settings. It names a path and checks nothing; the
 /// capability checks the path on every call. Pass it to `centurion::process::install` for every runtime that evaluates
@@ -85,13 +94,14 @@ export [[nodiscard]] auto migrate_store(std::filesystem::path const& database, s
 /// The runtime options a Centurion process opens the engine with.
 /// @param database The SQLite file, or `:memory:`.
 /// @param extensions The registry of activities the runtime serves.
-/// @param agent Host settings of the `agent.run` and `workspace.changes` capabilities: the `claude` path and the worktrees
-///        and evidence roots; an empty setting resolves from the environment.
-/// @param store Where `store.put` writes. By default the file is `store::environment_location(database)`: `$CENTURION_STORE`,
+/// @param agent Host settings of the `agent.run`, `workspace.changes` and `store.document` capabilities: the `claude` path
+///        and the worktrees and evidence roots; an empty setting resolves from the environment.
+/// @param store Where `store.put` writes and `store.document` writes versions and reads batches. By default the file is `store::environment_location(database)`: `$CENTURION_STORE`,
 ///        else `<stem>-store.db` beside @p database, and none for `:memory:`. A given file replaces it.
-/// @return The database, registry, worker identity, the `agent.run`, `workspace.changes`, `store.put` and `store.read`
-///         capabilities, and a grant policy that reserves `session.run` for the controlled workflow and checks the limits of
-///         `agent.run`, `workspace.changes`, `store.put` and `store.read` against their closed schemas.
+/// @return The database, registry, worker identity, the `agent.run`, `workspace.changes`, `store.document`, `store.put` and
+///         `store.read` capabilities, and a grant policy that reserves `session.run` for the controlled workflow and checks the
+///         limits of `agent.run`, `workspace.changes`, `store.document`, `store.put` and `store.read` against their closed
+///         schemas.
 export [[nodiscard]] auto runtime_options(std::filesystem::path const&                 database,
                                           std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {},
                                           store_capability::options store = {}) -> engine::runtime::runtime_options;

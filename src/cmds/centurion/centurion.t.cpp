@@ -818,6 +818,7 @@ struct agent_bench {
     REQUIRE(centurion::host::add_workspace_activity(*registry_).has_value());
     REQUIRE(centurion::host::add_store_activity(*registry_).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*registry_).has_value());
+    REQUIRE(centurion::host::add_store_document_activity(*registry_).has_value());
     base_ = centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings());
   }
 
@@ -2701,7 +2702,7 @@ return workflow.complete(reply)
 TEST_CASE("an agent call whose outcome is unclear fails and never launches claude twice", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
-  REQUIRE(bench.base_.capabilities_.size() == 4);
+  REQUIRE(bench.base_.capabilities_.size() == 5);
   REQUIRE(bench.base_.capabilities_[0]->descriptor().name_ == "agent.run");
   bench.base_.capabilities_[0] = std::make_shared<crash_after_launch>(bench.base_.capabilities_[0]);
   bench.bundle("agent-ask", agent_bench::ask, bench.grants());

@@ -49,7 +49,19 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 #   wide-escalate       as broken-forever, with the spec stage writing 60 more files whose paths are 100 bytes long
 #   build-wide          as happy, with each step's edit writing 40 more files (bulk/<id>-01.txt ...)
 #   build-drop          as happy, with the second step's edit also deleting the file the first step added (one.txt)
-# A `step-id=<id>` line in a build prompt names the file `<id>.txt` the edit writes, and `spec-path=<path>` names the spec.
+#   spec-other          as happy, with the spec stage also writing extra.txt (a file besides the spec that is in the diff)
+#   revise              as happy; the revise stage (ADR-0092) appends a line to the spec and answers every comment `applied`
+#   revise-decline      as revise, without the edit: every comment is answered `declined`
+#   revise-missing      as revise, with no answer for the last comment
+#   revise-twice        as revise, with two answers for the first comment
+#   revise-unknown      as revise, with one more answer, for a comment id that was not sent
+#   revise-outside      as revise, and it also writes outside.txt
+#   revise-other        as revise, with the spec stage writing extra.txt as in spec-other, and the revision rewriting its one line
+#                       (the same counts, another text)
+#   revise-delete       as revise, and it deletes the spec
+#   revise-big-text     as revise, with answers of 3,000 bytes
+# A `step-id=<id>` line in a build prompt names the file `<id>.txt` the edit writes, and `spec-path=<path>` names the spec. The
+# revise stage's prompt has one `comment-id=<id> ...` line for each comment.
 
 emit_text() {
   printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"%s"}\n' "$common" "$1"
@@ -117,6 +129,9 @@ case "$last" in
         done
         ;;
       esac
+      if [ "$scenario" = spec-other ] || [ "$scenario" = revise-other ]; then
+        printf 'A second file the spec stage wrote.\n' >extra.txt
+      fi
       if [ "$scenario" = long-spec ]; then
         line=0
         while [ "$line" -lt 250 ]; do
@@ -133,6 +148,40 @@ case "$last" in
     bad-plan-path) emit_structured "$PLAN_PATH" ;;
     *) emit_structured "$PLAN_HAPPY" ;;
     esac
+    ;;
+  revise)
+    path=$(line_value spec-path)
+    seen=$(count_call "revise-edits")
+    ids=$(printf '%s\n' "$last" | sed -n 's/^comment-id=\([a-z0-9._-]*\).*$/\1/p')
+    verdict=applied
+    case "$scenario" in
+    revise-decline) verdict=declined ;;
+    *)
+      printf 'Revision %s by the fake claude.\n' "$((seen + 1))" >>"$path"
+      ;;
+    esac
+    [ "$scenario" = revise-outside ] && printf 'outside\n' >outside.txt
+    [ "$scenario" = revise-other ] && printf 'Another file the spec stage wrote.\n' >extra.txt
+    [ "$scenario" = revise-delete ] && rm -f "$path"
+    text="Done for the comment."
+    [ "$scenario" = revise-big-text ] && text=$(head -c 3000 /dev/zero | tr '\0' 'x')
+    answers=""
+    first=""
+    final=$(printf '%s\n' "$ids" | tail -n 1)
+    for id in $ids; do
+      [ -z "$first" ] && first=$id
+      if [ "$scenario" = revise-missing ] && [ "$id" = "$final" ]; then
+        continue
+      fi
+      answers="$answers${answers:+,}{\"id\":\"$id\",\"verdict\":\"$verdict\",\"text\":\"$text\"}"
+      if [ "$scenario" = revise-twice ] && [ "$id" = "$first" ]; then
+        answers="$answers,{\"id\":\"$id\",\"verdict\":\"$verdict\",\"text\":\"$text\"}"
+      fi
+    done
+    if [ "$scenario" = revise-unknown ]; then
+      answers="$answers,{\"id\":\"zz-unknown\",\"verdict\":\"applied\",\"text\":\"no such comment\"}"
+    fi
+    emit_structured "{\"summary\":\"Revised the specification.\",\"answers\":[$answers]}"
     ;;
   build | build-fix)
     id=$(line_value step-id)
