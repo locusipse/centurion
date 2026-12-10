@@ -4,7 +4,7 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm
-  SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp delivery_start.cpp gates.cpp plan.cpp store_access.cpp terminal.cpp watch.cpp workspace.cpp
+  SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp delivery_show.cpp delivery_start.cpp gates.cpp plan.cpp store_access.cpp terminal.cpp watch.cpp workspace.cpp
   DEPS
     centurion::host
     centurion::process

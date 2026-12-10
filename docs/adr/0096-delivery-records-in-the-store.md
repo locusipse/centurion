@@ -82,6 +82,13 @@ attempt reserved for each review, each decision and the pull request, a
 `store.put` for the kinds it writes. The `pr` gate text names
 `centurion pr show RUN`.
 
+Each write is `delivery.RECORD_ATTEMPTS` (1) attempt. The review and decide
+stages' bounds include their record (`stage_bounds` gives 11 for a review of
+three lenses and 7 for decide), and the last stretch's two writes (an
+escalation's decision and the pull request) join the two gates and the two path
+reads in `HELD_ATTEMPTS`, which is 12. The conductor reads nothing back from the
+store.
+
 The build stage's step-review findings and fix passes stay in the build child's
 result, a by-product (open point 2).
 

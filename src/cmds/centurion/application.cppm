@@ -1,6 +1,6 @@
 /// @file
 /// @brief Assembles the `centurion` command tree: the engine's command families over Centurion's runtime options,
-/// plus `version`, `run watch`, `gate`, `steer`, `delivery start`, `plan show` and `workspace history`.
+/// plus `version`, `run watch`, `gate`, `steer`, `delivery start`, `plan show`, `workspace history`, `pr show` and `review show`.
 ///
 /// The engine's families (`db`, `bundle`, `script`, `run`, `interaction`, `serve`; engine ADR-0025 and its
 /// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. The
@@ -126,6 +126,23 @@ auto engine_run_visibility(engine::commands::context& invocation, std::string_vi
 /// @return 0 when snapshots are recorded, 1 when none are, no store is configured or the run is not the principal's, 2 for
 ///         a store written by a newer Centurion.
 auto workspace_history(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Shows the pull request a delivery run recorded in Centurion's store (`pr show`, ADR-0096 section 3; `--json` is
+/// `centurion.pull_request.v1`). It reads the store alone: no daemon, no engine database. When the root run has pull
+/// requests from more than one conductor run and `--writer` names none, it lists the writers and fails.
+/// @param args The root run, and `--writer` (the conductor run that wrote it).
+/// @param invocation The database (which locates the store), `--json` and the output streams.
+/// @return 0 when found, 1 when none is recorded or no store is configured, 2 for several writers, a bad option or a store
+///         written by a newer Centurion.
+auto pr_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Shows the reviews and decisions a delivery run recorded, by round (`review show`, ADR-0096 section 3; `--json` is
+/// `centurion.review.v1`, each round with its review, its findings and its decision). It reads the store alone.
+/// @param args The root run, `--writer` and `--round`.
+/// @param invocation The database (which locates the store), `--json` and the output streams.
+/// @return 0 when found, 1 when nothing is recorded or no store is configured, 2 for several writers, a bad option or a
+///         store written by a newer Centurion.
+auto review_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// Opens Centurion's store for writing on behalf of a command (ADR-0094 section 0). The command migrates the store only when
 /// no daemon serves the database; otherwise it requires the store to be at this binary's version and fails

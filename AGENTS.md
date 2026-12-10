@@ -35,6 +35,7 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | Installing and starting the delivery chain: placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](docs/adr/0091-the-delivery-chain.md) |
 | Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record | [Architecture: Centurion's store](docs/architecture.md#centurions-store), [ADR-0084](docs/adr/0084-centurion-keeps-its-own-store.md), [ADR-0093](docs/adr/0093-centurions-store-and-the-plan-table.md) (proposed), [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
 | The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Spec: the workspace snapshot](docs/spec.md#the-workspace-snapshot), [ADR-0095](docs/adr/0095-workspace-snapshots-in-the-store.md) (proposed) |
+| The delivery conductor's records (pull request, reviews and findings, decisions): the rows, `centurion pr show`, `centurion review show` | [Spec: pull request and review show](docs/spec.md#pull-request-and-review-show), [ADR-0096](docs/adr/0096-delivery-records-in-the-store.md) (proposed) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
@@ -63,7 +64,7 @@ Register every new README or spec in this table or from a linked document.
 - `src/store/`: `centurion.store`, Centurion's own SQLite file (ADR-0084,
   ADR-0093, ADR-0094): its location, its migration series under
   `_centurion_migrations`, its identity (the engine database it belongs to), the
-  plan, gate, steering and workspace-snapshot records, and the writer and reader open rules (a reader
+  plan, gate, steering, workspace-snapshot and delivery records, and the writer and reader open rules (a reader
   never migrates). It never names an engine table or calls the engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
   embedded in `centurion.store` at build time. A shipped script is immutable:
@@ -77,7 +78,7 @@ Register every new README or spec in this table or from a linked document.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
   families over Centurion's runtime options, plus `run watch`, `gate`, `steer`,
   `delivery start` (the delivery budget, ADR-0091), `plan show` (reads the
-  store alone, ADR-0093), `workspace history` (the recorded snapshots,
+  store alone, ADR-0093), `pr show` and `review show` (the delivery records, ADR-0096), `workspace history` (the recorded snapshots,
   ADR-0095), `open_store_writer` (a command's store open: it
   migrates only when no daemon serves the database, ADR-0094) and `version`.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and

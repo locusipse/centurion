@@ -1303,6 +1303,104 @@ function delivery.render_gate(state, limit)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
+-- What the conductor records in Centurion's store (ADR-0096)
+---------------------------------------------------------------------------------------------------------------------
+
+-- The findings as the closed rows of the store: a copy of the keys the store knows, in list order. @p lens says whether the
+-- lens that raised a finding is kept (a review's findings have one, a rework's do not).
+local function store_findings(list, with_lens)
+  local findings = {}
+  for index, finding in ipairs(list or {}) do
+    findings[index] = {
+      severity = finding.severity,
+      scope = finding.scope,
+      title = finding.title,
+      detail = finding.detail,
+      path = finding.path,
+      line = finding.line,
+      lens = with_lens and finding.lens or nil,
+    }
+  end
+  return array(findings)
+end
+
+-- A review as the value of centurion.store@1's `review` record: the verdict the review stage gave, or the one the conductor
+-- synthesized. @p files_changed is how many files the reviewed change touched, when the stage said (an integer), else nil.
+function delivery.store_review(verdict, files_changed)
+  local lenses = {}
+  for index, lens in ipairs(verdict.lenses or {}) do
+    lenses[index] = lens
+  end
+  if math.type(files_changed) ~= "integer" or files_changed < 0 then
+    files_changed = nil
+  end
+  return {
+    actor = verdict.actor,
+    summary = verdict.summary,
+    lenses = array(lenses),
+    truncated = verdict.truncated == true,
+    files_changed = files_changed,
+    findings = store_findings(verdict.findings, true),
+  }
+end
+
+-- A round's decision as the value of the `decision` record. `state`: action, reason, blocking (the findings that stop the work: a
+-- count or a list), acceptance ([{name, passed}]: every check the round ran, none when it did not get that far), steps
+-- ([{id, passed, commit?, failure?}]) and rework (the findings sent back, `{summary, findings}`) when the round was sent back.
+function delivery.store_decision(state)
+  local acceptance = {}
+  for index, check in ipairs(state.acceptance or {}) do
+    acceptance[index] = { name = check.name, passed = check.passed == true }
+  end
+  local steps = {}
+  for index, step in ipairs(state.steps or {}) do
+    steps[index] = {
+      id = step.id,
+      passed = step.passed == true,
+      commit = step.commit,
+      failure = step.failure ~= nil and delivery.cut(tostring(step.failure), 64) or nil,
+    }
+  end
+  local blocking = state.blocking
+  if type(blocking) == "table" then
+    blocking = #blocking
+  end
+  local value = {
+    action = state.action,
+    reason = delivery.clean_text(state.reason or "", 1024, "no reason given"),
+    blocking = math.min(blocking or 0, MAX_FINDINGS),
+    acceptance = array(acceptance),
+    steps = array(steps),
+  }
+  if state.rework ~= nil then
+    value.rework = { summary = state.rework.summary, findings = store_findings(state.rework.findings, false) }
+  end
+  return value
+end
+
+-- The pull request text as the value of the `pull_request` record. `state`: verdict, reason, title, body, branch and head (nil when
+-- no worktree was ever read).
+function delivery.store_pull_request(state)
+  return {
+    verdict = state.verdict,
+    reason = delivery.clean_text(state.reason or "", 1024, ""),
+    title = state.title,
+    body = state.body,
+    branch = state.branch,
+    head = state.head,
+  }
+end
+
+-- The commands that read a recorded pull request and a round's review and decision, for a gate (ADR-0096 section 3).
+function delivery.pr_show_command(run_id)
+  return "centurion pr show " .. run_id
+end
+
+function delivery.review_show_command(run_id, round)
+  return "centurion review show " .. run_id .. " --round " .. round
+end
+
+---------------------------------------------------------------------------------------------------------------------
 -- The conductor (ADR-0091 section 5)
 ---------------------------------------------------------------------------------------------------------------------
 
@@ -1330,9 +1428,13 @@ delivery.GATE_ATTEMPTS = 4
 -- The conductor drains before the spec, plan, build, review and decide stages, so each of them includes it in its bound, whether or
 -- not a note came.
 delivery.STEER_ATTEMPTS = 2
--- What the run holds back from `attempt_budget` for its last stretch: the escalate gate, the pr gate and the two reads that name the
--- committed paths before them.
-delivery.HELD_ATTEMPTS = delivery.PATH_READ_ATTEMPTS + 2 * delivery.GATE_ATTEMPTS
+-- The attempts of one write of a delivery record to Centurion's store (`centurion.store@1`, ADR-0096): a review, a decision or the
+-- pull request. The conductor ends the run by name when it fails, so each is one attempt. The review stage's bound includes the
+-- review's, the decide stage's the decision's; the last stretch of a run (an escalation's decision, the pull request) is held back.
+delivery.RECORD_ATTEMPTS = 1
+-- What the run holds back from `attempt_budget` for its last stretch: the escalate gate, the pr gate, the two reads that name the
+-- committed paths before them, the decision an escalation before the decide stage records and the pull request's record.
+delivery.HELD_ATTEMPTS = delivery.PATH_READ_ATTEMPTS + 2 * delivery.GATE_ATTEMPTS + 2 * delivery.RECORD_ATTEMPTS
 
 -- @p text cut to @p max bytes (on a character boundary) and then without control characters (a line feed and a tab stay).
 -- Text that is not UTF-8 keeps only its ASCII. Blank text becomes @p fallback (default "(none)"), so the result always passes a
@@ -1478,9 +1580,15 @@ function delivery.stage_bounds(stage, opts)
     return { calls = calls, attempts = attempts, children = 1 }
   elseif stage == "review" then
     local lenses = opts.lenses or 0
-    return { calls = lenses, attempts = 1 + lenses + CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS, children = 1 + lenses }
+    -- The stage's own attempts and the conductor's, the steering drain before it and the store write of the review it gives.
+    return {
+      calls = lenses,
+      attempts = 1 + lenses + CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.RECORD_ATTEMPTS,
+      children = 1 + lenses,
+    }
   elseif stage == "decide" then
-    return { calls = 0, attempts = CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS, children = 1 }
+    -- The conductor's own attempts, the steering drain before the stage and the store write of the decision it gives.
+    return { calls = 0, attempts = CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.RECORD_ATTEMPTS, children = 1 }
   elseif stage == "acceptance" then
     return { calls = 0, attempts = opts.acceptance or 0, children = 0 }
   end

@@ -13,8 +13,16 @@
 --                  rework_build  another round builds one step that addresses the findings
 --                  rework_plan   back to the plan stage and through the `plan` gate again
 --                  escalate      the `escalate` gate; approve goes to the `pr` gate with the verdict `escalated`
---   4. pr        wf.changes, then the `pr` gate presents the branch, its head and the pull request text. Approve completes
+--   4. pr        wf.changes, then the pull request text is recorded in Centurion's store and the `pr` gate presents the branch, its head and the text, and names `centurion pr show`. Approve completes
 --                the run; reject ends it (`pr_rejected`). The workflow never fetches or pushes: a person pushes.
+--
+-- What the chain decides is recorded in Centurion's store too, not left in the stages' results (ADR-0096): each round's review
+-- after the review stage (the verdict the conductor synthesizes when a step failed and no review ran included), each round's
+-- decision after the decide stage (an escalation before that stage records a decision with the action escalate, under the round
+-- that did not complete) and the pull request text between rendering it and the `pr` gate. Each is one attempt of
+-- `centurion.store@1` (delivery.RECORD_ATTEMPTS): a refusal of other content under a key ends the run `record_conflict` and any
+-- other failure `store_unavailable`, as the plan's does. The results of the stages and this run's own result keep the same data,
+-- which is history and a by-product: readers (`centurion pr show`, `centurion review show`) read the store.
 --
 -- Step 0 comes first: one read of the repository's refs (a `workspace.changes` call with the branch, which needs no worktree)
 -- ends the run with `branch_exists` when the branch is already there, before any agent call, so a restart onto the branch of a
@@ -43,8 +51,8 @@
 -- When the worktree holds more, or a longer path, the run ends with `too_many_paths` or `path_not_listable` instead of asking
 -- a gate that hides some, and the branch stays as it is.
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
--- run's worktree: git for the commits and the check programs), workspace.changes, store.put (records: plan, gate, gate_settlement) and store.read (records: gate_answer,
--- steering_note), which wf.gate needs (ADR-0094). Its children hold less: spec and
+-- run's worktree: git for the commits and the check programs), workspace.changes, store.put (records: plan, gate, gate_settlement,
+-- pull_request, review, decision) and store.read (records: gate_answer, steering_note), which wf.gate needs (ADR-0094). Its children hold less: spec and
 -- review agent.run and workspace.changes, plan agent.run, build all three, decide none. Narrowing drops capabilities and not
 -- limits (engine ADR-0030), so read-only review and git only through centurion.commit@1 are rules of the stage bundles.
 -- Checks run code the agent wrote, on the host: this is not a sandbox.
@@ -75,6 +83,10 @@ local revision = 0
 local plan = nil
 local plan_text = nil
 local last = { acceptance = {}, steps = {}, blocking = {}, review_summary = nil }
+-- What the round that has no decision yet has produced, for the decision an escalation before the decide stage records.
+local pending = { acceptance = {}, steps = {} }
+local rounds_decided = 0 -- rounds that have a decision in the store
+local store_run = nil -- the root run the records are kept under, as the last write returned it
 local history_steps = {}
 local spec_committed = false
 
@@ -153,32 +165,62 @@ local function commit_spec(base)
   return result.commit
 end
 
--- Records plan revision @p revision in Centurion's store (ADR-0093), under this run: the store is the record of the plan and a
--- reader reads it with `centurion plan show`; the plan in the stage's result and in this call's input is history, a by-product.
--- One attempt. A refusal of other content under the same key ends the run `record_conflict`; any other failure (no grant, a
--- store that cannot be opened or written, or none configured) ends it `store_unavailable`. Either ends the run after the plan
--- stage spent, and the gate has not been asked. Returns the run id the plan is recorded under.
-local function record_plan(revision, plan)
-  local body, error_json = workflow.try_activity("plan-r" .. revision .. ".store", STORE_ACTIVITY, json.encode({
-    record = "plan",
-    key = tostring(revision),
-    value = delivery.store_plan(plan),
+-- Writes one record to Centurion's store through centurion.store@1, under this run (the store keeps it under the root run), with
+-- delivery.RECORD_ATTEMPTS attempts and no USD cost. @p what names it for a message and @p after says what is true of the run
+-- when the write fails. A refusal of other content under the same key ends the run `record_conflict`; any other failure (no
+-- grant, a store that cannot be opened or written, or none configured) ends it `store_unavailable`. Returns the run id the record
+-- is kept under (the root run).
+local function record(activity_key, kind, key, value, what, after)
+  local body, error_json = workflow.try_activity(activity_key, STORE_ACTIVITY, json.encode({
+    record = kind,
+    key = key,
+    value = value,
   }), {
     attempt_timeout_ms = 60000,
-    retry = { max_attempts = delivery.STORE_ATTEMPTS },
+    retry = { max_attempts = kind == "plan" and delivery.STORE_ATTEMPTS or delivery.RECORD_ATTEMPTS },
   })
   if body == nil then
     local cause = decode_cause(error_json)
     local code = cause.code == "record_conflict" and "record_conflict" or "store_unavailable"
-    return wf.fail(code, "plan revision " .. revision .. " could not be recorded in Centurion's store (" ..
-      delivery.cut(tostring(cause.code), 64) .. ": " .. delivery.cut(tostring(cause.message), 300) .. "). The plan stage had " ..
-      "already spent; nothing was built. Branch " .. input.branch .. " holds what was committed.")
+    return wf.fail(code, what .. " could not be recorded in Centurion's store (" .. delivery.cut(tostring(cause.code), 64) .. ": " ..
+      delivery.cut(tostring(cause.message), 300) .. "). " .. after)
   end
   local stored = json.decode(body)
   if type(stored) ~= "table" or type(stored.run_id) ~= "string" or stored.run_id == "" then
-    return wf.fail("store_unavailable", "centurion.store@1 returned no run id for plan revision " .. revision)
+    return wf.fail("store_unavailable", "centurion.store@1 returned no run id for " .. what)
   end
+  store_run = stored.run_id
   return stored.run_id
+end
+
+-- Records plan revision @p revision in Centurion's store (ADR-0093), under this run: the store is the record of the plan and a
+-- reader reads it with `centurion plan show`; the plan in the stage's result and in this call's input is history, a by-product.
+-- The failure ends the run after the plan stage spent, and the gate has not been asked. Returns the run id the plan is recorded
+-- under.
+local function record_plan(revision, plan)
+  return record("plan-r" .. revision .. ".store", "plan", tostring(revision), delivery.store_plan(plan),
+    "plan revision " .. revision, "The plan stage had already spent; nothing was built. Branch " .. input.branch ..
+    " holds what was committed.")
+end
+
+-- Records round @p round's review (ADR-0096): the verdict the review stage gave or the one synthesized when a step failed.
+local function record_review(round_number, verdict, files_changed)
+  record("review-r" .. round_number .. ".store", "review", tostring(round_number), delivery.store_review(verdict, files_changed),
+    "the review of round " .. round_number, "The review stage had already spent. Branch " .. input.branch ..
+    " holds what was committed.")
+end
+
+-- Records the decision of the next round that has none (ADR-0096): the round that was decided, or the one an escalation
+-- before the decide stage ended. `state` is delivery.store_decision's: action, reason, blocking, and the rework when there is
+-- one; the acceptance and step outcomes are the ones the round has produced so far.
+local function record_decision(state)
+  local round_number = math.min(rounds_decided + 1, 99)
+  state.acceptance = pending.acceptance
+  state.steps = pending.steps
+  record("decision-r" .. round_number .. ".store", "decision", tostring(round_number), delivery.store_decision(state),
+    "the decision of round " .. round_number, "Branch " .. input.branch .. " holds what was committed.")
+  rounds_decided = round_number
+  pending = { acceptance = {}, steps = {} }
 end
 
 -- The person's acceptance checks on the whole tree, one attempt each. Returns [{name, passed, detail?}].
@@ -349,9 +391,20 @@ local function present(verdict, reason)
     review_summary = last.review_summary,
     files = file_paths(snapshot),
   })
+  -- The record: Centurion's store holds the pull request text before a person is asked to approve it (ADR-0096).
+  attempts_used = attempts_used + delivery.RECORD_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
+  local recorded_as = record("pr.store", "pull_request", "pr", delivery.store_pull_request({
+    verdict = verdict,
+    reason = reason,
+    title = title,
+    body = body,
+    branch = input.branch,
+    head = head,
+  }), "the pull request text", "Branch " .. input.branch .. " holds what was committed; nothing was pushed.")
   local approved, answer_reason = ask("pr", "Verdict: " .. verdict .. ". Branch " .. input.branch .. " at " .. tostring(head) ..
-    ". Nothing was pushed: approve to finish the run, then push the branch and open the pull request yourself.\n\nTitle: " ..
-    title .. "\n\n" .. body)
+    ". Nothing was pushed: approve to finish the run, then push the branch and open the pull request yourself. Recorded as the " ..
+    "pull request of run " .. recorded_as .. ": " .. delivery.pr_show_command(recorded_as) .. "\n\nTitle: " .. title .. "\n\n" ..
+    body)
   if not approved then
     return wf.fail("pr_rejected", "the pr gate was rejected: " .. answer_reason)
   end
@@ -372,14 +425,20 @@ end
 
 -- Stops the chain short of an accepted change: the `escalate` gate shows why, approve presents the branch as it is with the
 -- verdict `escalated` and returns the result, reject ends the run.
-local function escalate(reason)
+local function escalate(reason, recorded)
   wf.phase("Escalate")
   attempts_used = attempts_used + delivery.GATE_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
+  -- An escalation before the decide stage gave a decision is itself the round's decision (ADR-0096); one after it was recorded.
+  if not recorded then
+    attempts_used = attempts_used + delivery.RECORD_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
+    record_decision({ action = "escalate", reason = reason, blocking = 0 })
+  end
   local snapshot = snapshot_for("before the escalate gate")
   local failing = failing_text(last.acceptance, last.steps, last.blocking)
   local approved, answer_reason = ask_with_paths("escalate", "The chain stops here: " .. reason .. "\n\n" ..
     (failing ~= "" and (failing .. "\n\n") or "") .. "Approve to present the branch as it is, with the verdict escalated. " ..
-    "Reject to end the run.", snapshot)
+    "Reject to end the run.\n\nRecorded as the decision of round " .. rounds_decided .. " of run " .. store_run .. ": " ..
+    delivery.review_show_command(store_run, rounds_decided), snapshot)
   if not approved then
     return wf.fail("escalation_rejected", "the escalate gate was rejected: " .. answer_reason .. " (" .. reason .. ")")
   end
@@ -413,7 +472,7 @@ local function fits(name, bounds)
   -- The escalate and pr gates and the reads that name the committed paths before them are held back, so they never pass the budget.
   if attempts_used + bounds.attempts + delivery.HELD_ATTEMPTS > input.attempt_budget then
     return false, "the " .. name .. " stage needs up to " .. bounds.attempts .. " attempts with " .. attempts_used .. " used and " ..
-      delivery.HELD_ATTEMPTS .. " held for the escalate and pr gates and the reads of the committed paths, over the " ..
+      delivery.HELD_ATTEMPTS .. " held for the escalate and pr gates, their records and the reads of the committed paths, over the " ..
       input.attempt_budget .. " the run may use"
   end
   if children_used + bounds.children > delivery.CHILD_CEILING then
@@ -611,7 +670,8 @@ local function chain()
       incomplete = "build: " .. tostring(build_error.code) .. ": " .. tostring(build_error.message)
     else
       for _, step in ipairs(build.steps) do
-        steps[#steps + 1] = { id = step.id, passed = step.passed, failure = step.failure, checks = step.checks, findings = step.findings }
+        steps[#steps + 1] = { id = step.id, passed = step.passed, commit = step.commit, failure = step.failure, checks = step.checks,
+          findings = step.findings }
         history_steps[#history_steps + 1] = { id = "r" .. round .. "/" .. step.id, passed = step.passed, commit = step.commit }
       end
     end
@@ -621,6 +681,7 @@ local function chain()
     local acceptance_ok, acceptance_reason = fits("acceptance", acceptance_bounds)
     if not acceptance_ok then
       last.steps = steps
+      pending.steps = steps
       return escalate(acceptance_reason)
     end
     reserve(acceptance_bounds)
@@ -632,9 +693,12 @@ local function chain()
     for index, check in ipairs(acceptance) do
       acceptance_brief[index] = { name = check.name, passed = check.passed }
     end
+    pending.acceptance = acceptance_brief
+    pending.steps = steps
 
     -- The review: skipped when the build did not complete or a step failed, since no review can undo that.
     local verdict = nil
+    local files_changed = nil
     if build ~= nil and build.passed then
       local review, review_error, review_final = stage("review", "centurion-delivery-review@1", stage_input({
         plan_summary = plan_text,
@@ -651,6 +715,7 @@ local function chain()
         incomplete = "review: " .. tostring(review_error.code) .. ": " .. tostring(review_error.message)
       else
         verdict = review.verdict
+        files_changed = review.files_changed
       end
     elseif build ~= nil then
       verdict = {
@@ -661,6 +726,7 @@ local function chain()
       }
     end
     if verdict ~= nil then
+      record_review(round, verdict, files_changed)
       last.review_summary = verdict.summary
     end
 
@@ -692,25 +758,31 @@ local function chain()
     last.blocking = decision.blocking or {}
     wf.log("round " .. round .. ": " .. decision.action .. " (" .. tostring(decision.reason) .. ")")
 
+    -- A rework: the findings that sent the round back, for the build or for the plan.
+    local sent_back = nil
+    if decision.action ~= "done" and decision.action ~= "escalate" then
+      local failed = {}
+      for _, step in ipairs(steps) do
+        if not step.passed then
+          failed[#failed + 1] = { id = step.id, passed = false, failure = step.failure, detail = step_detail(step) }
+        end
+      end
+      sent_back = delivery.rework_findings({
+        reason = decision.reason,
+        blocking = decision.blocking,
+        acceptance = acceptance,
+        steps = failed,
+      })
+    end
+    -- The record comes before the chain acts on the decision.
+    record_decision({ action = decision.action, reason = decision.reason, blocking = last.blocking, rework = sent_back })
+
     if decision.action == "done" then
       return present("done", decision.reason)
     elseif decision.action == "escalate" then
-      return escalate(decision.reason)
+      return escalate(decision.reason, true)
     end
-
-    -- A rework: the findings that sent the round back, for the build or for the plan.
-    local failed = {}
-    for _, step in ipairs(steps) do
-      if not step.passed then
-        failed[#failed + 1] = { id = step.id, passed = false, failure = step.failure, detail = step_detail(step) }
-      end
-    end
-    rework = delivery.rework_findings({
-      reason = decision.reason,
-      blocking = decision.blocking,
-      acceptance = acceptance,
-      steps = failed,
-    })
+    rework = sent_back
     if decision.action == "rework_build" then
       rework_kind = "build"
     else

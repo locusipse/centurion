@@ -257,6 +257,29 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
       !added) {
     return std::unexpected(std::move(added.error()));
   }
+  application.describe({"pr"}, "read the pull request a delivery run recorded (ADR-0096)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"pr", "show"},
+          .help_        = "show the recorded pull request text of a delivery run from Centurion's store (--json for "
+                          "centurion.pull_request.v1)",
+          .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+          .options_     = {{.name_ = "writer", .help_ = "the conductor run that wrote it, when the root has more than one"}},
+          .handler_     = engine::commands::bind(base, pr_show)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  application.describe({"review"}, "read the reviews and decisions a delivery run recorded (ADR-0096)");
+  if (auto added = application.add(engine::cli::command{
+          .path_ = {"review", "show"},
+          .help_ = "show the recorded reviews, findings and decisions of a delivery run from Centurion's store (--json for "
+                   "centurion.review.v1)",
+          .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+          .options_     = {{.name_ = "writer", .help_ = "the conductor run that wrote them, when the root has more than one"},
+                           {.name_ = "round", .help_ = "only this round (default: every round)"}},
+          .handler_     = engine::commands::bind(base, review_show)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   application.describe({"delivery"}, "start runs of the delivery chain (ADR-0091)");
   if (auto added = application.add(engine::cli::command{
           .path_        = {"delivery", "start"},

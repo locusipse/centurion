@@ -46,7 +46,7 @@ Status (2026-12-07).
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
-| Centurion's own store: the file, its migration series and identity, the `store.put` capability and `centurion.store@1` activity that write a plan, a gate or a gate's outcome to it, and the `store.read` capability and `centurion.store-read@1` activity that read the CLI's rows | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md) and [ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict, a scoped read, a replayed read and the refusals. `wf.gate`, `centurion gate list|approve|reject` and `run watch` use the gate tables ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md) sections 3 to 5); steering does not yet. `centurion plan show` reads a revision back from the store alone. The delivery conductor records each plan revision through the activity before its `plan` gate. | [Centurion's store](#centurions-store) |
+| Centurion's own store: the file, its migration series and identity, the `store.put` capability and `centurion.store@1` activity that write a plan, a gate or a gate's outcome to it, and the `store.read` capability and `centurion.store-read@1` activity that read the CLI's rows | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md) and [ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict, a scoped read, a replayed read and the refusals. `wf.gate`, `centurion gate list|approve|reject` and `run watch` use the gate tables ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md) sections 3 to 5); steering does not yet. `centurion plan show` reads a revision back from the store alone. The delivery conductor records each plan revision through the activity before its `plan` gate, and its reviews, decisions and the pull request text ([ADR-0096](adr/0096-delivery-records-in-the-store.md)); `centurion pr show` and `centurion review show` read them. | [Centurion's store](#centurions-store) |
 | The delivery chain: the module `centurion.delivery`, the stage bundles spec, plan, build, review, decide and the conductor with its gates | Built (2026-12-09), proposed in [ADR-0091](adr/0091-the-delivery-chain.md); tested offline end to end with the fake claude: the happy path, rework to the build and to the plan, escalation by rounds, budget and attempts, rejected gates, steering and `serve`. One live run reached the `pr` gate at 0.57 USD (ADR-0091 section 7); it also found a defect the offline tests missed, left for its own Red-test commit: a denied read tool fails a review call as `blocked`. | [The delivery chain](#the-delivery-chain) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
@@ -75,7 +75,7 @@ The `centurion` binary carries the engine's command families
 (`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
 `run`, `interaction`, `serve`) over Centurion's runtime options, so they run
 Centurion's activities. It adds `version`, [`run watch`](#live-view), the [`gate` and `steer` commands](#human-gates),
-[`delivery start`](#the-delivery-start) and [`plan show`](#plan-show).
+[`delivery start`](#the-delivery-start), [`plan show`](#plan-show) and [`pr show` and `review show`](#pull-request-and-review-show).
 
 - The database is `--database`, else `$CENTURION_DATABASE`, else
   `centurion.db`. Centurion's own [store](#centurions-store) is a second file:
@@ -364,7 +364,7 @@ its worktree.
   escalate and pr gates when uncommitted work undid a path the branch's commits
   changed, so those gates never omit a committed path; a snapshot that cannot be
   read once the chain has committed ends the run with `workspace_unavailable`, and
-  the two path reads and the escalate and pr gates are held back from `attempt_budget`. The activity cannot read the gate's
+  the two path reads, the escalate and pr gates and their records are held back from `attempt_budget`. The activity cannot read the gate's
   snapshot, so the staged set is the snapshot's by the same git settings and
   these refusals, not by a list passed in; the user's other global git
   configuration still applies to the commit. A commit that already carries the
@@ -692,6 +692,29 @@ root run's identifier, the one the store keys its rows by.
   existing file that was never migrated, `CENTURION_STORE`, `:memory:`, a bad
   `--revision`, control characters, a read while another connection holds a write
   transaction, and version skew.
+
+### Pull request and review show
+
+`centurion pr show RUN [--writer W] [--json]` and `centurion review show RUN [--writer W] [--round N] [--json]`
+([ADR-0096](adr/0096-delivery-records-in-the-store.md) section 3, proposed) print what a delivery run recorded. `RUN` is the root run's
+identifier. Like `plan show` they read the store and nothing else: no daemon, no engine database, the same answer with
+`centurion serve` running or stopped, no file created or changed, text escaped as the gate commands do, and a store written by a newer
+Centurion refused (exit 2) while an older one is read as it is. A root can have more than one conductor run under it; when it does and
+`--writer` names none, the commands list the writers on stderr and exit 2.
+
+- **`pr show --json`** is `centurion.pull_request.v1`: `{"format", "run_id", "writer_run_id", "verdict", "reason", "title", "body",
+  "branch", "head" (null when no worktree was read), "sha256", "recorded_at_ms"}`.
+- **`review show --json`** is `centurion.review.v1`: `{"format", "root_run_id", "writer_run_id", "rounds": [{"round", "review": null | {"actor",
+  "summary", "lenses", "truncated", "files_changed" (or null), "findings": [{"severity", "scope", "title", "detail", "path", "line", "lens"}],
+  "sha256", "recorded_at_ms"}, "decision": null | {"action", "reason", "blocking", "acceptance": [{"name", "passed"}], "steps": [{"id",
+  "passed", "commit", "failure"}], "rework": null | {"summary", "findings": [...]}, "sha256", "recorded_at_ms"}}]}`, rounds in order, a
+  round that has only one of the two with the other `null`. `--round N` (1 to 99) keeps one round.
+- **Exit codes.** 0 shown. 1 when nothing is recorded (`no pull request recorded for RUN`, `no review or decision recorded for RUN`, with
+  `at round N` when one was named), or no store is configured. 2 for a bad `--round`, an empty `--writer`, several writers and a store
+  written by a newer Centurion.
+- **Tests.** `src/cmds/centurion/delivery_show.t.cpp`: both texts, both JSON shapes, what is missing, several writers, an older and a
+  newer store. `delivery.t.cpp` checks the rows of a whole fake-claude run, an escalation before the decide stage, a conflict and the
+  bounds.
 
 ## Lua activities and retries
 
@@ -1058,7 +1081,7 @@ bound reserves `delivery.STEER_ATTEMPTS` (2) attempts for it.
 ([ADR-0093](adr/0093-centurions-store-and-the-plan-table.md), proposed). After the plan stage returns a validated plan the
 conductor writes it through `centurion.store@1` under the activity key `plan-r<revision>.store`, with the revision as the
 store key, before it asks the `plan` gate; a re-plan is a new revision. The conductor's bundle declares the grant
-`{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement"]}}` (and `store.read` for `gate_answer` and `steering_note`, which `wf.gate` needs); a stage child never holds it. Every `plan` gate shows
+`{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement", "pull_request", "review", "decision"]}}` (and `store.read` for `gate_answer` and `steering_note`, which `wf.gate` needs); a stage child never holds it. Every `plan` gate shows
 the plan digest (cut at 12 KiB, naming `centurion plan show <run> --revision R` when it is cut) and a line
 `Recorded as plan revision R of run <run>: centurion plan show <run> --revision R`, so the person reads the full plan from the
 store with [`plan show`](#plan-show). The plan also sits in the plan stage's result, in the store activity's input and in the
@@ -1066,16 +1089,30 @@ effect log's call record: those are by-products of the engine, and nothing in Ce
 inside the plan stage's reserved bounds (`delivery.STORE_ATTEMPTS`, 1), so every revision reserves it, and it costs no USD.
 Every gate reserves `delivery.GATE_ATTEMPTS` (4) attempts for its store calls ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md) section 8):
 the spec and plan stages include the gate that follows them in their bounds (5 + 4 and 6 + 4 attempts, plus 2 for the steering drain before each), and the escalate and pr gates,
-which come at the end, are held back from every stage's bound with the two path reads (`delivery.HELD_ATTEMPTS`, 10).
+which come at the end, are held back from every stage's bound with the two path reads and the two records they may write (an escalation's decision and the pull request: `delivery.HELD_ATTEMPTS`, 12).
 A gate whose store call fails ends the run `store_unavailable`, `record_conflict` or `store_mismatch` before the gate is asked.
 When it fails the run ends after the plan stage spent, before the gate: `record_conflict` for other content under the same
 revision key, and `store_unavailable` for a missing grant, a store that is not configured (`:memory:` without
 `CENTURION_STORE`) or cannot be opened or written, or a store written by a newer Centurion.
 
+**The delivery records** ([ADR-0096](adr/0096-delivery-records-in-the-store.md), proposed). What the chain decides is in the
+store too, not only in the stages' results. After the review stage the conductor records the round's review (the verdict the review
+stage gave, or the one it synthesizes when a step failed and no review ran) with its findings, under the activity key
+`review-r<round>.store`; after the decide stage it records the round's decision (the action, the reason, how many findings block, every
+acceptance check as `{name, passed}`, every build step as `{id, passed, commit?, failure?}` and, when the round is sent back, the
+findings sent back) under `decision-r<round>.store`, before it acts on it; an escalation before the decide stage (a bound that
+would be passed, or a decide stage that did not complete) records a decision with the action `escalate` and the bound's reason under
+the round that did not complete; and between rendering the pull request text and the `pr` gate it records the title, body, branch, head,
+verdict and reason as `pull_request` under `pr.store`. Each is one attempt (`delivery.RECORD_ATTEMPTS`, 1): the review stage's bound
+includes its review's, the decide stage's its decision's, and the last stretch's two are held back. Other content under a key ends the
+run `record_conflict`, and any other failure `store_unavailable`, as the plan's does. The `pr` gate text names `centurion pr show RUN`
+and the `escalate` gate text `centurion review show RUN --round N`; the end codes and the completion result do not change (`pr_title`
+and `pr_body` there are a by-product). The build stage's step-review findings and fix passes stay in the build child's result.
+
 **End codes of the conductor.** A run that does not complete ends with one of: `invalid_input`; `branch_exists` or
 `branch_unreadable` (checked before any agent call, so nothing was spent); `spec_rejected`, `plan_rejected`,
 `escalation_rejected` or `pr_rejected` (a gate was rejected); `invalid_plan` or `spec_not_written` (the stage's own
-code); `store_unavailable` or `record_conflict` (the plan could not be recorded); `path_dropped`, `too_many_paths`,
+code); `store_unavailable` or `record_conflict` (the plan, a review, a decision or the pull request could not be recorded); `path_dropped`, `too_many_paths`,
 `path_not_listable`, `type_change` or `workspace_unavailable` (the worktree or the branch cannot be named by a gate); or
 the code of a stage that failed when the spec or the plan stage does.
 

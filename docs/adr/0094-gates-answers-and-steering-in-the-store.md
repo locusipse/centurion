@@ -231,6 +231,11 @@ whether or not a note came, which makes `stage_bounds` give 11 (spec), 12
 lenses, and 6 (decide). A failure ends the run `store_unavailable`, `record_conflict` or
 `store_mismatch`.
 
+> **Amended, if accepted:** [ADR-0096](0096-delivery-records-in-the-store.md) (proposed) adds one attempt for each review and
+> decision record and for the pull request's record (`delivery.RECORD_ATTEMPTS`). `stage_bounds` then gives 11 for a review of
+> three lenses and 7 (decide), and `HELD_ATTEMPTS` is 12: the two path reads, the two gates and the two records of the last
+> stretch (an escalation's decision and the pull request).
+
 ### 9. Visible changes
 
 - Interaction prompts are references, not text.

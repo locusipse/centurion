@@ -11,7 +11,7 @@ starting the chain.
 
 | Bundle | Does |
 |---|---|
-| `conductor` | The root run. First it checks that `branch` does not exist yet (`branch_exists`, or `branch_unreadable` when the refs cannot be read, ends the run before any agent call), then spec, then the `spec` gate (approve commits the specification), plan, then it records each plan revision in Centurion's store (`centurion.store@1`; `store_unavailable` or `record_conflict` end the run) and asks the `plan` gate, which names the run and revision and the command that reads the record (`centurion plan show RUN --revision R`), then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It never pushes |
+| `conductor` | The root run. First it checks that `branch` does not exist yet (`branch_exists`, or `branch_unreadable` when the refs cannot be read, ends the run before any agent call), then spec, then the `spec` gate (approve commits the specification), plan, then it records each plan revision in Centurion's store (`centurion.store@1`; `store_unavailable` or `record_conflict` end the run) and asks the `plan` gate, which names the run and revision and the command that reads the record (`centurion plan show RUN --revision R`), then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It records each round's review and decision, and the pull request text, in Centurion's store too (`centurion pr show RUN`, `centurion review show RUN`; `store_unavailable` or `record_conflict` end the run). It never pushes |
 
 | Stage | Does | Fails with | Grants it needs |
 |---|---|---|---|
@@ -22,7 +22,7 @@ starting the chain.
 | `decide` | `done`, `rework_build`, `rework_plan` or `escalate`, from the round's data alone | none: input it cannot read is `escalate` | none |
 
 The conductor holds the union of the stages' grants (`agent.run` with the tools Read, Grep, Glob, Edit and Write,
-`process.exec` in the root-run form, `workspace.changes`, and `store.put` with `{"records": ["plan"]}`, which only the conductor holds) and gives each child only what its stage needs, as the table
+`process.exec` in the root-run form, `workspace.changes`, and `store.put` with the records `plan`, `gate`, `gate_settlement`, `pull_request`, `review` and `decision`, which only the conductor holds) and gives each child only what its stage needs, as the table
 says. Centurion's store is a file beside the engine's database (`CENTURION_STORE`, else `<database stem>-store.db`); a run whose store cannot be written ends with `store_unavailable` after the plan stage spent. A stage that did not complete is a failed child run: the conductor escalates a build, a review or a decide that
 did not complete, and ends the run with the stage's own code when the spec or the plan stage fails (`invalid_plan`,
 `spec_not_written`). The conductor's own end codes also include `store_unavailable`, `record_conflict`, `branch_exists`, `branch_unreadable`, the path codes and `workspace_unavailable` (see the [spec](../../../docs/spec.md#the-delivery-chain)). A step that failed after its fix

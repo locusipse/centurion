@@ -95,23 +95,33 @@ with that code instead of asking a gate that hides a path. A worktree git cannot
 with `workspace_unavailable` (never a gate that says "No worktree yet"). The branch keeps what was committed. The two reads that name
 the committed paths before the escalate and pr gates count against `attempt_budget`, and so do the store calls of every gate (4 per gate,
 ADR-0094): the spec and plan stages include the gate that follows them in their bounds, and the escalate and pr gates are held back
-from every stage with the two reads, 10 attempts in all. Each stage the conductor drains steering before (spec, plan, build, review,
+from every stage with the two reads and the two records they may write (an escalation's decision and the pull request), 12 attempts in all. Each stage the conductor drains steering before (spec, plan, build, review,
 decide) also includes 2 attempts for the drain's store read (`delivery.STEER_ATTEMPTS`).
 
 Every gate is recorded in the same store before it is asked (name, summary, the decisions it accepts), and so is each answer
 (the reason and who gave it) and each outcome; the engine's interaction carries only a reference to the gate, and `centurion gate
 list RUN --json` (`centurion.gates.v1`) reads the gates from the store. The conductor's manifest holds `store.put` for the records
-`plan`, `gate` and `gate_settlement`, and `store.read` for `gate_answer` and `steering_note`: keep them if you edit it. A gate whose
+`plan`, `gate`, `gate_settlement`, `pull_request`, `review` and `decision`, and `store.read` for `gate_answer` and `steering_note`: keep them if you edit it. A gate whose
 record cannot be written ends the run `store_unavailable` (or `record_conflict`, `store_mismatch`) before it is asked.
 
 The plan is recorded in Centurion's own store, not only in the run: before every `plan` gate the conductor writes the validated
-plan through `centurion.store@1` (the grant `{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement"]}}` is in the
+plan through `centurion.store@1` (the grant `{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement", "pull_request", "review", "decision"]}}` is in the
 conductor's manifest; keep it if you edit the manifest). Read a revision with `centurion plan show RUN --revision R`
 (`--json` for the `centurion.plan.v1` contract). The store is a file beside the engine's database (`CENTURION_STORE`, else
 `<database stem>-store.db`), read with no daemon; the plan in the run's history is a copy that nothing reads. When the plan
 cannot be recorded the run ends before the gate, after the plan stage spent: `store_unavailable` (no grant, no store, a store
 that cannot be opened or written, a store written by a newer centurion) or `record_conflict` (other content under the same
 revision). The write counts as one attempt of the plan stage's reserve.
+
+The conductor records what it decides in the same store (ADR-0096): each round's review and its findings after the review stage
+(including the verdict it synthesizes when a step failed and no review ran), each round's decision after the decide stage (the action,
+the reason, every acceptance check and step outcome, the findings sent back), a decision with the action `escalate` for an escalation
+before the decide stage, and the pull request text before the `pr` gate. Read them with `centurion pr show RUN [--writer W] --json`
+(`centurion.pull_request.v1`) and `centurion review show RUN [--writer W] [--round N] --json` (`centurion.review.v1`); both read the
+store alone, and with more than one conductor run under a root they list the writers and exit 2 until you choose one. Each record is
+one attempt (the review stage's bound includes its review's, the decide stage's its decision's); a failure ends the run
+`store_unavailable` or `record_conflict`. The stages' results and the completion result keep the same data, which is history and
+nothing reads it.
 
 The run completes with `{actor, verdict: done | escalated, branch, head, pr_title, pr_body, rounds, plan_revisions,
 spend_usd, reason?, files}`. A rejected gate fails the run with its reason in the message. Every answer is the person's:

@@ -274,6 +274,10 @@ request, review, decision) to it; a bundle that calls it declares
 reads what the CLI recorded for the run (a gate's answers, steering notes); its
 grant is `{"capability": "store.read", "limits": {"records": ["gate_answer",
 "steering_note"]}}`.
+`centurion pr show RUN [--writer W] [--json]` and `centurion review show RUN [--writer W]
+[--round N] [--json]` print what a delivery run recorded (the pull request text, each round's
+review with its findings and its decision; `centurion.pull_request.v1` and
+`centurion.review.v1`) from the store alone.
 `centurion plan show RUN [--revision N] [--json]` prints a recorded revision from
 the store alone, with no daemon and no engine database; `--json` is the
 `centurion.plan.v1` contract (exit 1: nothing recorded or no store configured; 2:

@@ -320,7 +320,10 @@ never calls the engine's migrator.
   `centurion.plan.v1` JSON ([spec](spec.md#plan-show)). It never opens the
   engine's database or contacts a daemon, so daemon mode and local mode read the
   same file. `main.cpp` and the handler both start from the engine's database
-  rule; a test checks that they agree.
+  rule; a test checks that they agree. `centurion pr show` and `centurion review
+  show` (`src/cmds/centurion/delivery_show.cpp`, ADR-0096) read the delivery
+  records the same way, and list the writers instead of choosing when a root has
+  more than one conductor run.
 
 ## The effect layers in flight
 
