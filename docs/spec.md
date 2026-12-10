@@ -1104,7 +1104,8 @@ findings sent back) under `decision-r<round>.store`, before it acts on it; an es
 would be passed, or a decide stage that did not complete) records a decision with the action `escalate` and the bound's reason under
 the round that did not complete; and between rendering the pull request text and the `pr` gate it records the title, body, branch, head,
 verdict and reason as `pull_request` under `pr.store`. Each is one attempt (`delivery.RECORD_ATTEMPTS`, 1): the review stage's bound
-includes its review's, the decide stage's its decision's, and the last stretch's two are held back. Other content under a key ends the
+includes its review's, the decide stage's its decision's, a round whose step failed (no review stage runs) reserves the synthesized review's one
+attempt itself, escalating when it does not fit, and the last stretch's two are held back. Other content under a key ends the
 run `record_conflict`, and any other failure `store_unavailable`, as the plan's does. The `pr` gate text names `centurion pr show RUN`
 and the `escalate` gate text `centurion review show RUN --round N`; the end codes and the completion result do not change (`pr_title`
 and `pr_body` there are a by-product). The build stage's step-review findings and fix passes stay in the build child's result.

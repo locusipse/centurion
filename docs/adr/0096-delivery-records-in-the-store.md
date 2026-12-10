@@ -84,7 +84,10 @@ attempt reserved for each review, each decision and the pull request, a
 
 Each write is `delivery.RECORD_ATTEMPTS` (1) attempt. The review and decide
 stages' bounds include their record (`stage_bounds` gives 11 for a review of
-three lenses and 7 for decide), and the last stretch's two writes (an
+three lenses and 7 for decide). A round whose step failed has no review stage:
+the conductor then checks and reserves the one attempt of the synthesized
+review's record itself, before it writes, and escalates when it does not fit
+like any stage. The last stretch's two writes (an
 escalation's decision and the pull request) join the two gates and the two path
 reads in `HELD_ATTEMPTS`, which is 12. The conductor reads nothing back from the
 store.

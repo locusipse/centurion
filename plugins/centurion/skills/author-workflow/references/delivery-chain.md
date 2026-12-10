@@ -119,7 +119,7 @@ the reason, every acceptance check and step outcome, the findings sent back), a 
 before the decide stage, and the pull request text before the `pr` gate. Read them with `centurion pr show RUN [--writer W] --json`
 (`centurion.pull_request.v1`) and `centurion review show RUN [--writer W] [--round N] --json` (`centurion.review.v1`); both read the
 store alone, and with more than one conductor run under a root they list the writers and exit 2 until you choose one. Each record is
-one attempt (the review stage's bound includes its review's, the decide stage's its decision's); a failure ends the run
+one attempt (the review stage's bound includes its review's, the decide stage's its decision's; a round whose step failed reserves the synthesized review's attempt itself); a failure ends the run
 `store_unavailable` or `record_conflict`. The stages' results and the completion result keep the same data, which is history and
 nothing reads it.
 

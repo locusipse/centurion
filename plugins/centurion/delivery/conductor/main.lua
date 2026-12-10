@@ -718,6 +718,14 @@ local function chain()
         files_changed = review.files_changed
       end
     elseif build ~= nil then
+      -- No review stage ran, so its bound (which includes its record) was not reserved: the record of the verdict synthesized
+      -- here is one attempt of its own, checked and reserved before it is written.
+      local record_bounds = { calls = 0, attempts = delivery.RECORD_ATTEMPTS, children = 0 }
+      local record_ok, record_reason = fits("review record", record_bounds)
+      if not record_ok then
+        return escalate(record_reason)
+      end
+      reserve(record_bounds)
       verdict = {
         actor = ACTOR,
         summary = "No review: a step failed after its fix passes.",
