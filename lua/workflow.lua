@@ -407,7 +407,10 @@ end
 -- the engine with the decision and the ids of the record. The decision is read from the engine's answer and fails closed;
 -- the reason and the approver are read from the stored attempt, and used only when it agrees with the engine's answer. The
 -- outcome is then recorded in the store. It returns `approved, answer` with `answer` = {decision = "approve" | "reject",
--- reason, by_claimed, interaction_id}; `reason`, `by_claimed` and `interaction_id` are nil when there is none. An answer
+-- key, reason, by_claimed, interaction_id}; `key` is the gate's key, and `reason`, `by_claimed` and `interaction_id` are nil
+-- when there is none. The reason is the person's text and belongs to Centurion's store: a workflow that ends the run on a reject
+-- names the gate by its key and says where to read the reason (`centurion gate list`), and does not copy the reason into
+-- wf.fail or wf.log, which the engine stores in the run's failure and completion record. An answer
 -- from the engine's own `interaction answer` settles the decision and has no reason. `by_claimed` is the principal the
 -- answering command recorded: a copy, not an authority.
 --
@@ -445,7 +448,7 @@ function wf.gate(name, summary)
     text = response
   end
   local parsed = parse_gate_answer(text)
-  local answer = { decision = parsed.decision, interaction_id = parsed.interaction_id }
+  local answer = { decision = parsed.decision, interaction_id = parsed.interaction_id, key = key }
   local settled_by = nil
   if parsed.answer_id ~= nil then
     local row = stored_answer(key, parsed)

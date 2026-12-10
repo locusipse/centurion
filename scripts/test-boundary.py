@@ -150,7 +150,7 @@ class BoundaryTest(unittest.TestCase):
         for key in ('"commit.spec"', '"plan-r" .. revision .. ".store"', '"tool." .. n', '"token-" .. n .. ".record"'):
             found = self.delivery(CONDUCTOR + f"local x = call({key}, COMMIT_ACTIVITY, {{}}, 3)\n")
             self.assertEqual(len(found), 1, key)
-            self.assertEqual(found[0].split("\t")[0], "vocabulary", key)
+            self.assertEqual(found[0].split("\t")[0], "delivery", key)
 
     def test_delivery_record_key_and_try_activity_key(self):
         found = self.delivery(CONDUCTOR + 'local x = record("spec-r" .. n .. ".store", "plan", "1", {}, "x", "")\n')

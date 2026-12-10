@@ -117,10 +117,11 @@ local function call(key, activity, request, attempts)
 end
 
 -- Runs one stage bundle as a child run holding only @p grants. Returns its status and its result, or the error it failed
--- with. The group name counts the stages, so replay makes the same names.
+-- with. The group name counts the stages, so replay makes the same names; it holds no word of what the stage does, because the
+-- engine stores it (ADR-0094 section 9).
 local function run_stage(name, bundle, request, grants)
   stage_number = stage_number + 1
-  local group = "stage-" .. stage_number .. "-" .. name
+  local group = "stage-" .. stage_number
   workflow.children(group, {
     workflow = bundle,
     items = { { key = "item-1", input = json.encode(request) } },
@@ -156,7 +157,7 @@ local function drain_notes()
 end
 
 local function commit_spec(base)
-  local result = call("commit.spec", COMMIT_ACTIVITY, {
+  local result = call("commit.document", COMMIT_ACTIVITY, {
     message = "docs: add the specification\n\nThe specification at " .. input.spec_path .. ", approved at the spec gate.",
     step_key = input.branch .. "/spec",
     branch = input.branch,
@@ -198,7 +199,7 @@ end
 -- The failure ends the run after the plan stage spent, and the gate has not been asked. Returns the run id the plan is recorded
 -- under.
 local function record_plan(revision, plan)
-  return record("plan-r" .. revision .. ".store", "plan", tostring(revision), delivery.store_plan(plan),
+  return record("record-r" .. revision .. ".store", "plan", tostring(revision), delivery.store_plan(plan),
     "plan revision " .. revision, "The plan stage had already spent; nothing was built. Branch " .. input.branch ..
     " holds what was committed.")
 end
@@ -288,10 +289,18 @@ local function snapshot_for(label)
   return snapshot
 end
 
--- Asks one gate. The text is cleaned and bounded. Returns approved and the reason a person gave.
+-- Asks one gate. The text is cleaned and bounded. Returns approved and the gate's key. The reason a person gave is Centurion's
+-- application data and stays in its store: a rejection ends the run through `rejected`, which names the gate and where to read
+-- the reason, and never copies the reason into the engine's failure record.
 local function ask(name, text)
   local approved, answer = wf.gate(name, delivery.clean_text(delivery.bounded(text, GATE_BYTES), GATE_BYTES))
-  return approved, answer.reason or "no reason given"
+  return approved, answer.key
+end
+
+-- Ends the run `code` because the person rejected gate @p name (its key is @p key). The engine's failure record holds the code and
+-- a reference: the reason is in Centurion's store (`centurion gate list <run>`), and the reader reads it there.
+local function rejected(code, name, key)
+  return wf.fail(code, "the " .. name .. " gate (" .. key .. ") was rejected. Its reason is in Centurion's store: centurion gate list <run>")
 end
 
 -- The branch's committed paths against the paths a gate names. The snapshot lists the worktree against the base, and the person
@@ -401,12 +410,12 @@ local function present(verdict, reason)
     branch = input.branch,
     head = head,
   }), "the pull request text", "Branch " .. input.branch .. " holds what was committed; nothing was pushed.")
-  local approved, answer_reason = ask("pr", "Verdict: " .. verdict .. ". Branch " .. input.branch .. " at " .. tostring(head) ..
+  local approved, gate_key = ask("pr", "Verdict: " .. verdict .. ". Branch " .. input.branch .. " at " .. tostring(head) ..
     ". Nothing was pushed: approve to finish the run, then push the branch and open the pull request yourself. Recorded as the " ..
     "pull request of run " .. recorded_as .. ": " .. delivery.pr_show_command(recorded_as) .. "\n\nTitle: " .. title .. "\n\n" ..
     body)
   if not approved then
-    return wf.fail("pr_rejected", "the pr gate was rejected: " .. answer_reason)
+    return rejected("pr_rejected", "pr", gate_key)
   end
   return {
     actor = ACTOR,
@@ -435,12 +444,12 @@ local function escalate(reason, recorded)
   end
   local snapshot = snapshot_for("before the escalate gate")
   local failing = failing_text(last.acceptance, last.steps, last.blocking)
-  local approved, answer_reason = ask_with_paths("escalate", "The chain stops here: " .. reason .. "\n\n" ..
+  local approved, gate_key = ask_with_paths("escalate", "The chain stops here: " .. reason .. "\n\n" ..
     (failing ~= "" and (failing .. "\n\n") or "") .. "Approve to present the branch as it is, with the verdict escalated. " ..
     "Reject to end the run.\n\nRecorded as the decision of round " .. rounds_decided .. " of run " .. store_run .. ": " ..
     delivery.review_show_command(store_run, rounds_decided), snapshot)
   if not approved then
-    return wf.fail("escalation_rejected", "the escalate gate was rejected: " .. answer_reason .. " (" .. reason .. ")")
+    return rejected("escalation_rejected", "escalate", gate_key)
   end
   return present("escalated", reason)
 end
@@ -587,10 +596,10 @@ local function chain()
   end
   do
     local snapshot = snapshot_for("before the spec gate")
-    local approved, reason = ask_with_paths("spec", "Approve the specification at " .. input.spec_path .. "? Approve commits it on branch " ..
+    local approved, gate_key = ask_with_paths("spec", "Approve the specification at " .. input.spec_path .. "? Approve commits it on branch " ..
       input.branch .. "; reject ends the run.\n\n" .. delivery.cut(spec.summary, 2000), snapshot)
     if not approved then
-      return wf.fail("spec_rejected", "the spec gate was rejected: " .. reason)
+      return rejected("spec_rejected", "spec", gate_key)
     end
     commit_spec(snapshot ~= nil and snapshot.base_commit or nil)
     spec_committed = true
@@ -620,13 +629,13 @@ local function chain()
     -- The record: Centurion's store holds the plan under this run, before a person is asked to approve it.
     local recorded_as = record_plan(revision, plan)
     local snapshot = snapshot_for("before the plan gate")
-    local approved, reason = ask("plan", "Approve plan revision " .. revision .. " (round " .. (round + 1) .. ")? The build starts on " ..
+    local approved, gate_key = ask("plan", "Approve plan revision " .. revision .. " (round " .. (round + 1) .. ")? The build starts on " ..
       "approval; reject ends the run.\n\n" .. delivery.render_plan(plan, nil, { run_id = recorded_as, revision = revision }) ..
       "\n\nRecorded as plan revision " .. revision .. " of run " .. recorded_as .. ": " ..
       delivery.plan_show_command(recorded_as, revision) .. "\n\n" ..
       (snapshot ~= nil and ("Files changed so far: " .. #snapshot.files) or "No files changed yet."))
     if not approved then
-      return wf.fail("plan_rejected", "the plan gate was rejected: " .. reason)
+      return rejected("plan_rejected", "plan", gate_key)
     end
     return nil
   end
@@ -764,7 +773,8 @@ local function chain()
       return escalate("the decide stage ended as " .. tostring(status) .. ": " .. tostring(decision.message))
     end
     last.blocking = decision.blocking or {}
-    wf.log("round " .. round .. ": " .. decision.action .. " (" .. tostring(decision.reason) .. ")")
+    -- The log goes into the engine's record of the run: the action, never the reason (the store holds it, ADR-0096).
+    wf.log("round " .. round .. ": " .. tostring(decision.action))
 
     -- A rework: the findings that sent the round back, for the build or for the plan.
     local sent_back = nil

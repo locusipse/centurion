@@ -11,6 +11,11 @@ Centurion's application data lives in Centurion's own store. Three classes of fi
               interaction's type or prompt) contains plan, spec, comment, annotation, model, prompt, token or tool.
               The registrations are the strings in the host's C++ (host.cpp and the capability files) and the
               registration constants and workflow-call literals in lua/workflow.lua.
+  delivery    a key or a name the engine stores for the delivery chain contains one of those words: the key (first
+              argument) of each activity, record, child-group, interaction, receive or signal call and each child
+              group name in plugins/centurion/delivery/**/main.lua and lua/delivery.lua, their `*_ACTIVITY`, `*_BUNDLE`,
+              `*_SIGNAL` and `*_PREFIX` constants, and the bundle names (`centurion-delivery-*`, in the code and in
+              each bundle.json). Two bundle names are accepted by name (ADR-0094 open point 10, the owner's call).
   cmds        src/cmds parses the gate marker `[gate ` or reads a signal payload (steering notes are read from the
               store, never from a payload).
 
@@ -20,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -112,7 +118,7 @@ HOST_STRINGS = (
     re.compile(r"\b\w*_module\s*=\s*std::string_view\{\"([^\"]*)\"\}"),
 )
 
-LUA_CONSTANT = re.compile(r"^\s*(?:local\s+)?(?:wf\.)?[A-Z][A-Z0-9_]*(?:ACTIVITY|BUNDLE|SIGNAL|PREFIX)\s*=\s*\"([^\"]*)\"")
+LUA_CONSTANT = re.compile(r"^\s*(?:local\s+)?(?:(?:wf|delivery)\.)?[A-Z][A-Z0-9_]*(?:ACTIVITY|BUNDLE|SIGNAL|PREFIX)\s*=\s*\"([^\"]*)\"")
 LUA_CALL = re.compile(r"\bworkflow\.(?:interact|receive|signal|try_activity|activity|child\w*|require)\b")
 LUA_LITERAL = re.compile(r"\"([^\"]*)\"")
 
@@ -157,6 +163,80 @@ CMDS_GATE_MARKER = re.compile(r"\[gate ")
 CMDS_PAYLOAD_READ = re.compile(r"\bpayload_json_\b(?!\s*=(?!=))|[\"']payload[\"']")
 
 
+# The delivery bundles' keys and names. `delivery.PLAN_BUNDLE`-style constants are the same shape as workflow.lua's, and the
+# conductor's keys are the first argument of the calls below or the `group` it passes to workflow.children.
+DELIVERY_KEY_CALL = re.compile(
+    r"(?<![\w.])(?:call|record|workflow\.(?:try_activity|activity|children|child_result|interact|receive|signal))\(")
+DELIVERY_GROUP = re.compile(r"^\s*(?:local\s+)?group\s*=")
+DELIVERY_BUNDLE_NAME = re.compile(r"^centurion-delivery-([a-z]+)(?:@\d+)?$")
+# ADR-0094 open point 10: bundle names that hold a boundary word, accepted until the owner rules.
+ACCEPTED_BUNDLE_NAMES = ("centurion-delivery-spec", "centurion-delivery-plan")
+
+
+def first_argument(code: str, start: int) -> str:
+    """The text of the first argument of the call whose `(` ends just before @p start: up to a top-level comma."""
+    depth, quoted = 0, False
+    for index in range(start, len(code)):
+        char = code[index]
+        if char == '"' and (index == 0 or code[index - 1] != "\\"):
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif char in "({[":
+            depth += 1
+        elif char in ")}]":
+            if depth == 0:
+                return code[start:index]
+            depth -= 1
+        elif char == "," and depth == 0:
+            return code[start:index]
+    return code[start:]
+
+
+def delivery_names(code: str) -> list[str]:
+    """The keys and names the engine stores that one line of a delivery bundle writes."""
+    names = []
+    constant = LUA_CONSTANT.match(code)
+    if constant:
+        names.append(constant.group(1))
+    for call in DELIVERY_KEY_CALL.finditer(code):
+        names += LUA_LITERAL.findall(first_argument(code, call.end()))
+    if DELIVERY_GROUP.match(code):
+        names += LUA_LITERAL.findall(code)
+    for literal in LUA_LITERAL.findall(code):
+        if DELIVERY_BUNDLE_NAME.match(literal):
+            names.append(literal)
+    return list(dict.fromkeys(names))
+
+
+def check_delivery(root: Path) -> list[str]:
+    findings = []
+
+    def flag(rel: Path, number: int, value: str) -> None:
+        named = DELIVERY_BUNDLE_NAME.match(value)
+        if named and value.split("@")[0] in ACCEPTED_BUNDLE_NAMES:
+            return
+        for word in forbidden_in(value):
+            findings.append(f"delivery\t{rel}:{number}\tthe key or name \"{value}\" contains \"{word}\"")
+
+    files = source_files(root / "plugins" / "centurion" / "delivery", (".lua",))
+    library = root / "lua" / "delivery.lua"
+    if library.is_file():
+        files.append(library)
+    for path in files:
+        for number, line in enumerate(read(path).splitlines(), 1):
+            for value in delivery_names(strip_lua_comment(line)):
+                flag(path.relative_to(root), number, value)
+    for path in sorted((root / "plugins" / "centurion" / "delivery").glob("*/bundle.json")):
+        try:
+            name = json.loads(read(path)).get("name")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(name, str):
+            flag(path.relative_to(root), 1, name)
+    return findings
+
+
 def check_cmds(root: Path) -> list[str]:
     findings = []
     for path in source_files(root / "src" / "cmds", (".cpp", ".cppm"), skip_tests=True):
@@ -169,7 +249,7 @@ def check_cmds(root: Path) -> list[str]:
 
 
 def check(root: Path) -> list[str]:
-    return check_store(root) + check_vocabulary(root) + check_cmds(root)
+    return check_store(root) + check_vocabulary(root) + check_delivery(root) + check_cmds(root)
 
 
 def main(argv: list[str]) -> int:

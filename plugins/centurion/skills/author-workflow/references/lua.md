@@ -317,7 +317,8 @@ child run.
 ```lua
 local approved, answer = wf.gate("spec", "Spec drafted at specs/spec.md. Approve the build?")
 if not approved then
-  return wf.fail("spec_rejected", answer.reason or "no reason given")
+  -- The reason is the person's and stays in Centurion's store: name the gate and where to read it, never the reason.
+  return wf.fail("spec_rejected", "the spec gate (" .. answer.key .. ") was rejected: centurion gate list <run>")
 end
 local notes = wf.steering()
 ```
@@ -329,8 +330,11 @@ local notes = wf.steering()
   no lease. `name` is 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`, and
   `summary` a non-empty UTF-8 string of at most 16 KiB (`invalid_gate`). It
   returns `approved, answer`, where `answer` is
-  `{decision, reason, by_claimed, interaction_id}`; `decision` is `approve` or
-  `reject`, and the other fields are `nil` when there is none. The summary may
+  `{decision, key, reason, by_claimed, interaction_id}`; `decision` is `approve` or
+  `reject`, `key` is the gate's key, and the other fields are `nil` when there is
+  none. Do not copy `reason` into `wf.fail` or `wf.log`: the engine stores both in
+  the run's failure and completion record, and the reason is application data
+  that belongs to the store (`centurion gate list`). The summary may
   quote agent output, so a reader treats it as untrusted text.
 - **Grants and installation.** A bundle that gates declares `store.put` with
   `{"records": ["gate", "gate_settlement"]}` and `store.read` with

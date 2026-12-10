@@ -39,7 +39,9 @@ end
 local approved, decision = wf.gate("review", "The agent changed " .. #snapshot.files .. " file(s):\n" ..
   table.concat(paths, "\n") .. "\n\nApprove to finish the run.")
 if not approved then
-  return wf.fail("review_rejected", "the review gate was rejected: " .. tostring(decision.reason or "no reason given"))
+  -- The reason is the person's and stays in Centurion's store; the engine's failure record names the gate and where to read it.
+  return wf.fail("review_rejected", "the review gate (" .. decision.key .. ") was rejected. Its reason is in Centurion's store: " ..
+    "centurion gate list <run>")
 end
 
 -- The notes sent to the run since the last read, oldest first. Steering reaches the root run only.

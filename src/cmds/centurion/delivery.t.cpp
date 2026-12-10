@@ -902,11 +902,6 @@ TEST_CASE("when the rounds run out the chain escalates, and approve presents the
   CHECK(body.starts_with("## Escalated: the chain did not accept this change"));
   CHECK(body.contains("- failed step: r1/one"));
   CHECK(body.contains("- failing check: files-exist"));
-  // The engine's log lines of the run say what the decide stage did and not why: the reason is in Centurion's store.
-  auto const lines = log_lines(finished);
-  CHECK(lines.contains("round 2: escalate"));
-  CHECK_FALSE(lines.contains("ends with"));
-  CHECK_FALSE(lines.contains("failed after its fix rounds"));
   // Only the specification was committed: no step passed.
   CHECK(space.git("log --format=%s feat/chain") == "docs: add the specification\ninit");
   check_no_network_git(space.effects());
@@ -943,7 +938,8 @@ TEST_CASE("a rejected escalation ends the run, and its reason stays in the store
   // The reason is the person's, kept in Centurion's store; the engine's failure record names the gate and where to read it.
   CHECK_FALSE(space.engine_record(run).contains("not worth a branch"));
   CHECK(string_at(ended, "/error/message").contains("centurion gate list"));
-  // Nor does the decision's own reason reach the engine's failure record or its log lines.
+  // Nor does the decision's own reason reach the engine's failure record or its log lines, which say what the decide stage did.
+  CHECK(log_lines(ended).contains("round 1: escalate"));
   CHECK_FALSE(space.engine_record(run).contains("ends with"));
   CHECK(space.gate_reason(run, "escalate") == "not worth a branch");
 #endif

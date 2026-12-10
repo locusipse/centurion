@@ -104,10 +104,12 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   `scripts/check-boundary.py` fails when the store or its migrations name
   `ATTACH`, the engine's migrator or an engine table, when a registration the
   engine sees (an activity, capability, signal or interaction prompt in
-  `host.cpp`, the capability files or `lua/workflow.lua`) contains one of those
-  words, or when `src/cmds` parses `[gate ` or reads a signal payload. It runs
+  `host.cpp`, the capability files or `lua/workflow.lua`) or a key or child group
+  name in the delivery bundles (`plugins/centurion/delivery`, `lua/delivery.lua`)
+  contains one of those words, or when `src/cmds` parses `[gate ` or reads a signal payload. It runs
   in `make test` as `centurion.docs.boundary`, with a self-test that plants each
-  violation.
+  violation. A rejected gate's reason is the person's text and stays in the
+  store: `wf.fail` and `wf.log` never copy it into the engine's run record.
 - **ADR first** for anything that changes Centurion's own contracts: activity
   contracts (model call, tools, sandbox), capabilities and their grants, the
   content-block message format and provider adapters, the run-event stream,

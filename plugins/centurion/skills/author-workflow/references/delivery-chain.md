@@ -129,7 +129,7 @@ one attempt (the review stage's bound includes its review's, the decide stage's 
 data as by-products of the engine's history: the store is the record, and no Centurion command reads the history copy.
 
 The run completes with `{actor, verdict: done | escalated, branch, head, pr_title, pr_body, rounds, plan_revisions,
-spend_usd, reason?, files}`. A rejected gate fails the run with its reason in the message. Every answer is the person's:
+spend_usd, reason?, files}`. A rejected gate fails the run with its code and the gate's key in the message and no reason: the reason is in the store (`centurion gate list RUN`), and the engine's log lines of the run hold the decision's action and not its reason. Every answer is the person's:
 `by_claimed` is the principal that the answering command recorded, a copy and not an authority, and `centurion interaction
 answer` can settle a gate too (ADR-0089), without a reason (ADR-0094).
 

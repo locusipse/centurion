@@ -159,6 +159,14 @@ An answer is an attempt, not a single slot:
   is present it calls `store.read` under `<key>.answer` and uses the row only
   when its decision and interaction id match those of the engine answer. The
   reason and the approver come from the row, never from the engine answer.
+- **The reason does not go back to the engine.** `wf.gate` returns the gate's
+  `key` with the answer. A workflow that ends the run on a reject calls
+  `wf.fail` with its code, the gate's key and the command that reads the reason
+  (`centurion gate list RUN`), and never the reason: the engine stores the
+  failure message and the run's log lines in its failure and completion record,
+  which `run show` and Explorer display. The delivery conductor ends
+  `spec_rejected`, `plan_rejected`, `pr_rejected` and `escalation_rejected` that
+  way, and logs the decide stage's action and not its reason.
 
 ### 5. Gate settlements (in `0003_gates`)
 
@@ -246,6 +254,7 @@ lenses, and 6 (decide). A failure ends the run `store_unavailable`, `record_conf
 - Interaction prompts are references, not text.
 - A raw `reject: why` loses its reason; its decision is still settled in the
   store.
+- The failure message of a rejected gate holds no reason (section 4).
 - A raw steer text payload is skipped.
 - A bundle that gates needs `store.put` for `[gate, gate_settlement]` and
   `store.read` for `[gate_answer, steering_note]`.
@@ -308,18 +317,26 @@ see [architecture](../architecture.md#boundary-with-the-engine)):
 
 9. The check covers names, not opaque content. It finds no violation in the
    store, its migrations, the host's registrations, `lua/workflow.lua` or
-   `src/cmds`. It cannot see what the engine holds as opaque JSON: the record
-   kinds in a bundle's grant (`records: ["plan", ...]`), the `record` and `key`
-   of each `store.put` and `store.read` input (activity keys such as
-   `plan-r1.store`) and the agent calls' prompts and models in their inputs. These
-   are inputs and grants the engine stores without reading them, so they are
-   by-products and not registrations; whether the owner wants the grant's
-   record kinds to be opaque too (for example numbered or hashed) is open.
+   `src/cmds`. It also scans the delivery bundles' keys and group names
+   (`plugins/centurion/delivery/**/main.lua`, `lua/delivery.lua`): the first
+   argument of each activity, record, child-group, interaction and signal call,
+   the child group names and the `*_BUNDLE`, `*_ACTIVITY`, `*_SIGNAL` and
+   `*_PREFIX` constants. Those keys are neutral (`stage-N`, `commit.document`,
+   `record-rN.store`). It cannot see what the engine holds as opaque JSON: the
+   record kinds in a bundle's grant (`records: ["plan", ...]`), the `record` and
+   `key` values inside each `store.put` and `store.read` input and the agent
+   calls' prompts and models in their inputs. These are inputs and grants the
+   engine stores without reading them, so they are by-products and not
+   registrations; whether the owner wants the grant's record kinds to be opaque
+   too (for example numbered or hashed) is open.
 10. The delivery bundles are registered with the names
     `centurion-delivery-spec` and `centurion-delivery-plan` (installed beside the
     conductor), which the engine stores as bundle names. The check does not cover
     bundle names, which are the plugin's, not the host's. Renaming them is a
     plugin change with its own migration for installed bundles, left to the owner.
+    The check scans the bundles' manifest names and the `centurion-delivery-*`
+    names in the conductor and flags a new one with a boundary word; it accepts
+    exactly these two by name until the owner rules.
 11. The check is a set of line patterns, not a parser: it finds the registrations
     by the shapes the host and `workflow.lua` use today (`.name_ =`,
     `capability.call("...")`, the `*_ACTIVITY`, `*_BUNDLE`, `*_SIGNAL` and

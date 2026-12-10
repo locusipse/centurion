@@ -122,7 +122,9 @@ Both read the store only: no daemon, no engine database.
   `review show` without the daemon.
 - Each round reserves more attempts, so the documented sizing may escalate
   earlier; the quickstart's `attempt_budget` is rechecked.
-- The end codes and the completion result do not change.
+- The end codes and the completion result do not change. The failure message of a rejected gate holds the gate's key and
+  `centurion gate list RUN` and no reason, and the run's log lines hold the decision's action and not its reason: both go into
+  the engine's failure and completion record, and the store is the record of the reason (ADR-0094 section 4).
 
 ## Open points
 

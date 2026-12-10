@@ -1067,7 +1067,7 @@ commits and a pull-request body, and a person pushes: no stage pushes.
 The conductor's input names the task, a Forma shape's text, the spec path, the branch, 1 to 8 acceptance checks the person
 supplies (they decide `done`), the check programs and the budget; a plain `run start` of it would keep the 30-minute
 default, so it is started with `delivery start`. Approving the `spec` gate commits the specification through
-`centurion.commit@1`; rejecting any gate ends the run with the reason. The first thing the run does is read the
+`centurion.commit@1`; rejecting any gate ends the run with a code and the gate's key, not the reason: the reason is the person's text, recorded in Centurion's store (`centurion gate list RUN`), and the engine's failure record and the run's log lines never hold it. The first thing the run does is read the
 repository's refs: a branch that already exists (the leftover of a rejected or failed run) ends it with `branch_exists`
 (`branch_unreadable` when the refs cannot be read) before any agent call, so a restart spends nothing before it is refused. Before each stage the conductor compares the
 recorded spend and the attempts and child runs it has reserved with the stage's worst case (`delivery.stage_bounds`) and
@@ -1079,7 +1079,7 @@ bound reserves `delivery.STEER_ATTEMPTS` (2) attempts for it.
 
 **The plan's record.** Centurion's store, not the run's history, is the record of the plan
 ([ADR-0093](adr/0093-centurions-store-and-the-plan-table.md), proposed). After the plan stage returns a validated plan the
-conductor writes it through `centurion.store@1` under the activity key `plan-r<revision>.store`, with the revision as the
+conductor writes it through `centurion.store@1` under the activity key `record-r<revision>.store`, with the revision as the
 store key, before it asks the `plan` gate; a re-plan is a new revision. The conductor's bundle declares the grant
 `{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement", "pull_request", "review", "decision"]}}` (and `store.read` for `gate_answer` and `steering_note`, which `wf.gate` needs); a stage child never holds it. Every `plan` gate shows
 the plan digest (cut at 12 KiB, naming `centurion plan show <run> --revision R` when it is cut) and a line

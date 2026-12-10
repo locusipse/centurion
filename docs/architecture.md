@@ -26,9 +26,13 @@ The separation is checked by `scripts/check-boundary.py`, run by `make test` as
 when `src/store` or `migrations/` name `ATTACH`, the engine's migrator or an
 engine table; when a registration the engine sees (the activities, capabilities,
 signal and interaction prompt registered in `src/host` and `lua/workflow.lua`)
-contains one of those words; and when `src/cmds` parses the old `[gate ` prompt
+or a key or child group name in the delivery bundles (`plugins/centurion/delivery`,
+`lua/delivery.lua`) contains one of those words; and when `src/cmds` parses the old `[gate ` prompt
 marker or reads a signal payload. What an activity result, a signal or a prompt
-carries into the engine's history is a by-product: the store is the record.
+carries into the engine's history is a by-product: the store is the record. A
+workflow never copies application text into what the engine stores in its failure
+and completion record: a rejected gate ends the run with its code and the gate's
+key, and the reason is read with `centurion gate list`.
 
 | The engine ships | Centurion implements |
 |---|---|
