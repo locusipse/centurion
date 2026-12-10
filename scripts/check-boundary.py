@@ -8,9 +8,10 @@ Centurion's application data lives in Centurion's own store. Three classes of fi
               `engine::store::migrate`, `import centurion.engine.store;`) or an engine table, so the store would
               read or change the engine's file.
   vocabulary  a registration the engine sees (an activity, a capability, a signal, a bundle or module name, an
-              interaction's type or prompt) contains plan, spec, comment, annotation, model, prompt, token or tool.
-              The registrations are the strings in the host's C++ (host.cpp and the capability files) and the
-              registration constants and workflow-call literals in lua/workflow.lua.
+              interaction's type or prompt, an activity-key template) contains plan, spec, comment, annotation,
+              model, prompt, token or tool. The registrations are the strings in the host's C++ (host.cpp and the
+              capability files), the registration constants and workflow-call literals in lua/workflow.lua, and
+              the activity-key templates (`"phase-" .. n .. ".name-" .. m`) in lua/*.lua.
   delivery    a key or a name the engine stores for the delivery chain contains one of those words: the key (first
               argument) of each activity, record, child-group, interaction, receive or signal call and each child
               group name in plugins/centurion/delivery/**/main.lua and lua/delivery.lua, their `*_ACTIVITY`, `*_BUNDLE`,
@@ -121,6 +122,8 @@ HOST_STRINGS = (
 LUA_CONSTANT = re.compile(r"^\s*(?:local\s+)?(?:(?:wf|delivery)\.)?[A-Z][A-Z0-9_]*(?:ACTIVITY|BUNDLE|SIGNAL|PREFIX)\s*=\s*\"([^\"]*)\"")
 LUA_CALL = re.compile(r"\bworkflow\.(?:interact|receive|signal|try_activity|activity|child\w*|require)\b")
 LUA_LITERAL = re.compile(r"\"([^\"]*)\"")
+# An activity-key template: a line that builds a key from the literal "phase-" and further literals such as ".gate-".
+LUA_KEY_TEMPLATE = re.compile(r"\"phase-\"")
 
 
 def strip_lua_comment(line: str) -> str:
@@ -156,6 +159,12 @@ def check_vocabulary(root: Path) -> list[str]:
             if LUA_CALL.search(code):
                 for value in LUA_LITERAL.findall(code):
                     flag(workflow.relative_to(root), number, value)
+    for path in source_files(root / "lua", (".lua",)):
+        for number, line in enumerate(read(path).splitlines(), 1):
+            code = strip_lua_comment(line)
+            if LUA_KEY_TEMPLATE.search(code):
+                for value in LUA_LITERAL.findall(code):
+                    flag(path.relative_to(root), number, value)
     return findings
 
 

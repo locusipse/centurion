@@ -25,8 +25,9 @@ The separation is checked by `scripts/check-boundary.py`, run by `make test` as
 `centurion.docs.boundary` with a self-test that plants each violation. It fails
 when `src/store` or `migrations/` name `ATTACH`, the engine's migrator or an
 engine table; when a registration the engine sees (the activities, capabilities,
-signal and interaction prompt registered in `src/host` and `lua/workflow.lua`)
-or a key or child group name in the delivery bundles (`plugins/centurion/delivery`,
+signal and interaction prompt registered in `src/host` and `lua/workflow.lua`, and
+the activity-key templates such as `phase-N.document-M` in `lua/*.lua`) or a key or
+child group name in the delivery bundles (`plugins/centurion/delivery`,
 `lua/delivery.lua`) contains one of those words; and when `src/cmds` parses the old `[gate ` prompt
 marker or reads a signal payload. What an activity result, a signal or a prompt
 carries into the engine's history is a by-product: the store is the record. A
@@ -234,8 +235,8 @@ flowchart TD
   and registers it as the `centurion.workflow` module. `delivery.lua` is the
   delivery chain's module ([ADR-0091](adr/0091-the-delivery-chain.md) section 4),
   embedded and registered the same way as `centurion.delivery`.
-- `plugins/centurion/delivery/`: the conductor and the five stage bundles of the
-  delivery chain (spec, plan, build, review, decide), with placeholders for the repository and
+- `plugins/centurion/delivery/`: the conductor and the six stage bundles of the
+  delivery chain (spec, plan, build, review, decide, revise), with placeholders for the repository and
   program paths. They are installed bundles, not embedded code; the host
   provides the module they read.
 - `src/store/` and `migrations/`: `centurion.store`, Centurion's own SQLite
@@ -289,7 +290,9 @@ never calls the engine's migrator.
   A reader never creates, migrates or changes anything: a missing file means
   nothing was recorded; it reads `_centurion_migrations` without creating it,
   refuses a store with a version it does not know (`version_skew`) and reads an
-  older store as it is, a table it lacks having nothing recorded. The migrator
+  older store as it is, a table it lacks having nothing recorded (`get_plan`,
+  `get_spec_version`, `get_spec_batch` and `spec_history` find nothing in a table
+  that does not exist). The migrator
   reads the applied versions outside its transaction, so two first openers can
   collide: a failed run is retried once and accepted only when every migration
   then reads as applied. An applied version this binary does not know, or a
@@ -319,8 +322,27 @@ never calls the engine's migrator.
   (root run, writer run, round). Migration 0007 creates `delivery_requests`
   (root run, writer run), the task and limits a delivery run was started with,
   written first by the conductor. Each has put, get and list functions in
-  `centurion.store`. Each further kind of record needs its own table, migration
-  and ADR.
+  `centurion.store`. Migration 0008
+  ([ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md), proposed)
+  creates the spec record, four tables keyed by the root run id and the
+  conductor run id (the run that asks the spec gate), both opaque text:
+  `spec_versions`, `spec_batches`, `spec_comments` and `spec_answers`, and adds
+  the request's spec revisions limit, `max_revisions`, to `delivery_requests`. Their
+  foreign keys (comments to their batch, answers to a comment and to a version, and a
+  batch to its gate, a row of `gates` named by `gate_run_id` and `gate_key`)
+  stay inside Centurion's file; none reaches the engine's. The module holds the
+  types and the bounds of a batch in one place (`spec_batch`, `validate`,
+  `canonical`, `batch_id`) and the functions `put_spec_batch`, `put_spec_version`,
+  `get_spec_version`, `get_spec_batch` and `spec_history`. Every write is an
+  idempotent upsert: a batch's content is its canonical form, a version's is its
+  path, blob, size, lines, text, the batch it answers and its answers, and
+  timestamps are not content. The same content under its key is a no-op
+  (`created` false), other content is `record_conflict`, and a root run holds at
+  most 64 batches (`too_many_batches`). The store recomputes a batch's identifier
+  from its content and refuses one that does not match; a version's answers are
+  written in its transaction, exactly one for each comment of a batch that
+  belongs to the same conductor. Each further kind of record needs its own
+  table, migration and ADR.
 
 - **Writing.** The `store.put` capability in `src/host/` writes it from a
   workflow ([spec](spec.md#centurions-store)); each call opens a connection of
@@ -415,7 +437,7 @@ loop runs in one of three places:
 
 There is no gRPC. Callers reach a daemon over the engine's protocol: a Unix
 socket, owner-only, length-prefixed JSON frames
-([engine ADR-0014](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0014-shared-engine-daemon.md)).
+([engine ADR-0014](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0014-shared-engine-daemon.md)).
 New socket communication extends that protocol in the engine. The transport
 and the on-demand lifecycle land in the engine first. The on-demand
 lifecycle itself is left to a future engine ADR.
@@ -464,7 +486,7 @@ It does not recover or schedule attempts.
 ## Fan-out
 
 Parallel tool calls and subagents run as engine child runs
-([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md)).
+([engine ADR-0015](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0015-child-workflows-and-fan-out.md)).
 The tree child ceiling (64 by default, not yet configurable) is the limit to
 watch.
 
@@ -499,7 +521,7 @@ What exists at `b98cb4aa`:
   workspace from arguments, contains neither filesystem nor network access
   (network posture is recorded, not enforced), and classes process runs as
   `idempotent` or `reconcilable` rather than `opaque_effect`. See the
-  [assessment](assessments/2026-12-05-pr-21-process-supervision.md). Only its
+  [assessment](https://github.com/locusipse/product-workbench/blob/main/records/centurion/2026-12-05-pr-21-process-supervision.md). Only its
   supervisor came back, as the `src/libs/supervisor/` library under
   [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md), behind the
   `process.exec` capability in `src/process/`.
@@ -528,11 +550,11 @@ Constraints in centurion-engine that agent loops press on:
 
 | Constraint | Effect on agent loops |
 |---|---|
-| Each evaluation issues one new durable command. Fan-out uses child runs ([ADR-0015](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0015-child-workflows-and-fan-out.md), `workflow.children` / `workflow.child`, `lua-5.5-v6`): at most 10,000 children per group, and a tree child ceiling of 64 by default, not yet configurable. | Parallel tool calls and subagents work as child runs. The open item is the tree ceiling, not missing fan-out. |
+| Each evaluation issues one new durable command. Fan-out uses child runs ([ADR-0015](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0015-child-workflows-and-fan-out.md), `workflow.children` / `workflow.child`, `lua-5.5-v6`): at most 10,000 children per group, and a tree child ceiling of 64 by default, not yet configurable. | Parallel tool calls and subagents work as child runs. The open item is the tree ceiling, not missing fan-out. |
 | Every evaluation replays the full history in a fresh Lua state, under a 4 MiB memory cap and about 1M instructions. These are fixed defaults, not consumer-settable. History rollover (`continue_as_new`) is a listed engine gap. | Loops with hundreds of turns and large transcripts get expensive. |
-| Run budgets: at most 2^20 (1,048,576) attempts per run tree (default 16) and a 24-hour deadline cap ([ADR-0012](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0012-consumer-run-budgets.md)). (65,536 is the `activity_concurrency` bound, not the attempt ceiling.) | The deadline cap is shorter than a 24 to 48 hour job. |
-| A Lua activity (engine [ADR-0031](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0031-lua-activities-over-capabilities.md), `lua-5.5-activity-v1`) runs in a fresh state per attempt with 64 MiB of memory and 100 million instructions by default, a host may set its own; its effect must be `idempotent`; the host registers it, a bundle can't carry one, and a remote worker doesn't serve one. | A Claude or Codex call fits the defaults; its prompt and transcript go through capabilities, not the Lua state. Centurion registers its Lua activities in its own binary. |
-| The effect log ([ADR-0032](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0032-the-effect-log.md)) keeps one row per capability call, under a byte ceiling per run tree (64 MiB by default) and a retention the run sets at start. A finished call's value is reused from its record only when the capability marks the record as the value; otherwise it comes from memory, so after a restart such a call runs again, or, if it is a once call, counts as unclear. | Model calls are recorded in their redacted form, so a retry after a restart repeats a finished model call unless the activity has moved past it. |
+| Run budgets: at most 2^20 (1,048,576) attempts per run tree (default 16) and a 24-hour deadline cap ([ADR-0012](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0012-consumer-run-budgets.md)). (65,536 is the `activity_concurrency` bound, not the attempt ceiling.) | The deadline cap is shorter than a 24 to 48 hour job. |
+| A Lua activity (engine [ADR-0031](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0031-lua-activities-over-capabilities.md), `lua-5.5-activity-v1`) runs in a fresh state per attempt with 64 MiB of memory and 100 million instructions by default, a host may set its own; its effect must be `idempotent`; the host registers it, a bundle can't carry one, and a remote worker doesn't serve one. | A Claude or Codex call fits the defaults; its prompt and transcript go through capabilities, not the Lua state. Centurion registers its Lua activities in its own binary. |
+| The effect log ([ADR-0032](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0032-the-effect-log.md)) keeps one row per capability call, under a byte ceiling per run tree (64 MiB by default) and a retention the run sets at start. A finished call's value is reused from its record only when the capability marks the record as the value; otherwise it comes from memory, so after a restart such a call runs again, or, if it is a once call, counts as unclear. | Model calls are recorded in their redacted form, so a retry after a restart repeats a finished model call unless the activity has moved past it. |
 | Heartbeats only renew an activity's lease. `evidence_publisher::publish_checkpoint` records progress durably, readable by polling; there is no push. `run history --follow` is not built, and ADR-0014 defers progress on the follow stream. | Confirmed missing: the live view needs an engine piece for pushed progress. |
 
 Human gates have engine support: durable pause, resume and cancel; the
@@ -550,7 +572,10 @@ what the engine has, and change nothing in it:
   from the store, and ask the engine only which gates are pending and which
   runs the principal owns; a gate is found by the run that opened it and by
   exact equality of the interaction's prompt with the reference, never by parsing
-  a prompt. `gate approve|reject` writes an answer attempt (reason, principal)
+  a prompt. `gate list ROOT --recorded` reads the store alone, with no engine
+  database, daemon or runtime, for a reader such as Explorer that has scoped the
+  root already: a gate is `open` or `settled` there, and the engine's pending
+  question is not asked. `gate approve|reject` writes an answer attempt (reason, principal)
   to the store, then answers the engine with only `{decision, interaction_id,
   answer_id}`; `wf.gate` reads the attempt back through `store.read`. A store
   that belongs to another engine database is refused for a write.
@@ -572,6 +597,23 @@ what the engine has, and change nothing in it:
   text for any interaction, so they are a way around the gate commands until the
   engine has a rule about which principal may take which action (R75).
 
+`annotate` (`src/cmds/centurion/annotate.cpp`,
+[ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md) section 6) is built
+the same way and adds no table of its own: every reader (`show`, `add`, `list`,
+`history`) reads Centurion's store through `store::open_reader`, which never
+migrates, so none needs a daemon and none reads the engine's history or effect log.
+`history --json` is the contract `centurion.spec.v1` that Explorer reads. `send` is a
+second writer of the store: it finds the pending revise gate in the run tree as
+`gate list` does (a gate row whose answers include `revise`, matched to the engine's
+question by its reference), proves that it opened the host's store, writes the batch there
+(naming the gate's row, not the engine's question) and answers the gate by interaction id.
+A rerun decides what became of the send from the store's gate outcome (`revised`, settled
+otherwise, `pending` or `unsettled`); the engine is asked only whether the gate's question
+still waits, and an answer's text is never read. The reads of the run tree and the answer are
+the `run_access` interface of the application module, which `gates.cpp` implements
+over its daemon and in-process sources; it has no effect-log read. Drafts are a
+client-local file per run.
+
 `delivery start` (`src/cmds/centurion/delivery_start.cpp`,
 [ADR-0091](adr/0091-the-delivery-chain.md) section 2) is `run start` with a
 budget set per start: `bundle_start::budget_` in-process, the `budget` argument
@@ -590,6 +632,19 @@ counts spend (the recorded cost of each stage) and the worst case of attempts an
 child runs against its bounds. It makes no engine call of its own and changes
 no engine behaviour; `workflow.complete` does not end the evaluation, so the chain
 is a function that returns the run's result and the script completes with it.
+
+Annotations on the spec and the revision loop are proposed in
+[ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md) and built, with
+Explorer's read-only view in centurion-explorer: Centurion's store holds the record. A person's
+`centurion annotate send` writes a comment batch to it, bound to the gate's row by `gate_run_id` and
+`gate_key`, and answers the gate with the batch's id alone, and the conductor records each spec version, with the answers that produced it, through
+the `centurion.store-document@1` activity (capability `store.document`), which writes to the store before it completes; the engine
+keeps only that call's result, a by-product that nothing reads, and no worktree file holds a
+comment. At the `spec` gate the conductor's loop (`spec_gate` in its `main.lua`) reads the
+batch from the store (`wf.spec_batch`), validates it against the gate's key that `wf.gate`
+returned (`answer.key`), runs the revise stage (`agent.run` only), checks the answers and that only `spec_path`
+changed between two snapshots, records the new version with the answers and asks the
+gate again, within `max_revisions`.
 
 ## Parked designs
 
@@ -633,7 +688,7 @@ pure.
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md),
   [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md).
 - The full index: [adr/README.md](adr/README.md).
-- centurion-engine: [architecture](https://github.com/locusipse/centurion-engine/blob/master/docs/architecture.md),
-  [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md),
-  [use cases](https://github.com/locusipse/centurion-engine/blob/master/docs/use-cases.md),
-  [ADRs](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md).
+- centurion-engine: [architecture](https://github.com/locusipse/centurion-engine/blob/main/docs/architecture.md),
+  [extraction plan](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md),
+  [use cases](https://github.com/locusipse/centurion-engine/blob/main/docs/use-cases.md),
+  [ADRs](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md).

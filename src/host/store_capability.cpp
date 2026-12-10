@@ -344,12 +344,12 @@ auto parse_findings(json::value const& element, std::string_view key, std::strin
   return findings;
 }
 
-// The value of a delivery request: {prompt, spec_path, branch, shape_name, max_rounds, fix_rounds, attempt_budget,
-// budget_micro_usd, max_call_micro_usd, lenses, block_on_major}.
+// The value of a delivery request: {prompt, spec_path, branch, shape_name, max_rounds, fix_rounds, max_revisions,
+// attempt_budget, budget_micro_usd, max_call_micro_usd, lenses, block_on_major}.
 auto parse_delivery_request(json::value const& element) -> std::expected<store::delivery_request, std::string> {
   if (auto closed = keys_within(element,
-                                {"prompt", "spec_path", "branch", "shape_name", "max_rounds", "fix_rounds", "attempt_budget",
-                                 "budget_micro_usd", "max_call_micro_usd", "lenses", "block_on_major"},
+                                {"prompt", "spec_path", "branch", "shape_name", "max_rounds", "fix_rounds", "max_revisions",
+                                 "attempt_budget", "budget_micro_usd", "max_call_micro_usd", "lenses", "block_on_major"},
                                 {}, "value");
       !closed) {
     return std::unexpected(std::move(closed.error()));
@@ -363,12 +363,13 @@ auto parse_delivery_request(json::value const& element) -> std::expected<store::
       return std::unexpected(problem->error());
     }
   }
-  auto rounds   = integer_at(element, "max_rounds", "value");
-  auto fixes    = integer_at(element, "fix_rounds", "value");
-  auto attempts = integer_at(element, "attempt_budget", "value");
-  auto budget   = integer_at(element, "budget_micro_usd", "value");
-  auto per_call = integer_at(element, "max_call_micro_usd", "value");
-  for (auto const* problem : {&rounds, &fixes, &attempts, &budget, &per_call}) {
+  auto rounds    = integer_at(element, "max_rounds", "value");
+  auto fixes     = integer_at(element, "fix_rounds", "value");
+  auto revisions = integer_at(element, "max_revisions", "value");
+  auto attempts  = integer_at(element, "attempt_budget", "value");
+  auto budget    = integer_at(element, "budget_micro_usd", "value");
+  auto per_call  = integer_at(element, "max_call_micro_usd", "value");
+  for (auto const* problem : {&rounds, &fixes, &revisions, &attempts, &budget, &per_call}) {
     if (!*problem) {
       return std::unexpected(problem->error());
     }
@@ -391,6 +392,7 @@ auto parse_delivery_request(json::value const& element) -> std::expected<store::
                                  .shape_name_         = std::move(*shape),
                                  .max_rounds_         = *rounds,
                                  .fix_rounds_         = *fixes,
+                                 .max_revisions_      = *revisions,
                                  .attempt_budget_     = *attempts,
                                  .budget_micro_usd_   = *budget,
                                  .max_call_micro_usd_ = *per_call,

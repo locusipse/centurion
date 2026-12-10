@@ -1,8 +1,12 @@
 -- centurion-delivery-conductor@1 (ADR-0091 section 5): the root run of the delivery chain. It carries a change from a task
 -- to a branch that a person can push, through the stage bundles, with a person at four gates.
 --
---   1. spec      the spec stage writes the specification; wf.changes; the `spec` gate. Approve commits the specification
---                (centurion.commit@1); reject ends the run (`spec_rejected`).
+--   1. spec      the spec stage writes the specification; wf.changes; the conductor records its first version in Centurion's store
+--                (wf.spec_version);
+--                the `spec` gate. Approve commits the specification (centurion.commit@1); reject ends the run (`spec_rejected`);
+--                a person may also answer `revise` with a batch of comments on its lines (`centurion annotate`, ADR-0092): the
+--                revise stage answers each comment and edits the specification, the conductor records the new version with the
+--                answers, and the gate is asked again, up to `max_revisions` times (the last gate is asked without the option).
 --   2. plan      the plan stage returns a validated plan (a bad plan ends the run with `invalid_plan`); the conductor records
 --                it in Centurion's store (centurion.store@1, `store_unavailable` or `record_conflict` when it cannot); the
 --                `plan` gate shows a digest of at most 12 KiB, the run id and the revision, and the command that reads the
@@ -54,10 +58,23 @@
 -- `workspace_unavailable`: "No worktree yet" is shown only while nothing was committed.
 -- When the worktree holds more, or a longer path, the run ends with `too_many_paths` or `path_not_listable` instead of asking
 -- a gate that hides some, and the branch stays as it is.
+-- The spec gate's loop (ADR-0092 section 7): `revise` wakes the conductor, which reads the batch the answer names from Centurion's
+-- store (wf.spec_batch), validates it against the current version and this gate (delivery.validate_batch), and asks the gate
+-- again, at most delivery.MAX_REASKS times in a row, when the batch is not there or does not fit (`batch_missing`,
+-- `stale_version`, `invalid_batch`); a further failure ends the run with that code. Then it runs the revise stage, checks its
+-- answers (exactly one for each comment: `invalid_revision`) and that only `spec_path` changed between the snapshots either side
+-- (`revision_out_of_bounds`; a cut snapshot fails too), records the new version with the batch's answers in the store, and asks
+-- again. A spec that cannot be read back, or is over 64 KiB, ends the run (`spec_unreadable`, `spec_too_large`), as does a store that
+-- cannot be written (`store_unavailable`) or that holds the same revision with other content (`record_conflict`: the spec file
+-- changed between a committed write and its retry); `max_revisions` 0 records no version and offers no revise. Every revision,
+-- and every batch read, is checked against the bounds first, like any stage. The store is the record of versions, batches and
+-- answers; what the engine keeps of a call, a child's input or a gate's text is a by-product that nothing reads.
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
--- run's worktree: git for the commits and the check programs), workspace.changes, store.put (records: plan, gate, gate_settlement,
--- delivery_request, pull_request, review, decision) and store.read (records: gate_answer, steering_note), which wf.gate needs (ADR-0094). Its children hold less: spec and
--- review agent.run and workspace.changes, plan agent.run, build all three, decide none. Narrowing drops capabilities and not
+-- run's worktree: git for the commits and the check programs), workspace.changes, store.document (the spec's versions and
+-- batches in Centurion's store), store.put (records: plan, gate, gate_settlement, delivery_request, pull_request, review,
+-- decision) and store.read (records: gate_answer, steering_note), which wf.gate needs (ADR-0094). Its children hold less: spec
+-- and review agent.run and workspace.changes, plan and revise agent.run, build all three, decide none. Narrowing drops
+-- capabilities and not
 -- limits (engine ADR-0030), so read-only review and git only through centurion.commit@1 are rules of the stage bundles.
 -- Checks run code the agent wrote, on the host: this is not a sandbox.
 
@@ -69,6 +86,8 @@ local CHECK_ACTIVITY = "centurion.check@1"
 local COMMIT_ACTIVITY = "centurion.commit@1"
 local STORE_ACTIVITY = "centurion.store@1"
 local GATE_BYTES = 15000
+local ANSWER_LINES_BYTES = 4000
+local CHANGE_LINES_BYTES = 3000
 
 local input, why = delivery.conductor_input(json.decode(workflow.input()))
 if input == nil then
@@ -93,6 +112,7 @@ local rounds_decided = 0 -- rounds that have a decision in the store
 local store_run = nil -- the root run the records are kept under, as the last write returned it
 local history_steps = {}
 local spec_committed = false
+local spec_pending = false -- the spec gate is open: the specification is in the worktree, not committed
 
 ---------------------------------------------------------------------------------------------------------------------
 -- Calls
@@ -301,12 +321,13 @@ local function snapshot_for(label)
   return snapshot
 end
 
--- Asks one gate. The text is cleaned and bounded. Returns approved and the gate's key. The reason a person gave is Centurion's
--- application data and stays in its store: a rejection ends the run through `rejected`, which names the gate and where to read
--- the reason, and never copies the reason into the engine's failure record.
-local function ask(name, text)
-  local approved, answer = wf.gate(name, delivery.clean_text(delivery.bounded(text, GATE_BYTES), GATE_BYTES))
-  return approved, answer.key
+-- Asks one gate. The text is cleaned and bounded. Returns approved, the gate's key and the answer (its `decision` is `revise`
+-- only when @p opts.revise opened the gate with the option). The reason a person gave is Centurion's application data and stays
+-- in its store: a rejection ends the run through `rejected`, which names the gate and where to read the reason, and never copies
+-- the reason into the engine's failure record.
+local function ask(name, text, opts)
+  local approved, answer = wf.gate(name, delivery.clean_text(delivery.bounded(text, GATE_BYTES), GATE_BYTES), opts)
+  return approved, answer.key, answer
 end
 
 -- Ends the run `code` because the person rejected gate @p name (its key is @p key). The engine's failure record holds the code and
@@ -368,13 +389,13 @@ local function require_listable(snapshot, what)
 end
 
 -- Asks a gate that shows the worktree: @p before, then the name of every changed path, then the diff cut to what is left.
-local function ask_with_paths(name, before, snapshot)
+local function ask_with_paths(name, before, snapshot, opts)
   require_listable(snapshot, "the " .. name .. " gate")
   local text, code, message = delivery.render_gate({ before = before, snapshot = snapshot }, GATE_BYTES)
   if text == nil then
     return wf.fail(code, "before the " .. name .. " gate: " .. message .. ". Branch " .. input.branch .. " holds what was committed.")
   end
-  return ask(name, text)
+  return ask(name, text, opts)
 end
 
 -- The paths of @p snapshot, all of them: require_listable has been through it, so there are at most delivery.LISTED_PATHS.
@@ -447,6 +468,9 @@ end
 -- Stops the chain short of an accepted change: the `escalate` gate shows why, approve presents the branch as it is with the
 -- verdict `escalated` and returns the result, reject ends the run.
 local function escalate(reason, recorded)
+  if spec_pending then
+    reason = reason .. " The specification at " .. input.spec_path .. " was not approved, so it is in the worktree and not committed."
+  end
   wf.phase("Escalate")
   attempts_used = attempts_used + delivery.GATE_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
   -- An escalation before the decide stage gave a decision is itself the round's decision (ADR-0096); one after it was recorded.
@@ -583,6 +607,176 @@ local function stage(name, bundle, request, grants, bounds, fatal)
   return nil, body
 end
 
+-- The question the spec gate asks, with @p state: `version` (the latest recorded version, or nil when none is recorded),
+-- `previous` (the version before it), `revision` (how many revisions were made), `offer` (whether the gate is opened with the
+-- revise option), `why_not` (why it is not, when a revision is possible in principle), `note` (why the gate is asked again after
+-- a batch that did not fit) and `latest` (the batch and answers of the last revision made).
+local function spec_question(spec, state)
+  local lines = {
+    "Approve the specification at " .. input.spec_path .. "? Approve commits it on branch " .. input.branch ..
+      "; reject ends the run.",
+  }
+  if state.note ~= nil then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = state.note
+  end
+  if state.version ~= nil then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Version " .. state.version.revision .. " of the specification: blob " .. state.version.blob .. ", " ..
+      state.version.lines .. " lines, " .. state.version.bytes .. " bytes."
+    if state.offer then
+      lines[#lines + 1] = "To comment on its lines: centurion annotate show " .. state.version.run_id .. ", then add and send (" ..
+        (input.max_revisions - state.revision) .. " of " .. input.max_revisions .. " revisions left)."
+    else
+      lines[#lines + 1] = state.why_not or "No revision is left: approve or reject."
+    end
+  end
+  if state.latest ~= nil then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Version " .. state.version.revision .. " answers " .. #state.latest.comments .. " comment(s) of batch " ..
+      state.latest.batch_id .. ":"
+    lines[#lines + 1] = delivery.render_answers(state.latest.answers, state.latest.comments, ANSWER_LINES_BYTES)
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Change since version " .. (state.version.revision - 1) .. ":"
+    lines[#lines + 1] = delivery.render_spec_change(state.previous.text, state.version.text, CHANGE_LINES_BYTES)
+  end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "Summary from the spec stage:"
+  lines[#lines + 1] = delivery.cut(spec.summary, 2000)
+  return table.concat(lines, "\n")
+end
+
+-- A batch that is not there or does not fit: why the gate is asked again, or the end of the run after the third time in a row.
+-- @p run_id is the root run's id, the one `centurion annotate` takes.
+local function refuse_batch(failures, code, message, run_id)
+  if failures > delivery.MAX_REASKS then
+    return wf.fail(code, "the comment batch was refused " .. failures .. " times in a row, the last time as " .. code .. ": " ..
+      delivery.cut(message, 300))
+  end
+  return "The comments sent were not used (" .. code .. "): " .. delivery.cut(message, 300) ..
+    ". Run centurion annotate show " .. run_id .. ", then add and send them again, or approve or reject."
+end
+
+-- Records the specification as the next version, with the answers when given, in Centurion's store (wf.spec_version); the run ends
+-- when it cannot be read back, is over 64 KiB, or cannot be recorded.
+local function record_version(answered)
+  local version, problem = wf.spec_version(input.spec_path, answered)
+  if version == nil then
+    if problem.error == "store_unavailable" then
+      return wf.fail("store_unavailable", "the specification at " .. input.spec_path .. " could not be recorded as a version: " ..
+        "Centurion's store is not configured, cannot be opened or cannot be written")
+    elseif problem.error == "record_conflict" then
+      return wf.fail("record_conflict", "the specification at " .. input.spec_path .. " could not be recorded as a version: " ..
+        "this revision is already stored with other content (the file changed between a committed write and its retry)")
+    end
+    return wf.fail(problem.error, "the specification at " .. input.spec_path .. " could not be recorded as a version (" ..
+      tostring(problem.error) .. "): it must be a regular file of valid UTF-8, not a link, of at most 64 KiB")
+  end
+  return version
+end
+
+-- The spec gate and the revision loop (ADR-0092 section 7). Returns nil when the person approved and the specification is
+-- committed, and otherwise the result the run ends with (an escalation a person accepted); every other way out ends the run.
+local function spec_gate(spec)
+  local version = nil
+  if input.max_revisions > 0 then
+    -- The read is one of the attempts the spec stage's bound holds (delivery.stage_bounds("spec", {version = true})).
+    version = record_version(nil)
+  end
+  spec_pending = true
+  local snapshot = snapshot_for("before the spec gate")
+  local previous = nil
+  local latest = nil
+  local revisions = 0
+  local failures = 0
+  local note = nil
+  while true do
+    -- The option is offered while revisions are left and the snapshot is whole: a revision is checked against the snapshots
+    -- either side of it, and a cut snapshot cannot show that only the spec changed.
+    local why_not = nil
+    if version ~= nil and revisions < input.max_revisions and (snapshot == nil or snapshot.truncated) then
+      why_not = "No revision is offered: the worktree snapshot is cut at its limits, so a revision could not be checked."
+    end
+    local offer = version ~= nil and revisions < input.max_revisions and why_not == nil
+    local approved, gate_key, answer = ask_with_paths("spec", spec_question(spec, {
+      version = version,
+      previous = previous,
+      revision = revisions,
+      offer = offer,
+      why_not = why_not,
+      note = note,
+      latest = latest,
+    }), snapshot, { revise = offer })
+    if approved then
+      break
+    end
+    if answer.decision ~= "revise" then
+      return rejected("spec_rejected", "spec", gate_key)
+    end
+    note = nil
+    if revisions >= input.max_revisions then
+      -- The option is offered only while revisions are left, so this cannot arrive; it is here so that a revise past the limit
+      -- could never run another agent call.
+      return escalate("revisions_exhausted: " .. revisions .. " revisions were made, the most max_revisions allows")
+    end
+
+    -- The comments: the batch the answer names, read from Centurion's store and checked against the current version and this gate.
+    local read_bounds = delivery.stage_bounds("comments")
+    local ok, bound_reason = fits("comments", read_bounds)
+    if not ok then
+      return escalate(bound_reason)
+    end
+    reserve(read_bounds)
+    wf.phase("Revise")
+    local batch, problem = wf.spec_batch(answer.batch)
+    local code, message
+    if batch == nil and problem.error == "store_unavailable" then
+      return wf.fail("store_unavailable", "the comment batch " .. answer.batch .. " could not be read: Centurion's store is not " ..
+        "configured or cannot be opened")
+    elseif batch == nil then
+      code = "batch_missing"
+      message = "no comment batch " .. answer.batch .. " is recorded for this run"
+    else
+      local valid, problem_code, problem_message = delivery.validate_batch(batch, version, answer.key)
+      if valid == nil then
+        code, message = problem_code, problem_message
+      end
+    end
+    if code ~= nil then
+      failures = failures + 1
+      note = refuse_batch(failures, code, message, version.run_id)
+    else
+      failures = 0
+      -- The revision: the revise stage, checked against the bounds first like any stage.
+      local body, _, final = stage("revise", delivery.REVISE_BUNDLE, stage_input({ comments = batch.comments }),
+        { "agent.run" }, delivery.stage_bounds("revise"), true)
+      if final ~= nil then
+        return final
+      end
+      local revised, why = delivery.validate_revision({ summary = body.summary, answers = body.answers }, batch.comments)
+      if revised == nil then
+        return wf.fail("invalid_revision", "the revise stage's answers are not one for each comment: " .. why)
+      end
+      local after = snapshot_for("after revision " .. (revisions + 1))
+      local inside, outside_message = delivery.revision_in_bounds(snapshot, after, input.spec_path)
+      if not inside then
+        return wf.fail("revision_out_of_bounds", "revision " .. (revisions + 1) .. ": " .. outside_message ..
+          ". The worktree keeps what the agent wrote; nothing was committed.")
+      end
+      local recorded = record_version({ batch_id = batch.batch_id, answers = revised.answers })
+      previous = version
+      version = recorded
+      snapshot = after
+      revisions = revisions + 1
+      latest = { batch_id = batch.batch_id, comments = batch.comments, answers = revised.answers }
+    end
+  end
+  spec_pending = false
+  commit_spec(snapshot ~= nil and snapshot.base_commit or nil)
+  spec_committed = true
+  return nil
+end
+
 -- The chain: returns what the run completes with. Every way out of it is a return of that table or an end of the run through
 -- wf.fail, which never returns.
 local function chain()
@@ -605,19 +799,13 @@ local function chain()
   local spec, _, early = stage("spec", "centurion-delivery-spec@1", stage_input({
     shape = input.shape,
     repository_note = input.repository_note,
-  }), { "agent.run", "workspace.changes" }, delivery.stage_bounds("spec"), true)
+  }), { "agent.run", "workspace.changes" }, delivery.stage_bounds("spec", { version = input.max_revisions > 0 }), true)
   if early ~= nil then
     return early
   end
-  do
-    local snapshot = snapshot_for("before the spec gate")
-    local approved, gate_key = ask_with_paths("spec", "Approve the specification at " .. input.spec_path .. "? Approve commits it on branch " ..
-      input.branch .. "; reject ends the run.\n\n" .. delivery.cut(spec.summary, 2000), snapshot)
-    if not approved then
-      return rejected("spec_rejected", "spec", gate_key)
-    end
-    commit_spec(snapshot ~= nil and snapshot.base_commit or nil)
-    spec_committed = true
+  local spec_final = spec_gate(spec)
+  if spec_final ~= nil then
+    return spec_final
   end
 
   -- 2. The plan, and again after every rework of the plan. Returns the result of the run when the stage did not fit.

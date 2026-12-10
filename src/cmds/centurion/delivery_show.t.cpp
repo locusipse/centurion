@@ -301,7 +301,8 @@ TEST_CASE("request show prints what the run was asked to do", "[request][cli]") 
   CHECK(shown.out_.starts_with("Delivery request of run run-1, recorded "));
   CHECK(shown.out_.contains("by run writer-run"));
   CHECK(shown.out_.contains("branch feat/chain  specification docs/spec.md  shape baseline"));
-  CHECK(shown.out_.contains("rounds 2  fix rounds 1  attempts 4096  budget 2.500000 USD  per call 0.500000 USD"));
+  CHECK(
+      shown.out_.contains("rounds 2  fix rounds 1  spec revisions 3  attempts 4096  budget 2.500000 USD  per call 0.500000 USD"));
   CHECK(shown.out_.contains("review lenses correctness, risk  a major finding blocks"));
   CHECK(shown.out_.contains("Task:\nAdd two files.\nKeep them small.\n"));
   CHECK(shown.err_.empty());
@@ -325,6 +326,7 @@ TEST_CASE("request show --json is the centurion.delivery_request.v1 contract", "
   CHECK(string_at(document, "/shape_name") == "baseline");
   CHECK(number_at(document, "/max_rounds") == 2);
   CHECK(number_at(document, "/fix_rounds") == 1);
+  CHECK(number_at(document, "/max_revisions") == 3);
   CHECK(number_at(document, "/attempt_budget") == 4096);
   CHECK(number_at(document, "/budget_micro_usd") == 2'500'000);
   CHECK(number_at(document, "/max_call_micro_usd") == 500'000);
@@ -527,7 +529,11 @@ void migrate_with(bench const&                                            space,
 TEST_CASE("pr show and review show read an older store as it is, and refuse a newer one", "[pr][review][cli]") {
   auto const space = bench{};
   SECTION("a store from before the delivery records has none, and stays as it is") {
-    migrate_with(space, [](std::string_view name) { return !name.starts_with("0006_") && !name.starts_with("0007_"); });
+    // The migrations up to the gates, the steering notes and the snapshots: the delivery records and the later ones (the
+    // delivery request, the spec) are not there.
+    migrate_with(space, [](std::string_view name) {
+      return !name.starts_with("0006_") && !name.starts_with("0007_") && !name.starts_with("0008_");
+    });
     CHECK(space.cli({"pr", "show", "run-1"}).code_ == 1);
     CHECK(space.cli({"review", "show", "run-1"}).code_ == 1);
     CHECK(space.cli({"request", "show", "run-1"}).code_ == 1);
@@ -541,7 +547,7 @@ TEST_CASE("pr show and review show read an older store as it is, and refuse a ne
   }
   SECTION("a store a newer Centurion wrote") {
     migrate_with(space, [](std::string_view) { return true; },
-                 {{"0008_later.up.sql", "create table later (a integer);"}, {"0008_later.down.sql", "drop table later;"}});
+                 {{"0009_later.up.sql", "create table later (a integer);"}, {"0009_later.down.sql", "drop table later;"}});
     auto const pr = space.cli({"pr", "show", "run-1"});
     CHECK(pr.code_ == 2);
     CHECK(pr.err_.contains("newer centurion"));
@@ -549,7 +555,7 @@ TEST_CASE("pr show and review show read an older store as it is, and refuse a ne
     CHECK(space.cli({"request", "show", "run-1"}).code_ == 2);
   }
   SECTION("a store from before the delivery request has the pull request and no request") {
-    migrate_with(space, [](std::string_view name) { return !name.starts_with("0007_"); });
+    migrate_with(space, [](std::string_view name) { return !name.starts_with("0007_") && !name.starts_with("0008_"); });
     CHECK(space.cli({"request", "show", "run-1"}).code_ == 1);
     CHECK(space.cli({"pr", "show", "run-1"}).code_ == 1);
   }

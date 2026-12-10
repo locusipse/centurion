@@ -154,4 +154,14 @@ export [[nodiscard]] auto snapshot(request const& where) -> std::string;
 /// @return The result JSON.
 export [[nodiscard]] auto branch_exists(request const& where, std::string_view branch) -> std::string;
 
+/// The git blob id of @p bytes, in the object format of the repository the worktree belongs to (40 lowercase hex digits for
+/// SHA-1, 64 for SHA-256): what `git hash-object` prints, with no filter and no end-of-line conversion, so it equals the id
+/// the repository holds for a file with those bytes (ADR-0092 section 3). The worktree must be the top of a work tree of the
+/// granted repository, as for `snapshot`. The bytes are written to a private temporary file; nothing is written in the
+/// worktree, its index or the repository, and git runs with the explicit environment of the snapshot. It never throws.
+/// @param where The worktree, the repository and the bounds.
+/// @param bytes The content to name.
+/// @return The blob id, or nothing when the worktree is not a work tree of the repository or git fails.
+export [[nodiscard]] auto blob_id(request const& where, std::string_view bytes) -> std::optional<std::string>;
+
 } // namespace centurion::host::workspace_changes

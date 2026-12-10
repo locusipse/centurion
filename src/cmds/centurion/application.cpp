@@ -213,10 +213,16 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
   auto const gate_option =
       engine::cli::option_spec{.name_ = "gate", .help_ = "with a run: the gate's name, to pick one of several"};
   for (auto command :
-       {engine::cli::command{.path_ = {"gate", "list"},
-                             .help_ = "list the gates in a run's tree from the store; an empty list exits 0 (--json for JSON)",
-                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
-                             .handler_     = engine::commands::bind(base, gate_list)},
+       {engine::cli::command{
+            .path_        = {"gate", "list"},
+            .help_        = "list the gates in a run's tree from the store; an empty list exits 0 (--json for JSON)",
+            .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier; with --recorded, a root run's id"}},
+            .options_     = {{.name_ = "recorded",
+                              .help_ = "read the store alone, with no engine database, daemon or runtime: the gates "
+                                       "recorded under the root run id, each open (no settlement recorded) or "
+                                       "settled, with no interaction ids",
+                              .flag_ = true}},
+            .handler_     = engine::commands::bind(base, gate_list)},
         engine::cli::command{.path_        = {"gate", "approve"},
                              .help_        = "approve a gate by interaction id, or by run when exactly one gate is pending",
                              .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
@@ -290,6 +296,44 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
           .handler_     = engine::commands::bind(base, review_show)});
       !added) {
     return std::unexpected(std::move(added.error()));
+  }
+  application.describe({"annotate"}, "comment on the lines of a spec a run waits on (ADR-0092)");
+  for (auto command :
+       {engine::cli::command{.path_        = {"annotate", "show"},
+                             .help_        = "show the latest spec version the run recorded, numbered (--json for JSON)",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .options_ = {{.name_ = "conductor", .help_ = "the run that asked the spec gate, when several did"}},
+                             .handler_ = engine::commands::bind(base, annotate_show)},
+        engine::cli::command{.path_        = {"annotate", "add"},
+                             .help_        = "draft a comment on lines of the latest spec version, kept on this machine",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .options_ = {{.name_ = "conductor", .help_ = "the run that asked the spec gate, when several did"},
+                                          {.name_ = "lines", .help_ = "the lines, N or N-M (1-based, inclusive)"},
+                                          {.name_ = "kind", .help_ = "delete, insert, replace or remark"},
+                                          {.name_ = "text", .help_ = "the comment (optional for a delete)"},
+                                          {.name_ = "with", .help_ = "the new text, for insert and replace"},
+                                          {.name_ = "requirement", .help_ = "a requirement the comment is about"}},
+                             .handler_ = engine::commands::bind(base, annotate_add)},
+        engine::cli::command{.path_        = {"annotate", "list"},
+                             .help_        = "list the drafts, the batches sent and their answers (--json for JSON)",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .handler_     = engine::commands::bind(base, annotate_list)},
+        engine::cli::command{.path_        = {"annotate", "drop"},
+                             .help_        = "remove one draft",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"},
+                                              {.name_ = "id", .help_ = "the draft's id, such as c1"}},
+                             .handler_     = engine::commands::bind(base, annotate_drop)},
+        engine::cli::command{.path_        = {"annotate", "history"},
+                             .help_        = "show everything the store holds of the run's spec (--json for centurion.spec.v1)",
+                             .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+                             .handler_     = engine::commands::bind(base, annotate_history)},
+        engine::cli::command{.path_        = {"annotate", "send"},
+                             .help_        = "send the drafts as one batch and answer the pending spec gate with revise",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .handler_     = engine::commands::bind(base, annotate_send)}}) {
+    if (auto added = application.add(std::move(command)); !added) {
+      return std::unexpected(std::move(added.error()));
+    }
   }
   application.describe({"delivery"}, "start runs of the delivery chain (ADR-0091)");
   if (auto added = application.add(engine::cli::command{

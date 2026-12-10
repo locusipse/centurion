@@ -4,7 +4,7 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm
-  SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp delivery_show.cpp delivery_start.cpp gates.cpp plan.cpp store_access.cpp terminal.cpp watch.cpp workspace.cpp
+  SOURCES annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp delivery_show.cpp delivery_start.cpp gates.cpp plan.cpp store_access.cpp terminal.cpp watch.cpp workspace.cpp
   DEPS
     centurion::host
     centurion::process
@@ -45,7 +45,8 @@ if(TARGET centurion_tests)
     CENTURION_WORKFLOW_LIBRARY="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-library"
     CENTURION_WORKFLOW_GATE="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-gate"
     CENTURION_WORKFLOW_GATE_CHILD="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-gate-child"
-    CENTURION_WORKFLOW_CHANGES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-changes")
+    CENTURION_WORKFLOW_CHANGES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-changes"
+    CENTURION_WORKFLOW_SPEC="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-spec")
   # The check tests run the supervisor's fixture tool; the build order is not a link edge.
   add_dependencies(centurion_tests centurion_supervisor_fixture)
   target_compile_definitions(centurion_tests PRIVATE

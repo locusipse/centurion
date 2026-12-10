@@ -16,8 +16,8 @@ engine's database, written through engine operations.
 [ADR-0058](0058-centurion-consumes-centurion-engine.md) said where
 Centurion's later tables would go: "a consumer migration series in the
 engine's database file, as impulsor's are". The engine allows that
-([engine ADR-0005](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0005-engine-schema-ownership-and-sqlite-layer.md),
-[schema, Consumers](https://github.com/locusipse/centurion-engine/blob/master/docs/schema.md#consumers)):
+([engine ADR-0005](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0005-engine-schema-ownership-and-sqlite-layer.md),
+[schema, Consumers](https://github.com/locusipse/centurion-engine/blob/main/docs/schema.md#consumers)):
 consumer tables may reference engine tables, and both commit in one
 transaction.
 

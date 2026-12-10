@@ -1,6 +1,6 @@
 /// @file
-/// @brief Centurion's store: location, migration, identity, the plan record (ADR-0093) and the gate and steering records
-/// (ADR-0094).
+/// @brief Centurion's store: location, migration, identity, the plan record (ADR-0093), the gate and steering records
+/// (ADR-0094) and the spec record (ADR-0092).
 module;
 
 #include <sqlite3.h>
@@ -162,7 +162,13 @@ auto checks_text(plan_step const& step) -> std::string {
 // ---------------------------------------------------------------------------
 // Statements
 
-using argument = std::variant<std::string_view, std::int64_t>;
+/// A bound value: text, an integer, or NULL (`std::monostate`).
+using argument = std::variant<std::monostate, std::string_view, std::int64_t>;
+
+/// Text, or NULL when @p value is empty.
+auto nullable(std::optional<std::string> const& value) -> argument {
+  return value ? argument{std::string_view{*value}} : argument{std::monostate{}};
+}
 
 /// Prepares @p sql and binds @p arguments in order.
 auto prepare(sqlite3* connection, sqlite::statement& statement, std::string_view sql, std::span<argument const> arguments,
@@ -176,7 +182,11 @@ auto prepare(sqlite3* connection, sqlite::statement& statement, std::string_view
       if (auto bound = sqlite::bind_text(connection, statement.get(), index, *text, context); !bound) {
         return bound;
       }
-    } else if (sqlite3_bind_int64(statement.get(), index, std::get<std::int64_t>(value)) != SQLITE_OK) {
+    } else if (auto const* number = std::get_if<std::int64_t>(&value)) {
+      if (sqlite3_bind_int64(statement.get(), index, *number) != SQLITE_OK) {
+        return std::unexpected(sqlite::sqlite_error(connection, context));
+      }
+    } else if (sqlite3_bind_null(statement.get(), index) != SQLITE_OK) {
       return std::unexpected(sqlite::sqlite_error(connection, context));
     }
     ++index;
@@ -205,6 +215,48 @@ auto column_text(sqlite3_stmt* row, int column) -> std::string {
   return text == nullptr
              ? std::string{}
              : std::string{reinterpret_cast<char const*>(text), static_cast<std::size_t>(sqlite3_column_bytes(row, column))};
+}
+
+auto is_null(sqlite3_stmt* row, int column) -> bool {
+  return sqlite3_column_type(row, column) == SQLITE_NULL;
+}
+
+auto optional_text(sqlite3_stmt* row, int column) -> std::optional<std::string> {
+  if (is_null(row, column)) {
+    return std::nullopt;
+  }
+  return column_text(row, column);
+}
+
+/// Runs a query and calls @p each with the statement for every row.
+template <typename Each>
+auto select(sqlite3* connection, std::string_view sql, std::initializer_list<argument> arguments, std::string_view context,
+            Each&& each) -> std::expected<void, error> {
+  sqlite::statement statement;
+  if (auto prepared =
+          prepare(connection, statement, sql, std::span<argument const>{arguments.begin(), arguments.size()}, context);
+      !prepared) {
+    return std::unexpected(storage(prepared.error()));
+  }
+  for (auto code = sqlite3_step(statement.get()); code != SQLITE_DONE; code = sqlite3_step(statement.get())) {
+    if (code != SQLITE_ROW) {
+      return std::unexpected(storage(sqlite::sqlite_error(connection, context)));
+    }
+    each(statement.get());
+  }
+  return {};
+}
+
+/// Whether the file has a table named @p name. A reader asks before it reads a table that a migration it may not have
+/// applied adds.
+auto has_table(sqlite3* connection, std::string_view name) -> std::expected<bool, error> {
+  auto found = false;
+  if (auto read = select(connection, "select 1 from sqlite_master where type = 'table' and name = ?1", {name}, "look for a table",
+                         [&](sqlite3_stmt*) { found = true; });
+      !read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  return found;
 }
 
 auto string_list(json::value const& element) -> std::expected<std::vector<std::string>, error> {
@@ -1940,7 +1992,7 @@ auto stored_pull_request_of(sqlite3_stmt* row) -> std::expected<stored_pull_requ
 
 constexpr auto request_columns =
     std::string_view{"run_id, writer_run_id, prompt, spec_path, branch, shape_name, max_rounds, fix_rounds, attempt_budget, "
-                     "budget_micro_usd, max_call_micro_usd, lenses_json, block_on_major, sha256, recorded_at_ms"};
+                     "budget_micro_usd, max_call_micro_usd, lenses_json, block_on_major, sha256, recorded_at_ms, max_revisions"};
 
 auto stored_delivery_request_of(sqlite3_stmt* row) -> std::expected<stored_delivery_request, error> {
   auto lenses = answers_of(column_text(row, 11));
@@ -1957,6 +2009,7 @@ auto stored_delivery_request_of(sqlite3_stmt* row) -> std::expected<stored_deliv
                                                                      .shape_name_         = column_text(row, 5),
                                                                      .max_rounds_         = sqlite3_column_int64(row, 6),
                                                                      .fix_rounds_         = sqlite3_column_int64(row, 7),
+                                                                     .max_revisions_      = sqlite3_column_int64(row, 15),
                                                                      .attempt_budget_     = sqlite3_column_int64(row, 8),
                                                                      .budget_micro_usd_   = sqlite3_column_int64(row, 9),
                                                                      .max_call_micro_usd_ = sqlite3_column_int64(row, 10),
@@ -2045,6 +2098,9 @@ auto validate(delivery_request const& value) -> std::expected<void, error> {
   }
   if (value.fix_rounds_ < 0 || value.fix_rounds_ > 3) {
     return invalid("fix_rounds must be 0 to 3");
+  }
+  if (value.max_revisions_ < 0 || value.max_revisions_ > 8) {
+    return invalid("max_revisions must be 0 to 8");
   }
   if (value.attempt_budget_ < 1 || value.attempt_budget_ > 4096) {
     return invalid("attempt_budget must be 1 to 4096");
@@ -2211,6 +2267,8 @@ auto canonical(delivery_request const& value) -> std::string {
       .value(value.max_rounds_)
       .key("fix_rounds")
       .value(value.fix_rounds_)
+      .key("max_revisions")
+      .value(value.max_revisions_)
       .key("attempt_budget")
       .value(value.attempt_budget_)
       .key("budget_micro_usd")
@@ -2340,13 +2398,13 @@ auto put_delivery_request(database& target, std::string_view run_id, std::string
   if (auto inserted =
           execute(*connection,
                   "insert into delivery_requests (run_id, writer_run_id, prompt, spec_path, branch, shape_name, "
-                  "max_rounds, fix_rounds, attempt_budget, budget_micro_usd, max_call_micro_usd, lenses_json, "
-                  "block_on_major, sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, "
-                  "?12, ?13, ?14, ?15)",
+                  "max_rounds, fix_rounds, max_revisions, attempt_budget, budget_micro_usd, max_call_micro_usd, "
+                  "lenses_json, block_on_major, sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, "
+                  "?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                   {run_id, writer_run_id, std::string_view{value.prompt_}, std::string_view{value.spec_path_},
                    std::string_view{value.branch_}, std::string_view{value.shape_name_}, value.max_rounds_, value.fix_rounds_,
-                   value.attempt_budget_, value.budget_micro_usd_, value.max_call_micro_usd_, std::string_view{lenses},
-                   std::int64_t{value.block_on_major_ ? 1 : 0}, std::string_view{sha256}, now_ms()},
+                   value.max_revisions_, value.attempt_budget_, value.budget_micro_usd_, value.max_call_micro_usd_,
+                   std::string_view{lenses}, std::int64_t{value.block_on_major_ ? 1 : 0}, std::string_view{sha256}, now_ms()},
                   "record a delivery request");
       !inserted) {
     return std::unexpected(storage(inserted.error()));
@@ -2674,6 +2732,698 @@ auto list_delivery_writers(database& source, std::string_view run_id) -> std::ex
     writers.push_back(std::move(entry.second));
   }
   return writers;
+}
+
+// ---------------------------------------------------------------------------
+// The spec record
+
+namespace {
+
+auto lower_hex(std::string_view text) -> bool {
+  return std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+auto blob_ok(std::string_view text) -> bool {
+  return (text.size() == 40 || text.size() == 64) && lower_hex(text);
+}
+
+auto comment_id_ok(std::string_view text) -> bool {
+  return !text.empty() && text.size() <= 32 && std::ranges::all_of(text, [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+  });
+}
+
+auto requirement_ok(std::string_view text) -> bool {
+  return !text.empty() && text.size() <= 64 && std::ranges::all_of(text, [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+  });
+}
+
+/// A relative path: 1 to 256 bytes of UTF-8 on one line, not absolute, with no `..` segment.
+auto path_problem(std::string_view text) -> std::optional<std::string> {
+  if (auto problem = text_problem(text, 256, false)) {
+    return problem;
+  }
+  if (text.front() == '/') {
+    return "must be relative";
+  }
+  for (auto const segment : std::views::split(text, '/')) {
+    if (std::string_view{segment.begin(), segment.end()} == "..") {
+      return "must not hold a '..' segment";
+    }
+  }
+  return std::nullopt;
+}
+
+/// A quote: UTF-8 without a NUL, at most 2 KiB. It may be empty (an empty line) and may hold any other character.
+auto quote_problem(std::string_view text) -> std::optional<std::string> {
+  if (text.size() > max_quote_bytes) {
+    return std::format("must be at most {} bytes", max_quote_bytes);
+  }
+  if (!sqlite::valid_utf8(text) || text.contains('\0')) {
+    return "must be UTF-8 without a NUL";
+  }
+  return std::nullopt;
+}
+
+auto comment_problem(spec_comment const& item) -> std::optional<std::string> {
+  if (!comment_id_ok(item.id_)) {
+    return "id must be 1 to 32 characters of a-z, 0-9, '.', '_' and '-'";
+  }
+  if (item.kind_ != "delete" && item.kind_ != "insert" && item.kind_ != "replace" && item.kind_ != "remark") {
+    return "kind must be delete, insert, replace or remark";
+  }
+  if (item.first_line_ < 1 || item.last_line_ < item.first_line_ || item.last_line_ > max_spec_line) {
+    return "lines must be 1 <= start <= end";
+  }
+  if (auto problem = quote_problem(item.quote_)) {
+    return std::format("quote {}", *problem);
+  }
+  if (item.requirement_id_ && !requirement_ok(*item.requirement_id_)) {
+    return "requirement_id must be 1 to 64 characters of letters, digits, '.', '_' and '-'";
+  }
+  if (!(item.kind_ == "delete" && item.text_.empty())) {
+    if (auto problem = text_problem(item.text_, max_comment_text_bytes, true)) {
+      return std::format("text {}", *problem);
+    }
+  }
+  if (item.kind_ == "insert" || item.kind_ == "replace") {
+    if (!item.replacement_) {
+      return std::format("a {} comment needs a replacement", item.kind_);
+    }
+    if (auto problem = text_problem(*item.replacement_, max_replacement_bytes, true)) {
+      return std::format("replacement {}", *problem);
+    }
+  } else if (item.replacement_) {
+    return std::format("replacement is refused for a {} comment", item.kind_);
+  }
+  return std::nullopt;
+}
+
+auto batch_text(spec_batch const& value, bool with_id) -> std::string {
+  json::writer out;
+  out.begin_object().key("actor_kind").value(std::string_view{value.actor_kind_});
+  if (with_id) {
+    out.key("batch_id").value(std::string_view{value.batch_id_});
+  }
+  out.key("blob").value(std::string_view{value.blob_}).key("by_claimed").value(std::string_view{value.by_claimed_});
+  out.key("comments").begin_array();
+  for (auto const& item : value.comments_) {
+    out.begin_object().key("id").value(std::string_view{item.id_}).key("kind").value(std::string_view{item.kind_});
+    out.key("lines").begin_object().key("end").value(item.last_line_).key("start").value(item.first_line_).end_object();
+    out.key("quote").value(std::string_view{item.quote_});
+    if (item.replacement_) {
+      out.key("replacement").value(std::string_view{*item.replacement_});
+    }
+    if (item.requirement_id_) {
+      out.key("requirement_id").value(std::string_view{*item.requirement_id_});
+    }
+    out.key("text").value(std::string_view{item.text_}).end_object();
+  }
+  out.end_array().key("gate_key").value(std::string_view{value.gate_key_});
+  out.key("gate_run_id").value(std::string_view{value.gate_run_id_}).key("spec_path").value(std::string_view{value.spec_path_});
+  out.key("version").value(std::int64_t{1}).end_object();
+  return text_of(out);
+}
+
+auto verdict_ok(std::string_view text) -> bool {
+  return text == "applied" || text == "declined" || text == "answered";
+}
+
+/// Checks the version's fields.
+auto validate(spec_version_record const& value) -> std::expected<void, error> {
+  if (auto problem = path_problem(value.path_)) {
+    return invalid(std::format("spec path {}", *problem));
+  }
+  if (!blob_ok(value.blob_)) {
+    return invalid("blob must be 40 or 64 lowercase hexadecimal digits");
+  }
+  if (value.text_.size() > max_spec_bytes) {
+    return invalid(std::format("the spec is more than {} bytes", max_spec_bytes));
+  }
+  if (!sqlite::valid_utf8(value.text_) || value.text_.contains('\0')) {
+    return invalid("the spec must be UTF-8 without a NUL");
+  }
+  if (value.bytes_ != static_cast<std::int64_t>(value.text_.size())) {
+    return invalid("bytes must be the size of the text");
+  }
+  if (value.line_count_ != count_lines(value.text_)) {
+    return invalid("lines must be the number of lines of the text");
+  }
+  return {};
+}
+
+auto validate(spec_answered const& value) -> std::expected<void, error> {
+  if (value.batch_id_.size() != 64 || !lower_hex(value.batch_id_)) {
+    return invalid("answered batch id must be 64 lowercase hexadecimal digits");
+  }
+  if (value.answers_.empty() || value.answers_.size() > max_batch_comments) {
+    return invalid(std::format("answers must be 1 to {}", max_batch_comments));
+  }
+  std::set<std::string_view> seen;
+  for (auto const& [index, item] : std::views::enumerate(value.answers_)) {
+    auto const where = std::format("answers[{}]", index + 1);
+    if (!comment_id_ok(item.comment_id_)) {
+      return invalid(std::format("{} id must be 1 to 32 characters of a-z, 0-9, '.', '_' and '-'", where));
+    }
+    if (!seen.insert(item.comment_id_).second) {
+      return invalid(std::format("{} repeats the id {}", where, item.comment_id_));
+    }
+    if (!verdict_ok(item.verdict_)) {
+      return invalid(std::format("{} verdict must be applied, declined or answered", where));
+    }
+    if (auto problem = text_problem(item.text_, max_answer_bytes, true)) {
+      return invalid(std::format("{} text {}", where, *problem));
+    }
+  }
+  return {};
+}
+
+/// The answers a version holds, by comment identifier.
+auto sorted(std::vector<spec_answer> answers) -> std::vector<spec_answer> {
+  std::ranges::sort(answers, {}, &spec_answer::comment_id_);
+  return answers;
+}
+
+auto same_answers(std::vector<spec_answer> const& left, std::vector<spec_answer> const& right) -> bool {
+  auto const a = sorted(left);
+  auto const b = sorted(right);
+  return std::ranges::equal(a, b, [](spec_answer const& x, spec_answer const& y) {
+    return x.comment_id_ == y.comment_id_ && x.verdict_ == y.verdict_ && x.text_ == y.text_;
+  });
+}
+
+auto closed() -> std::unexpected<error> {
+  return std::unexpected(error(error_code::store_unavailable, "the store is closed"));
+}
+
+auto read_answers(sqlite3* connection, std::string_view run_id, std::string_view conductor, std::int64_t revision)
+    -> std::expected<std::vector<spec_answer>, error> {
+  std::vector<spec_answer> answers;
+  auto read = select(connection,
+                     "select a.comment_id, a.verdict, a.text from spec_answers a join spec_comments c on c.run_id = a.run_id "
+                     "and c.batch_id = a.batch_id and c.comment_id = a.comment_id "
+                     "where a.run_id = ?1 and a.conductor_run_id = ?2 and a.revision = ?3 order by c.position",
+                     {run_id, conductor, revision}, "read the answers of a spec version", [&](sqlite3_stmt* row) {
+                       answers.push_back(spec_answer{
+                           .comment_id_ = column_text(row, 0), .verdict_ = column_text(row, 1), .text_ = column_text(row, 2)});
+                     });
+  if (!read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  return answers;
+}
+
+/// Reads one version, with its answers.
+auto load_version(sqlite3* connection, std::string_view run_id, std::string_view conductor, std::optional<std::int64_t> revision)
+    -> std::expected<std::optional<stored_spec_version>, error> {
+  std::optional<stored_spec_version> found;
+  auto const* sql  = revision
+                         ? "select revision, path, blob, bytes, line_count, text, batch_id, recorded_at_ms from spec_versions "
+                           "where run_id = ?1 and conductor_run_id = ?2 and revision = ?3"
+                         : "select revision, path, blob, bytes, line_count, text, batch_id, recorded_at_ms from spec_versions "
+                           "where run_id = ?1 and conductor_run_id = ?2 order by revision desc limit 1";
+  auto const  each = [&](sqlite3_stmt* row) {
+    found = stored_spec_version{.run_id_           = std::string{run_id},
+                                .conductor_run_id_ = std::string{conductor},
+                                .revision_         = sqlite3_column_int64(row, 0),
+                                .content_          = {.path_       = column_text(row, 1),
+                                                      .blob_       = column_text(row, 2),
+                                                      .bytes_      = sqlite3_column_int64(row, 3),
+                                                      .line_count_ = sqlite3_column_int64(row, 4),
+                                                      .text_       = column_text(row, 5)},
+                                .batch_id_         = optional_text(row, 6),
+                                .answers_          = {},
+                                .recorded_at_ms_   = sqlite3_column_int64(row, 7)};
+  };
+  auto read = revision ? select(connection, sql, {run_id, conductor, *revision}, "read a spec version", each)
+                       : select(connection, sql, {run_id, conductor}, "read a spec version", each);
+  if (!read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  if (found) {
+    auto answers = read_answers(connection, run_id, conductor, found->revision_);
+    if (!answers) {
+      return std::unexpected(std::move(answers.error()));
+    }
+    found->answers_ = std::move(*answers);
+  }
+  return found;
+}
+
+auto corrupt_spec(std::string message) -> std::unexpected<error> {
+  return std::unexpected(error(error_code::storage, std::move(message)));
+}
+
+/// Reads one batch of a conductor and checks it against its canonical form and its identifier.
+auto load_batch(sqlite3* connection, std::string_view run_id, std::string_view conductor, std::string_view id)
+    -> std::expected<std::optional<stored_spec_batch>, error> {
+  std::optional<stored_spec_batch> found;
+  std::int64_t                     count = 0;
+  if (auto read =
+          select(connection,
+                 "select gate_run_id, gate_key, spec_path, blob, actor_kind, by_claimed, comment_count, canonical, sent_at_ms "
+                 "from spec_batches where run_id = ?1 and batch_id = ?2 and conductor_run_id = ?3",
+                 {run_id, id, conductor}, "read a comment batch",
+                 [&](sqlite3_stmt* row) {
+                   found = stored_spec_batch{.run_id_           = std::string{run_id},
+                                             .conductor_run_id_ = std::string{conductor},
+                                             .content_          = {.batch_id_    = std::string{id},
+                                                                   .gate_run_id_ = column_text(row, 0),
+                                                                   .gate_key_    = column_text(row, 1),
+                                                                   .spec_path_   = column_text(row, 2),
+                                                                   .blob_        = column_text(row, 3),
+                                                                   .actor_kind_  = column_text(row, 4),
+                                                                   .by_claimed_  = column_text(row, 5),
+                                                                   .comments_    = {}},
+                                             .canonical_        = column_text(row, 7),
+                                             .sent_at_ms_       = sqlite3_column_int64(row, 8)};
+                   count = sqlite3_column_int64(row, 6);
+                 });
+      !read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  if (!found) {
+    return found;
+  }
+  if (auto read = select(connection,
+                         "select comment_id, kind, line_start, line_end, quote, requirement_id, text, replacement "
+                         "from spec_comments where run_id = ?1 and batch_id = ?2 order by position",
+                         {run_id, id}, "read the comments of a batch",
+                         [&](sqlite3_stmt* row) {
+                           found->content_.comments_.push_back(spec_comment{.id_             = column_text(row, 0),
+                                                                            .kind_           = column_text(row, 1),
+                                                                            .first_line_     = sqlite3_column_int64(row, 2),
+                                                                            .last_line_      = sqlite3_column_int64(row, 3),
+                                                                            .quote_          = column_text(row, 4),
+                                                                            .requirement_id_ = optional_text(row, 5),
+                                                                            .text_           = column_text(row, 6),
+                                                                            .replacement_    = optional_text(row, 7)});
+                         });
+      !read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  if (static_cast<std::int64_t>(found->content_.comments_.size()) != count || canonical(found->content_) != found->canonical_ ||
+      batch_id(found->content_) != id) {
+    return corrupt_spec(
+        std::format("the stored batch {} is not what its writer recorded: its rows do not match its canonical form", id));
+  }
+  return found;
+}
+
+} // namespace
+
+auto count_lines(std::string_view text) noexcept -> std::int64_t {
+  auto lines = static_cast<std::int64_t>(std::ranges::count(text, '\n'));
+  if (!text.empty() && text.back() != '\n') {
+    ++lines;
+  }
+  return lines;
+}
+
+auto validate(spec_batch const& value) -> std::expected<void, error> {
+  if (!value.batch_id_.empty() && (value.batch_id_.size() != 64 || !lower_hex(value.batch_id_))) {
+    return invalid("batch id must be 64 lowercase hexadecimal digits");
+  }
+  if (auto problem = text_problem(value.gate_run_id_, 128, false)) {
+    return invalid(std::format("gate run id {}", *problem));
+  }
+  if (auto problem = text_problem(value.gate_key_, 64, false)) {
+    return invalid(std::format("gate key {}", *problem));
+  }
+  if (auto problem = path_problem(value.spec_path_)) {
+    return invalid(std::format("spec path {}", *problem));
+  }
+  if (!blob_ok(value.blob_)) {
+    return invalid("blob must be 40 or 64 lowercase hexadecimal digits");
+  }
+  if (value.actor_kind_ != "person" && value.actor_kind_ != "workflow") {
+    return invalid("actor kind must be person or workflow");
+  }
+  if (auto problem = text_problem(value.by_claimed_, 128, false)) {
+    return invalid(std::format("by {}", *problem));
+  }
+  if (value.comments_.empty() || value.comments_.size() > max_batch_comments) {
+    return invalid(std::format("comments must be 1 to {}", max_batch_comments));
+  }
+  std::set<std::string_view> seen;
+  for (auto const& [index, item] : std::views::enumerate(value.comments_)) {
+    if (auto problem = comment_problem(item)) {
+      return invalid(std::format("comments[{}] {}", index + 1, *problem));
+    }
+    if (!seen.insert(item.id_).second) {
+      return invalid(std::format("comments[{}] repeats the id {}", index + 1, item.id_));
+    }
+  }
+  if (batch_text(value, true).size() > max_batch_bytes) {
+    return invalid(std::format("the batch is more than {} bytes", max_batch_bytes));
+  }
+  return {};
+}
+
+auto canonical_without_id(spec_batch const& value) -> std::string {
+  return batch_text(value, false);
+}
+
+auto batch_id(spec_batch const& value) -> std::string {
+  return engine::crypto::sha256_hex(canonical_without_id(value));
+}
+
+auto canonical(spec_batch const& value) -> std::string {
+  return batch_text(value, true);
+}
+
+auto put_spec_batch(database& target, std::string_view run_id, std::string_view conductor_run_id, spec_batch const& value)
+    -> std::expected<put_batch_result, error> {
+  if (auto problem = run_identifier_problem(run_id)) {
+    return invalid(std::format("run id {}", *problem));
+  }
+  if (auto problem = run_identifier_problem(conductor_run_id)) {
+    return invalid(std::format("conductor run id {}", *problem));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  if (value.batch_id_ != batch_id(value)) {
+    return invalid("the batch id is not the digest of the batch");
+  }
+  // The conductor is the run that opens the gate the batch answers: a batch for the gate of another run is not this
+  // conductor's, and the conductor's own reads (scoped by its run id) are what bind a batch to the run that asked.
+  if (value.gate_run_id_ != conductor_run_id) {
+    return invalid("the gate of a batch is opened by the conductor that reads it");
+  }
+  auto const text = canonical(value);
+
+  auto* const connection = target.native_handle();
+  if (connection == nullptr) {
+    return closed();
+  }
+  sqlite::writer_transaction transaction{connection};
+  if (auto begun = transaction.begin("record a comment batch"); !begun) {
+    return std::unexpected(storage(begun.error()));
+  }
+
+  auto existing = std::optional<std::pair<std::string, std::string>>{};
+  if (auto read = select(connection, "select conductor_run_id, canonical from spec_batches where run_id = ?1 and batch_id = ?2",
+                         {run_id, std::string_view{value.batch_id_}}, "look for the comment batch",
+                         [&](sqlite3_stmt* row) { existing = std::pair{column_text(row, 0), column_text(row, 1)}; });
+      !read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  if (existing) {
+    if (existing->first == conductor_run_id && existing->second == text) {
+      return put_batch_result{.batch_id_ = value.batch_id_, .created_ = false};
+    }
+    return std::unexpected(error(error_code::record_conflict,
+                                 std::format("comment batch {} of run {} is already recorded with different content or for "
+                                             "another conductor",
+                                             value.batch_id_, run_id)));
+  }
+  // A batch answers a gate the store records: the foreign key holds it, and the check names it.
+  auto recorded = gate_recorded(connection, run_id, value.gate_run_id_, value.gate_key_);
+  if (!recorded) {
+    return std::unexpected(std::move(recorded.error()));
+  }
+  if (!*recorded) {
+    return invalid(std::format("{} is not recorded: a batch answers a recorded gate",
+                               gate_where(run_id, value.gate_run_id_, value.gate_key_)));
+  }
+  auto batches = std::int64_t{};
+  if (auto read = select(connection, "select count(*) from spec_batches where run_id = ?1", {run_id}, "count the comment batches",
+                         [&](sqlite3_stmt* row) { batches = sqlite3_column_int64(row, 0); });
+      !read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  if (batches >= static_cast<std::int64_t>(max_batches_per_root)) {
+    return std::unexpected(error(error_code::too_many_batches,
+                                 std::format("run {} already holds {} comment batches", run_id, max_batches_per_root)));
+  }
+
+  if (auto inserted =
+          execute(connection,
+                  "insert into spec_batches (run_id, batch_id, conductor_run_id, gate_run_id, gate_key, spec_path, blob, "
+                  "actor_kind, by_claimed, comment_count, canonical, sent_at_ms) "
+                  "values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                  {run_id, std::string_view{value.batch_id_}, conductor_run_id, std::string_view{value.gate_run_id_},
+                   std::string_view{value.gate_key_}, std::string_view{value.spec_path_}, std::string_view{value.blob_},
+                   std::string_view{value.actor_kind_}, std::string_view{value.by_claimed_},
+                   static_cast<std::int64_t>(value.comments_.size()), std::string_view{text}, now_ms()},
+                  "record a comment batch");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  for (auto const& [index, item] : std::views::enumerate(value.comments_)) {
+    if (auto inserted =
+            execute(connection,
+                    "insert into spec_comments (run_id, batch_id, position, comment_id, kind, line_start, line_end, "
+                    "quote, requirement_id, text, replacement) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    {run_id, std::string_view{value.batch_id_}, static_cast<std::int64_t>(index + 1), std::string_view{item.id_},
+                     std::string_view{item.kind_}, item.first_line_, item.last_line_, std::string_view{item.quote_},
+                     nullable(item.requirement_id_), std::string_view{item.text_}, nullable(item.replacement_)},
+                    "record a comment");
+        !inserted) {
+      return std::unexpected(storage(inserted.error()));
+    }
+  }
+  if (auto committed = transaction.commit("record a comment batch"); !committed) {
+    return std::unexpected(storage(committed.error()));
+  }
+  return put_batch_result{.batch_id_ = value.batch_id_, .created_ = true};
+}
+
+auto put_spec_version(database& target, std::string_view run_id, std::string_view conductor_run_id, std::int64_t revision,
+                      spec_version_record const& value, std::optional<spec_answered> const& answered)
+    -> std::expected<put_version_result, error> {
+  if (auto problem = run_identifier_problem(run_id)) {
+    return invalid(std::format("run id {}", *problem));
+  }
+  if (auto problem = run_identifier_problem(conductor_run_id)) {
+    return invalid(std::format("conductor run id {}", *problem));
+  }
+  if (revision < 1) {
+    return invalid("revision must be 1 or more");
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  if (answered) {
+    if (auto valid = validate(*answered); !valid) {
+      return std::unexpected(std::move(valid.error()));
+    }
+  }
+
+  auto* const connection = target.native_handle();
+  if (connection == nullptr) {
+    return closed();
+  }
+  sqlite::writer_transaction transaction{connection};
+  if (auto begun = transaction.begin("record a spec version"); !begun) {
+    return std::unexpected(storage(begun.error()));
+  }
+
+  auto stored = load_version(connection, run_id, conductor_run_id, revision);
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    auto const& have = **stored;
+    auto const  same = have.content_.path_ == value.path_ && have.content_.blob_ == value.blob_ &&
+                       have.content_.bytes_ == value.bytes_ && have.content_.line_count_ == value.line_count_ &&
+                       have.content_.text_ == value.text_ &&
+                       have.batch_id_ == (answered ? std::optional<std::string>{answered->batch_id_} : std::nullopt) &&
+                       same_answers(have.answers_, answered ? answered->answers_ : std::vector<spec_answer>{});
+    if (same) {
+      return put_version_result{.created_ = false};
+    }
+    return std::unexpected(
+        error(error_code::record_conflict,
+              std::format("spec revision {} of run {} (conductor {}) is already recorded with different content", revision,
+                          run_id, conductor_run_id)));
+  }
+
+  if (answered) {
+    auto owner = std::optional<std::string>{};
+    if (auto read = select(connection, "select conductor_run_id from spec_batches where run_id = ?1 and batch_id = ?2",
+                           {run_id, std::string_view{answered->batch_id_}}, "look for the answered batch",
+                           [&](sqlite3_stmt* row) { owner = column_text(row, 0); });
+        !read) {
+      return std::unexpected(std::move(read.error()));
+    }
+    if (!owner || *owner != conductor_run_id) {
+      return invalid(std::format("comment batch {} is not recorded for this conductor", answered->batch_id_));
+    }
+    std::vector<std::string> ids;
+    if (auto read =
+            select(connection, "select comment_id from spec_comments where run_id = ?1 and batch_id = ?2 order by position",
+                   {run_id, std::string_view{answered->batch_id_}}, "read the comments of the answered batch",
+                   [&](sqlite3_stmt* row) { ids.push_back(column_text(row, 0)); });
+        !read) {
+      return std::unexpected(std::move(read.error()));
+    }
+    auto given = std::vector<std::string>{};
+    for (auto const& item : answered->answers_) {
+      given.push_back(item.comment_id_);
+    }
+    std::ranges::sort(given);
+    auto expected = ids;
+    std::ranges::sort(expected);
+    if (given != expected) {
+      return invalid(std::format("the answers must be exactly one for each of the {} comments of batch {}", ids.size(),
+                                 answered->batch_id_));
+    }
+    auto answered_before = std::int64_t{};
+    if (auto read = select(connection, "select count(*) from spec_answers where run_id = ?1 and batch_id = ?2",
+                           {run_id, std::string_view{answered->batch_id_}}, "look for answers to the batch",
+                           [&](sqlite3_stmt* row) { answered_before = sqlite3_column_int64(row, 0); });
+        !read) {
+      return std::unexpected(std::move(read.error()));
+    }
+    if (answered_before > 0) {
+      return std::unexpected(error(error_code::record_conflict,
+                                   std::format("comment batch {} is already answered by another revision", answered->batch_id_)));
+    }
+  }
+
+  if (auto inserted = execute(connection,
+                              "insert into spec_versions (run_id, conductor_run_id, revision, path, blob, bytes, line_count, "
+                              "text, batch_id, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                              {run_id, conductor_run_id, revision, std::string_view{value.path_}, std::string_view{value.blob_},
+                               value.bytes_, value.line_count_, std::string_view{value.text_},
+                               answered ? argument{std::string_view{answered->batch_id_}} : argument{std::monostate{}}, now_ms()},
+                              "record a spec version");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (answered) {
+    for (auto const& item : answered->answers_) {
+      if (auto inserted =
+              execute(connection,
+                      "insert into spec_answers (run_id, conductor_run_id, revision, batch_id, comment_id, verdict, "
+                      "text) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                      {run_id, conductor_run_id, revision, std::string_view{answered->batch_id_},
+                       std::string_view{item.comment_id_}, std::string_view{item.verdict_}, std::string_view{item.text_}},
+                      "record an answer");
+          !inserted) {
+        return std::unexpected(storage(inserted.error()));
+      }
+    }
+  }
+  if (auto committed = transaction.commit("record a spec version"); !committed) {
+    return std::unexpected(storage(committed.error()));
+  }
+  return put_version_result{.created_ = true};
+}
+
+auto get_spec_version(database& source, std::string_view run_id, std::optional<std::string_view> conductor_run_id,
+                      std::optional<std::int64_t> revision) -> std::expected<std::optional<stored_spec_version>, error> {
+  auto* const connection = source.native_handle();
+  if (connection == nullptr) {
+    return closed();
+  }
+  if (auto const present = has_table(connection, "spec_versions"); !present) {
+    return std::unexpected(std::move(present.error()));
+  } else if (!*present) {
+    return std::optional<stored_spec_version>{};
+  }
+  auto conductor = std::string{conductor_run_id.value_or("")};
+  if (!conductor_run_id) {
+    std::vector<std::string> conductors;
+    if (auto read =
+            select(connection, "select distinct conductor_run_id from spec_versions where run_id = ?1 order by 1", {run_id},
+                   "list the conductors of a run", [&](sqlite3_stmt* row) { conductors.push_back(column_text(row, 0)); });
+        !read) {
+      return std::unexpected(std::move(read.error()));
+    }
+    if (conductors.empty()) {
+      return std::optional<stored_spec_version>{};
+    }
+    if (conductors.size() > 1) {
+      auto list = std::string{};
+      for (auto const& name : conductors) {
+        list += (list.empty() ? "" : ", ") + name;
+      }
+      return std::unexpected(error(error_code::ambiguous_conductor, std::format("run {} has spec versions from {} conductors: {}",
+                                                                                run_id, conductors.size(), list)));
+    }
+    conductor = conductors.front();
+  }
+  return load_version(connection, run_id, conductor, revision);
+}
+
+auto get_spec_batch(database& source, std::string_view run_id, std::string_view conductor_run_id, std::string_view id)
+    -> std::expected<std::optional<stored_spec_batch>, error> {
+  auto* const connection = source.native_handle();
+  if (connection == nullptr) {
+    return closed();
+  }
+  if (auto const present = has_table(connection, "spec_batches"); !present) {
+    return std::unexpected(std::move(present.error()));
+  } else if (!*present) {
+    return std::optional<stored_spec_batch>{};
+  }
+  return load_batch(connection, run_id, conductor_run_id, id);
+}
+
+auto spec_history(database& source, std::string_view run_id) -> std::expected<spec_record, error> {
+  auto* const connection = source.native_handle();
+  if (connection == nullptr) {
+    return closed();
+  }
+  spec_record record{.run_id_ = std::string{run_id}, .conductors_ = {}};
+  if (auto const present = has_table(connection, "spec_versions"); !present) {
+    return std::unexpected(std::move(present.error()));
+  } else if (!*present) {
+    return record;
+  }
+  std::vector<std::string> conductors;
+  if (auto read =
+          select(connection,
+                 "select conductor_run_id from spec_versions where run_id = ?1 union "
+                 "select conductor_run_id from spec_batches where run_id = ?1 order by 1",
+                 {run_id}, "list the conductors of a run", [&](sqlite3_stmt* row) { conductors.push_back(column_text(row, 0)); });
+      !read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  for (auto const& conductor : conductors) {
+    spec_conductor_record     entry{.conductor_run_id_ = conductor, .versions_ = {}, .batches_ = {}};
+    std::vector<std::int64_t> revisions;
+    if (auto read =
+            select(connection, "select revision from spec_versions where run_id = ?1 and conductor_run_id = ?2 order by revision",
+                   {run_id, std::string_view{conductor}}, "list the spec versions",
+                   [&](sqlite3_stmt* row) { revisions.push_back(sqlite3_column_int64(row, 0)); });
+        !read) {
+      return std::unexpected(std::move(read.error()));
+    }
+    for (auto const revision : revisions) {
+      auto version = load_version(connection, run_id, conductor, revision);
+      if (!version) {
+        return std::unexpected(std::move(version.error()));
+      }
+      if (*version) {
+        entry.versions_.push_back(std::move(**version));
+      }
+    }
+    std::vector<std::string> ids;
+    if (auto read = select(connection,
+                           "select batch_id from spec_batches where run_id = ?1 and conductor_run_id = ?2 "
+                           "order by sent_at_ms, batch_id",
+                           {run_id, std::string_view{conductor}}, "list the comment batches",
+                           [&](sqlite3_stmt* row) { ids.push_back(column_text(row, 0)); });
+        !read) {
+      return std::unexpected(std::move(read.error()));
+    }
+    for (auto const& id : ids) {
+      auto batch = load_batch(connection, run_id, conductor, id);
+      if (!batch) {
+        return std::unexpected(std::move(batch.error()));
+      }
+      if (*batch) {
+        entry.batches_.push_back(std::move(**batch));
+      }
+    }
+    record.conductors_.push_back(std::move(entry));
+  }
+  return record;
 }
 
 } // namespace centurion::store

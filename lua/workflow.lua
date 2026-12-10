@@ -20,6 +20,12 @@
 -- Bounds (16 attempts, 4 live, 30 minutes, 1 MiB of results and of inputs, 64 owned children) are the engine's, tree
 -- wide; this module counts none of them (ADR-0088 section 7).
 --
+-- A spec under review (ADR-0092): wf.spec_version records a spec file of the root run's worktree as a version, named by its
+-- git blob id, through the `centurion.store-document@1` activity, which writes the version (and the answers that produced it) to
+-- Centurion's own store; wf.gate(name, summary, { revise = true }) lets a person answer `revise` and name a batch of comments;
+-- wf.spec_batch reads that batch from the same store. The store is the record: the engine carries the call and its result
+-- only as a by-product.
+--
 -- A gate (wf.gate) is recorded in Centurion's store, then asked as one engine `question` interaction whose prompt is a
 -- fixed reference, `centurion gate <key>`; a person answers it and the run waits in `waiting_user`, holding no worker and no
 -- lease. The store, not the engine, is the record of the gate's name and summary, of each answer (its reason and the
@@ -39,6 +45,10 @@ wf.CHILD_BUNDLE = "centurion-agent-call@1"
 -- The activity wf.changes uses: a read-only snapshot of the root run's worktree (ADR-0089 section 7).
 wf.WORKSPACE_ACTIVITY = "centurion.workspace@1"
 
+-- The activity wf.spec_version and wf.spec_batch use: the record of a spec version and the read of a comment batch, both in
+-- Centurion's store (ADR-0092 section 4).
+wf.DOCUMENT_ACTIVITY = "centurion.store-document@1"
+
 -- Defaults for an agent call. A bundle's grant must allow them, or the call passes its own values.
 wf.DEFAULT_MODEL = "haiku"
 wf.DEFAULT_EFFORT = "low"
@@ -57,6 +67,7 @@ local GATE_NAME_MAX_BYTES = 64
 local GATE_SUMMARY_MAX_BYTES = 16 * 1024 -- the store's bound on a gate's summary
 local GATE_ANSWER_ID_MAX_BYTES = 128 -- the store's bound on an answer attempt's identifier
 local GATE_ANSWERS = { "approve", "reject" }
+local GATE_REVISE_ANSWERS = { "approve", "reject", "revise" } -- a gate opened with { revise = true } (ADR-0092 section 5)
 local STORE_ATTEMPT_TIMEOUT_MS = 60000
 -- The prompt of a gate's engine interaction: a fixed reference to the gate's key, never its name or summary. A reader finds
 -- a gate by the run and by exact equality with the reference, not by parsing the prompt.
@@ -66,6 +77,8 @@ wf.STEER_SIGNAL = STEER_SIGNAL
 local STEER_NOTES_PER_DRAIN = 32
 local STEER_NOTE_ID_MAX_BYTES = 128 -- the store's bound on a note's identifier
 local STEER_READ_ATTEMPTS = 2 -- attempts of the one store read of a drain (delivery.STEER_ATTEMPTS reserves them)
+local SPEC_TIMEOUT_MS = 120000 -- the version's git read ends within a minute
+local SPEC_PATH_MAX_BYTES = 256
 local CHANGES_LABEL_MAX_BYTES = 128
 local CHANGES_TIMEOUT_MS = 120000 -- the snapshot's git read ends within a minute
 local MAX_CONCURRENCY = 256
@@ -311,18 +324,34 @@ local function text_or_nil(value)
   return nil
 end
 
+-- True when @p text is 64 lowercase hex digits: a comment batch's id.
+local function batch_id_ok(text)
+  return type(text) == "string" and regex.find(text, [[^[0-9a-f]{64}$]]) ~= nil
+end
+
 -- The decision an engine answer's text means, with the identifiers it carries. The engine's answer is control data: the
 -- decision, and the ids that point at the record in Centurion's store (`{decision, interaction_id, answer_id}`). It fails
 -- closed: only `approve` or a JSON object naming approve approves; `reject`, `reject: <why>`, a JSON reject, a malformed
 -- object and any other text reject. A typo can stop a run and cannot approve one. Text after `reject:` and in any other
 -- answer is not a reason: a reason comes from the store (ADR-0094 section 4).
-local function parse_gate_answer(text)
+-- When @p revise is true (the gate was opened with the option, ADR-0092 section 5) a JSON object `{"decision":"revise",
+-- "batch": <64 hex digits>, "interaction_id", "answer_id"}` is a third answer; without the option, or with a batch that is not
+-- an id, it is a reject. The batch is an id: its comments are in the store.
+local function parse_gate_answer(text, revise)
   local trimmed = trim(text)
   if string.sub(trimmed, 1, 1) == "{" then
     local ok, document = pcall(json.decode, trimmed)
     if ok and type(document) == "table" and (document.decision == "approve" or document.decision == "reject") then
       return {
         decision = document.decision,
+        interaction_id = text_or_nil(document.interaction_id),
+        answer_id = text_or_nil(document.answer_id),
+      }
+    end
+    if revise and ok and type(document) == "table" and document.decision == "revise" and batch_id_ok(document.batch) then
+      return {
+        decision = "revise",
+        batch = document.batch,
         interaction_id = text_or_nil(document.interaction_id),
         answer_id = text_or_nil(document.answer_id),
       }
@@ -407,10 +436,11 @@ end
 -- the engine with the decision and the ids of the record. The decision is read from the engine's answer and fails closed;
 -- the reason and the approver are read from the stored attempt, and used only when it agrees with the engine's answer. The
 -- outcome is then recorded in the store. It returns `approved, answer` with `answer` = {decision = "approve" | "reject",
--- key, reason, by_claimed, interaction_id}; `key` is the gate's key, and `reason`, `by_claimed` and `interaction_id` are nil
--- when there is none. The reason is the person's text and belongs to Centurion's store: a workflow that ends the run on a reject
--- names the gate by its key and says where to read the reason (`centurion gate list`), and does not copy the reason into
--- wf.fail or wf.log, which the engine stores in the run's failure and completion record. An answer
+-- key, reason, by_claimed, interaction_id}; `key` is the gate's key in the store (`phase-N.gate-M`), the one the store's rows
+-- name it by; `reason`, `by_claimed` and `interaction_id` are nil when there is none. The reason is the person's text and
+-- belongs to Centurion's store: a workflow that ends the run on a reject names the gate by its key and says where to read the
+-- reason (`centurion gate list`), and does not copy the reason into wf.fail or wf.log, which the engine stores in the run's
+-- failure and completion record. An answer
 -- from the engine's own `interaction answer` settles the decision and has no reason. `by_claimed` is the principal the
 -- answering command recorded: a copy, not an authority.
 --
@@ -418,13 +448,22 @@ end
 -- and `gate_settlement` and `store.read` for `gate_answer` in the bundle's manifest, and a bundle installed from a file. A
 -- store that cannot be used ends the run `store_unavailable`, `record_conflict` or `store_mismatch`.
 --
+-- With `opts.revise = true` (ADR-0092 section 5) the gate is recorded with `revise` among the decisions it accepts; the
+-- summary is not changed, and no code reads a summary or a prompt as protocol: `centurion annotate send` finds such a gate by
+-- the decisions the store records. A third answer is read: `{"decision":"revise","batch":<id>,
+-- "interaction_id","answer_id"}` returns `false, answer` with `answer.decision` = "revise" and `answer.batch` the id of the
+-- comment batch the person sent; the attempt and the outcome are recorded in the store as for any answer. The answer carries no
+-- comments: wf.spec_batch reads them from the store, and the batch names this gate by `answer.key`. Without the option a
+-- `revise` answer is an unrecognised answer and rejects.
+--
 -- There is no expiry. The run deadline is absolute and is checked when an activity is claimed, so a run that waits at a
 -- gate needs a run_deadline_ms that covers the wait, or its next activity ends it with run_deadline_exceeded.
 -- Sequential only: refused inside a parallel thunk. Allowed in a child run.
 -- @param name 1 to 64 characters of a-z, 0-9, '.', '_' and '-'.
--- @param summary What the person is asked to decide, at most 16 KiB. It may quote agent output, so a client treats it as
--- untrusted text.
-function wf.gate(name, summary)
+-- @param summary What the person is asked to decide, at most 16 KiB. It may quote agent output, so a
+-- client treats it as untrusted text.
+-- @param opts Optional {revise = boolean}.
+function wf.gate(name, summary, opts)
   if collecting then
     refuse("gate_in_thunk", "gate() cannot run inside a parallel thunk: gates are sequential")
   end
@@ -434,21 +473,36 @@ function wf.gate(name, summary)
   if type(summary) ~= "string" or summary == "" or utf8.len(summary) == nil then
     refuse("invalid_gate", "gate summary must be a non-empty UTF-8 string")
   end
+  local revise = false
+  if opts ~= nil then
+    if type(opts) ~= "table" then
+      refuse("invalid_gate", "gate options must be a table")
+    end
+    for key in pairs(opts) do
+      if key ~= "revise" then
+        refuse("invalid_gate", "gate option " .. tostring(key) .. " is not revise")
+      end
+    end
+    if opts.revise ~= nil and type(opts.revise) ~= "boolean" then
+      refuse("invalid_gate", "gate option revise must be a boolean")
+    end
+    revise = opts.revise == true
+  end
   if #summary > GATE_SUMMARY_MAX_BYTES then
     refuse("invalid_gate", "gate summary is longer than " .. GATE_SUMMARY_MAX_BYTES .. " bytes")
   end
+  local answers = revise and GATE_REVISE_ANSWERS or GATE_ANSWERS
   sequence = sequence + 1
   local key = "phase-" .. phase_index .. ".gate-" .. sequence
   store_call(wf.STORE_ACTIVITY, key .. ".record",
-    { record = "gate", key = key, value = { name = name, summary = summary, answers = GATE_ANSWERS } }, 1,
-    "recording gate " .. name)
+    { record = "gate", key = key, value = { name = name, summary = summary, answers = answers } }, 1, "recording gate " .. name)
   local response = workflow.interact(key, json.encode({ version = 1, type = "question", prompt = wf.GATE_REFERENCE_PREFIX .. key }))
   local ok, text = pcall(json.decode, response)
   if not ok or type(text) ~= "string" then
     text = response
   end
-  local parsed = parse_gate_answer(text)
-  local answer = { decision = parsed.decision, interaction_id = parsed.interaction_id, key = key }
+  local parsed = parse_gate_answer(text, revise)
+  local answer = { decision = parsed.decision, interaction_id = parsed.interaction_id, batch = parsed.batch, key = key }
   local settled_by = nil
   if parsed.answer_id ~= nil then
     local row = stored_answer(key, parsed)
@@ -586,6 +640,99 @@ function wf.changes(label)
   local reply = json.decode(body)
   if reply.error ~= nil then
     return nil, reply
+  end
+  return reply
+end
+
+-- True when @p path is a UTF-8 string of 1 to 256 bytes without a control character that does not start with a slash.
+-- The capability checks the rest (no empty, `.`, `..` or `.git` segment) and refuses what it does not accept.
+local function valid_spec_path(path)
+  return type(path) == "string" and #path >= 1 and #path <= SPEC_PATH_MAX_BYTES and utf8.len(path) ~= nil
+    and string.byte(path, 1) ~= 47 and regex.find(path, [=[[\x00-\x1f\x7f]]=]) == nil
+end
+
+-- One call of centurion.store-document@1 under the key phase-N.document-M. It returns the decoded reply, or nil and the reply when the
+-- reply names an error. An activity that failed ends the run.
+local function call_spec(request, what)
+  sequence = sequence + 1
+  local key = "phase-" .. phase_index .. ".document-" .. sequence
+  local body, error_json = workflow.try_activity(key, wf.DOCUMENT_ACTIVITY, json.encode(request),
+    { attempt_timeout_ms = SPEC_TIMEOUT_MS, retry = { max_attempts = 1 } })
+  if body == nil then
+    local cause = decode_cause(error_json)
+    end_run(failure_code(cause), what .. " call " .. key .. " failed: " .. tostring(cause.message), { key = key, cause = cause })
+  end
+  local reply = json.decode(body)
+  if reply.error ~= nil then
+    return nil, reply
+  end
+  return reply
+end
+
+-- The number of spec versions this evaluation has recorded: the next version's number is one more.
+local spec_revisions = 0
+
+-- Records one version of a spec (ADR-0092 sections 3 and 4): it reads @p path, a relative path in the root run's worktree,
+-- through the `centurion.store-document@1` activity under the key phase-N.document-M, and the activity writes the version, with the answers
+-- when given, to Centurion's store in one transaction before it completes. It needs a `store.document` grant ({repository},
+-- the same repository as `agent.run`) in the bundle's manifest. It returns the version
+--   {run_id, revision, path, blob, bytes, lines, text, created}
+-- where `run_id` is the root run's id (the one `centurion annotate` takes), `revision` counts the versions recorded in this run
+-- from 1, `blob` is the git blob id of the file's bytes in the repository's object format (the id the spec commit holds), `text`
+-- is the file (at most 64 KiB, UTF-8) and `created` is false when the identical version was already stored (a retry after the
+-- commit). It returns `nil, reply` with `reply.error` = "no_worktree", "git_failed", "spec_unreadable" (missing, not a regular
+-- file, a link, not UTF-8), "spec_too_large" (the encoded result would pass 64 KiB), "store_unavailable" (no store is configured
+-- or it cannot be written) or "record_conflict" (this revision is stored with other content, as when the spec file changed
+-- between a committed write and its retry), and the revision is not used. The text comes from an agent's file: treat it as
+-- untrusted. Sequential only: refused inside a parallel thunk.
+-- @param path The spec file, relative to the worktree.
+-- @param answered Optional {batch_id = 64 hex digits, answers = {{id, verdict = "applied"|"declined"|"answered", text}, ...}}:
+--        the batch this version answers, and exactly one answer for each of its comments.
+function wf.spec_version(path, answered)
+  if collecting then
+    refuse("spec_in_thunk", "spec_version() cannot run inside a parallel thunk: read the spec before it")
+  end
+  if not valid_spec_path(path) then
+    refuse("invalid_spec", "spec path must be a relative UTF-8 path of 1 to 256 bytes without control characters")
+  end
+  local request = { op = "version", path = path, revision = spec_revisions + 1 }
+  if answered ~= nil then
+    if type(answered) ~= "table" or not batch_id_ok(answered.batch_id) or type(answered.answers) ~= "table"
+      or #answered.answers < 1 then
+      refuse("invalid_spec", "answered must be {batch_id, answers} with a 64-digit batch id and at least one answer")
+    end
+    local answers = {}
+    for index, each in ipairs(answered.answers) do
+      answers[index] = each
+    end
+    request.answered = { batch_id = answered.batch_id, answers = json.array(answers) }
+  end
+  local reply, failure = call_spec(request, "spec version")
+  if reply == nil then
+    return nil, failure
+  end
+  spec_revisions = spec_revisions + 1
+  return reply
+end
+
+-- Reads the comment batch a person sent when they answered a gate `revise` (ADR-0092 sections 1 and 7): the batch the
+-- `centurion.store-document@1` activity holds in Centurion's store for this run's root and this run (the conductor), under the id the
+-- answer names, under the key phase-N.document-M. It is one activity call. The store checks that the batch hashes to its id, so
+-- what comes back is the batch as `centurion annotate send` stored it, unvalidated: delivery.validate_batch reads it against the
+-- current version and the gate. It returns the batch, or `nil, reply` with `reply.error` = "batch_missing" (the store holds no
+-- such batch for this run, or its rows no longer match their canonical form) or "store_unavailable". All of its text is untrusted.
+-- Sequential only: refused inside a parallel thunk.
+-- @param batch_id The `batch` of the revise answer: 64 lowercase hex digits.
+function wf.spec_batch(batch_id)
+  if collecting then
+    refuse("spec_in_thunk", "spec_batch() cannot run inside a parallel thunk: read the comments before it")
+  end
+  if not batch_id_ok(batch_id) then
+    refuse("invalid_spec", "spec_batch takes a batch id of 64 lowercase hex digits")
+  end
+  local reply, failure = call_spec({ op = "batch", batch_id = batch_id }, "spec batch")
+  if reply == nil then
+    return nil, failure
   end
   return reply
 end

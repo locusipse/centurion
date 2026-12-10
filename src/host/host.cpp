@@ -13,6 +13,8 @@ import centurion.host.agent_contract;
 import centurion.host.agent_run;
 import centurion.host.store_capability;
 import centurion.host.store_read_capability;
+import centurion.host.spec_annotations;
+import centurion.host.spec_capability;
 import centurion.host.workspace_capability;
 import centurion.host.workspace_changes;
 import centurion.store;
@@ -44,6 +46,9 @@ constexpr auto workspace_source = std::string_view{R"lua(return capability.call(
 // The store activity's code: one call of the capability. It writes before it returns, and a repeat finds the record, so the
 // default (run again) is safe.
 constexpr auto store_source = std::string_view{R"lua(return capability.call("store.put", input))lua"};
+// The spec activity's code: one call of the capability. It writes a version before it returns, and the same version again is a
+// no-op, so it keeps the default (run again).
+constexpr auto store_document_source = std::string_view{R"lua(return capability.call("store.document", input))lua"};
 
 // The store-read activity's code: one call of the read-only capability. A read repeats safely, so it keeps the default.
 constexpr auto store_read_source = std::string_view{R"lua(return capability.call("store.read", input))lua"};
@@ -137,6 +142,26 @@ auto add_store_read_activity(engine::extension::registry& registry) -> std::expe
   return registry.authorize(descriptor.qualified_name(), {std::string{store_read_capability::capability_name}});
 }
 
+auto add_store_document_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
+  auto const descriptor =
+      engine::extension::activity_descriptor{.namespace_               = "centurion",
+                                             .name_                    = "store-document",
+                                             .contract_version_        = 1,
+                                             .input_schema_digest_     = spec_annotations::input_schema_sha256(),
+                                             .result_schema_digest_    = spec_annotations::result_schema_sha256(),
+                                             .result_nullable_         = false,
+                                             .effect_                  = engine::store::activity_effect::idempotent,
+                                             .required_capabilities_   = {std::string{spec_annotations::capability_name}},
+                                             .max_concurrent_attempts_ = 2};
+  if (auto registered = registry.register_lua_activity(
+          descriptor, engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1",
+                                                             .source_  = std::string{store_document_source}});
+      !registered) {
+    return registered;
+  }
+  return registry.authorize(descriptor.qualified_name(), {std::string{spec_annotations::capability_name}});
+}
+
 auto worktree_resolver(agent_run::options agent) -> std::function<std::optional<std::filesystem::path>(std::string_view)> {
   return [agent = std::move(agent)](std::string_view root_run_id) { return agent_run::worktree_path(root_run_id, agent); };
 }
@@ -175,8 +200,9 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
                                        .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)},
            engine::runtime::lua_module{.name_   = std::string{delivery_module},
                                        .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)}},
-      .capabilities_ = {agent_capability::make(agent), workspace_capability::make(std::move(agent), store),
-                        store_capability::make(store), store_read_capability::make(std::move(store))},
+      .capabilities_ = {agent_capability::make(agent), workspace_capability::make(agent, store),
+                        spec_capability::make(agent, store), store_capability::make(store),
+                        store_read_capability::make(std::move(store))},
       .grant_policy_ = [](std::string_view,
                           std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
         for (auto const& grant : grants) {
@@ -209,6 +235,15 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
           if (grant.capability_ == store_read_capability::capability_name) {
             if (auto const limits = store_read_capability::validate_limits(grant.limits_json_); !limits) {
               return std::unexpected("store.read limits refused: " + limits.error());
+            }
+          }
+          if (grant.capability_ == spec_annotations::capability_name) {
+            auto const limits = spec_annotations::validate_limits(grant.limits_json_);
+            if (!limits) {
+              return std::unexpected("store.document limits refused: " + limits.error());
+            }
+            if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
+              return std::unexpected("store.document limits refused: " + on_disk.error());
             }
           }
         }

@@ -382,4 +382,4 @@ does not compose with per-run worktrees; a later ADR settles the form.
   ADR-0086 (resource ceilings, proposed, branch
   `docs/adr-resource-ceilings`).
 - centurion-engine ADR-0030, ADR-0031 and ADR-0032
-  ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)).
+  ([index](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)).

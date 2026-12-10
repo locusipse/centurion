@@ -530,6 +530,64 @@ struct reader {
   }
 };
 
+// The read-only git of a reader: an explicit environment with a private HOME and hooks, the file-system monitor, external
+// diff and the user's attributes off, rooted at @p worktree.
+auto make_tool(request const& where, std::filesystem::path const& home, std::filesystem::path const& worktree) -> reader {
+  auto tool    = reader{where, where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_};
+  tool.plain_  = {{"PATH", std::string{fixed_path}},
+                  {"HOME", home.string()},
+                  {"LANG", "C"},
+                  {"LC_ALL", "C"},
+                  {"GIT_CONFIG_GLOBAL", "/dev/null"},
+                  {"GIT_CONFIG_NOSYSTEM", "1"},
+                  {"GIT_ATTR_NOSYSTEM", "1"},
+                  {"GIT_OPTIONAL_LOCKS", "0"},
+                  {"GIT_TERMINAL_PROMPT", "0"}};
+  tool.prefix_ = {"--no-optional-locks",
+                  "-c",
+                  "core.hooksPath=/dev/null",
+                  "-c",
+                  "core.fsmonitor=false",
+                  "-c",
+                  "core.attributesFile=/dev/null",
+                  "-c",
+                  "core.excludesFile=/dev/null",
+                  "-c",
+                  "core.untrackedCache=false",
+                  "-c",
+                  "diff.external=",
+                  "-c",
+                  "diff.noprefix=false",
+                  "-c",
+                  "diff.mnemonicPrefix=false",
+                  "-c",
+                  "color.ui=false",
+                  "-C",
+                  worktree.string()};
+  return tool;
+}
+
+// The repository's common git directory when @p worktree is the top of a work tree of the granted repository, else nothing.
+auto verified_common(reader const& tool, request const& where, std::filesystem::path const& worktree)
+    -> std::optional<std::filesystem::path> {
+  auto const repository = real(where.repository_.string());
+  auto const expected =
+      tool.run({"-C", where.repository_.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, tool.plain_);
+  auto const found = tool.run({"rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"}, tool.plain_);
+  if (!repository || !expected || expected->code_ != 0 || !found || found->code_ != 0) {
+    return std::nullopt;
+  }
+  auto const lines   = trimmed(found->out_);
+  auto const newline = lines.find('\n');
+  auto const common  = newline == std::string::npos ? std::nullopt : real(lines.substr(0, newline));
+  auto const top     = newline == std::string::npos ? std::nullopt : real(lines.substr(newline + 1));
+  auto const wanted  = real(trimmed(expected->out_));
+  if (!common || !top || !wanted || *top != worktree || *common != *wanted) {
+    return std::nullopt;
+  }
+  return common;
+}
+
 } // namespace
 
 auto snapshot(request const& where) -> std::string {
@@ -562,55 +620,11 @@ auto snapshot(request const& where) -> std::string {
       return git_failed_json();
     }
 
-    auto tool    = reader{where, where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_};
-    tool.plain_  = {{"PATH", std::string{fixed_path}},
-                    {"HOME", home.string()},
-                    {"LANG", "C"},
-                    {"LC_ALL", "C"},
-                    {"GIT_CONFIG_GLOBAL", "/dev/null"},
-                    {"GIT_CONFIG_NOSYSTEM", "1"},
-                    {"GIT_ATTR_NOSYSTEM", "1"},
-                    {"GIT_OPTIONAL_LOCKS", "0"},
-                    {"GIT_TERMINAL_PROMPT", "0"}};
-    tool.prefix_ = {"--no-optional-locks",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "core.attributesFile=/dev/null",
-                    "-c",
-                    "core.excludesFile=/dev/null",
-                    "-c",
-                    "core.untrackedCache=false",
-                    "-c",
-                    "diff.external=",
-                    "-c",
-                    "diff.noprefix=false",
-                    "-c",
-                    "diff.mnemonicPrefix=false",
-                    "-c",
-                    "color.ui=false",
-                    "-C",
-                    worktree->string()};
-
-    // The worktree must be the top of a work tree of the granted repository.
-    auto const repository = real(where.repository_.string());
-    auto const expected =
-        tool.run({"-C", where.repository_.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, tool.plain_);
-    auto const found = tool.run({"rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"}, tool.plain_);
-    if (!repository || !expected || expected->code_ != 0 || !found || found->code_ != 0) {
+    auto tool   = make_tool(where, home, *worktree);
+    auto common = verified_common(tool, where, *worktree);
+    if (!common) {
       return git_failed_json();
     }
-    auto const lines   = trimmed(found->out_);
-    auto const newline = lines.find('\n');
-    auto const common  = newline == std::string::npos ? std::nullopt : real(lines.substr(0, newline));
-    auto const top     = newline == std::string::npos ? std::nullopt : real(lines.substr(newline + 1));
-    auto const wanted  = real(trimmed(expected->out_));
-    if (!common || !top || !wanted || *top != *worktree || *common != *wanted) {
-      return git_failed_json();
-    }
-
     auto const head = tool.run({"rev-parse", "HEAD"}, tool.plain_);
     if (!head || head->code_ != 0 || !hex40(trimmed(head->out_))) {
       return git_failed_json();
@@ -768,6 +782,55 @@ auto branch_exists(request const& where, std::string_view branch) -> std::string
     return R"({"branch_exists":false})";
   } catch (...) {
     return git_failed_json();
+  }
+}
+
+auto blob_id(request const& where, std::string_view bytes) -> std::optional<std::string> {
+  try {
+    auto       error  = std::error_code{};
+    auto const status = std::filesystem::symlink_status(where.worktree_, error);
+    if (error || !std::filesystem::is_directory(status) || std::filesystem::is_symlink(status)) {
+      return std::nullopt;
+    }
+    auto const worktree = real(where.worktree_.string());
+    if (!worktree || (!where.git_.empty() && !where.git_.is_absolute())) {
+      return std::nullopt;
+    }
+    auto const scratch = scratch_directory{};
+    if (scratch.path().empty()) {
+      return std::nullopt;
+    }
+    auto const home = scratch.path() / "home";
+    std::filesystem::create_directories(home, error);
+    if (error) {
+      return std::nullopt;
+    }
+    auto const tool = make_tool(where, home, *worktree);
+    if (!verified_common(tool, where, *worktree)) {
+      return std::nullopt;
+    }
+    // The bytes go to a private file, hashed as they are: no filter, no end-of-line conversion. git hashes in the
+    // repository's own object format, so the id is the one the spec commit holds. Nothing is written to the repository.
+    auto const file = scratch.path() / "blob";
+    {
+      auto out = std::ofstream{file, std::ios::binary};
+      out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+      if (!out.good()) {
+        return std::nullopt;
+      }
+    }
+    auto const hashed = tool.run({"hash-object", "--no-filters", "--", file.string()}, tool.plain_, 1'024);
+    if (!hashed || hashed->code_ != 0 || hashed->cut_) {
+      return std::nullopt;
+    }
+    auto       id        = trimmed(hashed->out_);
+    auto const lower_hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
+    if (!(id.size() == 40 || id.size() == 64) || !std::ranges::all_of(id, lower_hex)) {
+      return std::nullopt;
+    }
+    return id;
+  } catch (...) {
+    return std::nullopt;
   }
 }
 

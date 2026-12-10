@@ -126,6 +126,22 @@ class BoundaryTest(unittest.TestCase):
         workflow = WORKFLOW + 'workflow.interact(key, json.encode({ type = "question" }), "plan")\n'
         self.assertIn('"plan"', self.check(lambda r: write(r, "lua/workflow.lua", workflow))[0])
 
+    def test_activity_key_template_with_a_forbidden_word(self):
+        for word in ("plan", "spec", "comment", "annotation", "model", "prompt", "token", "tool"):
+            template = f'local key = "phase-" .. phase_index .. ".{word}-" .. sequence\n'
+            found = self.check(lambda r, template=template: write(r, "lua/workflow.lua", WORKFLOW + template))
+            self.assertEqual(len(found), 1, word)
+            self.assertIn(f'contains "{word}"', found[0])
+        found = self.check(lambda r: write(r, "lua/other.lua", 'local key = "phase-" .. phase_index .. ".spec-" .. sequence\n'))
+        self.assertEqual(len(found), 1)
+        self.assertIn("lua/other.lua:1", found[0])
+
+    def test_neutral_activity_key_templates_pass(self):
+        template = 'local key = "phase-" .. phase_index .. ".document-" .. sequence\n'
+        self.assertEqual(self.check(lambda r: write(r, "lua/workflow.lua", WORKFLOW + template)), [])
+        comment = '-- the key phase-N.spec-M is a comment\n'
+        self.assertEqual(self.check(lambda r: write(r, "lua/workflow.lua", WORKFLOW + comment)), [])
+
     def test_gate_prefix_constant(self):
         workflow = WORKFLOW + 'wf.OTHER_PREFIX = "[gate token] "\n'
         self.assertIn('"token"', self.check(lambda r: write(r, "lua/workflow.lua", workflow))[0])

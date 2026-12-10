@@ -83,6 +83,19 @@ store of another engine database is read with a warning.
 
 Explorer reads this command, never `run.effects` and never SQL.
 
+> **Amended, if accepted:** Explorer's snapshot section reads
+> `centurion workspace history ROOT --json` as a child process, strictly parsed
+> against the bounds of this ADR, grouped by `writer_run_id` and oldest first
+> ([ADR-0092](0092-spec-annotations-and-the-revision-loop.md) section 9). The
+> kinds of snapshot state it derived from `run.effects` (an error, a withheld
+> output, an unfinished call, a malformed value) are no longer shown: a call that
+> failed or was withheld recorded no snapshot, so the store holds no row for it,
+> and Explorer shows only what the store holds. A refused output, a store of a
+> newer version or a permission failure is an error of the section, and an
+> unconfigured program is the not-configured state. Whether the product document
+> of Explorer (EX19) should still ask for the failed-call states is the owner's
+> call (open point 7).
+
 ## Alternatives rejected
 
 - **The effect log as the record** (ADR-0089 section 8). It is the by-product
@@ -123,3 +136,7 @@ For the owner to decide before this ADR is accepted:
 6. The boundary check finds no application word in the capability's registration
    (`workspace.changes`, `centurion.workspace@1`). The snapshot's `label` and the
    call `key` are opaque inputs in history (ADR-0094 open point 9).
+7. Explorer no longer shows failed or withheld snapshot calls, because the store
+   records successful snapshots only (section 2) and Explorer reads no effect log.
+   The alternative is to record the failures too, which needs a table and an ADR
+   change.

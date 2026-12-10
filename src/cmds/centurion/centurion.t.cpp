@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <sqlite3.h>
 #include <stdlib.h>
 
 import std;
@@ -818,6 +819,7 @@ struct agent_bench {
     REQUIRE(centurion::host::add_workspace_activity(*registry_).has_value());
     REQUIRE(centurion::host::add_store_activity(*registry_).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*registry_).has_value());
+    REQUIRE(centurion::host::add_store_document_activity(*registry_).has_value());
     base_ = centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings());
   }
 
@@ -1700,6 +1702,17 @@ TEST_CASE("gate list shows the gates of a run tree and approve by interaction id
   auto const text = bench.cli({"gate", "list", run});
   CHECK(text.out_.contains(gate.id_ + "  run " + run + "  gate review  pending   Review the plan before the build step"));
 
+  // The store-only listing gives the same gate with no engine involved: open instead of pending, and no interaction id.
+  auto const recorded_open = parsed(bench.cli({"--json", "gate", "list", run, "--recorded"}));
+  CHECK(text_field(recorded_open, "/root_run_id") == run);
+  for (auto const field : {"/run_id", "/key", "/name", "/summary", "/answers/0", "/answers/1"}) {
+    INFO(field);
+    CHECK(text_field(recorded_open, std::string{"/gates/0"} + field) == text_field(rows, std::string{"/gates/0"} + field));
+  }
+  CHECK(text_field(recorded_open, "/gates/0/status") == "open");
+  CHECK_FALSE(recorded_open.root().at_pointer("/gates/0/interaction_id").has_value());
+  CHECK_FALSE(recorded_open.root().at_pointer("/gates/1").has_value());
+
   auto const approved = bench.cli({"gate", "approve", gate.id_, "--key", "k-1"});
   INFO(approved.out_ << approved.err_);
   REQUIRE(approved.code_ == 0);
@@ -1731,6 +1744,8 @@ TEST_CASE("gate list shows the gates of a run tree and approve by interaction id
   CHECK(text_field(after, "/gates/0/settlement/by") == "local");
   CHECK_FALSE(after.root().at_pointer("/gates/0/interaction_id").has_value());
   CHECK(bench.cli({"gate", "list", run}).out_.contains("-  run " + run + "  gate review  settled approve   Review the plan"));
+  // Once settled the two listings are the same document, byte for byte.
+  CHECK(bench.cli({"--json", "gate", "list", run, "--recorded"}).out_ == bench.cli({"--json", "gate", "list", run}).out_);
 #endif
 }
 
@@ -2263,6 +2278,7 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   REQUIRE(centurion::host::add_workspace_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_read_activity(**made).has_value());
+  REQUIRE(centurion::host::add_store_document_activity(**made).has_value());
   auto const client_base = centurion::host::runtime_options(bench.base_.database_.path_, *made, bench.settings());
   auto const cli         = [&](std::vector<std::string> words) {
     words.insert(words.begin(), {"--database", bench.base_.database_.path_});
@@ -2701,7 +2717,7 @@ return workflow.complete(reply)
 TEST_CASE("an agent call whose outcome is unclear fails and never launches claude twice", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
-  REQUIRE(bench.base_.capabilities_.size() == 4);
+  REQUIRE(bench.base_.capabilities_.size() == 5);
   REQUIRE(bench.base_.capabilities_[0]->descriptor().name_ == "agent.run");
   bench.base_.capabilities_[0] = std::make_shared<crash_after_launch>(bench.base_.capabilities_[0]);
   bench.bundle("agent-ask", agent_bench::ask, bench.grants());
@@ -2940,4 +2956,475 @@ TEST_CASE("the database main resolves before parsing is the one bind gives a han
       CHECK(app::resolve_database(pointers) == bound);
     }
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Spec versions, the revise gate answer and the stored comment batch (ADR-0092 sections 3 to 5 and 7): wf.spec_version, wf.gate
+// with `revise`, wf.spec_batch and delivery.validate_batch, with the fake claude. The record is Centurion's store, which the
+// tests read back through `centurion.store`. The file read is tested in src/host/spec_annotations.t.cpp and the capability's
+// writes in src/host/spec_capability.t.cpp.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr auto spec_line = std::string_view{"The colour of the sky in this repo is teal."};
+
+// Installs the workflow-spec test bundle, with its repository placeholders replaced, after adding to the bench repository the
+// files the read must refuse. They are committed before any worktree is cut from it.
+auto install_spec_test(agent_bench const& bench) -> void {
+  auto const& repo = bench.repository_;
+  write_file(repo / "big.md", std::string(70'000, 'a'));
+  write_file(repo / "quotes.md", std::string(40'000, '"'));
+  write_file(repo / "latin1.md", "caf\xE9\n");
+  write_file(repo / "src" / "inner.md", "inner\n");
+  std::filesystem::create_symlink("NOTES.md", repo / "link.md");
+  std::filesystem::create_directory_symlink("src", repo / "linkdir");
+  REQUIRE(run_shell("git -C '" + repo.string() + "' add -A && git -C '" + repo.string() +
+                    "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m files") == 0);
+  auto const source = std::filesystem::path{CENTURION_WORKFLOW_SPEC};
+  auto const test   = bench.bundles_ / "workflow-spec";
+  std::filesystem::create_directories(test);
+  std::filesystem::copy_file(source / "main.lua", test / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  for (auto at = manifest.find(placeholder); at != std::string::npos; at = manifest.find(placeholder)) {
+    manifest.replace(at, placeholder.size(), bench.repository_.string());
+  }
+  write_file(test / "bundle.json", manifest);
+  bench.install();
+}
+
+// `git hash-object` of @p path in @p directory, as git prints it.
+auto git_blob(agent_bench const& bench, std::filesystem::path const& directory, std::string_view path) -> std::string {
+  auto const out = bench.space_.path_ / "blob-out";
+  REQUIRE(run_shell("git -C '" + directory.string() + "' hash-object -- '" + std::string{path} + "' >'" + out.string() + "'") ==
+          0);
+  auto in   = std::ifstream{out};
+  auto text = std::string{};
+  std::getline(in, text);
+  return text;
+}
+
+// A batch of one comment on line 1 of NOTES.md, for the gate @p gate_key that the run @p gate_run opened, and @p blob.
+auto spec_batch_of(std::string_view gate_run, std::string_view gate_key, std::string_view blob,
+                   std::string_view text = "Make it purple.") -> centurion::store::spec_batch {
+  namespace store = centurion::store;
+  auto made       = store::spec_batch{.batch_id_    = {},
+                                      .gate_run_id_ = std::string{gate_run},
+                                      .gate_key_    = std::string{gate_key},
+                                      .spec_path_   = "NOTES.md",
+                                      .blob_        = std::string{blob},
+                                      .actor_kind_  = "person",
+                                      .by_claimed_  = "mn",
+                                      .comments_    = {}};
+  made.comments_.push_back(store::spec_comment{.id_             = "c1",
+                                               .kind_           = "replace",
+                                               .first_line_     = 1,
+                                               .last_line_      = 1,
+                                               .quote_          = std::string{spec_line},
+                                               .requirement_id_ = std::nullopt,
+                                               .text_           = std::string{text},
+                                               .replacement_    = "The colour of the sky in this repo is purple."});
+  made.comments_.push_back(store::spec_comment{.id_             = "c2",
+                                               .kind_           = "remark",
+                                               .first_line_     = 1,
+                                               .last_line_      = 1,
+                                               .quote_          = std::string{spec_line},
+                                               .requirement_id_ = std::nullopt,
+                                               .text_           = "Why teal?",
+                                               .replacement_    = std::nullopt});
+  made.batch_id_ = store::batch_id(made);
+  return made;
+}
+
+// Centurion's store, beside the bench's engine database.
+auto spec_store_file(agent_bench const& bench) -> std::filesystem::path {
+  return bench.space_.path_ / "centurion-store.db";
+}
+
+// The engine database the bench's store belongs to (ADR-0094 section 0).
+auto spec_store_identity(agent_bench const& bench) -> std::string {
+  return centurion::store::identity_of(bench.space_.path_ / "centurion.db");
+}
+
+// Stores @p value as a batch of @p run under @p root, as `centurion annotate send` does, and returns its id. By default the run
+// is its own root, as a conductor started on its own is.
+auto store_batch(agent_bench const& bench, std::string const& run, centurion::store::spec_batch const& value,
+                 std::optional<std::string> root = std::nullopt) -> std::string {
+  auto writer = centurion::store::open_writer(spec_store_file(bench), spec_store_identity(bench));
+  REQUIRE(writer.has_value());
+  // The batch answers a gate the store records. The gate the run asked is there already (the library recorded it before it
+  // asked), and the write of it again is then a conflict, which is the point; a gate of another run or root is made here.
+  static_cast<void>(centurion::store::put_gate(
+      *writer, root.value_or(run), value.gate_run_id_, value.gate_key_,
+      centurion::store::gate{.name_ = "spec", .summary_ = "Review the spec", .answers_ = {"approve", "reject", "revise"}}));
+  REQUIRE(centurion::store::put_spec_batch(*writer, root.value_or(run), run, value).has_value());
+  return value.batch_id_;
+}
+
+// Everything the store holds for @p run.
+auto spec_record_of(agent_bench const& bench, std::string const& run) -> centurion::store::spec_record {
+  auto reader = centurion::store::open_reader(spec_store_file(bench), spec_store_identity(bench));
+  REQUIRE(reader.has_value());
+  if (!*reader) {
+    return {};
+  }
+  auto record = centurion::store::spec_history((*reader)->connection_, run);
+  REQUIRE(record.has_value());
+  return std::move(*record);
+}
+
+// The engine answer `revise` naming @p batch, with no attempt in the store behind it: what a client that skips the CLI sends.
+auto raw_revise_answer(std::string const& batch, std::string const& gate) -> std::string {
+  return R"({"decision":"revise","batch":")" + batch + R"(","interaction_id":")" + gate + R"("})";
+}
+
+// Records the answer attempt `revise` of the principal mn to the gate @p question of @p run (its own root) in the store, as
+// `centurion annotate send` records it (ADR-0094 section 4), and returns the engine answer that names the batch and the attempt.
+auto revise_answer(agent_bench const& bench, std::string const& run, pending_question const& question, std::string const& batch)
+    -> std::string {
+  auto const key       = question.prompt_.substr(std::string_view{"centurion gate "}.size());
+  auto const answer_id = "answer-" + batch.substr(0, 12);
+  auto       writer    = open_gate_writer(bench);
+  REQUIRE(store::put_gate_answer(writer, run, run, key,
+                                 store::gate_answer{.answer_id_      = answer_id,
+                                                    .interaction_id_ = question.id_,
+                                                    .decision_       = "revise",
+                                                    .reason_         = {},
+                                                    .by_principal_   = "mn"})
+              .has_value());
+  return R"({"decision":"revise","batch":")" + batch + R"(","interaction_id":")" + question.id_ + R"(","answer_id":")" +
+         answer_id + R"("})";
+}
+
+// The one gate @p run recorded in the store.
+auto only_spec_gate(agent_bench const& bench, std::string const& run) -> store::stored_gate {
+  auto       reader = open_gate_store(bench);
+  auto const gates  = store::list_gates(reader.connection_, run);
+  REQUIRE(gates.has_value());
+  REQUIRE(gates->size() == 1);
+  return gates->front();
+}
+
+} // namespace
+
+TEST_CASE("wf.spec_version records versions in Centurion's store with their answers, and replay returns the record",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const blob    = git_blob(bench, bench.repository_, "NOTES.md");
+  auto const waiting = parsed(bench.start("workflow-spec", R"({"mode":"record"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run      = text_field(waiting, "/id");
+  auto const question = pending_questions(bench).front();
+  auto const gate     = question.id_;
+
+  // The batch is a stored record: the person's send wrote it, and the answer names only its id.
+  auto const id = store_batch(bench, run, spec_batch_of(run, only_spec_gate(bench, run).gate_key_, blob));
+  REQUIRE(answer_question(bench, gate, revise_answer(bench, run, question, id)).code_ == 0);
+  auto const ran = settle(bench, run);
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(launches(bench.log_) == 2);
+
+  // Version 1 is the file as the repository holds it, named by the id `git hash-object` gives it, and the result names the root
+  // run so a person can be told which run to comment on.
+  CHECK(text_field(doc, "/result/result/first/blob") == blob);
+  CHECK(text_field(doc, "/result/result/first/path") == "NOTES.md");
+  CHECK(text_field(doc, "/result/result/first/run_id") == run);
+  CHECK(text_field(doc, "/result/result/first/text") == std::string{spec_line} + "\n");
+  CHECK(doc.root().at_pointer("/result/result/first/revision")->get<std::int64_t>().value() == 1);
+  CHECK(doc.root().at_pointer("/result/result/first/created")->get<bool>().value());
+  // Version 2 is after the agent's edit: another blob, the next revision; the answers are not echoed.
+  auto const worktree = bench.space_.path_ / "state" / "worktrees" / run;
+  auto const second   = text_field(doc, "/result/result/second/blob");
+  CHECK(second != blob);
+  CHECK(second == git_blob(bench, worktree, "NOTES.md"));
+  CHECK(doc.root().at_pointer("/result/result/second/revision")->get<std::int64_t>().value() == 2);
+  CHECK(doc.root().at_pointer("/result/result/second/lines")->get<std::int64_t>().value() == 2);
+  CHECK_FALSE(doc.root().at_pointer("/result/result/second/answered").has_value());
+  CHECK(text_field(doc, "/result/result/again/blob") == second);
+  CHECK(doc.root().at_pointer("/result/result/again/revision")->get<std::int64_t>().value() == 3);
+
+  // The store is the record: three versions of this conductor under its root, the second with the batch and its answers.
+  auto const record = spec_record_of(bench, run);
+  REQUIRE(record.conductors_.size() == 1);
+  auto const& conductor = record.conductors_.front();
+  CHECK(conductor.conductor_run_id_ == run);
+  REQUIRE(conductor.versions_.size() == 3);
+  CHECK(conductor.versions_[0].content_.blob_ == blob);
+  CHECK_FALSE(conductor.versions_[0].batch_id_.has_value());
+  CHECK(conductor.versions_[1].content_.blob_ == second);
+  CHECK(conductor.versions_[1].batch_id_ == id);
+  REQUIRE(conductor.versions_[1].answers_.size() == 2);
+  CHECK(conductor.versions_[1].answers_[0].verdict_ == "applied");
+  CHECK(conductor.versions_[1].answers_[1].text_ == "Answer to c2");
+  CHECK_FALSE(conductor.versions_[2].batch_id_.has_value());
+  REQUIRE(conductor.batches_.size() == 1);
+  CHECK(conductor.batches_.front().content_.batch_id_ == id);
+
+  // The spec changes after the call; replay launches nothing, reads nothing and writes nothing: the store stays what it was.
+  std::filesystem::remove(worktree / "NOTES.md");
+  auto const replayed = bench.cli({"--json", "run", "replay", run});
+  INFO(replayed.out_ << replayed.err_);
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+  CHECK(launches(bench.log_) == 2);
+  CHECK(spec_record_of(bench, run).conductors_.front().versions_.size() == 3);
+#endif
+}
+
+TEST_CASE("wf.spec_version before any worktree exists returns nil and no_worktree, and creates none",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const ran = bench.start("workflow-spec", R"({"mode":"before-worktree"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/result/result/err/error") == "no_worktree");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/version").has_value());
+  CHECK(launches(bench.log_) == 0);
+  CHECK_FALSE(std::filesystem::exists(bench.space_.path_ / "state" / "worktrees"));
+  // Nothing was read, so nothing was recorded: no store file was made.
+  CHECK_FALSE(std::filesystem::exists(spec_store_file(bench)));
+#endif
+}
+
+TEST_CASE("a link, a missing file, a directory, an oversize file and a file that is not UTF-8 are replies, not failures",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const ran = bench.start(
+      "workflow-spec",
+      R"({"mode":"paths","paths":["missing.md","link.md","linkdir/inner.md","src","big.md","quotes.md","latin1.md","src/inner.md"]})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  auto const errors = std::array{"spec_unreadable", "spec_unreadable", "spec_unreadable", "spec_unreadable",
+                                 "spec_too_large",  "spec_too_large",  "spec_unreadable"};
+  for (auto index = std::size_t{0}; index < errors.size(); ++index) {
+    CAPTURE(index);
+    CHECK(text_field(doc, std::format("/result/result/results/{}/error", index)) == errors[index]);
+  }
+  CHECK(text_field(doc, "/result/result/results/7/blob").size() == 40);
+  // Only a version that was recorded uses a revision: the file that was read is the first, NOTES.md the second.
+  CHECK(doc.root().at_pointer("/result/result/results/7/revision")->get<std::int64_t>().value() == 1);
+  CHECK(doc.root().at_pointer("/result/result/last_revision")->get<std::int64_t>().value() == 2);
+#endif
+}
+
+TEST_CASE("a spec, gate or comment refusal fails the run with its code and the log", "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const [mode, code] = GENERATE(table<std::string_view, std::string_view>({
+      {"bad-option", "invalid_gate"},
+      {"unknown-option", "invalid_gate"},
+      {"bad-path", "invalid_spec"},
+      {"bad-answered", "invalid_spec"},
+      {"bad-batch-id", "invalid_spec"},
+      {"spec-in-thunk", "spec_in_thunk"},
+      {"batch-in-thunk", "spec_in_thunk"},
+      {"parent-path", "spec_input_refused"},
+  }));
+  CAPTURE(mode, code);
+  auto const ran = bench.start("workflow-spec", R"({"mode":")" + std::string{mode} + R"("})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == code);
+  CHECK(text_field(doc, "/error/logs/0") == "before the refusal");
+  CHECK(launches(bench.log_) == (mode == "parent-path" ? 1U : 0U));
+  CHECK(pending_questions(bench).empty());
+#endif
+}
+
+TEST_CASE("the library exports the activity that its readers use, and neither a marker nor a signal",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const doc = parsed(bench.start("workflow-spec", R"({"mode":"names"})"));
+  CHECK(text_field(doc, "/result/result/activity") == "centurion.store-document@1");
+  // A revise gate is the store's gate row: the library has no line that marks one.
+  CHECK_FALSE(doc.root().at_pointer("/result/result/marker").has_value());
+  // Comments are a stored batch: the library names no signal for them.
+  CHECK_FALSE(doc.root().at_pointer("/result/result/signal").has_value());
+#endif
+}
+
+TEST_CASE("a revise gate is recorded with the revise answer and its summary unchanged, and a revise answer reads the stored "
+          "batch its id names",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const blob    = git_blob(bench, bench.repository_, "NOTES.md");
+  auto const waiting = parsed(bench.start("workflow-spec", R"({"mode":"revise"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run       = text_field(waiting, "/id");
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  // The engine's prompt is the gate's reference; the store records the summary as the workflow wrote it, and the answers the gate
+  // takes. No line is appended: the row's answers are what make the gate take comments.
+  auto const recorded = only_spec_gate(bench, run);
+  CHECK(questions.front().prompt_ == "centurion gate " + recorded.gate_key_);
+  CHECK(recorded.content_.summary_ == "Review the spec");
+  CHECK(recorded.content_.answers_ == std::vector<std::string>{"approve", "reject", "revise"});
+  auto const gate = questions.front().id_;
+
+  // Two batches are stored, one for another round; the answer names one by id, and only that one is read.
+  store_batch(bench, run, spec_batch_of(run, "phase-9.gate-9", blob, "Old."));
+  auto const id = store_batch(bench, run, spec_batch_of(run, recorded.gate_key_, blob));
+  REQUIRE(answer_question(bench, gate, revise_answer(bench, run, questions.front(), id)).code_ == 0);
+
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(R"("approved":false)"));
+  CHECK(text_field(doc, "/result/result/decision") == "revise");
+  CHECK(text_field(doc, "/result/result/by_claimed") == "mn");
+  CHECK(text_field(doc, "/result/result/interaction_id") == gate);
+  // wf.gate names the gate by its key in the store, which the batch carries.
+  CHECK(text_field(doc, "/result/result/key") == recorded.gate_key_);
+  CHECK(text_field(doc, "/result/result/run_id") == run);
+  CHECK(doc.root().at_pointer("/result/result/got")->get<bool>().value());
+  CHECK(doc.root().at_pointer("/result/result/valid")->get<bool>().value());
+  // A batch is a record, not a message: a second read finds it again.
+  CHECK(doc.root().at_pointer("/result/result/again")->get<bool>().value());
+  CHECK(spec_record_of(bench, run).conductors_.front().batches_.size() == 2);
+  // The outcome is recorded in the store as for any gate: the revise, and the attempt it came from.
+  auto const settled = settlement_of(bench, run, recorded.gate_key_);
+  REQUIRE(settled.has_value());
+  CHECK(settled->content_.decision_ == "revise");
+  CHECK(settled->content_.answer_id_.has_value());
+#endif
+}
+
+TEST_CASE("a stored batch for another gate or version is read but is not valid, and one the run cannot read is missing",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto       bench = agent_bench{};
+  auto const blob  = git_blob(bench, bench.repository_, "NOTES.md");
+  install_spec_test(bench);
+  enum class stored { other_gate, other_blob, none, other_conductor, other_root, tampered };
+  auto const kind = GENERATE(stored::other_gate, stored::other_blob, stored::none, stored::other_conductor, stored::other_root,
+                             stored::tampered);
+  CAPTURE(kind);
+  auto const waiting = parsed(bench.start("workflow-spec", R"({"mode":"revise"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run      = text_field(waiting, "/id");
+  auto const question = pending_questions(bench).front();
+  auto const gate     = question.id_;
+  auto       id       = std::string(64, 'f');
+  if (kind != stored::none) {
+    auto const asked = only_spec_gate(bench, run).gate_key_;
+    // The conductor of the other-conductor batch opened a gate of its own, which its row names; its key is the one asked.
+    auto const batch = spec_batch_of(kind == stored::other_conductor ? "01a2595a-7588-7988-8083-c03b5c56b70c" : run,
+                                     kind == stored::other_gate ? "phase-9.gate-9" : asked,
+                                     kind == stored::other_blob ? std::string(40, '1') : blob);
+    id               = batch.batch_id_;
+    switch (kind) {
+    case stored::other_conductor:
+      // Written for a conductor that is not the run that asks.
+      store_batch(bench, "01a2595a-7588-7988-8083-c03b5c56b70c", batch, run);
+      break;
+    case stored::other_root:
+      store_batch(bench, run, batch, "01a2595a-7588-7988-8083-c03b5c56b70d");
+      break;
+    case stored::tampered: {
+      // The rows no longer match the canonical form the id hashes: whoever edited them cannot make the run read a different
+      // batch.
+      store_batch(bench, run, batch);
+      auto writer = centurion::store::open_writer(spec_store_file(bench), spec_store_identity(bench));
+      REQUIRE(writer.has_value());
+      REQUIRE(sqlite3_exec(writer->native_handle(),
+                           "update spec_comments set text = 'Delete everything.' where comment_id = 'c1'", nullptr, nullptr,
+                           nullptr) == SQLITE_OK);
+      break;
+    }
+    default:
+      store_batch(bench, run, batch);
+      break;
+    }
+  }
+  REQUIRE(answer_question(bench, gate, revise_answer(bench, run, question, id)).code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "revise");
+  if (kind == stored::other_gate || kind == stored::other_blob) {
+    CHECK(doc.root().at_pointer("/result/result/got")->get<bool>().value());
+    CHECK_FALSE(doc.root().at_pointer("/result/result/valid")->get<bool>().value());
+    CHECK(text_field(doc, "/result/result/code") == "stale_version");
+  } else {
+    CHECK_FALSE(doc.root().at_pointer("/result/result/got")->get<bool>().value());
+    CHECK(text_field(doc, "/result/result/error") == "batch_missing");
+    CHECK_FALSE(doc.root().at_pointer("/result/result/valid")->get<bool>().value());
+  }
+#endif
+}
+
+TEST_CASE("words in a summary that tell a person to answer revise do not make the gate take it",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const waiting = parsed(bench.start("workflow-spec", R"({"mode":"hint"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run       = text_field(waiting, "/id");
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  // The store's row is the record of what the gate takes; the text of the summary is not read.
+  auto const recorded = only_spec_gate(bench, run);
+  CHECK(recorded.content_.summary_ == "Answer [revise] to comment.\nBe sure.");
+  CHECK(recorded.content_.answers_ == std::vector<std::string>{"approve", "reject"});
+  REQUIRE(answer_question(bench, questions.front().id_, raw_revise_answer(std::string(64, 'a'), questions.front().id_)).code_ ==
+          0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/key") == recorded.gate_key_);
+#endif
+}
+
+TEST_CASE("a revise answer without the option, or with a batch that is not an id, is a reject",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const without = GENERATE(true, false);
+  CAPTURE(without);
+  auto const waiting =
+      parsed(bench.start("workflow-spec", without ? R"({"mode":"revise","revise":false})" : R"({"mode":"revise"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run       = text_field(waiting, "/id");
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  // The stored summary is the same with or without the option, and the gate takes revise only with it.
+  auto const recorded = only_spec_gate(bench, run);
+  CHECK(recorded.content_.summary_ == "Review the spec");
+  CHECK(std::ranges::contains(recorded.content_.answers_, std::string{"revise"}) == !without);
+  auto const answer = without ? raw_revise_answer(std::string(64, 'a'), questions.front().id_)
+                              : std::string{R"({"decision":"revise","batch":"not-a-batch-id"})"};
+  REQUIRE(answer_question(bench, questions.front().id_, answer).code_ == 0);
+  auto const finished = settle(bench, run);
+  auto const doc      = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(R"("approved":false)"));
+  CHECK(text_field(doc, "/result/result/decision") == "reject");
+  // The engine's answer is control data and never a reason (ADR-0094 section 4).
+  CHECK_FALSE(doc.root().at_pointer("/result/result/reason").has_value());
+  CHECK_FALSE(doc.root().at_pointer("/result/result/batch").has_value());
+#endif
 }

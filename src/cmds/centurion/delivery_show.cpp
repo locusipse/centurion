@@ -154,6 +154,8 @@ auto write_request_json(engine::commands::context& invocation, store::stored_del
       .value(request.max_rounds_)
       .key("fix_rounds")
       .value(request.fix_rounds_)
+      .key("max_revisions")
+      .value(request.max_revisions_)
       .key("attempt_budget")
       .value(request.attempt_budget_)
       .key("budget_micro_usd")
@@ -183,9 +185,9 @@ auto write_request_text(engine::commands::context& invocation, store::stored_del
   invocation.out_ << std::format("sha256 {}\n", stored.sha256_);
   invocation.out_ << std::format("branch {}  specification {}  shape {}\n", display(request.branch_), display(request.spec_path_),
                                  display(request.shape_name_));
-  invocation.out_ << std::format("rounds {}  fix rounds {}  attempts {}  budget {} USD  per call {} USD\n", request.max_rounds_,
-                                 request.fix_rounds_, request.attempt_budget_, dollars(request.budget_micro_usd_),
-                                 dollars(request.max_call_micro_usd_));
+  invocation.out_ << std::format("rounds {}  fix rounds {}  spec revisions {}  attempts {}  budget {} USD  per call {} USD\n",
+                                 request.max_rounds_, request.fix_rounds_, request.max_revisions_, request.attempt_budget_,
+                                 dollars(request.budget_micro_usd_), dollars(request.max_call_micro_usd_));
   invocation.out_ << std::format("review lenses {}  a major finding {}\n", joined(request.lenses_),
                                  request.block_on_major_ ? "blocks" : "does not block");
   invocation.out_ << "\nTask:\n";

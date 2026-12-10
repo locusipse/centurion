@@ -85,23 +85,31 @@ timeout of 5000 ms, and foreign keys enabled inside Centurion's file.
   so the `-wal` and `-shm` files inherit 0600.
 - **Readers** open with `create_ = false`. A missing file means "no plan
   recorded", not an error.
-- **Both run the same migrator.** The engine has no read-only open, and a
-  reader may meet a file that is not yet migrated.
-- **A race between first opens is handled by retry.** The engine's migrator
-  reads the applied versions outside its transaction, so two openers of a
-  fresh file can both try version 1 and one fails. A failed `run()` is retried
+- **Readers never migrate; only writers do.** A reader checks
+  `migrator::status()` and does not call `run()`. A store with an applied
+  version this binary does not know, or an applied script whose checksum
+  changed, is `version_skew`. A store with a pending migration reads as if the
+  tables it adds were empty. A reader may run beside a daemon that uses the
+  store, or be an older binary than the one that wrote it, and must write
+  nothing to it. The engine has no read-only open, so a reader still opens the
+  file through the same function; the migrator's `run()` is the only call it
+  skips.
+- **A race between first opens of writers is handled by retry.** The engine's
+  migrator reads the applied versions outside its transaction, so two openers
+  of a fresh file can both try version 1 and one fails. A failed `run()` is retried
   once and accepted only when `status()` then shows every migration applied.
   Switching a fresh file to WAL needs a lock that the busy timeout does not
   wait for, so an open that fails with "database is locked" is retried for up
   to a second.
-- **Migration runs on every open, not once per process.** The check on an
+- **A writer migrates on every open, not once per process.** The check on an
   up-to-date file reads one small table and the digests of the shipped
   scripts. A once-per-process guard would be wrong for a process that opens
   more than one store, and for one whose file is deleted and recreated while
   it runs.
 - **Version skew is its own error.** An applied version this binary does not
   know, or a checksum that does not match, fails with "store written by a newer
-  centurion". The binary never edits a store it cannot read.
+  centurion", for a writer and a reader alike. The binary never edits a store it
+  cannot read.
 
 ### 3. Location
 
@@ -121,7 +129,8 @@ derives the location and builds the store capability, so the binary and the
 test fixtures share one path: a fixture that calls
 `runtime_options(root / "centurion.db")` gets `root / "centurion-store.db"`
 with no more wiring. A reader applies the same function to
-`invocation.options_.database_.path_`.
+`invocation.options_.database_.path_`, and opens the file without migrating
+it (section 2).
 
 This duplicates a little of the engine CLI's argument parsing. A probe test
 runs a handler through the real application for a table of arguments and
@@ -222,7 +231,7 @@ column.
 | Review findings and verdicts | `reviews`, `review_findings` (ADR-0096) | The review child's result and the `store.put` input |
 | Decide decisions and rework findings | `decisions` (ADR-0096) | The decide child's result and the `store.put` input |
 | The pull request title and body | `pull_requests` (ADR-0096) | The `store.put` input and the conductor's completion result (`pr_title`, `pr_body`) |
-| Spec versions, comment batches and answers (piece f) | Not yet written; designed for the store, each in its own ADR | None yet |
+| Spec versions, comment batches and answers (piece f) | `spec_versions`, `spec_batches`, `spec_comments`, `spec_answers` under migration 0008 ([ADR-0092](0092-spec-annotations-and-the-revision-loop.md), proposed) | Listed in ADR-0092 section 1: comment text in the batch-read result and the revise child's input, answers in the version input |
 
 The approve or reject decision and the identifiers are control data and stay
 with the engine. A failed run's failure message holds an end code and the gate
@@ -239,8 +248,10 @@ sha256, recorded_at_ms, steps: [...]}`, each step `{id, title, commit, paths,
 checks: [{name, argv}], instructions}` in position order. That shape is a
 contract: a change to it is a new format value and an ADR.
 
-Exit codes: 1 with "no plan recorded for RUN" for a missing file or row; 1
-with "no store configured" for a disabled store; 2 for version skew.
+Exit codes: 1 with "no plan recorded for RUN" for a missing file, a missing
+row or a store that has not yet applied the plan migration; 1 with "no store
+configured" for a disabled store; 2 for version skew. The command never
+migrates.
 
 Explorer later reads through Centurion, by this JSON or by a `centuriond` read
 operation, and never through SQL (open point 4). Rows are keyed by root run,
@@ -291,8 +302,8 @@ revision. It costs no USD.
 - There are two database files. `~/.centurion` holds the engine's and
   Centurion's, and a backup must take both (the installer's note follows).
 - A `plan show` run by an older binary than the one that wrote the store fails
-  with the version-skew error instead of reading, because readers migrate on
-  open.
+  with the version-skew error instead of reading. A reader never migrates, so
+  it never writes to a store a running daemon uses.
 - The plan stays in three engine places as by-products, and a reader could
   mistake them for the record. The documentation says only the store is read.
 - The attempts a plan stage reserves grow by one per revision. The delivery
@@ -319,6 +330,13 @@ For the owner to decide before this ADR is accepted:
 5. Retention: a prune through engine operations, and the backup of two files.
 6. The pull request body and the review still take `plan_summary` from the
    conductor's state, not from the store.
-7. The Explorer branch for the spec annotations (piece f) reads annotations
-   from the effect log. It must be rebuilt on the new head and read the store
-   instead.
+7. Resolved by [ADR-0092](0092-spec-annotations-and-the-revision-loop.md) as
+   amended: spec versions, comment batches and answers are four tables in this
+   store (migration 0008), and Explorer reads them through
+   `centurion annotate history --json`, not from the effect log.
+8. `plans` is keyed by the root run alone (`run_id`, `revision`). Two conductors
+   under one root, as fan-out makes, would collide on the revision. The spec
+   tables of ADR-0092 key by root and by the conductor run
+   (`conductor_run_id`, the run that wrote the record). Whether `plans` gains the
+   same column is the owner's decision; it needs the next migration pair, and a
+   shipped script is never edited.

@@ -215,6 +215,22 @@ by_principal, request_key))`. `run_id` is the root. `note_id` is a fresh UUID.
   is neither pending nor settled: a gate that was answered and whose run has
   not resumed yet, or whose run ended before it settled.
   Interactions that are not gates are listed in `other_interactions`.
+- **`centurion gate list ROOT --json --recorded`** is the store-only listing
+  (a later amendment, if accepted; [ADR-0092](0092-spec-annotations-and-the-revision-loop.md)
+  section 9 needs it for Explorer). It opens neither the engine's database, a
+  daemon client nor a runtime. `ROOT` is a root run id used as is, as the key
+  `gates.run_id`: a child run id lists nothing, and no walk resolves it. It prints
+  `centurion.gates.v1` with `status` `open` or `settled` only (`open` means that
+  no settlement is recorded; whether the engine still holds a question is not
+  asked), no `interaction_id` and an empty `other_interactions`. A gate's `answers`
+  include `revise` when the gate takes comments (ADR-0092 section 5), so a reader
+  needs no prompt text. The identity check applies: a mismatch is a warning on
+  stderr. An absent store file, or one older than `0003_gates`, lists nothing.
+  Exit codes: 0 with an empty `gates` list when nothing is recorded (an absent
+  file or a store older than `0003_gates` included), 1 when no store is
+  configured, 2 for usage or version skew. Because it asks no engine, it carries no ownership walk: it is for
+  a reader that has already scoped the root, as Explorer does (the same single-user
+  reading as open point 3).
 - `centurion run watch` reads the store the same way.
 - Both keep the engine's ownership walk. The JSON shapes are contracts: a
   change is a new format value and an ADR.
@@ -287,7 +303,10 @@ lenses, and 6 (decide). A failure ends the run `store_unavailable`, `record_conf
 - The delivery chain's attempt bounds grow (section 8), so real runs at the
   documented sizing may escalate earlier.
 - An Explorer that reads `run.effects` and a prompt regex breaks until it
-  reads `centurion gate list --json`.
+  reads `centurion gate list ROOT --json --recorded`, and joins it with the
+  engine's pending interactions by run id and the exact reference
+  `centurion gate <key>`. A gate that is open in the store while the engine
+  holds no pending question for it is waiting for the run to resume.
 - Moving or restoring the engine database to another path makes writers refuse
   `store_mismatch` until an adopt step, which is not built (open point 5).
 
@@ -307,11 +326,20 @@ For the owner to decide before this ADR is accepted:
    manual fix (edit the identity row) until an adopt step exists.
 6. Script-run workflows cannot gate, because `store.put` is file-origin only.
 7. Piece f's rebuild: its spec migration becomes `0007`, "revise" moves into
-   `answers_json`, `annotate send` reads gate rows, and the naming of
-   `spec.annotations` stays open. Dev stores that applied the old `0002` must
-   be deleted.
+   `answers_json`, `annotate send` reads gate rows, and its
+   registrations are named without the boundary's words. **Resolved, if
+   ADR-0092 is accepted,** by its section 4 (2026-12-09): the capability `store.document`
+   (implementation `store.document/git@1`), the activity
+   `centurion.store-document@1` (registration `store-document`) and the key
+   template `phase-N.document-M`, from the names `spec.annotations`,
+   `centurion.spec@1` and `phase-N.spec-M`. The spec migration is `0008`,
+   after ADR-0096's `0007_delivery_requests`. `scripts/check-boundary.py` also
+   scans activity-key templates. Dev stores that applied the old `0002` must be
+   deleted.
 8. How Explorer migrates from `run.effects` and the prompt regex to
-   `gate list --json`.
+   `gate list ROOT --json --recorded` and `workspace history` (ADR-0092
+   section 9, ADR-0095 section 3). Explorer must run as the daemon's operating-system
+   user, because the store's files are mode 0600.
 
 Found by the boundary check (`scripts/check-boundary.py`, which runs in `make test`;
 see [architecture](../architecture.md#boundary-with-the-engine)):
