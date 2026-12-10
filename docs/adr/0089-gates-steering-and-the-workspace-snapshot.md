@@ -56,6 +56,8 @@ Two facts about the surrounding system limit the design:
 
 ### 1. The gate
 
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) sections 3 to 5 record the gate in Centurion's store. The prompt becomes the fixed reference `centurion gate <key>`, and a reader no longer finds a gate by the `[gate <name>] ` prefix.
+
 The library ([ADR-0088](0088-the-workflow-library.md)) gains
 `wf.gate(name, summary)`. It records one engine interaction of type
 `question` under the key `phase-N.gate-M`, drawn from the same counter as
@@ -122,6 +124,8 @@ Every client escapes it.
 
 ### 4. Steering
 
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) section 6 records the note in Centurion's store. The signal carries only `{note_id}`.
+
 Steering is a signal named `centurion.steer` with the payload `{note, by}`.
 The inbox proposed the name `steer`; the namespaced name is chosen here and is
 an open point.
@@ -141,6 +145,8 @@ an open point.
   refused.
 
 ### 5. Who acted
+
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) sections 4 and 5 record the answer, its reason and its approver, and the gate's settlement, in Centurion's store. The engine answer carries only the decision and ids.
 
 Every mutation (`gate approve`, `gate reject`, `steer`) sends a request key,
 `--key` or one the command makes, so the engine's request ledger records the
@@ -163,6 +169,8 @@ ADR and the owner's call. This ADR does not claim to enforce who may approve.
 
 ### 6. Transport
 
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) section 0 adds the store identity check and says when a CLI writer may migrate; section 4 gives the order of a `gate approve` or `gate reject`.
+
 A gate is listed and answered through the daemon when one serves the
 database, using `engine::client`, as the colours session commands do, and
 in-process otherwise. Steering is always in-process through
@@ -174,6 +182,8 @@ is the owner's call. No engine change is made here, and `extern/` is
 untouched.
 
 ### 7. The workspace snapshot
+
+> **Amended, if accepted:** [ADR-0095](0095-workspace-snapshots-in-the-store.md) (proposed) records the snapshot in Centurion's store. The effect log keeps only a by-product, and the capability's input becomes `{label, key}`.
 
 `centurion.agent@1` stays unchanged (ADR-0085 section 11). A new read-only
 host capability, **`workspace.changes`**, with the contract
@@ -252,6 +262,8 @@ guide tells authors to call it before each gate, so the person who answers
 sees what changed.
 
 ### 8. Explorer and the write path (EX21)
+
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) section 7 and [ADR-0095](0095-workspace-snapshots-in-the-store.md) (proposed) replace `run.effects` and the prompt regex: Explorer reads `centurion gate list --json` and `centurion workspace history --json`.
 
 Explorer reads the recorded snapshot from `run.effects`, never from disk, and
 shows pending gates across the run tree. Specs and the plan appear as changed

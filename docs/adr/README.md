@@ -227,6 +227,9 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0089 — Gates, steering and the recorded workspace snapshot](0089-gates-steering-and-the-workspace-snapshot.md) (proposed; ratification pending)
 - [0091 — The delivery chain: conductor, stage workflows and their host contracts](0091-the-delivery-chain.md) (proposed; ratification pending)
 - [0093 — Centurion's store and the plan table](0093-centurions-store-and-the-plan-table.md) (proposed; ratification pending)
+- [0094 — Gates, answers and steering notes in Centurion's store, and the store's read path](0094-gates-answers-and-steering-in-the-store.md) (proposed; ratification pending)
+- [0095 — Workspace snapshots in Centurion's store](0095-workspace-snapshots-in-the-store.md) (proposed; ratification pending)
+- [0096 — Delivery records in Centurion's store](0096-delivery-records-in-the-store.md) (proposed; ratification pending)
 
 
 ### Superseded by centurion-engine

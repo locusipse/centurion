@@ -54,6 +54,8 @@ capability and activity surface.
 
 ### 1. Layout
 
+> **Amended, if accepted:** the last bullet's grep sentence is enforced by the boundary test of the delivery chain's step S7 ([ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed)), run by `make test-all`.
+
 - The module `centurion.store` lives in `src/store/`, a domain layer. Its
   dependencies are `centurion_engine::store_sqlite` and
   `centurion_engine::json`, and `centurion_engine::crypto` privately for the
@@ -73,6 +75,8 @@ capability and activity surface.
   test of this rule.
 
 ### 2. Opening
+
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) section 0 replaces "both run the same migrator" and "migration runs on every open" below. Readers never migrate and refuse a newer store, the host migrates at runtime start, a CLI writer migrates only when no daemon serves the database, and migration `0002_store_identity` refuses a writer for another engine database.
 
 Every open goes through `engine::store::sqlite::database::open`: WAL, a busy
 timeout of 5000 ms, and foreign keys enabled inside Centurion's file.
@@ -184,6 +188,8 @@ resumed does not call the capability again: the engine replays the recorded
 result.
 
 ### 6. What the engine still holds
+
+> **Amended, if accepted:** the table below becomes the list of by-products. [ADR-0094](0094-gates-answers-and-steering-in-the-store.md), [ADR-0095](0095-workspace-snapshots-in-the-store.md) and [ADR-0096](0096-delivery-records-in-the-store.md) (all proposed) move steering notes, gate answers, the workspace snapshot, review findings and verdicts, decide decisions and the pull request text to Centurion's store. What stays in the engine is a by-product that no reader reads.
 
 The plan also sits in three places in the engine:
 

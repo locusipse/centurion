@@ -378,6 +378,8 @@ on the message. What it holds:
 
 ### 5. The contracts of the stages and the conductor
 
+> **Amended, if accepted:** [ADR-0096](0096-delivery-records-in-the-store.md) (proposed) records the pull request, each review with its findings and each decision in Centurion's store, written by the conductor. The results below stay as by-products, and `centurion pr show` and `centurion review show` are the readers.
+
 The five stage bundles are built (step e3) in `plugins/centurion/delivery/<stage>/`
 with placeholders and an install guide. Each is named
 `centurion-delivery-<stage>@1`, runs on `lua-5.5-v11`, and fails closed: an input
@@ -907,9 +909,9 @@ For the owner to decide before this ADR is accepted:
     so a version 1 grant keeps meaning exactly what ADR-0087 accepted.
 20. The pull request body and the review still take `plan_summary` from the
     conductor's state, not from the store (ADR-0093 open point 6).
-21. The plan's record moved to Centurion's store (section 5,
-    [ADR-0093](0093-centurions-store-and-the-plan-table.md)). Steering notes, gate
-    reasons, review findings and verdicts, decide decisions and the pull request text
-    are still only in the engine's history and effect log; each needs its own record
-    ADR (ADR-0093 section 6), and the owner may judge that not enough for a first
-    merge.
+21. Closed by [ADR-0096](0096-delivery-records-in-the-store.md) (proposed), if accepted. The plan's record moved to
+    Centurion's store (section 5, [ADR-0093](0093-centurions-store-and-the-plan-table.md)).
+    Steering notes and gate answers move there by [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed), the workspace
+    snapshot by [ADR-0095](0095-workspace-snapshots-in-the-store.md) (proposed), and the pull request text, review findings and
+    verdicts and decide decisions by [ADR-0096](0096-delivery-records-in-the-store.md) (proposed). The build stage's
+    step-review findings and fix passes stay a by-product (ADR-0096 open point 2).
