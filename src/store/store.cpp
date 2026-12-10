@@ -48,6 +48,11 @@ auto is_skew(sqlite::error const& failure) -> bool {
   return failure.code() == sqlite::error_code::checksum_mismatch || failure.code() == sqlite::error_code::missing_migration;
 }
 
+/// Whether a failure says the database was busy or locked, which waiting can cure.
+auto lock_failure(std::string_view message) -> bool {
+  return message.contains("locked") || message.contains("busy");
+}
+
 auto absolute_path(std::filesystem::path const& path) -> std::filesystem::path {
   return std::filesystem::absolute(path).lexically_normal();
 }
@@ -62,7 +67,7 @@ auto open_connection(sqlite::options const& options) -> std::expected<database, 
       return opened;
     }
     auto const message = opened.error().message();
-    if (!message.contains("locked") && !message.contains("busy")) {
+    if (!lock_failure(message)) {
       return opened;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds{10});
@@ -503,20 +508,35 @@ auto migrate(database& target) -> std::expected<void, error> {
   }
   // Openers of a fresh file race: each migration is its own transaction, so another opener can apply the one this
   // opener is about to run (its script then fails on tables that exist) or hold the write lock for longer than the busy
-  // timeout. Every lost race leaves at least one more version applied, so the migrator is run again, re-reading the
-  // version table, until every migration shows applied or the deadline passes. Skew is final and is never retried.
+  // timeout. Only those failures are retried: one that happens while another opener moved the version table (more versions
+  // are applied than before the attempt) and one that says the database is busy or locked. The migrator is run again,
+  // re-reading the version table, until every migration shows applied or the deadline passes. Anything else (a script
+  // error, an I/O error, a store that may not be written) cannot be cured by waiting and ends the call at once. Skew is
+  // final and is never retried.
   constexpr auto deadline = std::chrono::seconds{30};
   auto const     give_up  = std::chrono::steady_clock::now() + deadline;
   auto           attempts = 0;
   auto           last     = std::string{};
+  auto const     applied  = [&]() -> std::optional<std::size_t> {
+    auto status = set->status(target);
+    if (!status) {
+      return std::nullopt;
+    }
+    return static_cast<std::size_t>(std::ranges::count_if(*status, [](auto const& migration) { return migration.applied_; }));
+  };
   for (;;) {
     ++attempts;
-    auto ran = set->run(target);
+    auto const before = applied();
+    auto       ran    = set->run(target);
     if (!ran && is_skew(ran.error())) {
       return std::unexpected(from_migrator(ran.error()));
     }
+    auto retry = false;
     if (!ran) {
       last = std::string{ran.error().message()};
+      // A version applied since the attempt began means another opener won the race the script lost.
+      auto const after = applied();
+      retry            = lock_failure(last) || (before && after && *after > *before);
     }
     // Success is what the version table says, not what this opener did: the others may have applied the rest.
     auto status = set->status(target);
@@ -526,12 +546,19 @@ auto migrate(database& target) -> std::expected<void, error> {
         return {};
       }
       if (ran) {
-        last = std::format("migration {} is not applied after a run that reported success", missing->version_);
+        last  = std::format("migration {} is not applied after a run that reported success", missing->version_);
+        retry = true;
       }
     } else if (is_skew(status.error())) {
       return std::unexpected(from_migrator(status.error()));
     } else {
-      last = std::string{status.error().message()};
+      last  = std::string{status.error().message()};
+      retry = retry || lock_failure(last);
+    }
+    if (!retry) {
+      return std::unexpected(
+          error(error_code::migration_failed,
+                std::format("the store could not be migrated (attempt {}, no other opener made progress): {}", attempts, last)));
     }
     if (std::chrono::steady_clock::now() >= give_up) {
       return std::unexpected(error(error_code::migration_failed,
