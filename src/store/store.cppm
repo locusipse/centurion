@@ -558,6 +558,7 @@ export struct delivery_request {
   std::string              shape_name_;            ///< The name of the specification shape, one line of 1 to 64 bytes.
   std::int64_t             max_rounds_{0};         ///< 1 to 5.
   std::int64_t             fix_rounds_{0};         ///< 0 to 3.
+  std::int64_t             max_revisions_{3};      ///< The most spec revisions the spec gate allows, 0 to 8 (ADR-0092).
   std::int64_t             attempt_budget_{0};     ///< 1 to 4096.
   std::int64_t             budget_micro_usd_{0};   ///< The run's budget in millionths of a US dollar, 1 to 100000000.
   std::int64_t             max_call_micro_usd_{0}; ///< The per-call ceiling in millionths of a dollar, 1 to 20000000.

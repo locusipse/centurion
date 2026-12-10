@@ -1,4 +1,5 @@
--- Centurion's own store (ADR-0084, ADR-0092): spec versions, comment batches, comments and answers.
+-- Centurion's own store (ADR-0084, ADR-0092): spec versions, comment batches, comments and answers,
+-- and the spec gate's revisions limit on the delivery request (ADR-0096 section 4).
 --
 -- run_id is the engine's root run identifier and conductor_run_id the run that asks the spec
 -- gate; both are opaque text. Nothing here refers to a table of the engine's database, and no
@@ -75,3 +76,10 @@ create table spec_answers (
     foreign key (run_id, conductor_run_id, revision)
     references spec_versions (run_id, conductor_run_id, revision)
 ) without rowid;
+
+-- The most spec revisions the run allows (ADR-0092 section 7), a limit of the request like
+-- max_rounds. Every delivery run resolves it (default 3), so it is never null; the default
+-- fills a row written before this migration with the value the conductor resolves.
+alter table delivery_requests add column max_revisions integer not null default 3 check (
+    max_revisions between 0 and 8
+);

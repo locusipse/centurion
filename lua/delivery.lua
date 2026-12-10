@@ -1396,6 +1396,7 @@ function delivery.store_request(input)
     shape_name = input.shape.name,
     max_rounds = input.max_rounds,
     fix_rounds = input.fix_rounds,
+    max_revisions = input.max_revisions,
     attempt_budget = input.attempt_budget,
     budget_micro_usd = micro_usd(input.budget_usd),
     max_call_micro_usd = micro_usd(input.max_call_usd),

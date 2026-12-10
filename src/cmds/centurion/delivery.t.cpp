@@ -711,6 +711,7 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
   CHECK(asked[0].content_.shape_name_ == "lightweight");
   CHECK(asked[0].content_.max_rounds_ == 2);
   CHECK(asked[0].content_.fix_rounds_ == 1);
+  CHECK(asked[0].content_.max_revisions_ == 3);
   CHECK(asked[0].content_.attempt_budget_ == 4096);
   CHECK(asked[0].content_.budget_micro_usd_ == 20'000'000);
   CHECK(asked[0].content_.max_call_micro_usd_ == 500'000);

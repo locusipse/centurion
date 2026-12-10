@@ -180,6 +180,15 @@ allowed only because nothing is released: a store built from an earlier commit o
 this branch must be deleted, and batch ids change because the canonical form
 changes (section 2).
 
+**Amended 2026-12-10.** The loop's bound, `max_revisions` (section 7), was
+recorded only in the engine run's input. Migration `0008_spec` now also adds
+`max_revisions integer not null default 3 check (max_revisions between 0 and 8)`
+to `delivery_requests` (its down script drops the column first), and the
+conductor records the resolved value in the request, which `centurion request
+show` prints ([ADR-0096](0096-delivery-records-in-the-store.md) section 4). A
+request row written before this change has a different digest, so a store from
+an earlier commit of this branch must be deleted, as above.
+
 **Write rules.**
 
 - Every write is an idempotent upsert, committed before the activity or the CLI

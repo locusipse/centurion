@@ -119,13 +119,14 @@ repository or spends anything), so a run that ends at once still has its request
 on record, and the row stays when the run is gone.
 
 `delivery_requests(run_id, writer_run_id, prompt, spec_path, branch,
-shape_name, max_rounds, fix_rounds, attempt_budget, budget_micro_usd,
-max_call_micro_usd, lenses_json, block_on_major, sha256, recorded_at_ms,
-PRIMARY KEY (run_id, writer_run_id))`. One row per conductor run, written under
+shape_name, max_rounds, fix_rounds, max_revisions, attempt_budget,
+budget_micro_usd, max_call_micro_usd, lenses_json, block_on_major, sha256,
+recorded_at_ms, PRIMARY KEY (run_id, writer_run_id))`. One row per conductor run, written under
 the key `request`. `prompt` is 1 to 40960 bytes (newlines and tabs allowed),
 `spec_path` and `branch` are at most 256 and 255 bytes, `shape_name` is one line of
-at most 64 bytes, `max_rounds` is 1 to 5, `fix_rounds` 0 to 3, `attempt_budget`
-1 to 4096. Money is whole micro-USD (`budget_micro_usd` at most 100000000,
+at most 64 bytes, `max_rounds` is 1 to 5, `fix_rounds` 0 to 3, `max_revisions` (the
+spec gate's limit, [ADR-0092](0092-spec-annotations-and-the-revision-loop.md)
+section 7) 0 to 8, `attempt_budget` 1 to 4096. Money is whole micro-USD (`budget_micro_usd` at most 100000000,
 `max_call_micro_usd` at most 20000000), converted by the conductor from the
 input's decimal numbers, so the row holds no fraction. `lenses_json` is the list
 of 1 to 3 review lens names. The shape's instructions and template, the
@@ -148,6 +149,22 @@ limits are what a reader asks about.
   request text and the gate texts are built from those values; no Centurion
   reader reads the input. `pr show` shows the pull request and does not repeat
   the request.
+
+**Amended 2026-12-10.** `max_revisions`, the conductor input piece f adds
+(ADR-0092 section 7, default 3), was recorded only in the engine run's input,
+so the row and `request show` had no revisions limit while the spec gate said
+"N of 3 revisions left". It is a limit of the request like `max_rounds`, and
+the row now holds it: ADR-0092's migration `0008_spec` adds the column
+(`not null default 3`, `check (max_revisions between 0 and 8)`), the conductor
+records the resolved value, it is part of the record's canonical form and
+digest (a replay with the same value changes nothing, another value under the
+key is `record_conflict`), and `request show` prints it (text `spec revisions
+N`, JSON key `max_revisions`). The column is not null because every delivery
+run resolves the limit, a value of 0 already means no revision, and no writer
+produces a request without one; the default fills only a row written by a
+store from before the migration, with the value the conductor resolves when the
+input omits it. Nothing is released, so the `centurion.delivery_request.v1`
+format keeps its name.
 
 ## Alternatives rejected
 

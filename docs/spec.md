@@ -655,7 +655,8 @@ section 2, proposed). It reads rows the CLI wrote, which a workflow cannot write
   and a restart that do not read again, and a run without the grant.
 
 **The spec record** (migration 0008, [ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md),
-proposed). The store module holds the record of spec versions, comment batches,
+proposed). The migration also adds `max_revisions` (0 to 8, not null, default 3) to
+`delivery_requests`, the spec gate's limit as the request recorded it. The store module holds the record of spec versions, comment batches,
 comments and answers in four tables, `spec_versions`, `spec_batches`,
 `spec_comments` and `spec_answers`, keyed by the root run id and the conductor
 run id (the run that asks the spec gate and writes the versions; several
@@ -857,9 +858,11 @@ Centurion refused (exit 2) while an older one is read as it is. A root can have 
 - **`pr show --json`** is `centurion.pull_request.v1`: `{"format", "run_id", "writer_run_id", "verdict", "reason", "title", "body",
   "branch", "head" (null when no worktree was read), "sha256", "recorded_at_ms"}`.
 - **`request show --json`** is `centurion.delivery_request.v1`: `{"format", "run_id", "writer_run_id", "prompt", "spec_path", "branch",
-  "shape_name", "max_rounds", "fix_rounds", "attempt_budget", "budget_micro_usd", "max_call_micro_usd", "lenses", "block_on_major", "sha256",
+  "shape_name", "max_rounds", "fix_rounds", "max_revisions", "attempt_budget", "budget_micro_usd", "max_call_micro_usd", "lenses", "block_on_major", "sha256",
   "recorded_at_ms"}`: the task, the specification path, the branch and the limits the run was started with, recorded by the conductor as
-  its first call. It shows a run that ended before it had any other record.
+  its first call. `max_revisions` is the most spec revisions the spec gate allows (0 to 8,
+  [ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md) section 7); the text form prints it as `spec revisions N` beside the
+  rounds. It shows a run that ended before it had any other record.
 - **`review show --json`** is `centurion.review.v1`: `{"format", "root_run_id", "writer_run_id", "rounds": [{"round", "review": null | {"actor",
   "summary", "lenses", "truncated", "files_changed" (or null), "findings": [{"severity", "scope", "title", "detail", "path", "line", "lens"}],
   "sha256", "recorded_at_ms"}, "decision": null | {"action", "reason", "blocking", "acceptance": [{"name", "passed"}], "steps": [{"id",
@@ -1270,7 +1273,7 @@ revision key, and `store_unavailable` for a missing grant, a store that is not c
 
 **The delivery records** ([ADR-0096](adr/0096-delivery-records-in-the-store.md), proposed). What the chain was asked and what it decides
 are in the store too, not only in the run's input and the stages' results. Before it reads the repository the conductor records the
-request (the task, the specification path, the branch, the shape's name, the rounds, the attempt budget, the budget and per-call
+request (the task, the specification path, the branch, the shape's name, the rounds, the spec revisions limit, the attempt budget, the budget and per-call
 ceiling in micro-USD, the review lenses and whether a major finding blocks) as `delivery_request` under the activity key
 `request.store`; `centurion request show RUN` reads it. After the review stage the conductor records the round's review (the verdict the review
 stage gave, or the one it synthesizes when a step failed and no review ran) with its findings, under the activity key

@@ -326,7 +326,8 @@ never calls the engine's migrator.
   ([ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md), proposed)
   creates the spec record, four tables keyed by the root run id and the
   conductor run id (the run that asks the spec gate), both opaque text:
-  `spec_versions`, `spec_batches`, `spec_comments` and `spec_answers`. Their
+  `spec_versions`, `spec_batches`, `spec_comments` and `spec_answers`, and adds
+  the request's spec revisions limit, `max_revisions`, to `delivery_requests`. Their
   foreign keys (comments to their batch, answers to a comment and to a version, and a
   batch to its gate, a row of `gates` named by `gate_run_id` and `gate_key`)
   stay inside Centurion's file; none reaches the engine's. The module holds the

@@ -1992,7 +1992,7 @@ auto stored_pull_request_of(sqlite3_stmt* row) -> std::expected<stored_pull_requ
 
 constexpr auto request_columns =
     std::string_view{"run_id, writer_run_id, prompt, spec_path, branch, shape_name, max_rounds, fix_rounds, attempt_budget, "
-                     "budget_micro_usd, max_call_micro_usd, lenses_json, block_on_major, sha256, recorded_at_ms"};
+                     "budget_micro_usd, max_call_micro_usd, lenses_json, block_on_major, sha256, recorded_at_ms, max_revisions"};
 
 auto stored_delivery_request_of(sqlite3_stmt* row) -> std::expected<stored_delivery_request, error> {
   auto lenses = answers_of(column_text(row, 11));
@@ -2009,6 +2009,7 @@ auto stored_delivery_request_of(sqlite3_stmt* row) -> std::expected<stored_deliv
                                                                      .shape_name_         = column_text(row, 5),
                                                                      .max_rounds_         = sqlite3_column_int64(row, 6),
                                                                      .fix_rounds_         = sqlite3_column_int64(row, 7),
+                                                                     .max_revisions_      = sqlite3_column_int64(row, 15),
                                                                      .attempt_budget_     = sqlite3_column_int64(row, 8),
                                                                      .budget_micro_usd_   = sqlite3_column_int64(row, 9),
                                                                      .max_call_micro_usd_ = sqlite3_column_int64(row, 10),
@@ -2097,6 +2098,9 @@ auto validate(delivery_request const& value) -> std::expected<void, error> {
   }
   if (value.fix_rounds_ < 0 || value.fix_rounds_ > 3) {
     return invalid("fix_rounds must be 0 to 3");
+  }
+  if (value.max_revisions_ < 0 || value.max_revisions_ > 8) {
+    return invalid("max_revisions must be 0 to 8");
   }
   if (value.attempt_budget_ < 1 || value.attempt_budget_ > 4096) {
     return invalid("attempt_budget must be 1 to 4096");
@@ -2263,6 +2267,8 @@ auto canonical(delivery_request const& value) -> std::string {
       .value(value.max_rounds_)
       .key("fix_rounds")
       .value(value.fix_rounds_)
+      .key("max_revisions")
+      .value(value.max_revisions_)
       .key("attempt_budget")
       .value(value.attempt_budget_)
       .key("budget_micro_usd")
@@ -2392,13 +2398,13 @@ auto put_delivery_request(database& target, std::string_view run_id, std::string
   if (auto inserted =
           execute(*connection,
                   "insert into delivery_requests (run_id, writer_run_id, prompt, spec_path, branch, shape_name, "
-                  "max_rounds, fix_rounds, attempt_budget, budget_micro_usd, max_call_micro_usd, lenses_json, "
-                  "block_on_major, sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, "
-                  "?12, ?13, ?14, ?15)",
+                  "max_rounds, fix_rounds, max_revisions, attempt_budget, budget_micro_usd, max_call_micro_usd, "
+                  "lenses_json, block_on_major, sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, "
+                  "?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                   {run_id, writer_run_id, std::string_view{value.prompt_}, std::string_view{value.spec_path_},
                    std::string_view{value.branch_}, std::string_view{value.shape_name_}, value.max_rounds_, value.fix_rounds_,
-                   value.attempt_budget_, value.budget_micro_usd_, value.max_call_micro_usd_, std::string_view{lenses},
-                   std::int64_t{value.block_on_major_ ? 1 : 0}, std::string_view{sha256}, now_ms()},
+                   value.max_revisions_, value.attempt_budget_, value.budget_micro_usd_, value.max_call_micro_usd_,
+                   std::string_view{lenses}, std::int64_t{value.block_on_major_ ? 1 : 0}, std::string_view{sha256}, now_ms()},
                   "record a delivery request");
       !inserted) {
     return std::unexpected(storage(inserted.error()));

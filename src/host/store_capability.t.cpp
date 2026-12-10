@@ -885,6 +885,13 @@ TEST_CASE("a delivery request holds its revisions limit, and another limit under
   CHECK_FALSE(flag(result, "/replies/1/created"));
   CHECK(flag(result, "/replies/2/failed"));
   CHECK(text_at(result, "/replies/2/error").contains("record_conflict"));
+
+  auto reader = store::open_reader(test.store_file(), engine_identity(test.store_file()));
+  REQUIRE((reader.has_value() && reader->has_value()));
+  auto const requests = store::list_delivery_requests((*reader)->connection_, run.id_, std::nullopt);
+  REQUIRE(requests.has_value());
+  REQUIRE(requests->size() == 1);
+  CHECK(requests->front().content_.max_revisions_ == 3);
 }
 
 TEST_CASE("a delivery request that breaks its shape, its bounds or its key is refused and nothing is written",
@@ -913,6 +920,8 @@ TEST_CASE("a delivery request that breaks its shape, its bounds or its key is re
                        "delivery_request")) == "invalid_input");
   CHECK(code(put_input(with(R"("max_rounds":2)", R"("max_rounds":"2")"), "request", "delivery_request")) == "invalid_input");
   CHECK(code(put_input(with(R"("max_rounds":2)", R"("max_rounds":9)"), "request", "delivery_request")) == "invalid_input");
+  CHECK(code(put_input(with(R"("max_revisions":3)", R"("max_revisions":9)"), "request", "delivery_request")) == "invalid_input");
+  CHECK(code(put_input(with(R"("max_revisions":3,)", ""), "request", "delivery_request")) == "invalid_input");
   CHECK(code(put_input(with(R"("budget_micro_usd":2500000)", R"("budget_micro_usd":0)"), "request", "delivery_request")) ==
         "invalid_input");
   CHECK(code(put_input(with(R"("lenses":["correctness","risk"])", R"("lenses":[])"), "request", "delivery_request")) ==

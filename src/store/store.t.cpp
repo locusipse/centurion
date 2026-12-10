@@ -1557,6 +1557,21 @@ TEST_CASE("a delivery request records the revisions limit the run was started wi
   REQUIRE(store::put_delivery_request(*db, "root", "writer", sample_request()).has_value());
   CHECK(scalar(*db, "select count(*) from delivery_requests where max_revisions = 3") == 1);
   CHECK(store::canonical(sample_request()).contains(R"("fix_rounds":1,"max_revisions":3,"attempt_budget")"));
+
+  // Another value round-trips; a replay with it changes nothing and a different limit under the key is a conflict.
+  auto five           = sample_request();
+  five.max_revisions_ = 5;
+  REQUIRE(store::put_delivery_request(*db, "root", "five", five).value().created_);
+  auto listed = store::list_delivery_requests(*db, "root", std::string_view{"five"});
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 1);
+  CHECK(listed->front().content_.max_revisions_ == 5);
+  CHECK(listed->front().sha256_ == store::digest(five));
+  CHECK_FALSE(store::put_delivery_request(*db, "root", "five", five).value().created_);
+  auto other = store::put_delivery_request(*db, "root", "five", sample_request());
+  REQUIRE_FALSE(other.has_value());
+  CHECK(other.error().code() == store::error_code::record_conflict);
+  CHECK(scalar(*db, "select max_revisions from delivery_requests where writer_run_id = 'five'") == 5);
 }
 
 TEST_CASE("a delivery request that breaks the bounds is refused and writes nothing", "[store][delivery][request]") {
@@ -1581,6 +1596,8 @@ TEST_CASE("a delivery request that breaks the bounds is refused and writes nothi
   CHECK(refused([](auto& v) { v.max_rounds_ = 6; }));
   CHECK(refused([](auto& v) { v.fix_rounds_ = -1; }));
   CHECK(refused([](auto& v) { v.fix_rounds_ = 4; }));
+  CHECK(refused([](auto& v) { v.max_revisions_ = -1; }));
+  CHECK(refused([](auto& v) { v.max_revisions_ = 9; }));
   CHECK(refused([](auto& v) { v.attempt_budget_ = 0; }));
   CHECK(refused([](auto& v) { v.attempt_budget_ = 4097; }));
   CHECK(refused([](auto& v) { v.budget_micro_usd_ = 0; }));
@@ -1597,6 +1614,7 @@ TEST_CASE("a delivery request that breaks the bounds is refused and writes nothi
   edge.prompt_             = std::string(store::max_request_prompt_bytes, 'p');
   edge.max_rounds_         = 5;
   edge.fix_rounds_         = 0;
+  edge.max_revisions_      = 8;
   edge.budget_micro_usd_   = store::max_request_budget_micro_usd;
   edge.max_call_micro_usd_ = store::max_request_call_micro_usd;
   edge.lenses_             = {"correctness"};
