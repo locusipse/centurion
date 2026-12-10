@@ -15,7 +15,7 @@ R33) stops a long run for a person and lets a person steer it while it runs.
 R71 fixes the shape: a gate is a question the run asks, answered once as an
 engine interaction, so an answer settles only the gate it was given for.
 Steering reaches the workflow as a signal. The record says who answered.
-[Centurion Explorer](https://github.com/locusipse/centurion-explorer/blob/main/docs/spec.md)
+[Centurion Explorer](https://github.com/locusipse/products/blob/main/centurion-explorer/specs/spec.md)
 needs to show a run's workspace (its EX19) and, later, to answer a gate (EX21).
 
 What the engine already offers, and this ADR builds on without changing:

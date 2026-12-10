@@ -13,7 +13,7 @@ Delivery chain piece f
 ([PRD R73](https://github.com/locusipse/products/blob/main/centurion/prd.md#delivery-chain),
 with R74 to R76 around it) lets a person comment on the lines of a spec while
 the chain waits at the spec gate, and answers every comment with a new spec
-version. [Centurion Explorer EX20](https://github.com/locusipse/centurion-explorer/blob/main/docs/spec.md)
+version. [Centurion Explorer EX20](https://github.com/locusipse/products/blob/main/centurion-explorer/specs/spec.md)
 shows the comments beside the spec.
 
 It builds on the pieces below and changes none of them in force:
