@@ -1,11 +1,12 @@
 # 0086 — Resource ceilings on launched commands
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
 - Author: Claude, at the owner's request
-- Accepted-by: pending
-- Accepted-on: pending
-- Ratification: pending
+- Accepted-by: the owner
+- Accepted-on: 2026-12-10
+- Ratification: independent
+- Ratification-evidence: the owner's instruction of 2026-12-10 to accept it, after [Centurion PR #82](https://github.com/locusipse/centurion/pull/82) proposed it
 
 ## Context
 
@@ -18,7 +19,7 @@ The command runs on the same machine as the daemon, Explorer and every
 other run. The engine bounds its own Lua: one workflow evaluation has 4 MiB
 and about a million instructions, and one Lua activity attempt has 64 MiB
 and 100 million instructions
-([engine spec, Limits](https://github.com/locusipse/centurion-engine/blob/master/docs/spec.md#limits)).
+([engine spec, Limits](https://github.com/locusipse/centurion-engine/blob/main/docs/spec.md#limits)).
 Nothing bounds a build, a test suite or a media tool that the run launches.
 
 So a command that goes wrong cannot crash the daemon directly, and can
@@ -30,7 +31,7 @@ still take the machine from it:
   another process, and the daemon is a candidate.
 
 A run survives the daemon being killed
-([engine spec](https://github.com/locusipse/centurion-engine/blob/master/docs/spec.md#what-the-engine-is)),
+([engine spec](https://github.com/locusipse/centurion-engine/blob/main/docs/spec.md#what-the-engine-is)),
 so the damage is lost time and parked calls, not lost work. It is still a
 failure one bad command should not be able to cause.
 
@@ -65,7 +66,7 @@ ADR-0060 is accepted and is not edited. This ADR adds to it.
 8. **Heavy commands are limited in number as well as size.** An activity
    that launches builds or tests has its own concurrency limit, through the
    engine's per-type limits
-   ([engine ADR-0017](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0017-claim-only-what-a-lane-can-take.md)).
+   ([engine ADR-0017](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0017-claim-only-what-a-lane-can-take.md)).
    The default is one at a time per machine.
 
 *To verify while building:* how a control group is created without root on
@@ -112,5 +113,5 @@ often the supervisor must sample to keep the overshoot small.
 ## References
 
 - ADR-0060, ADR-0063, ADR-0064, ADR-0073, ADR-0040.
-- centurion-engine: [spec, Limits](https://github.com/locusipse/centurion-engine/blob/master/docs/spec.md#limits),
+- centurion-engine: [spec, Limits](https://github.com/locusipse/centurion-engine/blob/main/docs/spec.md#limits),
   ADR-0017, ADR-0030.
