@@ -179,11 +179,12 @@ class chain_bench {
     REQUIRE(centurion::host::add_workspace_activity(*registry).has_value());
     REQUIRE(centurion::host::add_store_activity(*registry).has_value());
     auto const agent = settings();
-    auto out = _bench.store_reachable_
-                   ? centurion::host::runtime_options(_root / "centurion.db", registry, agent)
-                   : centurion::host::runtime_options(_root / "centurion.db", registry, agent,
-                                                      {.file_ = _root / "no-such-directory" / "store.db", .probe_ = nullptr});
-    auto installed =
+    auto       out   = _bench.store_reachable_
+                           ? centurion::host::runtime_options(_root / "centurion.db", registry, agent)
+                           : centurion::host::runtime_options(
+                                 _root / "centurion.db", registry, agent,
+                                 {.file_ = _root / "no-such-directory" / "store.db", .identity_ = {}, .probe_ = nullptr});
+    auto       installed =
         centurion::process::install(*registry, out, {.worktree_for_root_run_ = centurion::host::worktree_resolver(agent)});
     REQUIRE(installed.has_value());
     return out;
@@ -224,12 +225,12 @@ public:
   /// Plan revision @p revision of @p run as Centurion's store holds it (the latest when empty); empty when there is none.
   [[nodiscard]] auto stored_plan(std::string const& run, std::optional<std::int64_t> revision = std::nullopt) const
       -> std::optional<centurion::store::stored_plan> {
-    auto reader = centurion::store::open_reader(store_file());
+    auto reader = centurion::store::open_reader(store_file(), centurion::store::identity_of(_root / "centurion.db"));
     REQUIRE(reader.has_value());
     if (!*reader) {
       return std::nullopt;
     }
-    auto plan = centurion::store::get_plan(**reader, run, revision);
+    auto plan = centurion::store::get_plan((*reader)->connection_, run, revision);
     REQUIRE(plan.has_value());
     return std::move(*plan);
   }

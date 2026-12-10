@@ -117,12 +117,30 @@ auto worktree_resolver(agent_run::options agent) -> std::function<std::optional<
   return [agent = std::move(agent)](std::string_view root_run_id) { return agent_run::worktree_path(root_run_id, agent); };
 }
 
+auto migrate_store(std::filesystem::path const& database, store_capability::options store) -> std::expected<void, std::string> {
+  if (!store.file_) {
+    store.file_ = centurion::store::environment_location(database);
+  }
+  if (!store.file_) {
+    return {};
+  }
+  auto identity = store.identity_.empty() ? centurion::store::identity_of(database) : store.identity_;
+  auto opened   = centurion::store::open_writer(*store.file_, identity);
+  if (!opened) {
+    return std::unexpected(std::string{opened.error().message()});
+  }
+  return {};
+}
+
 auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
                      agent_run::options agent, store_capability::options store) -> engine::runtime::runtime_options {
   // The store sits beside the engine's database unless a file is given (ADR-0093 section 3). The capability is built from
   // the path the caller passes, so a fixture and the binary, which pre-resolves `--database`, name the same file.
   if (!store.file_) {
     store.file_ = centurion::store::environment_location(database);
+  }
+  if (store.identity_.empty()) {
+    store.identity_ = centurion::store::identity_of(database);
   }
   return engine::runtime::runtime_options{
       .database_   = {.path_ = database.string()},

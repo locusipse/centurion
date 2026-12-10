@@ -244,10 +244,21 @@ class store_put_capability final : public cap::capability {
   // One write on a connection of its own: open (creating and migrating), write in one transaction, commit, close.
   auto write(record_kind kind, std::string_view run_id, std::string_view writer_run_id, std::string_view key,
              store::plan const& value) -> cap::call_outcome {
-    auto opened = store::open_writer(*_settings.file_);
+    if (_settings.identity_.empty()) {
+      return refuse("store_unavailable", "the host names no engine database for the store");
+    }
+    // The host is the one writer that always migrates (ADR-0094 section 0): the run that writes is evaluated here.
+    auto opened = store::open_writer(*_settings.file_, _settings.identity_);
     if (!opened) {
-      return refuse("store_unavailable", std::string{opened.error().message()},
-                    opened.error().code() != store::error_code::version_skew);
+      switch (opened.error().code()) {
+      case store::error_code::store_mismatch:
+        return refuse("store_mismatch", std::string{opened.error().message()});
+      case store::error_code::version_skew:
+      case store::error_code::migration_required:
+        return refuse("store_unavailable", std::string{opened.error().message()});
+      default:
+        return refuse("store_unavailable", std::string{opened.error().message()}, true);
+      }
     }
     auto const revision = revision_of(key);
     if (!revision) {

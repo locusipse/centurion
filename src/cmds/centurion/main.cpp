@@ -41,6 +41,15 @@ auto main(int argc, char** argv) -> int {
   // the two agree.
   auto const database =
       centurion::cmd::centurion::resolve_database(std::span<char const* const>(argv, static_cast<std::size_t>(argc)));
+  auto const argument_list = std::span<char const* const>(argv, static_cast<std::size_t>(argc));
+  // A process that serves the database brings the store to this version before it takes the lock, so a CLI writer, which may
+  // not migrate under a daemon, finds a current store (ADR-0094 section 0). Every other command opens the store as it needs.
+  if (centurion::cmd::centurion::command_word(argument_list) == "serve") {
+    if (auto prepared = centurion::host::migrate_store(database); !prepared) {
+      std::cerr << "error: " << prepared.error() << '\n';
+      return 2;
+    }
+  }
   auto options = centurion::host::runtime_options(database, *extensions, agent);
   {
     // Delivery chain piece b (ADR-0087): `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.

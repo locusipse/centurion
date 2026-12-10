@@ -125,8 +125,8 @@ struct bench {
     REQUIRE(extensions.has_value());
     registry_ = *extensions;
     REQUIRE(host::add_store_activity(*registry_).has_value());
-    options_ =
-        host::runtime_options(space_.path("centurion.db"), registry_, {}, sc::options{.file_ = std::nullopt, .probe_ = probe_});
+    options_ = host::runtime_options(space_.path("centurion.db"), registry_, {},
+                                     sc::options{.file_ = std::nullopt, .identity_ = {}, .probe_ = probe_});
     open();
   }
 
@@ -180,22 +180,27 @@ auto text_at(json::document const& document, std::string_view pointer) -> std::s
   return *text;
 }
 
+/// The engine database a store file is taken to belong to in these tests: `centurion.db` beside it.
+auto engine_identity(fs::path const& file) -> std::string {
+  return store::identity_of(file.parent_path() / "centurion.db");
+}
+
 /// Reads the plan rows back through the store module.
 auto stored(fs::path const& file, std::string_view run_id, std::optional<std::int64_t> revision = 1)
     -> std::optional<store::stored_plan> {
-  auto reader = store::open_reader(file);
+  auto reader = store::open_reader(file, engine_identity(file));
   REQUIRE(reader.has_value());
   if (!*reader) {
     return std::nullopt;
   }
-  auto plan = store::get_plan(**reader, run_id, revision);
+  auto plan = store::get_plan((*reader)->connection_, run_id, revision);
   REQUIRE(plan.has_value());
   return std::move(*plan);
 }
 
 /// Plan rows times 1000 plus step rows, in the file.
 auto plan_rows(fs::path const& file) -> std::int64_t {
-  auto reader = store::open_writer(file);
+  auto reader = store::open_writer(file, engine_identity(file));
   REQUIRE(reader.has_value());
   auto query = centurion::engine::store::sqlite::statement{};
   REQUIRE(query.prepare(reader->native_handle(), "SELECT (SELECT count(*) FROM plans) * 1000 + (SELECT count(*) FROM plan_steps)")
@@ -436,7 +441,7 @@ TEST_CASE("a call is refused for its origin, its grant and its input, and nothin
   auto const space = directory{};
   auto const file  = space.path("store.db");
   auto const probe = std::make_shared<sc::probe>();
-  auto       store = sc::make(sc::options{.file_ = file, .probe_ = probe});
+  auto       store = sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = probe});
   auto const code  = [&](cap::call_outcome const& outcome) {
     REQUIRE_FALSE(outcome.has_value());
     return outcome.error().code_;

@@ -66,6 +66,10 @@ export struct probe {
 export struct options {
   /// The store's file. Empty disables the store: a call fails `store_unavailable`.
   std::optional<std::filesystem::path> file_;
+  /// The engine database this host serves, as `store::identity_of` names it (ADR-0094 section 0). `runtime_options` fills it
+  /// from its `database`. A write to a store that belongs to another engine database fails `store_mismatch`; an empty
+  /// identity fails `store_unavailable`.
+  std::string identity_;
   /// A probe, shared with the test that made it; null in production.
   std::shared_ptr<probe> probe_;
 };

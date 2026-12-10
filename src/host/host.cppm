@@ -61,6 +61,17 @@ export [[nodiscard]] auto add_store_activity(engine::extension::registry& regist
 export [[nodiscard]] auto worktree_resolver(agent_run::options agent)
     -> std::function<std::optional<std::filesystem::path>(std::string_view)>;
 
+/// Brings Centurion's store to this binary's version and records which engine database it belongs to (ADR-0094
+/// section 0). A host that serves a database calls it once when it starts, so a served database always has a current
+/// store and a CLI writer, which may not migrate under a daemon, finds one. It does nothing when the store is
+/// disabled (`:memory:` with no `CENTURION_STORE`).
+/// @param database The engine database the process serves.
+/// @param store The store's settings, as `runtime_options` takes them.
+/// @return Success, or the reason the store could not be opened or migrated: a store written by a newer Centurion, or one
+///         that belongs to another engine database.
+export [[nodiscard]] auto migrate_store(std::filesystem::path const& database, store_capability::options store = {})
+    -> std::expected<void, std::string>;
+
 /// The runtime options a Centurion process opens the engine with.
 /// @param database The SQLite file, or `:memory:`.
 /// @param extensions The registry of activities the runtime serves.

@@ -1,10 +1,11 @@
 /// @file
-/// @brief Centurion's own SQLite store (ADR-0084, ADR-0093): the file, its migration series and the plan records.
+/// @brief Centurion's own SQLite store (ADR-0084, ADR-0093, ADR-0094): the file, its migration series, the identity that
+/// ties it to one engine database, and the records of the plan, the gates and the steering notes.
 ///
 /// The store is a file of its own beside the engine's database. It has its own version table, `_centurion_migrations`,
 /// and its own connection. Its rows name engine objects by identifier only: nothing here reads an engine table,
-/// attaches the engine's file or calls the engine's migrator. A writer pre-creates an absent file at mode 0600; a
-/// reader never creates one.
+/// attaches the engine's file or calls the engine's migrator. A writer pre-creates an absent file at mode 0600 and
+/// records which engine database the store belongs to; a reader never creates, migrates or changes anything.
 export module centurion.store;
 
 import std;
@@ -20,12 +21,14 @@ export inline constexpr std::string_view location_variable = "CENTURION_STORE";
 
 /// Stable classification of store failures.
 export enum class error_code {
-  invalid_input,     ///< A record or an identifier breaks the bounds of its kind.
-  record_conflict,   ///< A record already exists under its key with different content. Not retryable.
-  store_unavailable, ///< The file cannot be created or opened, or no store is configured.
-  version_skew,      ///< The file records a migration this binary does not know, or one it changed.
-  migration_failed,  ///< A migration could not be applied.
-  storage,           ///< SQLite rejected an operation.
+  invalid_input,      ///< A record or an identifier breaks the bounds of its kind.
+  record_conflict,    ///< A record already exists under its key with different content. Not retryable.
+  store_unavailable,  ///< The file cannot be created or opened, or no store is configured.
+  version_skew,       ///< The file records a migration this binary does not know, or one it changed.
+  migration_failed,   ///< A migration could not be applied.
+  storage,            ///< SQLite rejected an operation.
+  store_mismatch,     ///< The store belongs to another engine database than the one the caller serves (ADR-0094 section 0).
+  migration_required, ///< The store is not at this binary's version and this caller may not migrate it.
 };
 
 /// The store's classified error.
@@ -61,17 +64,46 @@ export [[nodiscard]] auto migration_files() -> std::span<engine::store::sqlite::
 /// @return Success, or `version_skew` or `migration_failed`.
 export auto migrate(database& target) -> std::expected<void, error>;
 
-/// Opens the store for writing, creating it when absent at mode 0600 (so its `-wal` and `-shm` files get 0600), and
-/// migrates it.
-/// @param path The file.
-/// @return The connection, or `store_unavailable`, `version_skew` or `migration_failed`.
-export [[nodiscard]] auto open_writer(std::filesystem::path const& path) -> std::expected<database, error>;
+/// What a writer does about the store's schema when it opens the store (ADR-0094 section 0).
+export enum class migration_mode {
+  apply,   ///< Migrate to this binary's version. The host, and a command when no daemon serves the database.
+  require, ///< Never migrate: the store must be at this binary's version already, else `migration_required`.
+};
 
-/// Opens an existing store and migrates it, since the engine's layer has no read-only open. A missing file is not an
-/// error: nothing was recorded.
+/// The text that names an engine database in the store's identity row: its absolute path with symbolic links resolved
+/// as far as the path exists, or the text itself for `:memory:` and a `file:` URI.
+/// @param engine_database The engine's database path, as the engine resolves it.
+/// @return The identity.
+export [[nodiscard]] auto identity_of(std::filesystem::path const& engine_database) -> std::string;
+
+/// Opens the store for writing, creating it when absent at mode 0600 (so its `-wal` and `-shm` files get 0600). With
+/// `migration_mode::apply` it migrates the store and then records @p identity when the store has none. With
+/// `migration_mode::require` it changes no schema: an absent store or one with a pending migration is
+/// `migration_required`. Either way a store that names another identity is `store_mismatch`.
 /// @param path The file.
-/// @return The connection, empty when the file does not exist, or an error as `open_writer`.
-export [[nodiscard]] auto open_reader(std::filesystem::path const& path) -> std::expected<std::optional<database>, error>;
+/// @param identity The engine database the caller serves, from `identity_of`.
+/// @param mode Whether this caller may migrate the store.
+/// @return The connection, or `store_unavailable`, `version_skew`, `migration_failed`, `migration_required` or
+///         `store_mismatch`.
+export [[nodiscard]] auto open_writer(std::filesystem::path const& path, std::string_view identity,
+                                      migration_mode mode = migration_mode::apply) -> std::expected<database, error>;
+
+/// A connection that only reads, and what the open found worth telling.
+export struct reader {
+  database    connection_; ///< The connection.
+  std::string warning_;    ///< Empty, or that the store names another engine database than the one asked for.
+};
+
+/// Opens an existing store for reading and changes nothing: it creates no file and applies no migration. It reads
+/// `_centurion_migrations` and refuses a store that records a migration this binary does not know or a script it
+/// changed (`version_skew`). An older store is read as it is: a table it lacks has nothing recorded. A store that names
+/// another engine database than @p identity opens with a warning, since a reader does no harm.
+/// @param path The file.
+/// @param identity The engine database the caller asks about, from `identity_of`.
+/// @return The connection and its warning, empty when the file does not exist, or `store_unavailable` or
+///         `version_skew`.
+export [[nodiscard]] auto open_reader(std::filesystem::path const& path, std::string_view identity)
+    -> std::expected<std::optional<reader>, error>;
 
 /// The most steps in a plan.
 export inline constexpr std::size_t max_steps = 12;
@@ -159,6 +191,237 @@ export struct stored_plan {
 /// @return The plan, empty when there is none, or `storage`.
 export [[nodiscard]] auto get_plan(database& source, std::string_view run_id, std::optional<std::int64_t> revision)
     -> std::expected<std::optional<stored_plan>, error>;
+
+/// The most bytes of a gate's summary.
+export inline constexpr std::size_t max_gate_summary_bytes = 16384;
+/// The most answers a gate accepts.
+export inline constexpr std::size_t max_gate_answers = 8;
+/// The most bytes of the reason that comes with a gate answer.
+export inline constexpr std::size_t max_reason_bytes = 8192;
+/// The most bytes of a steering note.
+export inline constexpr std::size_t max_note_bytes = 8192;
+
+/// A gate a workflow opens (ADR-0094 section 3).
+export struct gate {
+  std::string              name_;    ///< 1 to 64 characters of a-z, 0-9, `.`, `_` and `-`.
+  std::string              summary_; ///< 1 to 16384 bytes of UTF-8, with newlines and tabs allowed.
+  std::vector<std::string> answers_; ///< 1 to 8 decisions the gate accepts, each 1 to 32 characters of a-z, 0-9, `_`, `-`.
+};
+
+/// A gate as stored, with the identity it was written under.
+export struct stored_gate {
+  std::string  run_id_;       ///< The root run.
+  std::string  gate_run_id_;  ///< The run that opened the gate.
+  std::string  gate_key_;     ///< The workflow's key for the gate, `phase-N.gate-M`.
+  std::string  sha256_;       ///< The digest of the gate.
+  std::int64_t opened_at_ms_; ///< When it was first written, in milliseconds since the epoch.
+  gate         content_;      ///< The name, summary and answers.
+};
+
+/// One attempt to answer a gate (ADR-0094 section 4).
+export struct gate_answer {
+  std::string answer_id_;      ///< 1 to 128 bytes; unique among the gate's answers.
+  std::string interaction_id_; ///< The engine interaction the answer was given to, 1 to 128 bytes.
+  std::string decision_;       ///< One of the gate's answers.
+  std::string reason_;         ///< At most 8192 bytes of UTF-8, empty allowed.
+  std::string by_principal_;   ///< Who answered, 1 to 128 bytes.
+};
+
+/// An answer as stored.
+export struct stored_gate_answer {
+  std::string  run_id_;         ///< The root run.
+  std::string  gate_run_id_;    ///< The run that opened the gate.
+  std::string  gate_key_;       ///< The gate's key.
+  std::string  sha256_;         ///< The digest of the answer.
+  std::int64_t answered_at_ms_; ///< When it was first written.
+  gate_answer  content_;        ///< The answer.
+};
+
+/// The recorded outcome of a gate (ADR-0094 section 5).
+export struct gate_settlement {
+  std::optional<std::string> answer_id_; ///< The answer attempt the engine's answer named, 1 to 128 bytes, or none.
+  std::string                decision_;  ///< 1 to 32 characters of a-z, 0-9, `_`, `-`.
+};
+
+/// A settlement as stored.
+export struct stored_gate_settlement {
+  std::string     run_id_;        ///< The root run.
+  std::string     gate_run_id_;   ///< The run that opened the gate.
+  std::string     gate_key_;      ///< The gate's key.
+  std::string     sha256_;        ///< The digest of the settlement.
+  std::int64_t    settled_at_ms_; ///< When it was first written.
+  gate_settlement content_;       ///< The outcome.
+};
+
+/// A steering note (ADR-0094 section 6).
+export struct steering_note {
+  std::string note_id_;       ///< The identifier a new note gets, 1 to 128 bytes; ignored when the request already has a note.
+  std::string target_run_id_; ///< The run the note is for, 1 to 128 bytes.
+  std::string by_principal_;  ///< Who sent it, 1 to 128 bytes.
+  std::string request_key_;   ///< The request's idempotency key, 1 to 128 bytes.
+  std::string note_;          ///< 1 to 8192 bytes of UTF-8, with newlines and tabs allowed.
+};
+
+/// A note as stored.
+export struct stored_steering_note {
+  std::string   run_id_;     ///< The root run.
+  std::string   sha256_;     ///< The digest of the note's content, which leaves out its identifier.
+  std::int64_t  sent_at_ms_; ///< When it was first written.
+  steering_note content_;    ///< The note, with the identifier it holds.
+};
+
+/// Checks a gate: its name, summary and answers.
+/// @param value The gate.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(gate const& value) -> std::expected<void, error>;
+/// Checks a gate key: `phase-N.gate-M`, N and M whole numbers of up to 6 digits.
+/// @param key The key.
+/// @return Success, or `invalid_input`.
+export [[nodiscard]] auto validate_gate_key(std::string_view key) -> std::expected<void, error>;
+/// The canonical serialization of a gate: compact JSON with fixed key order. The digest is taken over it.
+/// @param value The gate.
+/// @return The text.
+export [[nodiscard]] auto canonical(gate const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`, in lowercase hexadecimal.
+/// @param value The gate.
+/// @return The digest.
+export [[nodiscard]] auto digest(gate const& value) -> std::string;
+/// The canonical serialization of an answer (all of it, including its identifiers).
+/// @param value The answer.
+/// @return The text.
+export [[nodiscard]] auto canonical(gate_answer const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The answer.
+/// @return The digest.
+export [[nodiscard]] auto digest(gate_answer const& value) -> std::string;
+/// The canonical serialization of a settlement.
+/// @param value The settlement.
+/// @return The text.
+export [[nodiscard]] auto canonical(gate_settlement const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The settlement.
+/// @return The digest.
+export [[nodiscard]] auto digest(gate_settlement const& value) -> std::string;
+/// The canonical serialization of a note's content: its target, sender, request key and text, not its identifier.
+/// @param value The note.
+/// @return The text.
+export [[nodiscard]] auto canonical(steering_note const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The note.
+/// @return The digest.
+export [[nodiscard]] auto digest(steering_note const& value) -> std::string;
+
+/// Records a gate under (@p run_id, @p gate_run_id, @p gate_key). The same digest again changes nothing; another digest
+/// is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opens the gate.
+/// @param gate_key The workflow's key for the gate.
+/// @param value The gate.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_gate(database& target, std::string_view run_id, std::string_view gate_run_id,
+                                   std::string_view gate_key, gate const& value) -> std::expected<put_result, error>;
+
+/// Records an answer attempt to a recorded gate. The decision must be one of the gate's answers; a gate that is not
+/// recorded is `invalid_input`. The same digest under the same `answer_id` changes nothing; another digest is
+/// `record_conflict`. Other answers to the same gate are not affected.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param value The answer.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id,
+                                          std::string_view gate_key, gate_answer const& value)
+    -> std::expected<put_result, error>;
+
+/// Records the outcome of a recorded gate: written once, and the same digest again changes nothing; another digest is
+/// `record_conflict`. A gate that is not recorded is `invalid_input`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param value The outcome.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_gate_settlement(database& target, std::string_view run_id, std::string_view gate_run_id,
+                                              std::string_view gate_key, gate_settlement const& value)
+    -> std::expected<put_result, error>;
+
+/// What a write of a steering note did.
+export struct note_result {
+  std::string note_id_; ///< The identifier of the note the request has: the new one, or the one found.
+  std::string sha256_;  ///< The digest of the note's content.
+  bool        created_; ///< `false` when the request already had this note.
+};
+
+/// Records a note under the root run @p run_id. When the principal's request key already has a note with the same
+/// content, nothing changes and the existing identifier comes back; with other content the write is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param value The note, with a candidate identifier.
+/// @return The identifier, digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_steering_note(database& target, std::string_view run_id, steering_note const& value)
+    -> std::expected<note_result, error>;
+
+/// Reads a gate. A store without the table has nothing recorded.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @return The gate, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_gate(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                   std::string_view gate_key) -> std::expected<std::optional<stored_gate>, error>;
+/// Lists the gates of a root run, oldest first.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The gates, or `storage`.
+export [[nodiscard]] auto list_gates(database& source, std::string_view run_id) -> std::expected<std::vector<stored_gate>, error>;
+/// Reads one answer attempt.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param answer_id The attempt.
+/// @return The answer, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_gate_answer(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                          std::string_view gate_key, std::string_view answer_id)
+    -> std::expected<std::optional<stored_gate_answer>, error>;
+/// Lists the answer attempts of one gate, oldest first.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @return The answers, or `storage`.
+export [[nodiscard]] auto list_gate_answers(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                            std::string_view gate_key) -> std::expected<std::vector<stored_gate_answer>, error>;
+/// Reads the outcome of a gate.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @return The settlement, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_gate_settlement(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                              std::string_view gate_key)
+    -> std::expected<std::optional<stored_gate_settlement>, error>;
+/// Lists the outcomes of a root run's gates, oldest first.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The settlements, or `storage`.
+export [[nodiscard]] auto list_gate_settlements(database& source, std::string_view run_id)
+    -> std::expected<std::vector<stored_gate_settlement>, error>;
+/// Reads a note by its identifier.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param note_id The identifier.
+/// @return The note, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_steering_note(database& source, std::string_view run_id, std::string_view note_id)
+    -> std::expected<std::optional<stored_steering_note>, error>;
+/// Lists the notes of a root run, oldest first.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The notes, or `storage`.
+export [[nodiscard]] auto list_steering_notes(database& source, std::string_view run_id)
+    -> std::expected<std::vector<stored_steering_note>, error>;
 
 namespace detail {
 /// The embedded scripts, defined in a generated unit.

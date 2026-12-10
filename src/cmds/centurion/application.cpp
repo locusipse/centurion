@@ -48,6 +48,21 @@ auto resolve_database(std::span<char const* const> argv) -> std::string {
   return environment != nullptr && *environment != '\0' ? std::string{environment} : defaults.database_file_;
 }
 
+auto command_word(std::span<char const* const> argv) -> std::string_view {
+  for (std::size_t index = 1; index < argv.size(); ++index) {
+    auto const word = std::string_view{argv[index]};
+    if (word == "--") {
+      break;
+    }
+    if (word == "--database" || word == "--principal") {
+      ++index;
+    } else if (!word.starts_with('-')) {
+      return word;
+    }
+  }
+  return {};
+}
+
 auto version() -> std::string_view {
   return CENTURION_VERSION;
 }

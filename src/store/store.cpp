@@ -1,5 +1,6 @@
 /// @file
-/// @brief Centurion's store: location, migration, the plan record (ADR-0093).
+/// @brief Centurion's store: location, migration, identity, the plan record (ADR-0093) and the gate and steering records
+/// (ADR-0094).
 module;
 
 #include <sqlite3.h>
@@ -251,6 +252,220 @@ auto read_paths(std::string_view text) -> std::expected<std::vector<std::string>
   return string_list(document->root());
 }
 
+auto now_ms() -> std::int64_t {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+/// Why @p text is not 1..max bytes of UTF-8 without control characters; the caller's identifiers, keys and names.
+auto token_problem(std::string_view text, std::size_t max) -> std::optional<std::string> {
+  if (text.empty() || text.size() > max || !sqlite::valid_utf8(text)) {
+    return std::format("must be 1 to {} bytes of UTF-8", max);
+  }
+  auto const control = [](char c) { return static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) == 0x7f; };
+  if (std::ranges::any_of(text, control)) {
+    return "must not hold a control character";
+  }
+  return std::nullopt;
+}
+
+auto name_problem(std::string_view text) -> std::optional<std::string> {
+  auto const allowed = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+  };
+  if (text.empty() || text.size() > 64 || !std::ranges::all_of(text, allowed)) {
+    return "must be 1 to 64 characters of a-z, 0-9, '.', '_' and '-'";
+  }
+  return std::nullopt;
+}
+
+auto table_missing(sqlite3* connection, std::string_view table) -> std::expected<bool, error> {
+  sqlite::statement statement;
+  auto const        arguments = std::array<argument, 1>{table};
+  if (auto prepared = prepare(connection, statement, "select 1 from sqlite_master where type = 'table' and name = ?1", arguments,
+                              "look for a table");
+      !prepared) {
+    return std::unexpected(storage(prepared.error()));
+  }
+  auto const code = sqlite3_step(statement.get());
+  if (code == SQLITE_ROW) {
+    return false;
+  }
+  if (code != SQLITE_DONE) {
+    return std::unexpected(storage(sqlite::sqlite_error(connection, "look for a table")));
+  }
+  return true;
+}
+
+auto handle_of(database& target) -> std::expected<sqlite3*, error> {
+  auto* const connection = target.native_handle();
+  if (connection == nullptr) {
+    return std::unexpected(error(error_code::store_unavailable, "the store is closed"));
+  }
+  return connection;
+}
+
+/// Runs a query and maps each row; the first column of a `select` is column 0.
+template <typename Row, typename Map>
+auto query_rows(sqlite3* connection, std::string_view sql, std::initializer_list<argument> arguments, std::string_view context,
+                Map&& map) -> std::expected<std::vector<Row>, error> {
+  sqlite::statement statement;
+  if (auto prepared =
+          prepare(connection, statement, sql, std::span<argument const>{arguments.begin(), arguments.size()}, context);
+      !prepared) {
+    return std::unexpected(storage(prepared.error()));
+  }
+  std::vector<Row> rows;
+  for (auto code = sqlite3_step(statement.get()); code != SQLITE_DONE; code = sqlite3_step(statement.get())) {
+    if (code != SQLITE_ROW) {
+      return std::unexpected(storage(sqlite::sqlite_error(connection, context)));
+    }
+    auto row = map(statement.get());
+    if (!row) {
+      return std::unexpected(std::move(row.error()));
+    }
+    rows.push_back(std::move(*row));
+  }
+  return rows;
+}
+
+/// Like `query_rows`, for a table a store written before it existed lacks: such a table has no rows.
+template <typename Row, typename Map>
+auto query_rows_in(sqlite3* connection, std::string_view table, std::string_view sql, std::initializer_list<argument> arguments,
+                   std::string_view context, Map&& map) -> std::expected<std::vector<Row>, error> {
+  auto const absent = table_missing(connection, table);
+  if (!absent) {
+    return std::unexpected(absent.error());
+  }
+  if (*absent) {
+    return std::vector<Row>{};
+  }
+  return query_rows<Row>(connection, sql, arguments, context, std::forward<Map>(map));
+}
+
+template <typename Row> auto first_of(std::expected<std::vector<Row>, error> rows) -> std::expected<std::optional<Row>, error> {
+  if (!rows) {
+    return std::unexpected(std::move(rows.error()));
+  }
+  if (rows->empty()) {
+    return std::optional<Row>{};
+  }
+  return std::optional<Row>{std::move(rows->front())};
+}
+
+auto text_row(sqlite3_stmt* row) -> std::expected<std::string, error> {
+  return column_text(row, 0);
+}
+
+/// The digest stored in the row @p sql selects, if there is one.
+auto find_digest(sqlite3* connection, std::string_view sql, std::initializer_list<argument> arguments, std::string_view context)
+    -> std::expected<std::optional<std::string>, error> {
+  return first_of(query_rows<std::string>(connection, sql, arguments, context, text_row));
+}
+
+auto string_list_text(std::vector<std::string> const& list) -> std::string {
+  json::writer out;
+  out.begin_array();
+  for (auto const& item : list) {
+    out.value(std::string_view{item});
+  }
+  out.end_array();
+  return text_of(out);
+}
+
+auto answers_of(std::string_view text) -> std::expected<std::vector<std::string>, error> {
+  auto document = json::document::parse(text);
+  if (!document) {
+    return std::unexpected(error(error_code::storage, "a stored answers list is not JSON"));
+  }
+  return string_list(document->root());
+}
+
+auto gate_key_problem(std::string_view key) -> std::optional<std::string> {
+  auto const numbered = [](std::string_view digits) {
+    return !digits.empty() && digits.size() <= 6 && std::ranges::all_of(digits, [](char c) { return c >= '0' && c <= '9'; });
+  };
+  constexpr auto phase = std::string_view{"phase-"};
+  constexpr auto gate  = std::string_view{".gate-"};
+  if (key.starts_with(phase)) {
+    auto const rest = key.substr(phase.size());
+    auto const dot  = rest.find(gate);
+    if (dot != std::string_view::npos && numbered(rest.substr(0, dot)) && numbered(rest.substr(dot + gate.size()))) {
+      return std::nullopt;
+    }
+  }
+  return "must be phase-N.gate-M with whole numbers of up to 6 digits";
+}
+
+/// The checks every gate-keyed write makes on its identity.
+auto check_gate_identity(std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key)
+    -> std::expected<void, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("run id {}", *problem)));
+  }
+  if (auto problem = token_problem(gate_run_id, max_identifier_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("gate run id {}", *problem)));
+  }
+  if (auto problem = gate_key_problem(gate_key)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("gate key {}", *problem)));
+  }
+  return {};
+}
+
+auto conflict(std::string_view what, std::string_view where) -> std::unexpected<error> {
+  return std::unexpected(
+      error(error_code::record_conflict, std::format("{} of {} is already recorded with different content", what, where)));
+}
+
+auto digest_of(std::string_view text) -> std::string {
+  return engine::crypto::sha256_hex(text);
+}
+
+/// The versions the migrator knows and whether each is applied, read without creating the version table.
+auto read_versions(database& target) -> std::expected<std::vector<sqlite::migration_status>, error> {
+  static auto const set = sqlite::migrator::from_files(detail::embedded_migration_files(), "centurion store migrations",
+                                                       std::string{migrations_table});
+  if (!set) {
+    return std::unexpected(from_migrator(set.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto const absent = table_missing(*connection, migrations_table);
+  if (!absent) {
+    return std::unexpected(absent.error());
+  }
+  if (*absent) {
+    // Nothing is applied. The migrator would create the version table to say so; a reader does not.
+    auto none = std::vector<sqlite::migration_status>{};
+    for (auto const& file : detail::embedded_migration_files()) {
+      if (file.name_.ends_with(".up.sql")) {
+        none.push_back(sqlite::migration_status{.version_ = 0, .description_ = std::string{file.name_}, .applied_ = false});
+      }
+    }
+    return none;
+  }
+  auto status = set->status(target);
+  if (!status) {
+    return std::unexpected(from_migrator(status.error()));
+  }
+  return std::move(*status);
+}
+
+/// The engine database the store names, empty when it names none (the table or the row is missing).
+auto stored_identity(sqlite3* connection) -> std::expected<std::string, error> {
+  auto rows = query_rows_in<std::string>(connection, "store_identity", "select engine_database from store_identity where id = 1",
+                                         {}, "read the store's identity", text_row);
+  if (!rows) {
+    return std::unexpected(std::move(rows.error()));
+  }
+  return rows->empty() ? std::string{} : rows->front();
+}
+
+auto mismatch(std::string_view stored, std::string_view wanted) -> std::string {
+  return std::format("the store belongs to the engine database {}, not {}", stored, wanted);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -309,25 +524,83 @@ auto migrate(database& target) -> std::expected<void, error> {
   return {};
 }
 
-auto open_writer(std::filesystem::path const& path) -> std::expected<database, error> {
-  auto const descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-  if (descriptor >= 0) {
-    ::close(descriptor);
-  } else if (errno != EEXIST) {
-    return std::unexpected(
-        error(error_code::store_unavailable, std::format("cannot create the store {}: {}", path.string(), std::strerror(errno))));
+auto identity_of(std::filesystem::path const& engine_database) -> std::string {
+  auto const text = engine_database.string();
+  if (text.empty()) {
+    return ":memory:";
+  }
+  if (text == ":memory:" || text.starts_with("file:")) {
+    return text;
+  }
+  auto failure  = std::error_code{};
+  auto resolved = std::filesystem::weakly_canonical(std::filesystem::absolute(engine_database), failure);
+  return (failure ? absolute_path(engine_database) : resolved).string();
+}
+
+auto open_writer(std::filesystem::path const& path, std::string_view identity, migration_mode mode)
+    -> std::expected<database, error> {
+  if (auto problem = token_problem(identity, 4096)) {
+    return invalid(std::format("identity {}", *problem));
+  }
+  if (mode == migration_mode::require) {
+    auto failure = std::error_code{};
+    if (!std::filesystem::exists(path, failure) && !failure) {
+      return std::unexpected(error(
+          error_code::migration_required,
+          std::format("the store {} does not exist and a daemon serves the database: restart centurion serve", path.string())));
+    }
+  } else {
+    auto const descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (descriptor >= 0) {
+      ::close(descriptor);
+    } else if (errno != EEXIST) {
+      return std::unexpected(error(error_code::store_unavailable,
+                                   std::format("cannot create the store {}: {}", path.string(), std::strerror(errno))));
+    }
   }
   auto opened = open_connection(sqlite::options{.path_ = path, .create_ = true});
   if (!opened) {
     return std::unexpected(error(error_code::store_unavailable, std::string{opened.error().message()}));
   }
-  if (auto migrated = migrate(*opened); !migrated) {
-    return std::unexpected(std::move(migrated.error()));
+  auto* const connection = opened->native_handle();
+  // A store that names another engine database is refused before anything changes in it.
+  auto before = stored_identity(connection);
+  if (!before) {
+    return std::unexpected(std::move(before.error()));
+  }
+  if (!before->empty() && *before != identity) {
+    return std::unexpected(error(error_code::store_mismatch, mismatch(*before, identity)));
+  }
+  if (mode == migration_mode::apply) {
+    if (auto migrated = migrate(*opened); !migrated) {
+      return std::unexpected(std::move(migrated.error()));
+    }
+  } else {
+    auto versions = read_versions(*opened);
+    if (!versions) {
+      return std::unexpected(std::move(versions.error()));
+    }
+    if (std::ranges::any_of(*versions, [](auto const& version) { return !version.applied_; })) {
+      return std::unexpected(error(error_code::migration_required,
+                                   "the store is not at this version and a daemon serves the database: restart centurion serve"));
+    }
+  }
+  if (auto inserted = execute(connection, "insert or ignore into store_identity (id, engine_database) values (1, ?1)", {identity},
+                              "record the store's identity");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  auto after = stored_identity(connection);
+  if (!after) {
+    return std::unexpected(std::move(after.error()));
+  }
+  if (*after != identity) {
+    return std::unexpected(error(error_code::store_mismatch, mismatch(*after, identity)));
   }
   return std::move(*opened);
 }
 
-auto open_reader(std::filesystem::path const& path) -> std::expected<std::optional<database>, error> {
+auto open_reader(std::filesystem::path const& path, std::string_view identity) -> std::expected<std::optional<reader>, error> {
   auto       failure = std::error_code{};
   auto const exists  = std::filesystem::exists(path, failure);
   if (failure) {
@@ -335,16 +608,25 @@ auto open_reader(std::filesystem::path const& path) -> std::expected<std::option
         error(error_code::store_unavailable, std::format("cannot look for the store {}: {}", path.string(), failure.message())));
   }
   if (!exists) {
-    return std::optional<database>{};
+    return std::optional<reader>{};
   }
   auto opened = open_connection(sqlite::options{.path_ = path, .create_ = false});
   if (!opened) {
     return std::unexpected(error(error_code::store_unavailable, std::string{opened.error().message()}));
   }
-  if (auto migrated = migrate(*opened); !migrated) {
-    return std::unexpected(std::move(migrated.error()));
+  // The versions are read for one purpose: a store with a migration this binary does not know is not read.
+  if (auto versions = read_versions(*opened); !versions) {
+    return std::unexpected(std::move(versions.error()));
   }
-  return std::optional<database>{std::move(*opened)};
+  auto found  = reader{.connection_ = std::move(*opened), .warning_ = {}};
+  auto stored = stored_identity(found.connection_.native_handle());
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (!stored->empty() && *stored != identity) {
+    found.warning_ = mismatch(*stored, identity);
+  }
+  return std::optional<reader>{std::move(found)};
 }
 
 // ---------------------------------------------------------------------------
@@ -519,6 +801,12 @@ auto get_plan(database& source, std::string_view run_id, std::optional<std::int6
   if (connection == nullptr) {
     return std::unexpected(error(error_code::store_unavailable, "the store is closed"));
   }
+  // A store that no writer has migrated has no table: nothing is recorded.
+  if (auto const absent = table_missing(connection, "plans"); !absent) {
+    return std::unexpected(absent.error());
+  } else if (*absent) {
+    return std::optional<stored_plan>{};
+  }
   stored_plan found;
   {
     sqlite::statement statement;
@@ -579,6 +867,554 @@ auto get_plan(database& source, std::string_view run_id, std::optional<std::int6
     }
   }
   return std::optional<stored_plan>{std::move(found)};
+}
+
+// ---------------------------------------------------------------------------
+// The gate and steering records (ADR-0094)
+
+auto validate(gate const& value) -> std::expected<void, error> {
+  if (auto problem = name_problem(value.name_)) {
+    return invalid(std::format("name {}", *problem));
+  }
+  if (auto problem = text_problem(value.summary_, max_gate_summary_bytes, true)) {
+    return invalid(std::format("summary {}", *problem));
+  }
+  if (value.answers_.empty() || value.answers_.size() > max_gate_answers) {
+    return invalid(std::format("answers must be 1 to {} decisions", max_gate_answers));
+  }
+  std::set<std::string_view> seen;
+  for (auto const& answer : value.answers_) {
+    if (auto problem = id_problem(answer)) {
+      return invalid(std::format("answers {}", *problem));
+    }
+    if (!seen.insert(answer).second) {
+      return invalid(std::format("answers repeat {}", answer));
+    }
+  }
+  return {};
+}
+
+auto validate_gate_key(std::string_view key) -> std::expected<void, error> {
+  if (auto problem = gate_key_problem(key)) {
+    return invalid(std::format("gate key {}", *problem));
+  }
+  return {};
+}
+
+auto canonical(gate const& value) -> std::string {
+  json::writer out;
+  out.begin_object().key("name").value(std::string_view{value.name_}).key("summary").value(std::string_view{value.summary_});
+  out.key("answers").begin_array();
+  for (auto const& answer : value.answers_) {
+    out.value(std::string_view{answer});
+  }
+  out.end_array().end_object();
+  return text_of(out);
+}
+
+auto digest(gate const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+auto canonical(gate_answer const& value) -> std::string {
+  json::writer out;
+  out.begin_object()
+      .key("answer_id")
+      .value(std::string_view{value.answer_id_})
+      .key("interaction_id")
+      .value(std::string_view{value.interaction_id_})
+      .key("decision")
+      .value(std::string_view{value.decision_})
+      .key("reason")
+      .value(std::string_view{value.reason_})
+      .key("by")
+      .value(std::string_view{value.by_principal_})
+      .end_object();
+  return text_of(out);
+}
+
+auto digest(gate_answer const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+auto canonical(gate_settlement const& value) -> std::string {
+  json::writer out;
+  out.begin_object().key("answer_id");
+  if (value.answer_id_) {
+    out.value(std::string_view{*value.answer_id_});
+  } else {
+    out.null();
+  }
+  out.key("decision").value(std::string_view{value.decision_}).end_object();
+  return text_of(out);
+}
+
+auto digest(gate_settlement const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+auto canonical(steering_note const& value) -> std::string {
+  json::writer out;
+  out.begin_object()
+      .key("target")
+      .value(std::string_view{value.target_run_id_})
+      .key("by")
+      .value(std::string_view{value.by_principal_})
+      .key("key")
+      .value(std::string_view{value.request_key_})
+      .key("note")
+      .value(std::string_view{value.note_})
+      .end_object();
+  return text_of(out);
+}
+
+auto digest(steering_note const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+namespace {
+
+auto gate_where(std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key) -> std::string {
+  return std::format("gate {} of run {} (opened by {})", gate_key, run_id, gate_run_id);
+}
+
+constexpr auto gate_columns =
+    std::string_view{"run_id, gate_run_id, gate_key, name, summary, answers_json, opened_at_ms, sha256"};
+
+auto stored_gate_of(sqlite3_stmt* row) -> std::expected<stored_gate, error> {
+  auto answers = answers_of(column_text(row, 5));
+  if (!answers) {
+    return std::unexpected(std::move(answers.error()));
+  }
+  return stored_gate{.run_id_       = column_text(row, 0),
+                     .gate_run_id_  = column_text(row, 1),
+                     .gate_key_     = column_text(row, 2),
+                     .sha256_       = column_text(row, 7),
+                     .opened_at_ms_ = sqlite3_column_int64(row, 6),
+                     .content_ =
+                         gate{.name_ = column_text(row, 3), .summary_ = column_text(row, 4), .answers_ = std::move(*answers)}};
+}
+
+constexpr auto answer_columns = std::string_view{
+    "run_id, gate_run_id, gate_key, answer_id, interaction_id, decision, reason, by_principal, answered_at_ms, sha256"};
+
+auto stored_answer_of(sqlite3_stmt* row) -> std::expected<stored_gate_answer, error> {
+  return stored_gate_answer{.run_id_         = column_text(row, 0),
+                            .gate_run_id_    = column_text(row, 1),
+                            .gate_key_       = column_text(row, 2),
+                            .sha256_         = column_text(row, 9),
+                            .answered_at_ms_ = sqlite3_column_int64(row, 8),
+                            .content_        = gate_answer{.answer_id_      = column_text(row, 3),
+                                                           .interaction_id_ = column_text(row, 4),
+                                                           .decision_       = column_text(row, 5),
+                                                           .reason_         = column_text(row, 6),
+                                                           .by_principal_   = column_text(row, 7)}};
+}
+
+constexpr auto settlement_columns = std::string_view{"run_id, gate_run_id, gate_key, answer_id, decision, settled_at_ms, sha256"};
+
+auto stored_settlement_of(sqlite3_stmt* row) -> std::expected<stored_gate_settlement, error> {
+  auto settlement = gate_settlement{.answer_id_ = std::nullopt, .decision_ = column_text(row, 4)};
+  if (sqlite3_column_type(row, 3) != SQLITE_NULL) {
+    settlement.answer_id_ = column_text(row, 3);
+  }
+  return stored_gate_settlement{.run_id_        = column_text(row, 0),
+                                .gate_run_id_   = column_text(row, 1),
+                                .gate_key_      = column_text(row, 2),
+                                .sha256_        = column_text(row, 6),
+                                .settled_at_ms_ = sqlite3_column_int64(row, 5),
+                                .content_       = std::move(settlement)};
+}
+
+constexpr auto note_columns =
+    std::string_view{"run_id, note_id, target_run_id, request_key, by_principal, note, sent_at_ms, sha256"};
+
+auto stored_note_of(sqlite3_stmt* row) -> std::expected<stored_steering_note, error> {
+  return stored_steering_note{.run_id_     = column_text(row, 0),
+                              .sha256_     = column_text(row, 7),
+                              .sent_at_ms_ = sqlite3_column_int64(row, 6),
+                              .content_    = steering_note{.note_id_       = column_text(row, 1),
+                                                           .target_run_id_ = column_text(row, 2),
+                                                           .by_principal_  = column_text(row, 4),
+                                                           .request_key_   = column_text(row, 3),
+                                                           .note_          = column_text(row, 5)}};
+}
+
+auto begin_write(sqlite::writer_transaction& transaction, std::string_view context) -> std::expected<void, error> {
+  if (auto begun = transaction.begin(context); !begun) {
+    return std::unexpected(storage(begun.error()));
+  }
+  return {};
+}
+
+auto commit_write(sqlite::writer_transaction& transaction, std::string_view context) -> std::expected<void, error> {
+  if (auto committed = transaction.commit(context); !committed) {
+    return std::unexpected(storage(committed.error()));
+  }
+  return {};
+}
+
+/// Whether a gate is recorded.
+auto gate_recorded(sqlite3* connection, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key)
+    -> std::expected<bool, error> {
+  auto found = find_digest(connection, "select sha256 from gates where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
+                           {run_id, gate_run_id, gate_key}, "look for the gate");
+  if (!found) {
+    return std::unexpected(std::move(found.error()));
+  }
+  return found->has_value();
+}
+
+} // namespace
+
+auto put_gate(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+              gate const& value) -> std::expected<put_result, error> {
+  if (auto checked = check_gate_identity(run_id, gate_run_id, gate_key); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a gate"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto stored = find_digest(*connection, "select sha256 from gates where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
+                            {run_id, gate_run_id, gate_key}, "look for the gate");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict("the gate", gate_where(run_id, gate_run_id, gate_key));
+  }
+  auto const answers = string_list_text(value.answers_);
+  if (auto inserted = execute(*connection,
+                              "insert into gates (run_id, gate_run_id, gate_key, name, summary, answers_json, opened_at_ms, "
+                              "sha256) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                              {run_id, gate_run_id, gate_key, std::string_view{value.name_}, std::string_view{value.summary_},
+                               std::string_view{answers}, now_ms(), std::string_view{sha256}},
+                              "record a gate");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a gate"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto put_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                     gate_answer const& value) -> std::expected<put_result, error> {
+  if (auto checked = check_gate_identity(run_id, gate_run_id, gate_key); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto problem = token_problem(value.answer_id_, max_identifier_bytes)) {
+    return invalid(std::format("answer id {}", *problem));
+  }
+  if (auto problem = token_problem(value.interaction_id_, max_identifier_bytes)) {
+    return invalid(std::format("interaction id {}", *problem));
+  }
+  if (auto problem = id_problem(value.decision_)) {
+    return invalid(std::format("decision {}", *problem));
+  }
+  if (!value.reason_.empty()) {
+    if (auto problem = text_problem(value.reason_, max_reason_bytes, true)) {
+      return invalid(std::format("reason {}", *problem));
+    }
+  }
+  if (auto problem = token_problem(value.by_principal_, max_identifier_bytes)) {
+    return invalid(std::format("principal {}", *problem));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a gate answer"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto accepted = query_rows<std::vector<std::string>>(
+      *connection, "select answers_json from gates where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
+      {run_id, gate_run_id, gate_key}, "look for the gate", [](sqlite3_stmt* row) { return answers_of(column_text(row, 0)); });
+  if (!accepted) {
+    return std::unexpected(std::move(accepted.error()));
+  }
+  if (accepted->empty()) {
+    return invalid(std::format("{} is not recorded", gate_where(run_id, gate_run_id, gate_key)));
+  }
+  if (!std::ranges::contains(accepted->front(), value.decision_)) {
+    return invalid(std::format("decision {} is not one the gate accepts", value.decision_));
+  }
+  auto stored = find_digest(*connection,
+                            "select sha256 from gate_answers where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3 and "
+                            "answer_id = ?4",
+                            {run_id, gate_run_id, gate_key, std::string_view{value.answer_id_}}, "look for the answer");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict(std::format("answer {}", value.answer_id_), gate_where(run_id, gate_run_id, gate_key));
+  }
+  if (auto inserted =
+          execute(*connection,
+                  "insert into gate_answers (run_id, gate_run_id, gate_key, answer_id, interaction_id, decision, "
+                  "reason, by_principal, answered_at_ms, sha256) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                  {run_id, gate_run_id, gate_key, std::string_view{value.answer_id_}, std::string_view{value.interaction_id_},
+                   std::string_view{value.decision_}, std::string_view{value.reason_}, std::string_view{value.by_principal_},
+                   now_ms(), std::string_view{sha256}},
+                  "record a gate answer");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a gate answer"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto put_gate_settlement(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                         gate_settlement const& value) -> std::expected<put_result, error> {
+  if (auto checked = check_gate_identity(run_id, gate_run_id, gate_key); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto problem = id_problem(value.decision_)) {
+    return invalid(std::format("decision {}", *problem));
+  }
+  if (value.answer_id_) {
+    if (auto problem = token_problem(*value.answer_id_, max_identifier_bytes)) {
+      return invalid(std::format("answer id {}", *problem));
+    }
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a gate settlement"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto recorded = gate_recorded(*connection, run_id, gate_run_id, gate_key);
+  if (!recorded) {
+    return std::unexpected(std::move(recorded.error()));
+  }
+  if (!*recorded) {
+    return invalid(std::format("{} is not recorded", gate_where(run_id, gate_run_id, gate_key)));
+  }
+  auto stored =
+      find_digest(*connection, "select sha256 from gate_settlements where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
+                  {run_id, gate_run_id, gate_key}, "look for the settlement");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict("the settlement", gate_where(run_id, gate_run_id, gate_key));
+  }
+  // The answer identifier may be null, which an argument list cannot say, so it is bound after the others.
+  sqlite::statement insert;
+  if (auto prepared = prepare(*connection, insert,
+                              "insert into gate_settlements (run_id, gate_run_id, gate_key, decision, settled_at_ms, sha256, "
+                              "answer_id) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                              std::array<argument, 6>{run_id, gate_run_id, gate_key, std::string_view{value.decision_}, now_ms(),
+                                                      std::string_view{sha256}},
+                              "record a gate settlement");
+      !prepared) {
+    return std::unexpected(storage(prepared.error()));
+  }
+  if (value.answer_id_) {
+    if (auto bound = sqlite::bind_text(*connection, insert.get(), 7, *value.answer_id_, "record a gate settlement"); !bound) {
+      return std::unexpected(storage(bound.error()));
+    }
+  } else if (sqlite3_bind_null(insert.get(), 7) != SQLITE_OK) {
+    return std::unexpected(storage(sqlite::sqlite_error(*connection, "record a gate settlement")));
+  }
+  if (sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(storage(sqlite::constraint_error(*connection, "record a gate settlement")));
+  }
+  if (auto committed = commit_write(transaction, "record a gate settlement"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto put_steering_note(database& target, std::string_view run_id, steering_note const& value)
+    -> std::expected<note_result, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return invalid(std::format("run id {}", *problem));
+  }
+  if (auto problem = token_problem(value.note_id_, max_identifier_bytes)) {
+    return invalid(std::format("note id {}", *problem));
+  }
+  if (auto problem = token_problem(value.target_run_id_, max_identifier_bytes)) {
+    return invalid(std::format("target run id {}", *problem));
+  }
+  if (auto problem = token_problem(value.by_principal_, max_identifier_bytes)) {
+    return invalid(std::format("principal {}", *problem));
+  }
+  if (auto problem = token_problem(value.request_key_, max_identifier_bytes)) {
+    return invalid(std::format("request key {}", *problem));
+  }
+  if (auto problem = text_problem(value.note_, max_note_bytes, true)) {
+    return invalid(std::format("note {}", *problem));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a steering note"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  struct found {
+    std::string note_id_;
+    std::string sha256_;
+  };
+  auto existing = query_rows<found>(
+      *connection, "select note_id, sha256 from steering_notes where run_id = ?1 and by_principal = ?2 and request_key = ?3",
+      {run_id, std::string_view{value.by_principal_}, std::string_view{value.request_key_}}, "look for the note",
+      [](sqlite3_stmt* row) -> std::expected<found, error> { return found{column_text(row, 0), column_text(row, 1)}; });
+  if (!existing) {
+    return std::unexpected(std::move(existing.error()));
+  }
+  if (!existing->empty()) {
+    auto& row = existing->front();
+    if (row.sha256_ == sha256) {
+      return note_result{.note_id_ = std::move(row.note_id_), .sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict(std::format("request {}", value.request_key_), std::format("run {}", run_id));
+  }
+  if (auto inserted = execute(*connection,
+                              "insert into steering_notes (run_id, note_id, target_run_id, request_key, by_principal, note, "
+                              "sent_at_ms, sha256) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                              {run_id, std::string_view{value.note_id_}, std::string_view{value.target_run_id_},
+                               std::string_view{value.request_key_}, std::string_view{value.by_principal_},
+                               std::string_view{value.note_}, now_ms(), std::string_view{sha256}},
+                              "record a steering note");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a steering note"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return note_result{.note_id_ = value.note_id_, .sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto get_gate(database& source, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key)
+    -> std::expected<std::optional<stored_gate>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<stored_gate>(
+      *connection, "gates",
+      std::format("select {} from gates where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3", gate_columns),
+      {run_id, gate_run_id, gate_key}, "read a gate", stored_gate_of));
+}
+
+auto list_gates(database& source, std::string_view run_id) -> std::expected<std::vector<stored_gate>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<stored_gate>(
+      *connection, "gates",
+      std::format("select {} from gates where run_id = ?1 order by opened_at_ms, gate_run_id, gate_key", gate_columns), {run_id},
+      "list gates", stored_gate_of);
+}
+
+auto get_gate_answer(database& source, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                     std::string_view answer_id) -> std::expected<std::optional<stored_gate_answer>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<stored_gate_answer>(
+      *connection, "gate_answers",
+      std::format("select {} from gate_answers where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3 and answer_id = ?4",
+                  answer_columns),
+      {run_id, gate_run_id, gate_key, answer_id}, "read a gate answer", stored_answer_of));
+}
+
+auto list_gate_answers(database& source, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key)
+    -> std::expected<std::vector<stored_gate_answer>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<stored_gate_answer>(
+      *connection, "gate_answers",
+      std::format("select {} from gate_answers where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3 order by "
+                  "answered_at_ms, answer_id",
+                  answer_columns),
+      {run_id, gate_run_id, gate_key}, "list gate answers", stored_answer_of);
+}
+
+auto get_gate_settlement(database& source, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key)
+    -> std::expected<std::optional<stored_gate_settlement>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<stored_gate_settlement>(
+      *connection, "gate_settlements",
+      std::format("select {} from gate_settlements where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3", settlement_columns),
+      {run_id, gate_run_id, gate_key}, "read a gate settlement", stored_settlement_of));
+}
+
+auto list_gate_settlements(database& source, std::string_view run_id)
+    -> std::expected<std::vector<stored_gate_settlement>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<stored_gate_settlement>(
+      *connection, "gate_settlements",
+      std::format("select {} from gate_settlements where run_id = ?1 order by settled_at_ms, gate_run_id, gate_key",
+                  settlement_columns),
+      {run_id}, "list gate settlements", stored_settlement_of);
+}
+
+auto get_steering_note(database& source, std::string_view run_id, std::string_view note_id)
+    -> std::expected<std::optional<stored_steering_note>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<stored_steering_note>(
+      *connection, "steering_notes",
+      std::format("select {} from steering_notes where run_id = ?1 and note_id = ?2", note_columns), {run_id, note_id},
+      "read a steering note", stored_note_of));
+}
+
+auto list_steering_notes(database& source, std::string_view run_id) -> std::expected<std::vector<stored_steering_note>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<stored_steering_note>(
+      *connection, "steering_notes",
+      std::format("select {} from steering_notes where run_id = ?1 order by sent_at_ms, note_id", note_columns), {run_id},
+      "list steering notes", stored_note_of);
 }
 
 } // namespace centurion::store

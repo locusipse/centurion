@@ -11,6 +11,7 @@ import std;
 import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.runtime;
+import centurion.store;
 
 namespace centurion::cmd::centurion {
 
@@ -25,6 +26,12 @@ export inline engine::commands::global_defaults const defaults{
 /// @param argv The command line, including the program name.
 /// @return The database path as given, not made absolute.
 export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) -> std::string;
+
+/// The first word of a command line that names a command: the first word after the program name that is not an option, a
+/// value of `--database` or `--principal`, or the `--` that ends them. `serve` is the command that serves a database.
+/// @param argv The command line, including the program name.
+/// @return The word, a view into @p argv, or empty when there is none.
+export [[nodiscard]] auto command_word(std::span<char const* const> argv) -> std::string_view;
 
 /// Returns Centurion's release version.
 /// @return `major.minor.patch`, from the top-level `project(VERSION)`.
@@ -90,6 +97,21 @@ auto delivery_start(engine::cli::arguments const& args, engine::commands::contex
 /// @return 0, 1 when no store is configured or nothing is recorded, 2 for a bad `--revision` or a store written by a
 ///         newer Centurion.
 auto plan_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Opens Centurion's store for writing on behalf of a command (ADR-0094 section 0). The command migrates the store only when
+/// no daemon serves the database; otherwise it requires the store to be at this binary's version and fails
+/// `migration_required` ("restart centurion serve") when it is not. A store that belongs to another engine database is
+/// `store_mismatch`.
+/// @param engine_database The engine database the command line selects.
+/// @return The connection, or the store's error; `store_unavailable` when no store is configured.
+export [[nodiscard]] auto open_store_writer(std::filesystem::path const& engine_database)
+    -> std::expected<store::database, store::error>;
+
+/// The exit code a store failure gives a command: 2 for a store the command may not use (written by a newer Centurion, of
+/// another engine database, or not migrated under a daemon), 1 otherwise.
+/// @param failure The store's error.
+/// @return The exit code.
+export [[nodiscard]] auto store_exit_code(store::error const& failure) -> engine::commands::exit_code;
 
 /// Builds the command tree.
 /// @param base The runtime composition every command starts from: Centurion's activity registry and worker identity

@@ -553,6 +553,15 @@ tables are in [architecture](architecture.md#centurions-store).
   location from the options and `CENTURION_STORE`, `:memory:`, every refusal of
   origin, grant and input, and a run without the grant. The command-tree tests
   check that the database `main` resolves is the one `bind` gives a handler.
+- **Store discipline** ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md)
+  section 0, proposed). The host's calls migrate the store and record the
+  engine database's identity in it; a call against a store of another engine
+  database fails `store_mismatch`, which is not retryable. `centurion serve`
+  brings the store to this version when it starts. A command that writes the
+  store (`open_store_writer`) migrates it only when no daemon serves the
+  database, and under a daemon exits 2 with "restart centurion serve" when the
+  store is not at this version. Tests: `src/store/store.t.cpp` and
+  `src/cmds/centurion/store_access.t.cpp`.
 
 ### Plan show
 
@@ -565,7 +574,7 @@ root run's identifier, the one the store keys its rows by.
   `$CENTURION_STORE`, else the file beside the database that `--database` or
   `$CENTURION_DATABASE` names (see [the centurion command](#the-centurion-command)), through the store's reader. It never opens the engine's
   database and never contacts a daemon, so it answers the same with
-  `centurion serve` running or stopped, and it creates no file. Without
+  `centurion serve` running or stopped, and it creates and changes no file. Without
   `--revision` it shows the latest revision; `N` is a whole number from 1.
 - **Text.** The revision, the run, the time and the writing run, the digest, the
   summary, then each step in position order: id, title, commit message, paths,
@@ -582,9 +591,12 @@ root run's identifier, the one the store keys its rows by.
   configured` for an in-memory database with no `CENTURION_STORE`; 1 when the
   file cannot be opened or read. 2 for a bad `--revision` and for a store
   written by a newer Centurion (`store written by a newer centurion`).
-- **Version skew.** Opening the store runs its migrator, because the engine's
-  SQLite layer has no read-only open, so an older binary than the one that wrote
-  the file refuses it rather than reading it.
+- **Version skew.** The reader reads `_centurion_migrations` and migrates
+  nothing ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md)
+  section 0, proposed). A store with a version this binary does not know is
+  refused (exit 2), so an older binary does not read a newer store; a store older
+  than this binary is read as it is. A store that belongs to another engine
+  database is read with a `warning:` line on stderr.
 - **Tests.** `src/cmds/centurion/plan.t.cpp`: the text and the latest and a named
   revision, the JSON shape, a missing file, an unknown run and revision, an
   existing file that was never migrated, `CENTURION_STORE`, `:memory:`, a bad

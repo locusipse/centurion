@@ -145,15 +145,18 @@ auto plan_show(engine::cli::arguments const& args, engine::commands::context& in
     invocation.err_ << "error: no store configured: the database is in memory and CENTURION_STORE is not set\n";
     return exit_code::failure;
   }
-  auto opened = store::open_reader(*where);
+  auto opened = store::open_reader(*where, store::identity_of(invocation.options_.database_.path_));
   if (!opened) {
     invocation.err_ << "error: " << display(opened.error().message()) << '\n';
-    return opened.error().code() == store::error_code::version_skew ? exit_code::usage : exit_code::failure;
+    return store_exit_code(opened.error());
   }
   if (!*opened) {
     return missing(invocation, run, revision);
   }
-  auto found = store::get_plan(**opened, run, revision);
+  if (!(*opened)->warning_.empty()) {
+    invocation.err_ << "warning: " << display((*opened)->warning_) << '\n';
+  }
+  auto found = store::get_plan((*opened)->connection_, run, revision);
   if (!found) {
     invocation.err_ << "error: " << display(found.error().message()) << '\n';
     return exit_code::failure;

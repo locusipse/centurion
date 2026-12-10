@@ -250,27 +250,50 @@ never calls the engine's migrator.
   outside the checkout. The engine's migrator applies them under their own
   version table, `_centurion_migrations`. SQLFluff
   lints them (`make sql-lint`).
-- **Opening.** A writer pre-creates an absent file at mode 0600, so the `-wal`
-  and `-shm` files inherit it, and a reader never creates one: a missing file
-  means nothing was recorded. Both open through the engine's connection layer (WAL,
-  a busy timeout of 5000 ms, foreign keys) and run the migrator on every open.
-  The migrator reads the applied versions outside its transaction, so two
-  first openers can collide: a failed run is retried once and accepted only
-  when every migration then reads as applied. An applied version this binary
-  does not know, or a script that changed after it was applied, is
-  `version_skew` ("store written by a newer centurion"), and the file is left
-  alone.
+- **Opening** ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md)
+  section 0, proposed). Every open goes through the engine's connection layer
+  (WAL, a busy timeout of 5000 ms, foreign keys). A writer pre-creates an absent
+  file at mode 0600, so the `-wal` and `-shm` files inherit it. A writer opens in
+  one of two modes: `apply` migrates the store and `require` never does (the
+  store must be at this binary's version, else `migration_required`). The host's
+  writes, and a command when no daemon serves the database
+  (`transport::served_by` is false), apply; a command under a daemon requires,
+  and exits 2 with "restart centurion serve" when the store is older. `centurion
+  serve` brings the store to its version when it starts (`host::migrate_store`).
+  A reader never creates, migrates or changes anything: a missing file means
+  nothing was recorded; it reads `_centurion_migrations` without creating it,
+  refuses a store with a version it does not know (`version_skew`) and reads an
+  older store as it is, a table it lacks having nothing recorded. The migrator
+  reads the applied versions outside its transaction, so two first openers can
+  collide: a failed run is retried once and accepted only when every migration
+  then reads as applied. An applied version this binary does not know, or a
+  script that changed after it was applied, is `version_skew` ("store written by
+  a newer centurion"), and the file is left alone.
+- **Identity.** Migration 0002 creates `store_identity`, one row: the engine
+  database's resolved absolute path (`store::identity_of`), written by the first
+  writer. A writer that finds another path is refused `store_mismatch`
+  (exit 2) before it changes anything; a reader prints a warning and reads. It
+  catches a `CENTURION_STORE` that points the daemon and the commands at
+  different files. A moved or restored engine database needs its row edited by
+  hand until an adopt step exists.
 - **Records.** Migration 0001 creates `plans` and `plan_steps`, keyed by the
   engine's root run id as opaque text. `put_plan` writes a revision in one
   transaction: absent, it is inserted; with the same digest it is a no-op; with
   another digest it is `record_conflict`. `get_plan` reads the latest revision
-  or a named one. Each further kind of record needs its own table, migration
-  and ADR.
+  or a named one. Migration 0003 creates `gates`, `gate_answers` and
+  `gate_settlements` and 0004 `steering_notes`
+  ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md), proposed): a
+  gate by (root run, opening run, gate key), its answer attempts by answer id
+  (with a foreign key to the gate and `on delete cascade`, all inside this
+  file), its outcome, and a note by id with a unique (root run, principal,
+  request key). Each has put, get and list functions in `centurion.store`. Each
+  further kind of record needs its own table, migration and ADR.
 
 - **Writing.** The `store.put` capability in `src/host/` writes it from a
   workflow ([spec](spec.md#centurions-store)); each call opens a connection of
   its own. The environment variable `CENTURION_STORE` is read when
-  `runtime_options` builds the capability.
+  `runtime_options` builds the capability, which also records the engine
+  database's identity there.
 
 - **Reading.** `centurion plan show` (`src/cmds/centurion/plan.cpp`) reads a
   revision for people, gates and Explorer. It applies `store::location` to the

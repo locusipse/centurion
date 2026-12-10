@@ -2,6 +2,7 @@
 // `centurion.plan.v1` JSON, and says what is missing without touching the engine's database.
 #include <catch2/catch_test_macros.hpp>
 
+#include <sqlite3.h>
 #include <unistd.h>
 
 import std;
@@ -124,7 +125,7 @@ auto sample_plan(std::string_view summary = "Add the feature in two steps.") -> 
 
 /// Records @p value as revision @p revision of @p run in the bench's store.
 void record(bench const& space, std::string_view run, std::int64_t revision, store::plan const& value) {
-  auto opened = store::open_writer(space.store_path());
+  auto opened = store::open_writer(space.store_path(), store::identity_of(space.engine_database()));
   REQUIRE(opened.has_value());
   auto put = store::put_plan(*opened, run, "writer-run", revision, value);
   INFO((put ? "" : std::string{put.error().message()}));
@@ -269,7 +270,7 @@ TEST_CASE("plan show locates the store from the database and CENTURION_STORE", "
   SECTION("CENTURION_STORE names the file") {
     auto const elsewhere = fs::path{space.engine_database().parent_path() / "elsewhere.db"};
     {
-      auto opened = store::open_writer(elsewhere);
+      auto opened = store::open_writer(elsewhere, store::identity_of(space.engine_database()));
       REQUIRE(opened.has_value());
       REQUIRE(store::put_plan(*opened, "run-1", "w", 1, sample_plan()).has_value());
     }
@@ -307,7 +308,7 @@ TEST_CASE("plan show escapes control characters", "[plan][cli]") {
 TEST_CASE("plan show reads while another connection holds a write transaction", "[plan][cli]") {
   auto const space = bench{};
   record(space, "run-1", 1, sample_plan());
-  auto writer = store::open_writer(space.store_path());
+  auto writer = store::open_writer(space.store_path(), store::identity_of(space.engine_database()));
   REQUIRE(writer.has_value());
   REQUIRE(sqlite::execute_sql(writer->native_handle(), "begin immediate", "test").has_value());
   auto const insert = std::format("insert into plans (run_id, revision, writer_run_id, summary, step_count, plan_sha256, "
@@ -322,6 +323,59 @@ TEST_CASE("plan show reads while another connection holds a write transaction", 
   REQUIRE(sqlite::execute_sql(writer->native_handle(), "rollback", "test").has_value());
 }
 
+TEST_CASE("plan show reads an older store as it is and never migrates it", "[plan][cli]") {
+  auto const space = bench{};
+  {
+    std::vector<sqlite::migration_file> files;
+    for (auto const& entry : store::migration_files()) {
+      if (entry.name_.starts_with("0001_")) {
+        files.push_back(entry);
+      }
+    }
+    auto set = sqlite::migrator::from_files(files, "test", std::string{store::migrations_table});
+    REQUIRE(set.has_value());
+    auto opened = store::database::open(sqlite::options{.path_ = space.store_path()});
+    REQUIRE(opened.has_value());
+    REQUIRE(set->run(*opened).has_value());
+    REQUIRE(
+        sqlite::execute_sql(opened->native_handle(),
+                            std::format("insert into plans (run_id, revision, writer_run_id, summary, step_count, plan_sha256, "
+                                        "recorded_at_ms) values ('run-1', 1, 'w', 'Old plan', 1, '{}', 1)",
+                                        std::string(64, 'a')),
+                            "test")
+            .has_value());
+    REQUIRE(sqlite::execute_sql(opened->native_handle(),
+                                "insert into plan_steps (run_id, revision, position, step_id, title, commit_message, paths_json, "
+                                "checks_json, instructions) values ('run-1', 1, 1, 's', 't', 'c', '[]', '[]', 'i')",
+                                "test")
+                .has_value());
+  }
+  auto const shown = space.cli({"plan", "show", "run-1"});
+  INFO(shown.err_);
+  CHECK(shown.code_ == 0);
+  CHECK(shown.out_.contains("Old plan"));
+  auto opened = store::database::open(sqlite::options{.path_ = space.store_path()});
+  REQUIRE(opened.has_value());
+  auto query = sqlite::statement{};
+  REQUIRE(query.prepare(opened->native_handle(), "select count(*) from sqlite_master where name = 'store_identity'").has_value());
+  REQUIRE(sqlite3_step(query.get()) == SQLITE_ROW);
+  CHECK(sqlite3_column_int64(query.get(), 0) == 0);
+}
+
+TEST_CASE("plan show warns, and still reads, when the store belongs to another engine database", "[plan][cli]") {
+  auto const space = bench{};
+  {
+    auto opened = store::open_writer(space.store_path(), "/somewhere/else/centurion.db");
+    REQUIRE(opened.has_value());
+    REQUIRE(store::put_plan(*opened, "run-1", "w", 1, sample_plan()).has_value());
+  }
+  auto const shown = space.cli({"plan", "show", "run-1"});
+  CHECK(shown.code_ == 0);
+  CHECK(shown.err_.contains("warning:"));
+  CHECK(shown.err_.contains("/somewhere/else/centurion.db"));
+  CHECK(shown.out_.contains("Plan revision 1 of run run-1"));
+}
+
 TEST_CASE("plan show refuses a store written by a newer Centurion", "[plan][cli]") {
   auto const space = bench{};
   record(space, "run-1", 1, sample_plan());
@@ -331,8 +385,8 @@ TEST_CASE("plan show refuses a store written by a newer Centurion", "[plan][cli]
     for (auto const& file : store::migration_files()) {
       scripts.emplace_back(std::string{file.name_}, std::string{file.sql_});
     }
-    scripts.emplace_back("0002_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0002_later.down.sql", "drop table later;");
+    scripts.emplace_back("0005_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0005_later.down.sql", "drop table later;");
     auto files = std::vector<sqlite::migration_file>{};
     for (auto const& [name, sql] : scripts) {
       files.push_back({.name_ = name, .sql_ = sql});
