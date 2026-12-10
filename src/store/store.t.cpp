@@ -239,6 +239,20 @@ TEST_CASE("a migrator that loses the race at every migration still finishes", "[
   CHECK(scalar(db, "select count(*) from _centurion_migrations") == migration_count);
 }
 
+TEST_CASE("a migration that fails for a reason that is not a race fails at once", "[store][migrate][race]") {
+  directory const dir;
+  auto            db = raw_open(dir.path());
+  // A connection that may not write fails every migration the same way, whatever the other openers do.
+  run(db, "pragma query_only = 1");
+  auto const began    = std::chrono::steady_clock::now();
+  auto       migrated = store::migrate(db);
+  auto const took     = std::chrono::steady_clock::now() - began;
+  REQUIRE_FALSE(migrated.has_value());
+  CHECK(migrated.error().code() == store::error_code::migration_failed);
+  // No attempt applied a version and the error is neither busy nor locked: retrying cannot help, so it does not wait.
+  CHECK(took < std::chrono::seconds{5});
+}
+
 TEST_CASE("reverting every migration and applying them again restores the tables", "[store][migrate]") {
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
