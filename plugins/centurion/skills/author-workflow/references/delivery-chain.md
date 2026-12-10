@@ -3,7 +3,7 @@
 The delivery chain turns a task into a branch of reviewed commits and a pull-request text, with a person at four gates.
 It is seven installed bundles in [`plugins/centurion/delivery/`](../../../delivery/README.md): the conductor (the root run)
 and the stages spec, plan, build, review, decide and revise (the last answers a person's comments on the spec). The decisions and their reasons are in
-[ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md) (proposed). The workflow
+[ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md). The workflow
 never pushes: its last gate presents the branch and the text, and a person pushes.
 
 ## Install it
