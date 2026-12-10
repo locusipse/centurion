@@ -83,8 +83,9 @@ Checklist for agent calls in a bundle:
   [Lua reference](references/lua.md#the-workspace-snapshot),
   [validation](references/validation.md#check-a-bundle-that-calls-wfchanges).
 - `require("centurion.delivery")` holds the delivery chain's plan, findings and
-  verdict schemas, their fail-closed validators and `decide`; the five stage bundles
-  that use it (spec, plan, build, review, decide) are in
+  verdict schemas, their fail-closed validators and `decide`, and the spec revision
+  loop's data layer; the six stage bundles that use it (spec, plan, build, review,
+  decide, revise) are in
   [`plugins/centurion/delivery/`](../../delivery/README.md), with their install
   guide. [Lua reference](references/lua.md#the-delivery-chains-module-and-stage-bundles).
 - The conductor that runs the stages, with its gates, bounds and security model, is

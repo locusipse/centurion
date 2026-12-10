@@ -40,13 +40,14 @@ Status (2026-12-07).
 | Capability | Status | Reference |
 |---|---|---|
 | Centurion consumes centurion-engine | Done (2026-12-05) | [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md); engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5 |
-| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version`, `run watch`, `gate`, `steer` and `delivery start` | Done (2026-12-05). It registers `centurion.agent@1` and `agent.run` ([ADR-0085](adr/0085-the-agent-activity.md)), and `centurion.check@1`, `process.exec` and `clock` ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)) (2026-12-08), and `centurion.commit@1` and `delivery start` ([ADR-0091](adr/0091-the-delivery-chain.md), proposed) | [The centurion command](#the-centurion-command) |
+| The `centurion` command: the engine's command families over Centurion's runtime options, plus `version`, `run watch`, `gate`, `steer`, `annotate` and `delivery start` | Done (2026-12-05). It registers `centurion.agent@1` and `agent.run` ([ADR-0085](adr/0085-the-agent-activity.md)), and `centurion.check@1`, `process.exec` and `clock` ([ADR-0087](adr/0087-check-activity-and-process-exec-contract.md)) (2026-12-08), and `centurion.commit@1` and `delivery start` ([ADR-0091](adr/0091-the-delivery-chain.md), proposed) | [The centurion command](#the-centurion-command) |
 | Lua modules, capability interface, grants on the run, Lua activities, effect log (engine) | Built in the engine (2026-12-06; engine PRs [#94](https://github.com/locusipse/centurion-engine/pull/94), [#95](https://github.com/locusipse/centurion-engine/pull/95), [#96](https://github.com/locusipse/centurion-engine/pull/96), [#97](https://github.com/locusipse/centurion-engine/pull/97)); Centurion's pin has not moved to them. A child run keeps only the grants its parent names (`lua-5.5-v11`, engine PR [#98](https://github.com/locusipse/centurion-engine/pull/98), 2026-12-06) | [Capabilities and grants](#capabilities-and-grants), [Lua activities and retries](#lua-activities-and-retries), [The effect log](#the-effect-log); engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)), [Lua activities](https://github.com/locusipse/centurion-engine/blob/master/docs/cli.md#lua-activities) |
 | Process-execution and clock capabilities, and the `centurion.check@1` and `centurion.commit@1` activities (Centurion) | Built and registered in the general `centurion` command (2026-12-08; the commit activity 2026-12-09, proposed): run a granted build or test command in a worktree, with grants checked at start. A grant may name the calling root run's own worktree, checked against the repository on every call ([ADR-0091](adr/0091-the-delivery-chain.md), proposed). No replay substitute, no resource ceilings, no contained execution. The contract is ADR-0087, accepted. | [Process execution and the clock](#process-execution-and-the-clock), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (accepted), [ADR-0087](adr/0087-check-activity-and-process-exec-contract.md) (accepted) |
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
-| Centurion's own store: the file, its migration series and identity, the `store.put` capability and `centurion.store@1` activity that write a plan, a gate or a gate's outcome to it, and the `store.read` capability and `centurion.store-read@1` activity that read the CLI's rows | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md) and [ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict, a scoped read, a replayed read and the refusals. `wf.gate`, `centurion gate list|approve|reject` and `run watch` use the gate tables ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md) sections 3 to 5); steering does not yet. `centurion plan show` reads a revision back from the store alone. The delivery conductor records each plan revision through the activity before its `plan` gate, and its reviews, decisions and the pull request text ([ADR-0096](adr/0096-delivery-records-in-the-store.md)); `centurion pr show` and `centurion review show` read them. | [Centurion's store](#centurions-store) |
+| Centurion's own store: the file, its migration series and identity, the spec tables and their functions, the `store.put` capability and `centurion.store@1` activity that write a plan, a gate or a gate's outcome to it, and the `store.read` capability and `centurion.store-read@1` activity that read the CLI's rows | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md) and [ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict, a scoped read, a replayed read and the refusals. `wf.gate`, `centurion gate list|approve|reject` and `run watch` use the gate tables ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md) sections 3 to 5); steering does not yet. `centurion plan show` reads a revision back from the store alone. The delivery conductor records each plan revision through the activity before its `plan` gate, and its reviews, decisions and the pull request text ([ADR-0096](adr/0096-delivery-records-in-the-store.md)); `centurion pr show` and `centurion review show` read them. The spec tables (migration 0008, ADR-0092 as amended: versions, batches, comments, answers) and their functions are built and tested in the store module; readers never migrate. | [Centurion's store](#centurions-store) |
+| The spec version `centurion.store-document@1` over the `store.document` capability, which writes each version to Centurion's store and reads a stored comment batch, the `revise` gate answer and the batch read (`wf.spec_version`, `wf.spec_batch`, `delivery.validate_batch`) | Built (2026-12-09) and rebuilt on the store (step r3), proposed in [ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md); tested offline with the fake claude and real temporary repositories. Every `annotate` reader (`show`, `add`, `list`, `history`) reads the store (step r4), and `annotate history --json` is the contract `centurion.spec.v1`. `centurion annotate` is built ([Human gates](#human-gates)), and so is the conductor's revision loop with `centurion-delivery-revise@1` ([The delivery chain](#the-delivery-chain)). Explorer shows the recorded versions, comments and answers read-only (ADR-0092 section 9; creating comments in the browser is its next step). | [Spec versions](#spec-versions-and-comments) |
 | The delivery chain: the module `centurion.delivery`, the stage bundles spec, plan, build, review, decide and the conductor with its gates | Built (2026-12-09), proposed in [ADR-0091](adr/0091-the-delivery-chain.md); tested offline end to end with the fake claude: the happy path, rework to the build and to the plan, escalation by rounds, budget and attempts, rejected gates, steering and `serve`. One live run reached the `pr` gate at 0.57 USD (ADR-0091 section 7); it also found a defect the offline tests missed, left for its own Red-test commit: a denied read tool fails a review call as `blocked`. | [The delivery chain](#the-delivery-chain) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
@@ -653,6 +654,62 @@ section 2, proposed). It reads rows the CLI wrote, which a workflow cannot write
   keys, a run that reads what the CLI wrote under its own identifier with a replay
   and a restart that do not read again, and a run without the grant.
 
+**The spec record** (migration 0008, [ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md),
+proposed). The store module holds the record of spec versions, comment batches,
+comments and answers in four tables, `spec_versions`, `spec_batches`,
+`spec_comments` and `spec_answers`, keyed by the root run id and the conductor
+run id (the run that asks the spec gate and writes the versions; several
+conductors under one root do not collide). They name engine objects by id only and
+hold no foreign key or join into the engine's file; the foreign keys inside
+Centurion's own file are comments to their batch (cascading), answers to a comment
+and to a version, and a batch to its gate, a row of the `gates` table of migration
+0003 named by the two columns `gate_run_id` and `gate_key`. The batch carries no
+engine interaction id: a store refuses a batch whose gate row is not recorded
+(`invalid_input`), and a gate that another run than the batch's conductor opened.
+A development store written before the batch named its gate this way must be
+deleted, because the migration was edited in place before any release.
+
+- **Writes** are idempotent upserts committed before the caller reports success.
+  A **batch** is stored as its canonical form (compact JSON, keys sorted, at most
+  61,440 bytes) and its comments as rows; the store recomputes the identifier,
+  the SHA-256 of the canonical form without `batch_id`, and refuses a batch whose
+  `batch_id` differs (`invalid_input`). Its canonical form names the gate as
+  `gate_key` and `gate_run_id`, the key of the gate's row in the store
+  (`phase-N.gate-M`) and the conductor that opened it. A **version** is a path, a blob id, the
+  size, the line count and the text (at most 64 KiB, UTF-8, no NUL); with
+  `answered` it also writes its answers in the same transaction: the batch must be
+  stored for the same conductor, and the answers must be exactly one for each of
+  its comments, with a verdict `applied`, `declined` or `answered` and a text of
+  1 to 1,024 bytes (otherwise `invalid_input` and nothing is written).
+- **Content** is defined per table and excludes timestamps: a batch's is its
+  canonical form, a version's is path, blob, bytes, lines, text, the batch it
+  answers and its answers. The same content under the same key is a no-op
+  (`created` false); other content is `record_conflict`, which is not retryable.
+  A batch that another revision has answered is `record_conflict` too, and a batch
+  written for a conductor other than the one that opened its gate is `invalid_input`. A root run holds at most 64 batches,
+  orphans from failed sends included (`too_many_batches`).
+- **Reads** never migrate (see [Plan show](#plan-show)). `get_spec_version` takes
+  the latest revision of a conductor or a named one; with no conductor named it
+  takes the only conductor that recorded a version, and with several it fails
+  `ambiguous_conductor` and lists them. `get_spec_batch` reads one batch of a
+  conductor, rebuilt from its rows and checked against its canonical form and its
+  identifier (a mismatch is `storage`, never a batch). `spec_history` returns every
+  version, batch, comment and answer of a root run, grouped by conductor. A store
+  that has no spec tables yet reads as empty.
+- **Tests.** `src/store/store.t.cpp`: a batch round trip and its canonical form,
+  the identifier rule, a repeat as a no-op, a batch for another conductor or a missing gate row
+  refused, a conflict (other content), every bound of a batch and of a version, the 64-batch cap, answers
+  (one for each comment, a foreign or missing batch, a repeat, a second revision
+  answering the same batch), two conductors under one root, the history, the
+  foreign keys and checks, an upgrade from a store that holds only migration 0001
+  and a plan, down then up, a reader of a store that is behind, one that is ahead
+  and one with no version table (no byte of the file changes), and a grep of
+  `src/store` and `migrations` for `ATTACH`, the engine's migrator and the
+  engine's table names. The capability, the loop and the CLI use these
+  functions (ADR-0092 steps r2 to r4, built; [Spec versions and
+  comments](#spec-versions-and-comments) below describes them). Only Explorer's
+  reading through `annotate history --json` (ADR-0092 section 9) remains.
+
 ### Plan show
 
 `centurion plan show RUN [--revision N] [--json]`
@@ -686,12 +743,106 @@ root run's identifier, the one the store keys its rows by.
   section 0, proposed). A store with a version this binary does not know is
   refused (exit 2), so an older binary does not read a newer store; a store older
   than this binary is read as it is. A store that belongs to another engine
-  database is read with a `warning:` line on stderr.
+  database is read with a `warning:` line on stderr. A store that is
+  behind (no `plans` table yet) reads as having no plan, and nothing is written
+  to the file.
 - **Tests.** `src/cmds/centurion/plan.t.cpp`: the text and the latest and a named
   revision, the JSON shape, a missing file, an unknown run and revision, an
-  existing file that was never migrated, `CENTURION_STORE`, `:memory:`, a bad
+  existing file that was never migrated (read as empty, unchanged), `CENTURION_STORE`, `:memory:`, a bad
   `--revision`, control characters, a read while another connection holds a write
   transaction, and version skew.
+### Spec versions and comments
+
+Status: built as [ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md)
+(proposed). **The record is Centurion's store** (ADR-0092 as amended): its tables
+and functions are in [Centurion's store](#centurions-store), and since step r3 the
+capability writes each version to it and reads a batch from it, `annotate send`
+writes the batch to it, and the conductor's loop reads both. The engine's history
+holds only what a call returns, as a by-product that nothing reads. Since step r4
+every reader reads the store, never the effect log: `annotate show`, `add`, `list`
+and `history`, which opens it without migrating and so needs no daemon; Explorer's
+read through `history --json` is built (step r5). The conductor's loop is in
+[The delivery chain](#the-delivery-chain); Explorer's workspace view shows the versions, comments and answers read-only (its EX20 row; creating comments in the browser is its next step); the CLI is [`centurion annotate`](#human-gates).
+
+- **What it is.** `centurion.store-document@1` is a Lua activity, registered by the
+  `centurion` binary beside the workspace activity, over the `store.document`
+  v1 capability (`run_again` on replay, implementation
+  `store.document/git@1`, safe because a repeated write of the same content is a
+  no-op). A `version` call reads one file of the root run's existing worktree and
+  **writes it to Centurion's store** as a spec version, under the root run's id and
+  the calling run's id as the conductor, and completes after the commit. A `batch`
+  call reads a stored comment batch. The store's file comes from the host's
+  runtime options, as for `store.put`, never from the input or the grant. It
+  creates no worktree and writes nothing in the worktree, its index or the
+  repository. What the engine keeps of a call is its input and its result, a
+  by-product: a reader reads the store.
+- **Grant.** `{"repository": "/abs/repo"}`, checked as `workspace.changes`
+  checks its own, and the worktree is the root run's (`worktree_resolver`).
+  Admission is the same provenance rule (`spec_admission_refused`); an input
+  outside the contract is `spec_input_refused`.
+- **The version call.** Input `{"op":"version","path":P,"revision":N,
+  "answered"?:{"batch_id":ID,"answers":[{"id","verdict","text"}]}}`. The path is
+  relative, at most 256 bytes, with no empty, `.`, `..` or `.git` segment (in any
+  case), no backslash and no control byte; the revision is 1 to 1,000 (counted by
+  `wf.spec_version`); `answered` has a 64-digit batch id and 1 to 64 answers with
+  unique ids, a verdict `applied`, `declined` or `answered` and a text of 1 to
+  1,024 bytes. The read is **no-follow**: each component is opened with
+  `O_NOFOLLOW` below the worktree, a link at any component is refused, a file
+  that is not regular is refused (a FIFO does not block), and a file over 64 KiB
+  is not read.
+- **Result.** `{run_id, revision, path, blob, bytes, lines, text, created}` at most
+  65,536 bytes encoded; `run_id` is the root run's id and `created` is false for a
+  version that was already stored. `answered` is validated against the stored batch
+  and not echoed. The encoded result must fit before anything is written. `blob` is the git blob id of the bytes in the repository's
+  object format (40 hex digits for SHA-1, 64 for SHA-256), hashed with
+  `git hash-object --no-filters`, so no filter or end-of-line setting changes it
+  and it equals the id the spec commit holds. `lines` counts line feeds, plus one
+  for a last line without one. The text is UTF-8 without NUL. Errors are results,
+  as for `workspace.changes`: `no_worktree`, `git_failed`, `spec_unreadable`
+  (missing, not a regular file, a link, not UTF-8) and `spec_too_large` (over 64
+  KiB raw or once escaped); `store_unavailable` (no store is configured, or it
+  cannot be opened or written) and `record_conflict` (the revision holds other
+  content, as when the spec file changed between a committed write and its retry).
+  An `answered` that names a batch the store does not hold for this conductor, or
+  does not answer each of its comments exactly once, is `spec_input_refused` and
+  nothing is written.
+- **The batch call.** `{"op":"batch","batch_id":ID}` returns the stored canonical
+  batch of the caller's own root and conductor (a batch of another conductor or
+  root is not found, and neither is one whose gate another run opened), or
+  `{error:"batch_missing"}`; it needs no worktree and reads nothing else. A store
+  file that does not exist yet is `batch_missing` too, and no file is created; one
+  that is not configured, or that cannot be opened for reading (a newer one, a
+  storage error), is `store_unavailable`, which ends the run. There is no digest call: the store recomputes a batch's id
+  when it is written and checks it when it is read.
+- **In a workflow.** `wf.spec_version(path, answered)` returns the version or
+  `nil, {error}` (key `phase-N.document-M`); `wf.gate(name, summary, {revise = true})`
+  records the gate with `revise` among its answers (no line is added to the
+  summary) and reads `{"decision":"revise","batch":ID}` as a third answer; the
+  answer it returns carries `key`, the gate's key in the store; `wf.spec_batch(batch_id)`
+  reads the stored batch the answer names with one activity call (key
+  `phase-N.document-M`) and returns it, or `nil, {error}` with `batch_missing` or
+  `store_unavailable`. There is no comment signal and no drain: a batch is a record,
+  so a second read finds it again. No code reads a summary or a prompt as protocol:
+  words in a summary that tell a person to answer `revise` change nothing, and
+  `delivery.clean_text` only cuts a text and removes control characters.
+  `delivery.validate_batch(batch, version, gate_key)` validates a batch's shape
+  (`invalid_batch`) and its currency (`stale_version`: another blob, path or gate
+  key, a range past the version, a quote that is not the lines' text); the batch's
+  `gate_run_id` is the calling conductor's by the scope of the read.
+- **Tests.** `src/host/spec_annotations.t.cpp` reads real temporary repositories
+  (the blob against `git hash-object`, SHA-256 repositories, filters and
+  autocrlf, links, FIFOs, `..`, oversize raw and escaped, non-UTF-8, every
+  `git_failed` cause). `src/host/spec_capability.t.cpp` calls the capability over a
+  store file: a version written and read back, the same version again as a no-op, a
+  changed file under the same revision as `record_conflict`, a retry after a write
+  that failed past the commit, answers written with their version, answers refused
+  (no such batch, another conductor's, not one for each comment), a `batch` call
+  scoped to its root and conductor, no store and an unreachable one, two conductors,
+  a result too large to return, and every refusal of origin, grant and input. The
+  command-tree tests run the library against the fake claude: the recorded
+  versions and their replay, the revise answer with and without the option, a summary
+  that asks for `revise` in words, and a stored batch that is valid, for another gate or version,
+  for another conductor or root, missing or tampered with.
 
 ### Pull request and review show
 
@@ -1008,10 +1159,16 @@ id with no note for this run are logged and skipped. `wf.changes(label)` gives t
 
 | Command | What it does |
 |---|---|
-| `gate list RUN` | The gates of the run's tree (the run and every descendant) from Centurion's store: name, summary, status (`pending` with its interaction id, `settled` with the decision and who gave it, or `closed`: neither pending nor settled, such as a gate answered whose run has not resumed, or whose run ended), plus the other pending interactions, marked `not a gate`. `--json` is `centurion.gates.v1`: `{format, root_run_id, gates: [{run_id, key, name, summary, answers, opened_at_ms, status, interaction_id?, settlement?: {decision, reason?, by?, settled_at_ms}}], other_interactions: [{id, run_id, type}]}`. It never parses an interaction's prompt. Exit 0 when the run exists, also when no gate is recorded or the store file does not exist yet (no gate line; JSON `"gates": []`); exit 1 with no store configured or the run not found; 2 for a store written by a newer Centurion (a store of another engine database warns). |
+| `gate list RUN` | The gates of the run's tree (the run and every descendant) from Centurion's store: name, summary, status (`pending` with its interaction id, `settled` with the decision and who gave it, or `closed`: neither pending nor settled, such as a gate answered whose run has not resumed, or whose run ended), plus the other pending interactions, marked `not a gate`. `--json` is `centurion.gates.v1`: `{format, root_run_id, gates: [{run_id, key, name, summary, answers, opened_at_ms, status, interaction_id?, settlement?: {decision, reason?, by?, settled_at_ms}}], other_interactions: [{id, run_id, type}]}`. It never parses an interaction's prompt. Exit 0 when the run exists, also when no gate is recorded or the store file does not exist yet (no gate line; JSON `"gates": []`); exit 1 with no store configured or the run not found; 2 for a store written by a newer Centurion (a store of another engine database warns). `gate list ROOT --recorded` reads the store alone ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md)): it opens no engine database, daemon client or runtime and parses no prompt. `ROOT` is a root run id used as it is, as the key the gates are recorded under, so a child run id or an unknown run lists nothing and nothing resolves it or walks ownership. Its `status` is `open` (no settlement recorded; whether the engine still holds the question is not asked) or `settled`, with no `interaction_id` and an empty `other_interactions`; once every gate is settled its `--json` is byte for byte the full listing's. Exit 0 with an empty list when the store file is absent or older than the gate tables, 1 with no store configured, 2 for an empty `ROOT` or a store written by a newer Centurion (a store of another engine database warns). |
 | `gate approve TARGET [--gate NAME] [--note TEXT] [--key K]` | Approves one gate. `--note` is the reason. |
 | `gate reject TARGET --reason TEXT [--gate NAME] [--key K]` | Rejects one gate. A reason is required. |
 | `steer RUN NOTE [--key K]` | Records the note (at most 8 KiB) in Centurion's store, under the run's root and addressed to RUN, and sends RUN the `centurion.steer` signal with the payload `{note_id}`. The run must exist and be the principal's, or nothing is written (exit 1). The same key with the same note is a no-op and returns the same `note_id`; another note under the key is refused (exit 1) before any signal; two principals using one key have separate notes. `--json` prints `{note_id, signal_id, ordinal, outcome, replayed}`. |
+| `annotate show RUN [--conductor ID]` | The latest spec version the run recorded in Centurion's store, numbered (`--json`: `{revision, conductor_run_id, path, blob, bytes, lines, text}`). It opens the store without migrating or creating it and needs no daemon, no engine database and no effect capture. A run with no version (also: no store file, or a store that has no spec table yet) is `no_version`; a store written by a newer binary is `version_skew` (exit 2); when more than one conductor of the root recorded versions, `--conductor` names one, else `ambiguous_conductor` lists them. |
+| `annotate add RUN [--conductor ID] --lines A[-B] --kind K [--text T] [--with R] [--requirement ID]` | Drafts one comment on the latest version in the store, read as `show` reads it: `K` is `delete`, `insert`, `replace` or `remark`; the quote is read from the version; `--with` is the new text of `insert` and `replace`. `--text` may be left out only for a `delete`. Bounds as [ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md) section 2; at most 64 drafts. |
+| `annotate list RUN` | The drafts, then the batches sent with each comment's answer, read from the store (`--json` gives `{drafts, sent}`; each sent batch has `batch_id`, `conductor_run_id`, `comments`, `by_claimed`, `state` (`waiting` or `answered`) and, once answered, the `revision` and the `answers`). |
+| `annotate drop RUN ID` | Removes one draft. |
+| `annotate history RUN` | Everything the store holds of the run's spec, by conductor: the versions, the batches sent and each comment's answer. With `--json` it is the contract `centurion.spec.v1`: `{format, run_id, conductors: [{conductor_run_id, versions: [{revision, path, blob, bytes, lines, text, batch_id?, recorded_at_ms}], batches: [{batch_id, gate_run_id, gate_key, spec_path, blob, actor_kind, by_claimed, sent_at_ms, comments: [{id, kind, lines: {start, end}, quote, requirement_id?, text, replacement?, answer?: {verdict, text, revision}}]}]}]}`; the members marked `?` are absent when empty, and the lists are in key order. Nothing recorded, a missing store file and a store that is behind exit 0 with empty lists. Exit 1 means only that no store is configured (the database is in memory and `CENTURION_STORE` is not set); a store from a newer binary or one that cannot be read exits 2, with nothing on stdout. A change to the shape is a new `format` value and an ADR. |
+| `annotate send RUN` | Stores the drafts as one batch in Centurion's store and answers the pending `spec` gate with `revise`, which names the batch by its id alone. Refused before any write: `no_revise_gate` (no pending `spec` gate whose record in the store takes `revise`), `ambiguous_gate`, `too_many_comments`, `batch_too_large` (over 60 KiB), and, from a read of the store that opens it without migrating or creating it, `no_version` (the store holds no version of the gate's conductor with the drafts' blob: nothing to comment on, or this command resolved a store the run does not write, see `CENTURION_STORE`; no file is created) and `stale_version` (the drafts are on an older version of that conductor). Then it records `sending` in the drafts file (the batch, the gate's row, the engine's question and the id of the revise attempt, so a rerun by another principal compares the attempt that was sent), writes the batch (`put_spec_batch`; the batch names the gate's row in the store, `gate_run_id` and `gate_key`, and the store refuses a batch whose gate row is missing; `too_many_batches` when the root holds 64, `store_unavailable` when the store cannot be written), records the answer attempt `revise` in the store as `gate approve` records its own ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md) section 4), and answers the gate under the key `annotate-<batch id>` with `{decision, batch, interaction_id, answer_id}`, ids only; it prints the store's path. **A rerun decides the fate of an earlier send from the store**, never from the text of an engine answer: a settlement of the gate with this send's attempt and the decision `revise` is `revised` (the drafts go once the run has recorded the version that answers the batch); any other settlement is `gate_answered` (the drafts stay); no settlement while the engine's question still waits is `pending` (the send is repeated under the same keys); no settlement and no pending question is `unsettled` (the workflow writes the settlement only after it resumes from the gate): nothing is sent, the drafts stay and the command exits 0, to be run again once the run has continued (`centurion serve`, or `--local`). If another answer settles the gate after the batch is stored (the engine refuses ours as `conflict`, or as `invalid_state` when the gate expired, was cancelled or its run cannot take an answer), the command fails with `gate_answered`, keeping the drafts; an identical revise answer already committed counts as sent. Repeating it is a no-op write once the batch is stored: the drafts then go only if the gate's recorded outcome is this send's revise and the store holds a version that answers the batch; if the outcome is this send's revise and no such version exists yet, the rerun reports it pending and keeps the drafts; if the gate was settled otherwise, another batch's revise included, it fails with `gate_answered` and keeps them. |
 
 - **Addressing.** `TARGET` is an interaction id: an id names one interaction,
   so an answer settles only that gate. A run id is accepted only when exactly
@@ -1044,6 +1201,16 @@ id with no note for this run are logged and skipped. `wf.changes(label)` gives t
   store, and sends the signal in-process through `runtime::signal`, as `run signal` is,
   because the engine has no `run.signal` operation on the wire. That falls
   short of R76 until the engine has one (an engine ADR, the owner's call).
+- **Annotate.** The drafts are one file per run on the machine that runs the
+  command (`$CENTURION_ANNOTATIONS`, else
+  `$HOME/.local/state/centurion/annotations`; directory 0700, file 0600, replaced
+  atomically); a draft is a convenience and nothing the run depends on. `show`,
+  `add` and `send` read the version through the daemon's `run.effects` when one
+  serves the database; `send` writes the signal in-process, as `steer` does, and
+  answers the gate through the daemon or in-process, as `gate approve` does.
+  `by_claimed` is the principal, with no flag. Every text that came from a spec, a
+  draft or a signal is escaped before it reaches a terminal. See
+  [ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md) section 6.
 - **A way around.** The engine's `interaction answer` and `run signal`, which
   Centurion also exposes, answer or steer with any text and no rule about gates.
   Nothing here enforces who may approve. A raw `interaction answer` still
@@ -1067,7 +1234,8 @@ commits and a pull-request body, and a person pushes: no stage pushes.
 | `centurion-delivery-build@1` | Per step: an edit, the step's checks, a read-only review of the step, up to `fix_rounds` fix passes, then one commit through `centurion.commit@1`. A step that fails after its fix passes is not committed and the later steps are skipped | Built |
 | `centurion-delivery-review@1` | 1 to 3 read-only lenses at once; the findings are validated and merged into a verdict that names its actor | Built |
 | `centurion-delivery-decide@1` | `decide` as a workflow: `done`, `rework_build`, `rework_plan` or `escalate` | Built |
-| `centurion-delivery-conductor@1` | The root run, started with `centurion delivery start`: spec, the `spec` gate, plan, the plan recorded in Centurion's store, the `plan` gate (again after every re-plan), rounds of build, the person's acceptance checks, review and decide, then the `pr` gate; an `escalate` gate when a round or a bound runs out. It completes with `{verdict: done \| escalated, branch, head, pr_title, pr_body, rounds, plan_revisions, spend_usd}` and never pushes | Built |
+| `centurion-delivery-revise@1` | Answers a batch of a person's comments on the specification, one answer (`applied`, `declined` or `answered`) for each comment, and edits the file at `spec_path` where a comment is apt; it holds `agent.run` and nothing else. The conductor runs it at the `spec` gate ([ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md) section 7, proposed) | Built |
+| `centurion-delivery-conductor@1` | The root run, started with `centurion delivery start`: spec, the `spec` gate (with its revision loop), plan, the plan recorded in Centurion's store, the `plan` gate (again after every re-plan), rounds of build, the person's acceptance checks, review and decide, then the `pr` gate; an `escalate` gate when a round or a bound runs out. It completes with `{verdict: done \| escalated, branch, head, pr_title, pr_body, rounds, plan_revisions, spend_usd}` and never pushes | Built |
 
 The conductor's input names the task, a Forma shape's text, the spec path, the branch, 1 to 8 acceptance checks the person
 supplies (they decide `done`), the check programs and the budget; a plain `run start` of it would keep the 30-minute
@@ -1121,9 +1289,28 @@ and `pr_body` there are a by-product). The build stage's step-review findings an
 **End codes of the conductor.** A run that does not complete ends with one of: `invalid_input`; `branch_exists` or
 `branch_unreadable` (checked before any agent call, so nothing was spent); `spec_rejected`, `plan_rejected`,
 `escalation_rejected` or `pr_rejected` (a gate was rejected); `invalid_plan` or `spec_not_written` (the stage's own
-code); `store_unavailable` or `record_conflict` (the plan, a review, a decision or the pull request could not be recorded); `path_dropped`, `too_many_paths`,
+code); `spec_unreadable` or `spec_too_large` (the specification cannot be recorded as a version); `batch_missing`,
+`stale_version` or `invalid_batch` (the fourth comment batch in a row that did not arrive or did not fit); `invalid_revision`
+(the revise stage did not give one answer for each comment); `revision_out_of_bounds` (a revision changed more than
+`spec_path`, or a snapshot was cut); `store_unavailable` or `record_conflict` (the plan, a review, a decision or the pull request could not be recorded); `path_dropped`, `too_many_paths`,
 `path_not_listable`, `type_change` or `workspace_unavailable` (the worktree or the branch cannot be named by a gate); or
 the code of a stage that failed when the spec or the plan stage does.
+
+**The spec gate's revision loop** ([ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md) section 7, proposed).
+Unless `max_revisions` is 0, the conductor records the specification as version 1 (`wf.spec_version`) before the `spec` gate and
+opens the gate with `{revise = true}`, so the gate recorded in the store takes `revise` (a gate row whose answers list it; no line is added to the summary and no code reads the text), and the gate's text names the root run's id, the blob and
+the revisions left, and, after a revision, `Version N answers` the comments of the batch (the number is the version's, as `annotate list` and the store say it). A store that cannot be written ends the run `store_unavailable`, and a revision already stored with other content `record_conflict`, before any person is asked. On a `revise` answer it reads the stored batch the answer names (`wf.spec_batch`), validates the batch against the
+recorded version and the gate's key (`delivery.validate_batch(batch, version, answer.key)`), and asks the gate again with the reason when the batch did not
+arrive or does not fit (`batch_missing`, `stale_version`, `invalid_batch`; the fourth in a row ends the run). Then it checks the
+bounds (`delivery.stage_bounds("comments")` for the batch read, `("revise")` for the stage: one agent call, the snapshot after it
+and the version read), runs `centurion-delivery-revise@1`, checks that the answers are exactly one for each comment
+(`delivery.validate_revision`) and that only `spec_path` differs between the snapshots either side
+(`delivery.revision_in_bounds`; a cut snapshot fails, so a worktree whose snapshot is cut is offered no revision), records the
+new version with the batch id and the answers, and asks the gate again with the answers (`delivery.render_answers`, 4,000
+bytes) and the changed lines (`delivery.render_spec_change`, 3,000 bytes). A gate asked after the last allowed revision drops
+the option, so `centurion annotate send` is refused there with `no_revise_gate` and a raw `revise` answer rejects the spec.
+Approving commits the spec whose blob is the last version recorded. A stage that does not fit the budget goes to the
+`escalate` gate with the specification uncommitted in the worktree.
 
 The stage bundles are in [`plugins/centurion/delivery/`](../plugins/centurion/delivery/README.md)
 with an install guide that fills in the repository and program paths. A stage
@@ -1137,6 +1324,17 @@ or named git, and a worst case of attempts within what the run has left. A
 finding blocks only when its severity is `blocking` (a `major` one blocks when
 the input says so). The build stage's checks run code an agent wrote, on the host:
 this is not a sandbox.
+
+**Spec annotations (proposed, partly built).** A person's comments on the lines of
+the spec, stored as one batch in Centurion's store, named by the answer to the spec gate
+and answered by a bounded revision loop, with the record in Centurion's store, are
+proposed in [ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md)
+(R73). It amends proposed ADR-0089 section 1 (a `revise` gate answer) if
+accepted. Built so far: the version capability, the gate answer and the batch
+read ([Spec versions](#spec-versions-and-comments)), `centurion annotate`
+([Human gates](#human-gates)), the revision loop with the revise stage (above) and
+Explorer's read-only view of versions, comments and answers (creating comments in
+the browser is not built; it is the next step in Explorer's EX20 row).
 
 ## PR triage loop
 
@@ -1362,6 +1560,10 @@ private).
 - [ADR-0091](adr/0091-the-delivery-chain.md): the delivery chain: the root-run
   worktree grant, the delivery start and its budget, `centurion.commit@1`, the
   `centurion.delivery` module and the stage workflows (proposed).
+- [ADR-0092](adr/0092-spec-annotations-and-the-revision-loop.md): spec
+  annotations and the spec revision loop: the record in the store, the spec version,
+  `centurion.store-document@1`, the `revise` gate answer and `centurion annotate`
+  (proposed).
 - [ADR-0084](adr/0084-centurion-keeps-its-own-store.md): Centurion keeps its
   own tables in its own SQLite file (accepted).
 - [ADR-0071](adr/0071-the-session-capability-links-the-impulsor-library.md):

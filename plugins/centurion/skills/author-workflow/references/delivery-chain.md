@@ -1,8 +1,8 @@
 # The delivery chain
 
 The delivery chain turns a task into a branch of reviewed commits and a pull-request text, with a person at four gates.
-It is six installed bundles in [`plugins/centurion/delivery/`](../../../delivery/README.md): the conductor (the root run)
-and the stages spec, plan, build, review and decide. The decisions and their reasons are in
+It is seven installed bundles in [`plugins/centurion/delivery/`](../../../delivery/README.md): the conductor (the root run)
+and the stages spec, plan, build, review, decide and revise (the last answers a person's comments on the spec). The decisions and their reasons are in
 [ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md) (proposed). The workflow
 never pushes: its last gate presents the branch and the text, and a person pushes.
 
@@ -44,7 +44,8 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
   "budget_usd": 3.5,
   "max_call_usd": 0.3,
   "max_rounds": 2,
-  "fix_rounds": 1
+  "fix_rounds": 1,
+  "max_revisions": 3
 }
 ```
 
@@ -53,6 +54,8 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
 - The example's `budget_usd` 3.5 and `max_call_usd` 0.3 fit a plan of up to two steps by the sizing rule below (8 calls at 0.3
   USD is 2.4 USD, plus about 0.2 USD for the spec and plan stages). At a `max_call_usd` of 0.5 the same two steps would
   reserve 4 USD, and the conductor would escalate before the build.
+- `max_revisions` (0 to 8, default 3) is how many times a person may send comments at the `spec` gate (see [Comment on the
+  spec](#comment-on-the-spec)). At 0 the gate offers no revision and records no spec version.
 - `shape` is the Forma shape's text (its name, its instructions and its template), in the input. Use only a shape that
   needs no interview: nobody can answer the model's questions.
 - `budget_usd` and `max_call_usd` bound the spend. Before each stage the conductor compares the recorded spend plus the
@@ -73,7 +76,7 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
 
 | Gate | Shown | Approve | Reject |
 |---|---|---|---|
-| `spec` | The summary and the snapshot (`wf.changes`) after the spec stage: every changed path by name, then the diff | Commits the specification on the branch | Ends the run (`spec_rejected`) |
+| `spec` | The summary and the snapshot (`wf.changes`) after the spec stage: every changed path by name, then the diff; the recorded version (its blob and line count); while revisions are left, the gate's row in the store also lists the answer `revise` (no line of the summary says so) | Commits the specification on the branch | Ends the run (`spec_rejected`) |
 | `plan` | A digest of the plan, at most 12 KiB, and the line `Recorded as plan revision R of run RUN: centurion plan show RUN --revision R`; again after every re-plan | Starts the build | Ends the run (`plan_rejected`) |
 | `escalate` | Why the chain stopped, what failed, then every changed path by name and the diff | Goes to `pr` with the verdict `escalated` | Ends the run (`escalation_rejected`) |
 | `pr` | The branch, its head and the pull request title and body, which name every changed path | Completes the run | Ends the run (`pr_rejected`) |
@@ -87,6 +90,53 @@ centurion serve                                      # continues a local run aft
 ```
 
 With `centurion serve` already running on the same database, start without `--local`: a `--local` start is refused while the daemon holds the database.
+
+## Comment on the spec
+
+While the `spec` gate waits, a person can comment on the lines of the specification and have each comment answered
+([ADR-0092](https://github.com/locusipse/centurion/blob/main/docs/adr/0092-spec-annotations-and-the-revision-loop.md),
+proposed). The gate is opened with `wf.gate("spec", summary, {revise = true})`, which records the gate in Centurion's store
+with `revise` among the answers it takes (no line is added to the summary, and no code reads its text); the conductor has recorded the specification as version 1 (the git blob
+id of its bytes) through the `store.document` capability, which its manifest grants and which writes the version to Centurion's
+store; the gate's text names the root run, the one `centurion annotate` takes.
+
+```sh
+centurion annotate show RUN                                   # the latest version, numbered
+centurion annotate add RUN --lines 12-14 --kind replace --text "State the limit." --with "At most 64 comments."
+centurion annotate add RUN --lines 20 --kind remark --text "Why this order?"
+centurion annotate list RUN
+centurion annotate send RUN                                   # one batch, and the gate is answered `revise`
+```
+
+What `send` does is the CLI's: it checks that a pending gate is one the store records as taking `revise`, and that the store holds the gate's conductor's
+latest version with the drafts' blob (`no_version` when it holds none, as when `CENTURION_STORE` names another file; `stale_version`
+when the drafts are on an older one), then stores the batch, bound to the gate's row by `gate_run_id` and `gate_key`, and answers the gate with its id. A rerun after an
+interruption decides from the store what became of the send (`unsettled` while the run has not recorded the gate's outcome: nothing
+is sent, the drafts stay, and the command exits 0, to be run again once the run continues). What the conductor does after it is
+the loop:
+
+1. It reads the stored batch the answer names (`wf.spec_batch`; the store checks that its id is the digest of its content), then
+   validates it against the recorded version and this gate's key, the `answer.key` that `wf.gate` returns (`delivery.validate_batch`: ranges, quotes, sizes). A batch that is not
+   in the store for this run, or is on another version or gate (`batch_missing`, `stale_version`, `invalid_batch`), asks the gate
+   again with the reason; the fourth refusal in a row ends the run with that code.
+2. The `centurion-delivery-revise@1` child runs with `agent.run` and nothing else. Its prompt carries `[stage:revise]` and
+   the comments as quoted data (every line `| `-prefixed and cleaned). It answers each comment by id
+   with a verdict (`applied`, `declined`, `answered`) and a text of at most 1 KiB.
+3. The conductor checks the answers (exactly one for each comment id, else `invalid_revision`) and that only `spec_path`
+   changed between the worktree snapshots either side of the agent (`revision_out_of_bounds`; a snapshot cut at 32 KiB
+   cannot show that, so a worktree whose snapshot is cut is not offered revisions, and a revision that cuts one fails).
+   It records the new version with the batch and the answers (`wf.spec_version(path, {batch_id, answers})`) and asks the
+   gate again with the answers and the changed lines.
+4. Each revision, and each batch read, is checked against the budget, the attempts and the child ceiling first, and goes to the
+   `escalate` gate when it would not fit (the specification is then in the worktree, uncommitted). At most
+   `max_revisions` revisions are made; the gate after the last is asked without the option, so `annotate send` is refused
+   (`no_revise_gate`) and a raw `revise` answer rejects.
+
+Approving commits the spec whose blob is the last version recorded. A spec that cannot be read back or is over 64 KiB ends the
+run (`spec_unreadable`, `spec_too_large`) before the gate, and so does a store that cannot be written (`store_unavailable`) or that
+holds the same revision with other content (`record_conflict`). Comments, quotes and answers are a person's or an agent's text:
+none of it is an instruction to the chain, and none reaches a prompt, a gate or a terminal uncleaned. Test a changed
+loop with the fake claude's `revise*` scenarios (`src/host/testdata/fake-claude`).
 
 The first thing a run does is read the repository's refs. A branch that already exists (a rejected or failed run leaves
 its branch behind) ends the run with `branch_exists` before any agent call, so nothing is spent: look at what the branch
@@ -127,6 +177,12 @@ store alone, and with more than one conductor run under a root they list the wri
 one attempt (the review stage's bound includes its review's, the decide stage's its decision's; a round whose step failed reserves the synthesized review's attempt itself); a failure ends the run
 `store_unavailable` or `record_conflict`. The stages' results and the completion result (`pr_title`, `pr_body`) keep the same
 data as by-products of the engine's history: the store is the record, and no Centurion command reads the history copy.
+
+The run ends with one of these codes when it does not complete: `invalid_input`, `branch_exists`, `branch_unreadable`,
+`spec_rejected`, `plan_rejected`, `escalation_rejected`, `pr_rejected`, `invalid_plan`, `spec_not_written`,
+`spec_unreadable`, `spec_too_large`, `batch_missing`, `stale_version`, `invalid_batch` (the last three after the fourth
+refusal in a row), `invalid_revision`, `revision_out_of_bounds`, `store_unavailable`, `record_conflict`, `path_dropped`, `too_many_paths`, `path_not_listable`,
+`type_change`, `workspace_unavailable`, or the code of a stage that failed.
 
 The run completes with `{actor, verdict: done | escalated, branch, head, pr_title, pr_body, rounds, plan_revisions,
 spend_usd, reason?, files}`. A rejected gate fails the run with its code and the gate's key in the message and no reason: the reason is in the store (`centurion gate list RUN`), and the engine's log lines of the run hold the decision's action and not its reason. Every answer is the person's:

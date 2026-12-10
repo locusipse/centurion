@@ -241,9 +241,11 @@ the bundle.
 | `wf.phase(title)` | Starts a phase. Later call keys carry its number, so the history shows which phase made each call. |
 | `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`, or in the failure of `wf.fail`. |
 | `wf.fail(code, message)` | Ends the run as failed with `{code, message, retryable = false, logs, phase}`. |
-| `wf.gate(name, summary)` | Stops for a person. Returns `approved, answer` (see [Gates and steering](#gates-and-steering)). |
+| `wf.gate(name, summary, opts)` | Stops for a person. Returns `approved, answer` (see [Gates and steering](#gates-and-steering)). `opts.revise = true` also takes a `revise` answer (see [Spec versions and comments](#spec-versions-and-comments)). |
 | `wf.steering()` | Reads the notes people sent to the run, from Centurion's store. Returns a list of `{note, by_claimed, note_id}`. |
 | `wf.changes(label)` | Reads what the agents changed in the run's worktree. Returns a snapshot, or `nil, reply` (see [The workspace snapshot](#the-workspace-snapshot)). |
+| `wf.spec_version(path, answered)` | Records one spec file of the worktree as a version in Centurion's store, named by its git blob id. Returns the version, or `nil, reply` (see [Spec versions and comments](#spec-versions-and-comments)). |
+| `wf.spec_batch(batch_id)` | Reads the stored comment batch a person's `revise` answer names. Returns the batch, or `nil, reply`. |
 
 Read a `parallel` result with `for i = 1, results.n`: a nil slot ends `ipairs`
 and `#` early.
@@ -323,7 +325,7 @@ end
 local notes = wf.steering()
 ```
 
-- **`wf.gate(name, summary)`** writes the gate (name, summary, the decisions it
+- **`wf.gate(name, summary, opts)`** writes the gate (name, summary, the decisions it
   accepts) to Centurion's store, then records one engine `question` interaction
   whose prompt is only the reference `centurion gate <key>` (the key is
   `phase-N.gate-M`), and the run waits in `waiting_user`, holding no worker and
@@ -331,11 +333,13 @@ local notes = wf.steering()
   `summary` a non-empty UTF-8 string of at most 16 KiB (`invalid_gate`). It
   returns `approved, answer`, where `answer` is
   `{decision, key, reason, by_claimed, interaction_id}`; `decision` is `approve` or
-  `reject`, `key` is the gate's key, and the other fields are `nil` when there is
-  none. Do not copy `reason` into `wf.fail` or `wf.log`: the engine stores both in
-  the run's failure and completion record, and the reason is application data
-  that belongs to the store (`centurion gate list`). The summary may
-  quote agent output, so a reader treats it as untrusted text.
+  `reject`, `key` is the gate's key in the store (`phase-N.gate-M`), and the other
+  fields are `nil` when there is none. Do not copy `reason` into `wf.fail` or
+  `wf.log`: the engine stores both in the run's failure and completion record,
+  and the reason is application data that belongs to the store (`centurion gate
+  list`). The summary may quote agent output, so a reader treats it as untrusted
+  text, and no code reads it as protocol. An option other than `revise`, or one
+  that is not a boolean, is refused (`invalid_gate`).
 - **Grants and installation.** A bundle that gates declares `store.put` with
   `{"records": ["gate", "gate_settlement"]}` and `store.read` with
   `{"records": ["gate_answer", "steering_note"]}` beside its other grants (a
@@ -482,6 +486,125 @@ local read = json.decode(body)  -- {record, run_id, items = {{key, sha256, value
   store belongs to another engine database), `store_unavailable` (no store, or
   one a newer Centurion wrote), `record_not_granted`, `invalid_input`.
 
+### Spec versions and comments
+
+A chain that lets a person comment on a spec records each version of it in Centurion's
+store, opens its gate to a `revise` answer and reads the comments from the store
+([ADR-0092](../../../../../docs/adr/0092-spec-annotations-and-the-revision-loop.md),
+proposed). The bundle's manifest needs the grant `store.document` with the same
+repository as `agent.run`. The activity `centurion.store-document@1` writes each version to Centurion's
+store, a file the host names and no bundle can change, and reads a stored batch from it.
+
+```lua
+local version = wf.spec_version("docs/spec.md")        -- {run_id, revision, path, blob, bytes, lines, text, created}
+local approved, answer = wf.gate("spec", "Spec v1, blob " .. version.blob, { revise = true })
+if answer.decision == "revise" then
+  local batch, info = wf.spec_batch(answer.batch)       -- the batch the person stored, or nil
+  if batch then
+    local valid, code, why = delivery.validate_batch(batch, version, answer.key)
+  end
+end
+```
+
+- **`wf.spec_version(path, answered)`** reads `path`, a relative path in the
+  root run's worktree, through `centurion.store-document@1` under the key `phase-N.document-M`,
+  and writes the version to Centurion's store under the root run and this run
+  before the call completes. The version's `blob` is the git blob id of the file's
+  bytes in the repository's object format, the id the spec commit holds; `lines` is
+  the line count; `text` is the file (UTF-8, at most 64 KiB, untrusted); `revision`
+  counts the versions this run recorded, from 1; `run_id` is the root run's id, the
+  one `centurion annotate` takes; `created` is false when the identical version was
+  already stored, as after a retry past the commit. `answered` is `{batch_id,
+  answers = {{id, verdict, text}, ...}}` (verdict `applied`, `declined` or
+  `answered`): the stored batch this version answers and exactly one answer for each
+  of its comments, written in the same transaction and not echoed. It returns `nil,
+  reply` with `reply.error` `no_worktree`, `git_failed`, `spec_unreadable` (a link,
+  a missing or non-regular file, not UTF-8), `spec_too_large`, `store_unavailable`
+  (no store is configured, or it cannot be opened or written) or `record_conflict`
+  (this revision is stored with other content, as when the file changed between a
+  committed write and its retry); a failed call uses no revision. A path with `..`
+  or a `.git` segment, or an `answered` that does not match a batch of this run's
+  store, fails the run (`spec_input_refused`); a bad path or `answered` shape is
+  `invalid_spec`.
+- **`wf.gate(..., { revise = true })`** records the gate in the store with the
+  answers `approve`, `reject` and `revise`; the gate's row is what makes it a
+  revise gate, the summary is stored as written and the engine's prompt stays the
+  reference `centurion gate <key>`. It reads
+  `{"decision":"revise","batch":<64 hex digits>,"interaction_id"?,"answer_id"?}` as a
+  third answer: it returns `false, answer` with `answer.decision == "revise"`,
+  `answer.batch` and `answer.key`. The answer carries no comments, and `by_claimed`
+  comes from the attempt `annotate send` recorded in the store. Without the option, or
+  with a batch that is not an id, `revise` is an unrecognised answer and rejects.
+- **`wf.spec_batch(batch_id)`** reads the stored batch of this root run and this
+  run whose id is `batch_id`, with one activity call under the key `phase-N.document-M`,
+  and returns it, or `nil, {error = "batch_missing"}` when the store holds none
+  (another run's batch, a batch that was never stored and a store file that does not
+  exist yet are all missing), or `{error = "store_unavailable"}`. A batch is a
+  record, not a message: reading it twice finds it twice, and there is no signal to
+  drain. The batch is unvalidated and its text is untrusted.
+- **`delivery.validate_batch(batch, version, gate_key)`** returns the batch, or `nil,
+  code, message`: `invalid_batch` (a shape or bound: kinds `delete`, `insert`,
+  `replace`, `remark`; at most 64 comments and 60 KiB; text at most 2 KiB;
+  replacement required for `insert` and `replace` and refused otherwise) or
+  `stale_version` (another blob, spec path or gate key; a range past the version; a
+  quote that is not the lines' text). `gate_key` is the `answer.key` of the revise
+  answer. A batch names its gate by `gate_run_id` (the conductor) and `gate_key`;
+  `wf.spec_batch` reads only the batches of the calling run, so the run is already
+  the caller's.
+- **Sequential only.** Both calls are refused inside a `parallel` thunk
+  (`spec_in_thunk`).
+- **A person sends comments with `centurion annotate`** (ADR-0092 section 6):
+  `show RUN [--conductor ID]` prints the latest spec version, read from Centurion's
+  store without migrating it (no daemon, no effect capture; `no_version` when none
+  is recorded); `history RUN [--json]` prints everything the store holds of the run's
+  spec, as `centurion.spec.v1`; `add RUN --lines A[-B]
+  --kind K --text T [--with R]`, `list RUN [--json]` (the drafts, then the sent batches with each
+  comment's answer, from the store) and `drop RUN ID` keep drafts
+  in a file on the client's machine (the `quote` is taken from the version;
+  `by_claimed` is the principal, with no `--by`); `send RUN` builds one batch of
+  the drafts, checks that the store holds the gate's conductor's latest version with
+  the drafts' blob, stores the batch, then answers the pending revise gate by its
+  interaction id with `{"decision":"revise","batch":id,"interaction_id","answer_id"}`
+  after recording that attempt in the store; it prints the store's path.
+  Every check comes before any write, and a send refuses with `no_revise_gate` (no
+  pending spec gate whose record in the store takes `revise`; nothing is stored),
+  `no_version` (the store holds no version of this gate's conductor with the drafts'
+  blob: nothing to comment on, or `CENTURION_STORE` names a store the run does not
+  write; no file is created), `stale_version` (a draft is on an older version),
+  `too_many_comments`, `batch_too_large`, `too_many_batches` or `ambiguous_gate`. A
+  batch binds the gate it answers and is stored under its id, so a rerun after a
+  failure writes nothing new: the batch is already there and the gate is answered
+  under the same key. A rerun decides from the store, never from an engine answer's
+  text. The drafts are dropped only when the revise is known to have taken effect:
+  the gate's recorded outcome is this send's revise and the store holds a version
+  that answers the batch. When the outcome is this send's revise but no such version
+  exists yet, the rerun reports it pending and keeps the drafts and the send record.
+  When the engine's question is answered and the run has not recorded the outcome
+  yet (the workflow writes it after it resumes), the gate is `unsettled`: the rerun
+  sends nothing, keeps the drafts and exits 0, to be run again once the run has
+  continued. When the gate was settled otherwise (rejected, or answered with another
+  batch's revise), the revise took no effect: the rerun fails with `gate_answered`,
+  keeps the drafts and clears the send record. The
+  same holds when another answer settles the gate between the stored batch and the
+  revise answer: the engine refuses the revise answer as a conflict, or as an
+  illegal state when the gate expired, was cancelled or its run cannot take an answer
+  now, and the command reports `gate_answered` at once. An identical revise answer
+  that was already committed, as an earlier attempt of the same command would leave
+  it, counts as sent (`already answered`). A test stores a batch with
+  `centurion.store`'s `put_spec_batch` under the run's id as root and conductor.
+- **The revision loop** is the delivery conductor's use of these calls
+  ([ADR-0092](../../../../../docs/adr/0092-spec-annotations-and-the-revision-loop.md)
+  section 7, and the [delivery chain reference](delivery-chain.md#comment-on-the-spec)).
+  Copy its shape for a gate that revises something else: record the version, open the gate with `{revise = true}`
+  (only while revisions are left: the gate after the last drops the option), on `revise` read the stored batch with `wf.spec_batch`, validate
+  with `delivery.validate_batch(batch, version, answer.key)`, ask the gate again with the reason when the
+  batch is missing or stale (at most `delivery.MAX_REASKS` in a row), run a child that holds `agent.run` only and
+  returns answers, check them with `delivery.validate_revision(answers, batch.comments)` (exactly one for each comment id),
+  check with `delivery.revision_in_bounds(before, after, path)` that only the spec changed between two `wf.changes`
+  snapshots, record the next version with `wf.spec_version(path, {batch_id = batch.batch_id, answers = revised.answers})` and ask
+  again with `delivery.render_answers` and `delivery.render_spec_change`. Put the comments in the child's prompt with
+  `delivery.render_comments`, which quotes every line of them as data.
+
 ## The delivery chain's module and stage bundles
 
 [`require("centurion.delivery")`](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)
@@ -500,9 +623,11 @@ message.
 | `delivery.render_gate({before, snapshot}, limit)`, `delivery.listing_problem(snapshot)` | The text of a gate that shows the worktree: `before`, then every changed path by name (at most `delivery.LISTED_PATHS` = 64, each at most `delivery.LISTED_PATH_BYTES` = 100 bytes), then the diff, which alone is cut to `limit`. `listing_problem` returns `too_many_paths` or `path_not_listable` and a message when a snapshot has more or longer paths (`render_gate` then returns `nil`, the code and the message): end the run instead of asking. |
 | `delivery.validate_findings(reply)` | `{summary, findings}`, at most 64 findings of `{severity: blocking, major, minor, nit; scope: build, plan; title; detail; path?; line?}`. |
 | `delivery.validate_verdict(verdict)`, `delivery.merge_findings(lists)` | A verdict is the merged findings with the `actor` (`name@version`) that gave it. |
+| `delivery.schemas.batch`, `delivery.validate_batch(batch, version, gate)`, `delivery.spec_lines(text)` | A spec comment batch's schema and validator (see [Spec versions and comments](#spec-versions-and-comments)); `spec_lines` splits a version's text on line feeds. |
+| `delivery.schemas.revision`, `delivery.revise_input(input)`, `delivery.validate_revision(value, comments)`, `delivery.render_comments(comments)`, `delivery.render_answers(answers, comments, limit)`, `delivery.render_spec_change(before_text, after_text, limit)`, `delivery.revision_in_bounds(before, after, spec_path)` | The spec revision loop's data layer (ADR-0092 section 7; see the revision loop above): the agent's answer schema and the revise stage's input, a validator that wants exactly one answer for each comment (text cut to 1 KiB and cleaned), the comments as quoted untrusted text for a prompt, the answers and the changed lines as gate text, and the check that only the spec differs between two snapshots. |
 | `delivery.decide(state)` | `done`, `rework_build`, `rework_plan` or `escalate` from `{acceptance, steps, verdict, incomplete?, round, max_rounds, block_on_major?}`. Anything it cannot read, or a rework past the last round, is `escalate`; a failing acceptance check never gives `done`. |
 
-The five stage bundles are in
+The six stage bundles are in
 [`plugins/centurion/delivery/`](../../../delivery/README.md) with the
 placeholders to fill in and the grant each stage needs. Read them as examples of
 a stage that fails closed: an input it refuses ends the run with
@@ -512,7 +637,7 @@ input and its gates are in the [delivery chain reference](delivery-chain.md).
 The conductor's helpers in the module: `delivery.conductor_input(input)` (the
 normalized input with its defaults, or `nil` and a message),
 `delivery.stage_bounds(stage, opts)` (the most calls, attempts and child runs a
-stage uses), `delivery.rework_findings(state)` (the findings that send a round back,
+stage uses; `comments` and `revise` are the spec revision loop's), `delivery.rework_findings(state)` (the findings that send a round back,
 validated, so a rework never starts from nothing), `delivery.render_pr(state)` (the
 title and the body of the pull request, an escalated one starting with what failed; the
 title is the prompt's first line cut at 72 bytes between words),
