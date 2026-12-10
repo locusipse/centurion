@@ -195,7 +195,7 @@ The activity fails, not retryable, with `error_json`
 - Environment: `inherit_environment` false, then `HOME`, `USER`, `LOGNAME`,
   `LANG`, a fixed `PATH`, `TMPDIR` and `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`.
 - The capability answers no prompt
-  ([impulsor ADR-0002](https://github.com/locusipse/impulsor/blob/main/docs/adr/0002-safety-rules.md)).
+  ([impulsor ADR-0002](https://github.com/locusipse/products/blob/main/impulsor/adrs/impulsor-0002-safety-rules.md)).
   `dontAsk` together with `--permission-prompts none` turns every would-be
   prompt into a denial, which the outcome `blocked` reports.
 - Success means all of: exit 0, type `result`, subtype `success`, `is_error`

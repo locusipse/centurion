@@ -69,7 +69,7 @@ Listed here so that nothing below is read as part of the decision:
 - **Input and approval prompts.** Whether a call may be sent input at all,
   under which grant, and whether that input may answer an approval or
   permission prompt (impulsor's
-  [ADR-0002](https://github.com/locusipse/impulsor/blob/main/docs/adr/0002-safety-rules.md)
+  [ADR-0002](https://github.com/locusipse/products/blob/main/impulsor/adrs/impulsor-0002-safety-rules.md)
   says it never answers one).
 - **The effect log and replay.** How a recorded terminal session fits a
   capability call's effect-log row, the once default on a retry
@@ -125,7 +125,7 @@ points above. This ADR does not change ADR-0060's text.
   [ADR-0062](0062-no-vendor-agent-activity.md),
   [ADR-0063](0063-effects-reach-the-world-through-granted-capabilities.md),
   [ADR-0064](0064-capability-call-retries-and-memoization.md).
-- impulsor: [architecture](https://github.com/locusipse/impulsor/blob/main/docs/architecture.md),
-  [ADRs](https://github.com/locusipse/impulsor/blob/main/docs/adr/README.md).
+- impulsor: [architecture](https://github.com/locusipse/products/blob/main/impulsor/architecture/architecture.md),
+  [ADRs](https://github.com/locusipse/products/blob/main/impulsor/adrs/README.md).
 - Products (private): `impulsor/inbox/2026-12-06-impulsor-own-terminal-runner.md`,
   `centurion/inbox/2026-12-06-process-execution-through-impulsor.md`.
