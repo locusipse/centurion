@@ -2,8 +2,7 @@
 
 Seven Centurion bundles carry out the delivery chain
 ([ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
-sections 4 and 5, proposed; the `revise` stage is [ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md),
-proposed): the `conductor` and the stages `spec`, `plan`, `build`, `review`, `decide` and `revise`. Each is a
+sections 4 and 5; the `revise` stage is [ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md)): the `conductor` and the stages `spec`, `plan`, `build`, `review`, `decide` and `revise`. Each is a
 directory with a `bundle.json` and a `main.lua`, named `centurion-delivery-<name>@1`, and each reads the host module
 `require("centurion.delivery")` and the workflow library. The conductor is the root run: it starts the stages as child
 runs with the grants each needs and asks a person at four gates. A stage started alone runs under the grants in its own

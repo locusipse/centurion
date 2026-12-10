@@ -608,7 +608,7 @@ end
 ## The delivery chain's module and stage bundles
 
 [`require("centurion.delivery")`](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
-(proposed, ADR-0091 sections 4 and 5) is the pure data layer of the delivery
+(ADR-0091 sections 4 and 5) is the pure data layer of the delivery
 chain: the schemas the stages pass to the agent, fail-closed validators and
 `decide`. The host embeds it beside `centurion.workflow`. Its functions never
 raise for bad data: a validator returns the normalized value, or `nil` and a
