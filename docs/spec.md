@@ -1107,7 +1107,7 @@ command with a diagnostic. Run it again to replay the history.
   ([ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md)).
 - A comparison view over finished runs reads the same history.
 
-[Centurion Explorer](https://github.com/locusipse/centurion-explorer/blob/main/docs/spec.md) owns the web client. Centurion owns the TUI and publishes the shared run-event stream.
+[Centurion Explorer](https://github.com/locusipse/products/blob/main/centurion-explorer/specs/spec.md) owns the web client. Centurion owns the TUI and publishes the shared run-event stream.
 
 ## Human gates
 

@@ -15,7 +15,7 @@ Operators also need to find and watch the actual virtual terminal for a running
 activity. An active screen belongs to one attempt, and a retry can have a
 different screen and recording.
 [Product request](https://github.com/locusipse/products/blob/main/company/inbox/2026-12-07-shared-live-terminal-view.md) ·
-[Explorer playback](https://github.com/locusipse/centurion-explorer/blob/main/docs/spec.md) ·
+[Explorer playback](https://github.com/locusipse/products/blob/main/centurion-explorer/specs/spec.md) ·
 [Impulsor snapshot and event API](https://github.com/locusipse/impulsor/blob/main/src/session/session.cppm)
 
 ## Decision
