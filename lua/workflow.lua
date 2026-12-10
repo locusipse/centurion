@@ -20,10 +20,13 @@
 -- Bounds (16 attempts, 4 live, 30 minutes, 1 MiB of results and of inputs, 64 owned children) are the engine's, tree
 -- wide; this module counts none of them (ADR-0088 section 7).
 --
--- A gate (wf.gate) is one engine `question` interaction that a person answers; the run waits in `waiting_user` and holds
--- no worker and no lease. Steering (wf.steering) reads the `centurion.steer` signals sent to the run. Both are
--- sequential calls with keys from the same counter, refused inside a parallel thunk, and allowed in a child run
--- (ADR-0089).
+-- A gate (wf.gate) is recorded in Centurion's store, then asked as one engine `question` interaction whose prompt is a
+-- fixed reference, `centurion gate <key>`; a person answers it and the run waits in `waiting_user`, holding no worker and no
+-- lease. The store, not the engine, is the record of the gate's name and summary, of each answer (its reason and the
+-- approver) and of the outcome (ADR-0094). A bundle that gates holds `store.put` for the records gate and gate_settlement and
+-- `store.read` for gate_answer and steering_note, and is installed from a file. Steering (wf.steering) reads the
+-- `centurion.steer` signals sent to the run. Both are sequential calls with keys from the same counter, refused inside a
+-- parallel thunk, and allowed in a child run (ADR-0089).
 
 local wf = {}
 
@@ -44,9 +47,19 @@ wf.DEFAULT_DEADLINE_MS = 600000
 -- The attempt's timeout is the call's deadline plus this margin (centurion ADR-0085).
 local ATTEMPT_MARGIN_MS = 60000
 
--- Gates and steering (ADR-0089).
+-- The activities a gate records and reads through (ADR-0094): the record is Centurion's store, never the engine's history.
+wf.STORE_ACTIVITY = "centurion.store@1"
+wf.STORE_READ_ACTIVITY = "centurion.store-read@1"
+
+-- Gates and steering (ADR-0089, ADR-0094).
 local GATE_NAME_MAX_BYTES = 64
-local GATE_PROMPT_MAX_BYTES = 16 * 1024 -- the engine's bound on an interaction prompt
+local GATE_SUMMARY_MAX_BYTES = 16 * 1024 -- the store's bound on a gate's summary
+local GATE_ANSWER_ID_MAX_BYTES = 128 -- the store's bound on an answer attempt's identifier
+local GATE_ANSWERS = { "approve", "reject" }
+local STORE_ATTEMPT_TIMEOUT_MS = 60000
+-- The prompt of a gate's engine interaction: a fixed reference to the gate's key, never its name or summary. A reader finds
+-- a gate by the run and by exact equality with the reference, not by parsing the prompt.
+wf.GATE_REFERENCE_PREFIX = "centurion gate "
 local STEER_SIGNAL = "centurion.steer"
 wf.STEER_SIGNAL = STEER_SIGNAL
 local STEER_NOTES_PER_DRAIN = 32
@@ -295,9 +308,11 @@ local function text_or_nil(value)
   return nil
 end
 
--- The answer an interaction's text means. It fails closed: only `approve`, `{"decision": "approve"}` or a JSON object
--- naming approve approves; `reject`, `reject: <reason>`, a JSON reject, a malformed object and any other text reject, and
--- the text is the reason of a reject that is neither of the first two. A typo can stop a run and cannot approve one.
+-- The decision an engine answer's text means, with the identifiers it carries. The engine's answer is control data: the
+-- decision, and the ids that point at the record in Centurion's store (`{decision, interaction_id, answer_id}`). It fails
+-- closed: only `approve` or a JSON object naming approve approves; `reject`, `reject: <why>`, a JSON reject, a malformed
+-- object and any other text reject. A typo can stop a run and cannot approve one. Text after `reject:` and in any other
+-- answer is not a reason: a reason comes from the store (ADR-0094 section 4).
 local function parse_gate_answer(text)
   local trimmed = trim(text)
   if string.sub(trimmed, 1, 1) == "{" then
@@ -305,23 +320,16 @@ local function parse_gate_answer(text)
     if ok and type(document) == "table" and (document.decision == "approve" or document.decision == "reject") then
       return {
         decision = document.decision,
-        reason = text_or_nil(document.reason),
-        by_claimed = text_or_nil(document.by),
         interaction_id = text_or_nil(document.interaction_id),
+        answer_id = text_or_nil(document.answer_id),
       }
     end
-    return { decision = "reject", reason = text }
+    return { decision = "reject" }
   end
   if trimmed == "approve" then
     return { decision = "approve" }
   end
-  if trimmed == "reject" then
-    return { decision = "reject" }
-  end
-  if string.sub(trimmed, 1, 7) == "reject:" then
-    return { decision = "reject", reason = text_or_nil(trim(string.sub(trimmed, 8))) }
-  end
-  return { decision = "reject", reason = text }
+  return { decision = "reject" }
 end
 
 -- The note a steering signal carries: {note, by_claimed}. A payload that is not {note, by} is kept as its JSON text.
@@ -336,18 +344,71 @@ local function steering_note(payload)
   return { note = payload }
 end
 
--- Waits for a person to answer. It records one engine `question` interaction under the key phase-N.gate-M, with the
--- prompt `[gate <name>] <summary>`, and the run waits in waiting_user, holding no worker and no lease. It returns
--- `approved, answer` with `answer` = {decision = "approve" | "reject", reason, by_claimed, interaction_id}; `reason`,
--- `by_claimed` and `interaction_id` are nil when the answer gave none. The answer text is read as ADR-0089 section 1
--- says, and anything but an approval is a reject. `by_claimed` is what the answerer's client sent: a copy, not an
--- authority.
+-- Ends the run for a call to Centurion's store that failed, by the code of the failure: `record_conflict` (other content is
+-- already recorded under the key), `store_mismatch` (the store belongs to another engine database) or `store_unavailable`
+-- (anything else: no store, no grant, a file that cannot be opened or written, a workflow that was not installed from a file).
+local function store_failed(key, what, error_json)
+  local cause = decode_cause(error_json)
+  local code = cause.code
+  if code ~= "record_conflict" and code ~= "store_mismatch" then
+    code = "store_unavailable"
+  end
+  return end_run(code, what .. " (" .. key .. ") failed: " .. tostring(cause.code) .. ": " .. tostring(cause.message),
+    { key = key, cause = cause })
+end
+
+-- One call to Centurion's store under the activity key @p key, at most @p attempts attempts of 60 s each. It returns the
+-- activity's result; a failure ends the run.
+local function store_call(activity, key, request, attempts, what)
+  local body, error_json = workflow.try_activity(key, activity, json.encode(request),
+    { attempt_timeout_ms = STORE_ATTEMPT_TIMEOUT_MS, retry = { max_attempts = attempts } })
+  if body == nil then
+    return store_failed(key, what, error_json)
+  end
+  return json.decode(body)
+end
+
+-- The row of the answer attempt @p answer_id of the gate @p gate_key, when the store holds it and agrees with the engine's
+-- answer (`decision`, `interaction_id`): its `value` {decision, reason, by, ...}. Nil when there is no such row or it names
+-- another decision or interaction, so a row that does not belong to this answer is never used.
+local function stored_answer(gate_key, answer)
+  if #answer.answer_id > GATE_ANSWER_ID_MAX_BYTES or answer.interaction_id == nil then
+    return nil
+  end
+  local row_key = gate_key .. "/" .. answer.answer_id
+  local result = store_call(wf.STORE_READ_ACTIVITY, gate_key .. ".answer", { record = "gate_answer", keys = { row_key } }, 2,
+    "reading the answer of gate " .. gate_key)
+  local item = type(result) == "table" and type(result.items) == "table" and result.items[1] or nil
+  if type(item) ~= "table" or item.key ~= row_key or type(item.value) ~= "table" then
+    return nil
+  end
+  if item.value.decision ~= answer.decision or item.value.interaction_id ~= answer.interaction_id then
+    return nil
+  end
+  return item.value
+end
+
+-- Waits for a person to answer. It records the gate in Centurion's store under the key phase-N.gate-M (the name, the summary
+-- and the decisions it accepts), then opens one engine `question` interaction under that key whose prompt is the reference
+-- `centurion gate <key>`, and the run waits in waiting_user, holding no worker and no lease. A person answers with
+-- `centurion gate approve|reject`, which records the answer attempt (its reason and the approver) in the store and answers
+-- the engine with the decision and the ids of the record. The decision is read from the engine's answer and fails closed;
+-- the reason and the approver are read from the stored attempt, and used only when it agrees with the engine's answer. The
+-- outcome is then recorded in the store. It returns `approved, answer` with `answer` = {decision = "approve" | "reject",
+-- reason, by_claimed, interaction_id}; `reason`, `by_claimed` and `interaction_id` are nil when there is none. An answer
+-- from the engine's own `interaction answer` settles the decision and has no reason. `by_claimed` is the principal the
+-- answering command recorded: a copy, not an authority.
+--
+-- It makes up to four store calls (the record, the answer read, the settlement) and needs `store.put` for the records `gate`
+-- and `gate_settlement` and `store.read` for `gate_answer` in the bundle's manifest, and a bundle installed from a file. A
+-- store that cannot be used ends the run `store_unavailable`, `record_conflict` or `store_mismatch`.
 --
 -- There is no expiry. The run deadline is absolute and is checked when an activity is claimed, so a run that waits at a
 -- gate needs a run_deadline_ms that covers the wait, or its next activity ends it with run_deadline_exceeded.
 -- Sequential only: refused inside a parallel thunk. Allowed in a child run.
 -- @param name 1 to 64 characters of a-z, 0-9, '.', '_' and '-'.
--- @param summary What the person is asked to decide. It may quote agent output, so a client treats it as untrusted text.
+-- @param summary What the person is asked to decide, at most 16 KiB. It may quote agent output, so a client treats it as
+-- untrusted text.
 function wf.gate(name, summary)
   if collecting then
     refuse("gate_in_thunk", "gate() cannot run inside a parallel thunk: gates are sequential")
@@ -358,18 +419,35 @@ function wf.gate(name, summary)
   if type(summary) ~= "string" or summary == "" or utf8.len(summary) == nil then
     refuse("invalid_gate", "gate summary must be a non-empty UTF-8 string")
   end
-  local prompt = "[gate " .. name .. "] " .. summary
-  if #prompt > GATE_PROMPT_MAX_BYTES then
-    refuse("invalid_gate", "gate prompt is longer than " .. GATE_PROMPT_MAX_BYTES .. " bytes")
+  if #summary > GATE_SUMMARY_MAX_BYTES then
+    refuse("invalid_gate", "gate summary is longer than " .. GATE_SUMMARY_MAX_BYTES .. " bytes")
   end
   sequence = sequence + 1
   local key = "phase-" .. phase_index .. ".gate-" .. sequence
-  local response = workflow.interact(key, json.encode({ version = 1, type = "question", prompt = prompt }))
+  store_call(wf.STORE_ACTIVITY, key .. ".record",
+    { record = "gate", key = key, value = { name = name, summary = summary, answers = GATE_ANSWERS } }, 1,
+    "recording gate " .. name)
+  local response = workflow.interact(key, json.encode({ version = 1, type = "question", prompt = wf.GATE_REFERENCE_PREFIX .. key }))
   local ok, text = pcall(json.decode, response)
   if not ok or type(text) ~= "string" then
     text = response
   end
-  local answer = parse_gate_answer(text)
+  local parsed = parse_gate_answer(text)
+  local answer = { decision = parsed.decision, interaction_id = parsed.interaction_id }
+  local settled_by = nil
+  if parsed.answer_id ~= nil then
+    local row = stored_answer(key, parsed)
+    if row ~= nil then
+      settled_by = parsed.answer_id
+      answer.reason = text_or_nil(row.reason)
+      answer.by_claimed = text_or_nil(row.by)
+    else
+      wf.log("gate " .. name .. " (" .. key .. "): no stored answer agrees with the engine's; its reason is not used")
+    end
+  end
+  store_call(wf.STORE_ACTIVITY, key .. ".settled",
+    { record = "gate_settlement", key = key, value = { decision = parsed.decision, answer_id = settled_by } }, 1,
+    "recording the outcome of gate " .. name)
   wf.log("gate " .. name .. " (" .. key .. "): " .. answer.decision)
   return answer.decision == "approve", answer
 end

@@ -25,12 +25,14 @@ import centurion.host.agent_run;
 import centurion.host.colours_fixture;
 import centurion.host.live_terminal;
 import centurion.host.live_terminal_socket;
+import centurion.store;
 
 namespace {
 
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace files  = centurion::host::colours_fixture;
+namespace store  = centurion::store;
 
 constexpr std::string_view echo_schema = R"({"type":"object","required":["text"],"properties":{"text":{"type":"string"}}})";
 
@@ -814,6 +816,8 @@ struct agent_bench {
     registry_ = std::move(*made);
     REQUIRE(centurion::host::add_agent_activity(*registry_).has_value());
     REQUIRE(centurion::host::add_workspace_activity(*registry_).has_value());
+    REQUIRE(centurion::host::add_store_activity(*registry_).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(*registry_).has_value());
     base_ = centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings());
   }
 
@@ -1315,6 +1319,35 @@ auto history_of(agent_bench const& bench, std::string const& run) -> std::string
   return history.out_;
 }
 
+// Centurion's store beside the bench's database, opened for reading: where the gates, their answer attempts and their
+// outcomes are recorded (ADR-0094).
+auto open_gate_store(agent_bench const& bench) -> store::reader {
+  auto const& database = bench.base_.database_.path_;
+  auto const  where    = store::environment_location(database);
+  REQUIRE(where.has_value());
+  auto opened = store::open_reader(*where, store::identity_of(database));
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->has_value());
+  return std::move(**opened);
+}
+
+// Centurion's store opened for writing, as the gate command does.
+auto open_gate_writer(agent_bench const& bench) -> store::database {
+  auto const& database = bench.base_.database_.path_;
+  auto        opened   = store::open_writer(*store::environment_location(database), store::identity_of(database));
+  REQUIRE(opened.has_value());
+  return std::move(*opened);
+}
+
+// The settlement of the gate @p key opened by @p run (a root run), or none.
+auto settlement_of(agent_bench const& bench, std::string const& run, std::string const& key)
+    -> std::optional<store::stored_gate_settlement> {
+  auto reader  = open_gate_store(bench);
+  auto settled = store::get_gate_settlement(reader.connection_, run, run, key);
+  REQUIRE(settled.has_value());
+  return std::move(*settled);
+}
+
 } // namespace
 
 // A gate is one question interaction under a deterministic key. The run waits in waiting_user and holds no activity,
@@ -1332,12 +1365,25 @@ TEST_CASE("a gate waits for an answer, records one question and resumes the run 
   auto const run = text_field(waiting, "/id");
   CHECK(launches(bench.log_) == 1);
 
-  // One pending question, named by its prompt, and nothing pending that a worker would hold.
+  // One pending question whose prompt is the reference to the gate's key, and nothing pending that a worker would hold.
   auto const questions = pending_questions(bench);
   REQUIRE(questions.size() == 1);
   CHECK(questions.front().run_id_ == run);
   CHECK(questions.front().type_ == "question");
-  CHECK(questions.front().prompt_ == "[gate review] Review the plan before the build step");
+  CHECK(questions.front().prompt_ == "centurion gate phase-2.gate-2");
+  {
+    // The gate is recorded in Centurion's store before it is asked: its name, its summary and the decisions it accepts.
+    auto reader = open_gate_store(bench);
+    auto gates  = store::list_gates(reader.connection_, run);
+    REQUIRE(gates.has_value());
+    REQUIRE(gates->size() == 1);
+    CHECK(gates->front().gate_run_id_ == run);
+    CHECK(gates->front().gate_key_ == "phase-2.gate-2");
+    CHECK(gates->front().content_.name_ == "review");
+    CHECK(gates->front().content_.summary_ == "Review the plan before the build step");
+    CHECK(gates->front().content_.answers_ == std::vector<std::string>{"approve", "reject"});
+    CHECK_FALSE(settlement_of(bench, run, "phase-2.gate-2").has_value());
+  }
   auto const shown = bench.cli({"run", "show", run});
   INFO(shown.out_ << shown.err_);
   CHECK(shown.out_.contains("waiting_user"));
@@ -1347,6 +1393,7 @@ TEST_CASE("a gate waits for an answer, records one question and resumes the run 
   auto const before = history_of(bench, run);
   CHECK(before.contains(R"("command_key":"phase-1.agent-1")"));
   CHECK(before.contains(R"("command_key":"phase-2.gate-2")"));
+  CHECK(before.contains(R"("command_key":"phase-2.gate-2.record")"));
 
   auto const answered = answer_question(bench, questions.front().id_, "approve");
   INFO(answered.out_ << answered.err_);
@@ -1362,6 +1409,11 @@ TEST_CASE("a gate waits for an answer, records one question and resumes the run 
   CHECK(text_field(doc, "/result/phase") == "Build");
   CHECK(launches(bench.log_) == 2);
   CHECK(pending_questions(bench).empty());
+  // The outcome is recorded too: a raw engine answer has no answer attempt behind it.
+  auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+  REQUIRE(settled.has_value());
+  CHECK(settled->content_.decision_ == "approve");
+  CHECK_FALSE(settled->content_.answer_id_.has_value());
 
   // Replay re-evaluates against the history: the same keys, the same results, and no launch.
   auto const replayed = bench.cli({"--json", "run", "replay", run});
@@ -1373,22 +1425,23 @@ TEST_CASE("a gate waits for an answer, records one question and resumes the run 
 #endif
 }
 
-// The answer grammar fails closed (ADR-0089 section 1): only an approval approves, and a typo rejects.
-TEST_CASE("a gate reads the answer text and anything but an approval is a reject", "[centurion][agent][library][gate]") {
+// The decision an engine answer carries fails closed (ADR-0089 section 1): only an approval approves, and a typo rejects. A raw
+// answer has no reason and no approver, since both come from the store, but its decision is settled there.
+TEST_CASE("a gate reads the decision of an engine answer and anything but an approval is a reject",
+          "[centurion][agent][library][gate]") {
 #ifdef CENTURION_IMPULSOR_SESSION
-  // The answer's text, whether it approves, its reason and the sender it claims; "" when the answer gives none.
-  auto const [text, approved, reason, by] = GENERATE(table<std::string_view, bool, std::string_view, std::string_view>({
-      {"approve", true, "", ""},
-      {R"({"decision":"approve","by":"mn","interaction_id":"i-1"})", true, "", "mn"},
-      {R"({"decision":"reject","reason":"too risky","by":"mn","interaction_id":"i-1"})", false, "too risky", "mn"},
-      {"reject: not yet", false, "not yet", ""},
-      {"reject", false, "", ""},
-      {"go ahead", false, "go ahead", ""},
-      {"Approve", false, "Approve", ""},
-      {R"({"decision":"maybe"})", false, R"({"decision":"maybe"})", ""},
-      {"{not json", false, "{not json", ""},
+  auto const [text, approved] = GENERATE(table<std::string_view, bool>({
+      {"approve", true},
+      {R"({"decision":"approve","by":"mn","interaction_id":"i-1"})", true},
+      {R"({"decision":"reject","reason":"too risky","by":"mn","interaction_id":"i-1"})", false},
+      {"reject: not yet", false},
+      {"reject", false},
+      {"go ahead", false},
+      {"Approve", false},
+      {R"({"decision":"maybe"})", false},
+      {"{not json", false},
   }));
-  CAPTURE(text, approved, reason, by);
+  CAPTURE(text, approved);
   auto bench = agent_bench{};
   install_gate_test(bench);
   auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"flow"})"));
@@ -1402,14 +1455,14 @@ TEST_CASE("a gate reads the answer text and anything but an approval is a reject
   REQUIRE(text_field(doc, "/status") == "completed");
   CHECK(finished.out_.contains(approved ? R"("approved":true)" : R"("approved":false)"));
   CHECK(text_field(doc, "/result/result/decision") == (approved ? "approve" : "reject"));
-  if (reason.empty()) {
-    CHECK_FALSE(finished.out_.contains(R"("reason")"));
-  } else {
-    CHECK(text_field(doc, "/result/result/reason") == reason);
-  }
-  if (!by.empty()) {
-    CHECK(text_field(doc, "/result/result/by_claimed") == by);
-  }
+  // The text of a raw answer is not a reason, and the sender it names is not read: the store holds neither.
+  CHECK_FALSE(finished.out_.contains(R"("reason")"));
+  CHECK_FALSE(finished.out_.contains(R"("by_claimed")"));
+  // The decision is settled in the store all the same, with no answer attempt behind it.
+  auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+  REQUIRE(settled.has_value());
+  CHECK(settled->content_.decision_ == (approved ? "approve" : "reject"));
+  CHECK_FALSE(settled->content_.answer_id_.has_value());
   // The build call runs only after an approval: the plan call, and the build call when approved.
   CHECK(launches(bench.log_) == (approved ? 2U : 1U));
 #endif
@@ -1442,6 +1495,26 @@ TEST_CASE("a gate or steering refusal fails the run with its code and the log", 
 #endif
 }
 
+// A summary of exactly the store's bound is recorded whole; one byte more is refused above (`long-summary`).
+TEST_CASE("a gate summary of 16 KiB is recorded in the store whole", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"max-summary"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run    = text_field(waiting, "/id");
+  auto       reader = open_gate_store(bench);
+  auto       gates  = store::list_gates(reader.connection_, run);
+  REQUIRE(gates.has_value());
+  REQUIRE(gates->size() == 1);
+  CHECK(gates->front().content_.summary_ == std::string(16 * 1024, 'a'));
+  // The interaction holds only the reference, whatever the summary's size.
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  CHECK(questions.front().prompt_ == "centurion gate phase-0.gate-1");
+#endif
+}
+
 TEST_CASE("the library exports the signal name that steering reads", "[centurion][agent][library][gate]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
@@ -1470,7 +1543,7 @@ TEST_CASE("steering returns the notes queued before the drain and holds later on
   send_steering(bench, run, R"("keep it short")", "s-2");
   auto first = pending_questions(bench);
   REQUIRE(first.size() == 1);
-  CHECK(first.front().prompt_ == "[gate one] first stop");
+  CHECK(first.front().prompt_ == "centurion gate phase-0.gate-1");
   REQUIRE(answer_question(bench, first.front().id_, "approve", "a-1").code_ == 0);
   auto const between = settle(bench, run);
   INFO(between.out_ << between.err_);
@@ -1487,7 +1560,7 @@ TEST_CASE("steering returns the notes queued before the drain and holds later on
   send_steering(bench, run, R"({"note":"too late for the first"})", "s-3");
   auto second = pending_questions(bench);
   REQUIRE(second.size() == 1);
-  CHECK(second.front().prompt_ == "[gate two] second stop");
+  CHECK(second.front().prompt_ == "centurion gate phase-0.gate-5");
   REQUIRE(answer_question(bench, second.front().id_, "approve", "a-2").code_ == 0);
   auto const finished = settle(bench, run);
   INFO(finished.out_ << finished.err_);
@@ -1520,8 +1593,19 @@ TEST_CASE("a gate in a child run waits there and the answer reaches the parent",
   auto const questions = pending_questions(bench);
   REQUIRE(questions.size() == 1);
   CHECK(questions.front().run_id_ != root);
-  CHECK(questions.front().prompt_ == "[gate child-check] child run asks: proceed?");
-  REQUIRE(answer_question(bench, questions.front().id_, "reject: child says no").code_ == 0);
+  CHECK(questions.front().prompt_ == "centurion gate phase-0.gate-1");
+  // The child's gate is recorded under the root run, by the child, and answered by its interaction id.
+  auto const rejected = bench.cli({"gate", "reject", questions.front().id_, "--reason", "child says no"});
+  INFO(rejected.out_ << rejected.err_);
+  REQUIRE(rejected.code_ == 0);
+  {
+    auto reader = open_gate_store(bench);
+    auto gates  = store::list_gates(reader.connection_, root);
+    REQUIRE(gates.has_value());
+    REQUIRE(gates->size() == 1);
+    CHECK(gates->front().gate_run_id_ == questions.front().run_id_);
+    CHECK(gates->front().content_.name_ == "child-check");
+  }
 
   auto const finished = settle(bench, root);
   INFO(finished.out_ << finished.err_);
@@ -1584,17 +1668,26 @@ TEST_CASE("gate list shows the gates of a run tree and approve by interaction id
   auto const run     = text_field(waiting, "/id");
   auto const gate    = only_gate(bench);
 
+  // The list reads the store: the gate's name and summary and its status, with the engine's interaction id while it is pending.
   auto const listed = bench.cli({"--json", "gate", "list", run});
   INFO(listed.out_ << listed.err_);
   REQUIRE(listed.code_ == 0);
   auto const rows = parsed(listed);
-  CHECK(text_field(rows, "/0/id") == gate.id_);
-  CHECK(text_field(rows, "/0/run_id") == run);
-  CHECK(text_field(rows, "/0/gate") == "review");
-  CHECK(text_field(rows, "/0/summary") == "Review the plan before the build step");
-  CHECK_FALSE(rows.root().at_pointer("/1").has_value());
+  CHECK(text_field(rows, "/format") == "centurion.gates.v1");
+  CHECK(text_field(rows, "/root_run_id") == run);
+  CHECK(text_field(rows, "/gates/0/interaction_id") == gate.id_);
+  CHECK(text_field(rows, "/gates/0/run_id") == run);
+  CHECK(text_field(rows, "/gates/0/key") == "phase-2.gate-2");
+  CHECK(text_field(rows, "/gates/0/name") == "review");
+  CHECK(text_field(rows, "/gates/0/summary") == "Review the plan before the build step");
+  CHECK(text_field(rows, "/gates/0/answers/0") == "approve");
+  CHECK(text_field(rows, "/gates/0/answers/1") == "reject");
+  CHECK(text_field(rows, "/gates/0/status") == "pending");
+  CHECK_FALSE(rows.root().at_pointer("/gates/1").has_value());
+  CHECK_FALSE(rows.root().at_pointer("/gates/0/settlement").has_value());
+  CHECK_FALSE(rows.root().at_pointer("/other_interactions/0").has_value());
   auto const text = bench.cli({"gate", "list", run});
-  CHECK(text.out_.contains(gate.id_ + "  run " + run + "  gate review   Review the plan before the build step"));
+  CHECK(text.out_.contains(gate.id_ + "  run " + run + "  gate review  pending   Review the plan before the build step"));
 
   auto const approved = bench.cli({"gate", "approve", gate.id_, "--key", "k-1"});
   INFO(approved.out_ << approved.err_);
@@ -1616,10 +1709,17 @@ TEST_CASE("gate list shows the gates of a run tree and approve by interaction id
   auto const doc = parsed(finished);
   REQUIRE(text_field(doc, "/status") == "completed");
   CHECK(text_field(doc, "/result/result/decision") == "approve");
-  // `by` is the principal, and the answer names the interaction it settled.
+  // `by` is the principal that answered, from the store, and the answer names the interaction it settled.
   CHECK(text_field(doc, "/result/result/by_claimed") == "local");
   CHECK(text_field(doc, "/result/result/interaction_id") == gate.id_);
-  CHECK(bench.cli({"--json", "gate", "list", run}).out_ == "[]\n");
+
+  // Settled: the store says so, with the decision and who gave it, and no interaction is left to answer.
+  auto const after = parsed(bench.cli({"--json", "gate", "list", run}));
+  CHECK(text_field(after, "/gates/0/status") == "settled");
+  CHECK(text_field(after, "/gates/0/settlement/decision") == "approve");
+  CHECK(text_field(after, "/gates/0/settlement/by") == "local");
+  CHECK_FALSE(after.root().at_pointer("/gates/0/interaction_id").has_value());
+  CHECK(bench.cli({"gate", "list", run}).out_.contains("-  run " + run + "  gate review  settled approve   Review the plan"));
 #endif
 }
 
@@ -1655,6 +1755,30 @@ TEST_CASE("gate reject carries its reason to the workflow, and approve may carry
   CHECK(text_field(doc, "/result/result/by_claimed") == "local");
   CHECK(launches(bench.log_) == 1);
 
+  // The reason and the approver are in the store, in one answer attempt, and the settlement names that attempt.
+  {
+    auto reader  = open_gate_store(bench);
+    auto answers = store::list_gate_answers(reader.connection_, run, run, "phase-2.gate-2");
+    REQUIRE(answers.has_value());
+    REQUIRE(answers->size() == 1);
+    CHECK(answers->front().content_.decision_ == "reject");
+    CHECK(answers->front().content_.reason_ == "too risky");
+    CHECK(answers->front().content_.by_principal_ == "local");
+    CHECK(answers->front().content_.interaction_id_ == gate.id_);
+    auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+    REQUIRE(settled.has_value());
+    CHECK(settled->content_.decision_ == "reject");
+    CHECK(settled->content_.answer_id_ == answers->front().content_.answer_id_);
+
+    // The engine's answer is control data: the decision and the ids that point at the record, and no reason or approver.
+    auto const answered = parsed(bench.cli({"--json", "interaction", "list", "--status", "answered"}));
+    auto const response = engine::json::document::parse(text_field(answered, "/0/response"));
+    REQUIRE(response.has_value());
+    CHECK(response->root().get_object()->size() == 3);
+    CHECK(text_field(*response, "/decision") == "reject");
+    CHECK(text_field(*response, "/interaction_id") == gate.id_);
+    CHECK(text_field(*response, "/answer_id") == answers->front().content_.answer_id_);
+  }
   auto second = agent_bench{};
   install_gate_test(second);
   auto const next = text_field(parsed(second.start("workflow-gate", R"({"mode":"flow"})")), "/id");
@@ -1662,6 +1786,74 @@ TEST_CASE("gate reject carries its reason to the workflow, and approve may carry
   auto const noted = parsed(settle(second, next));
   CHECK(text_field(noted, "/result/result/decision") == "approve");
   CHECK(text_field(noted, "/result/result/reason") == "looks fine");
+#endif
+}
+
+// An answer is an attempt (ADR-0094 section 4): a command that recorded its attempt and died before it answered the engine left
+// a row and no answer, and the gate is still pending. The next answer is another attempt, and the workflow reads the one the
+// engine's answer names.
+TEST_CASE("an attempt that never reached the engine does not lock the gate: a later reject settles it with its own reason",
+          "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run  = text_field(parsed(bench.start("workflow-gate", R"({"mode":"flow"})")), "/id");
+  auto const gate = only_gate(bench);
+  {
+    auto writer  = open_gate_writer(bench);
+    auto written = store::put_gate_answer(writer, run, run, "phase-2.gate-2",
+                                          store::gate_answer{.answer_id_      = "lost-attempt",
+                                                             .interaction_id_ = gate.id_,
+                                                             .decision_       = "approve",
+                                                             .reason_         = "the first reason",
+                                                             .by_principal_   = "local"});
+    REQUIRE(written.has_value());
+  }
+  REQUIRE(only_gate(bench).id_ == gate.id_);
+  auto const rejected = bench.cli({"gate", "reject", gate.id_, "--reason", "the second reason"});
+  INFO(rejected.out_ << rejected.err_);
+  REQUIRE(rejected.code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/reason") == "the second reason");
+
+  auto reader  = open_gate_store(bench);
+  auto answers = store::list_gate_answers(reader.connection_, run, run, "phase-2.gate-2");
+  REQUIRE(answers.has_value());
+  REQUIRE(answers->size() == 2);
+  auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+  REQUIRE(settled.has_value());
+  CHECK(settled->content_.decision_ == "reject");
+  REQUIRE(settled->content_.answer_id_.has_value());
+  CHECK(*settled->content_.answer_id_ != "lost-attempt");
+#endif
+}
+
+// A store that belongs to another engine database is not written to: CENTURION_STORE drift between serve and a command
+// (ADR-0094 section 0). A listing only warns.
+TEST_CASE("a gate answer is refused when the store belongs to another engine database, and a listing warns",
+          "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run  = text_field(parsed(bench.start("workflow-gate", R"({"mode":"flow"})")), "/id");
+  auto const gate = only_gate(bench);
+
+  auto const foreign = bench.space_.path_ / "foreign-store.db";
+  REQUIRE(store::open_writer(foreign, "/elsewhere/other.db").has_value());
+  REQUIRE(::setenv("CENTURION_STORE", foreign.c_str(), 1) == 0);
+  auto const refused = bench.cli({"gate", "approve", gate.id_});
+  auto const listed  = bench.cli({"--json", "gate", "list", run});
+  ::unsetenv("CENTURION_STORE");
+  INFO(refused.out_ << refused.err_);
+  CHECK(refused.code_ == 2);
+  CHECK(refused.err_.contains("belongs to the engine database"));
+  CHECK(only_gate(bench).id_ == gate.id_);
+  INFO(listed.out_ << listed.err_);
+  CHECK(listed.code_ == 0);
+  CHECK(listed.err_.contains("warning:"));
+  CHECK_FALSE(parsed(listed).root().at_pointer("/gates/0").has_value());
 #endif
 }
 
@@ -1678,7 +1870,7 @@ TEST_CASE("an id for a settled gate is refused and does not answer the next gate
 
   auto const second = only_gate(bench);
   REQUIRE(second.id_ != first.id_);
-  CHECK(second.prompt_ == "[gate two] second stop");
+  CHECK(second.prompt_ == "centurion gate phase-0.gate-3");
   auto const same = bench.cli({"gate", "approve", first.id_, "--key", "stale-1"});
   INFO(same.out_ << same.err_);
   CHECK(same.code_ == 1);
@@ -1686,6 +1878,15 @@ TEST_CASE("an id for a settled gate is refused and does not answer the next gate
   INFO(other.out_ << other.err_);
   CHECK(other.code_ == 1);
   CHECK(only_gate(bench).id_ == second.id_);
+  // A refusal records nothing: the stale answers left no attempt on either gate.
+  {
+    auto reader = open_gate_store(bench);
+    for (auto const* key : {"phase-0.gate-1", "phase-0.gate-3"}) {
+      auto answers = store::list_gate_answers(reader.connection_, run, run, key);
+      REQUIRE(answers.has_value());
+      CHECK(answers->size() == (std::string_view{key} == "phase-0.gate-1" ? 1U : 0U));
+    }
+  }
 
   // The run id resolves to the one gate that is pending and says which id it took.
   auto const byrun = bench.cli({"gate", "approve", run});
@@ -1717,16 +1918,33 @@ TEST_CASE("a run id resolves across child runs only when exactly one gate matche
   CHECK(bench.cli({"gate", "approve", root, "--gate", "gamma"}).code_ == 2);
   CHECK(pending_questions(bench).size() == 2);
   auto const tree = parsed(bench.cli({"--json", "gate", "list", root}));
-  CHECK(text_field(tree, "/0/gate") == "alpha");
-  CHECK(text_field(tree, "/1/gate") == "beta");
-  CHECK(text_field(tree, "/0/run_id") != root);
+  CHECK(text_field(tree, "/root_run_id") == root);
+  // Both gates opened in the same instant, so the store lists them in either order.
+  auto names = std::vector<std::string>{text_field(tree, "/gates/0/name"), text_field(tree, "/gates/1/name")};
+  std::ranges::sort(names);
+  CHECK(names == std::vector<std::string>{"alpha", "beta"});
+  CHECK(text_field(tree, "/gates/0/run_id") != root);
+  CHECK(text_field(tree, "/gates/0/status") == "pending");
+  CHECK(text_field(tree, "/gates/1/status") == "pending");
 
   auto const named = bench.cli({"gate", "approve", root, "--gate", "alpha"});
   INFO(named.out_ << named.err_);
   REQUIRE(named.code_ == 0);
   CHECK(named.out_.contains("resolved gate alpha to interaction"));
   auto const left = only_gate(bench);
-  CHECK(left.prompt_.contains("[gate beta]"));
+  CHECK(left.prompt_ == "centurion gate phase-0.gate-1");
+  auto const remaining = parsed(bench.cli({"--json", "gate", "list", root}));
+  for (auto index = 0; index < 2; ++index) {
+    auto const at = std::format("/gates/{}", index);
+    if (text_field(remaining, at + "/name") == "beta") {
+      CHECK(text_field(remaining, at + "/status") == "pending");
+      CHECK(text_field(remaining, at + "/interaction_id") == left.id_);
+    } else {
+      // Answered, and the run has not resumed to record the outcome: neither pending nor settled.
+      CHECK(text_field(remaining, at + "/status") == "closed");
+      CHECK_FALSE(remaining.root().at_pointer(at + "/interaction_id").has_value());
+    }
+  }
   // One gate left in the tree: the run id alone resolves it.
   auto const rest = bench.cli({"gate", "reject", root, "--reason", "no"});
   INFO(rest.out_ << rest.err_);
@@ -1750,9 +1968,10 @@ TEST_CASE("an interaction that is not a gate is listed as such and never answere
   auto const run     = text_field(waiting, "/id");
   auto const plain   = only_gate(bench);
   auto const listed  = parsed(bench.cli({"--json", "gate", "list", run}));
-  CHECK(text_field(listed, "/0/id") == plain.id_);
-  CHECK(listed.root().at_pointer("/0/gate")->type() == engine::json::value_type::null);
-  CHECK(text_field(listed, "/0/prompt") == "plain question");
+  CHECK_FALSE(listed.root().at_pointer("/gates/0").has_value());
+  CHECK(text_field(listed, "/other_interactions/0/id") == plain.id_);
+  CHECK(text_field(listed, "/other_interactions/0/run_id") == run);
+  CHECK(text_field(listed, "/other_interactions/0/type") == "question");
   CHECK(bench.cli({"gate", "list", run}).out_.contains("not a gate (question)   plain question"));
   auto const refused = bench.cli({"gate", "approve", plain.id_});
   INFO(refused.out_ << refused.err_);
@@ -1776,7 +1995,7 @@ TEST_CASE("another principal sees no gate and answers none", "[centurion][agent]
   auto const by_id = bench.cli({"--principal", "mallory", "gate", "approve", gate.id_});
   INFO(by_id.out_ << by_id.err_);
   CHECK(by_id.code_ == 1);
-  CHECK(by_id.err_.contains("does not exist"));
+  CHECK(by_id.err_.contains("no pending gate or run"));
   CHECK(only_gate(bench).id_ == gate.id_);
   CHECK(bench.cli({"--principal", "mallory", "steer", run, "hello"}).code_ == 1);
   CHECK(bench.cli({"gate", "list", "no-such-run"}).code_ == 1);
@@ -1840,11 +2059,12 @@ struct short_scratch {
   }
 };
 
-// Waits until @p run is completed, as `run show` reads it while a daemon drives the run.
-auto wait_completed(agent_bench const& bench, std::string const& run) -> outcome {
+// Waits until @p run is completed, as `run show` reads it while a daemon drives the run. @p cli must not share an extension
+// registry with the daemon's runtime: a command that opens a runtime binds the registry's Lua activities to its own executor.
+auto wait_completed(std::function<outcome(std::vector<std::string>)> const& cli, std::string const& run) -> outcome {
   auto shown = outcome{};
   for (auto tries = 0; tries < 600; ++tries) {
-    shown = bench.cli({"--json", "run", "show", run});
+    shown = cli({"--json", "run", "show", run});
     if (shown.out_.contains(R"("status":"completed")")) {
       break;
     }
@@ -1858,9 +2078,10 @@ auto wait_completed(agent_bench const& bench, std::string const& run) -> outcome
 // The same list and approve through a daemon that serves the database, as colours_session.t.cpp serves one in-process.
 TEST_CASE("gate list, approve and watch go through a daemon that serves the database", "[centurion][agent][gate-cli][daemon]") {
 #ifdef CENTURION_IMPULSOR_SESSION
-  auto bench                  = agent_bench{};
-  auto space                  = short_scratch{};
-  bench.base_.database_.path_ = space.path_ / "c.db";
+  auto bench = agent_bench{};
+  auto space = short_scratch{};
+  // The database moves to a short path for the socket: the store moves with it, so the daemon and the commands name one file.
+  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
   install_gate_test(bench);
 
   auto lock = engine::transport::daemon_lock::acquire(bench.base_.database_.path_);
@@ -1879,6 +2100,8 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   REQUIRE(made.has_value());
   REQUIRE(centurion::host::add_agent_activity(**made).has_value());
   REQUIRE(centurion::host::add_workspace_activity(**made).has_value());
+  REQUIRE(centurion::host::add_store_activity(**made).has_value());
+  REQUIRE(centurion::host::add_store_read_activity(**made).has_value());
   auto const client_base = centurion::host::runtime_options(bench.base_.database_.path_, *made, bench.settings());
   auto const cli         = [&](std::vector<std::string> words) {
     words.insert(words.begin(), {"--database", bench.base_.database_.path_});
@@ -1904,8 +2127,9 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   INFO(listed.out_ << listed.err_);
   REQUIRE(listed.code_ == 0);
   auto const rows = parsed(listed);
-  CHECK(text_field(rows, "/0/id") == gate.id_);
-  CHECK(text_field(rows, "/0/gate") == "review");
+  CHECK(text_field(rows, "/gates/0/interaction_id") == gate.id_);
+  CHECK(text_field(rows, "/gates/0/name") == "review");
+  CHECK(text_field(rows, "/gates/0/status") == "pending");
 
   // A note sent in-process while the daemon serves is read by the run's drain after the approval.
   REQUIRE(cli({"steer", run, "from the cli"}).code_ == 0);
@@ -1922,13 +2146,26 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   CHECK(again.err_.contains("already answered"));
   CHECK(cli({"gate", "reject", gate.id_, "--reason", "late", "--key", "d-3"}).code_ == 1);
 
-  auto const finished = wait_completed(bench, run);
+  auto const finished = wait_completed(cli, run);
   INFO(finished.out_ << finished.err_);
   auto const doc = parsed(finished);
   REQUIRE(text_field(doc, "/status") == "completed");
   CHECK(text_field(doc, "/result/result/decision") == "approve");
   CHECK(text_field(doc, "/result/result/by_claimed") == "local");
   CHECK(text_field(doc, "/result/result/notes/0/note") == "from the cli");
+  // The command wrote its answer attempt to the store the daemon's workflow read, and the workflow settled the gate in it.
+  {
+    auto reader  = open_gate_store(bench);
+    auto answers = store::list_gate_answers(reader.connection_, run, run, "phase-2.gate-2");
+    REQUIRE(answers.has_value());
+    REQUIRE(answers->size() == 1);
+    CHECK(answers->front().content_.decision_ == "approve");
+    CHECK(answers->front().content_.by_principal_ == "local");
+    CHECK(answers->front().content_.interaction_id_ == gate.id_);
+    auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+    REQUIRE(settled.has_value());
+    CHECK(settled->content_.answer_id_ == answers->front().content_.answer_id_);
+  }
   watcher.join();
   INFO(watched.out_ << watched.err_);
   CHECK(watched.out_.contains("Awaiting gate review (" + gate.id_ + ")   Review the plan before the build step"));

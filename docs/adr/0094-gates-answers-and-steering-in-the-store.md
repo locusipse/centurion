@@ -148,6 +148,12 @@ An answer is an attempt, not a single slot:
   interaction with the reference prompt is pending and that the principal owns
   the run; write the answer row; then answer the engine with
   `{decision, interaction_id, answer_id}`.
+- **A retry after the gate was answered.** An interaction id that is no longer
+  pending is refused unless a request key was given. With a key the command
+  passes the same answer to the engine without writing a row, so the engine
+  replays the first answer under that key, and refuses any other: a retry of an
+  answer that went through succeeds, and a stale id never lands on another
+  gate.
 - **In `wf.gate`**: it parses the decision from the engine answer, fail closed
   (control data: anything it cannot read is a rejection). When an `answer_id`
   is present it calls `store.read` under `<key>.answer` and uses the row only
@@ -187,7 +193,9 @@ by_principal, request_key))`. `run_id` is the root. `note_id` is a fresh UUID.
   opened_at_ms, status, interaction_id?, settlement?: {decision, reason?, by?,
   settled_at_ms}}], other_interactions: [{id, run_id, type}]}`. `status` is
   `pending`, `settled` or `closed`. The engine supplies the pending status, the
-  interaction id and the ownership walk. The store supplies the rest.
+  interaction id and the ownership walk. The store supplies the rest. `closed`
+  is neither pending nor settled: a gate that was answered and whose run has
+  not resumed yet, or whose run ended before it settled.
   Interactions that are not gates are listed in `other_interactions`.
 - `centurion run watch` reads the store the same way.
 - Both keep the engine's ownership walk. The JSON shapes are contracts: a
@@ -200,7 +208,11 @@ store mismatch.
 
 Each attempt has a 60 s timeout. A gate takes up to 3 attempts: record 1,
 answer read 2 (counted only when an `answer_id` came back) and settlement 1.
-The conductor reserves 4 per gate to be safe. A drain that received ids takes 2
+The conductor reserves 4 per gate to be safe (`delivery.GATE_ATTEMPTS`). The
+spec and plan stages include the gate that follows them in their bounds
+(`stage_bounds` gives 5 + 4 and 6 + 4), and the escalate and pr gates, which
+come at the end of a run, are held back from every stage's bound together with
+the two reads that name the committed paths (`delivery.HELD_ATTEMPTS`, 10). A drain that received ids takes 2
 attempts. A failure ends the run `store_unavailable`, `record_conflict` or
 `store_mismatch`.
 

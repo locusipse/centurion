@@ -93,10 +93,18 @@ names at most 64 changed paths of at most 100 bytes each, counted since the work
 a path an earlier commit changed (`path_dropped`: the branch's history would hold a path no gate names), and the run ends
 with that code instead of asking a gate that hides a path. A worktree git cannot read after the chain committed ends the run
 with `workspace_unavailable` (never a gate that says "No worktree yet"). The branch keeps what was committed. The two reads that name
-the committed paths before the escalate and pr gates count against `attempt_budget`: two attempts are held back from every stage.
+the committed paths before the escalate and pr gates count against `attempt_budget`, and so do the store calls of every gate (4 per gate,
+ADR-0094): the spec and plan stages include the gate that follows them in their bounds, and the escalate and pr gates are held back
+from every stage with the two reads, 10 attempts in all.
+
+Every gate is recorded in the same store before it is asked (name, summary, the decisions it accepts), and so is each answer
+(the reason and who gave it) and each outcome; the engine's interaction carries only a reference to the gate, and `centurion gate
+list RUN --json` (`centurion.gates.v1`) reads the gates from the store. The conductor's manifest holds `store.put` for the records
+`plan`, `gate` and `gate_settlement`, and `store.read` for `gate_answer` and `steering_note`: keep them if you edit it. A gate whose
+record cannot be written ends the run `store_unavailable` (or `record_conflict`, `store_mismatch`) before it is asked.
 
 The plan is recorded in Centurion's own store, not only in the run: before every `plan` gate the conductor writes the validated
-plan through `centurion.store@1` (the grant `{"capability": "store.put", "limits": {"records": ["plan"]}}` is in the
+plan through `centurion.store@1` (the grant `{"capability": "store.put", "limits": {"records": ["plan", "gate", "gate_settlement"]}}` is in the
 conductor's manifest; keep it if you edit the manifest). Read a revision with `centurion plan show RUN --revision R`
 (`--json` for the `centurion.plan.v1` contract). The store is a file beside the engine's database (`CENTURION_STORE`, else
 `<database stem>-store.db`), read with no daemon; the plan in the run's history is a copy that nothing reads. When the plan
@@ -106,8 +114,8 @@ revision). The write counts as one attempt of the plan stage's reserve.
 
 The run completes with `{actor, verdict: done | escalated, branch, head, pr_title, pr_body, rounds, plan_revisions,
 spend_usd, reason?, files}`. A rejected gate fails the run with its reason in the message. Every answer is the person's:
-`by_claimed` is a copy of what the client sent, not an authority, and `centurion interaction answer` can settle a gate
-too (ADR-0089).
+`by_claimed` is the principal that the answering command recorded, a copy and not an authority, and `centurion interaction
+answer` can settle a gate too (ADR-0089), without a reason (ADR-0094).
 
 ## What a round does
 

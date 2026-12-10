@@ -53,7 +53,9 @@ To stop for a person, use `wf.gate(name, summary)`; to read what a person sent
 while the run goes, use `wf.steering()`
 ([Lua reference](../skills/author-workflow/references/lua.md#gates-and-steering)).
 Both are sequential only (never in a `parallel` thunk) and gates are allowed in
-child runs. A gate has no expiry and any answer that is not an approval
+child runs. A bundle that gates declares `store.put` (`gate`, `gate_settlement`)
+and `store.read` (`gate_answer`, `steering_note`) and is installed from a file:
+the gate is recorded in Centurion's store. A gate has no expiry and any answer that is not an approval
 rejects, so handle `approved == false`. The run deadline is absolute: a gate
 held past it ends the run at the next agent call, so state the
 `run_deadline_ms` the workflow needs in the handoff. The conductor (the root

@@ -41,7 +41,8 @@
 -- When the worktree holds more, or a longer path, the run ends with `too_many_paths` or `path_not_listable` instead of asking
 -- a gate that hides some, and the branch stays as it is.
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
--- run's worktree: git for the commits and the check programs), workspace.changes and store.put (records: plan). Its children hold less: spec and
+-- run's worktree: git for the commits and the check programs), workspace.changes, store.put (records: plan, gate, gate_settlement) and store.read (records: gate_answer,
+-- steering_note), which wf.gate needs (ADR-0094). Its children hold less: spec and
 -- review agent.run and workspace.changes, plan agent.run, build all three, decide none. Narrowing drops capabilities and not
 -- limits (engine ADR-0030), so read-only review and git only through centurion.commit@1 are rules of the stage bundles.
 -- Checks run code the agent wrote, on the host: this is not a sandbox.
@@ -326,6 +327,7 @@ end
 -- pushed. (workflow.complete does not end the evaluation, so the chain returns its result up to the end of the script.)
 local function present(verdict, reason)
   wf.phase("Pull request")
+  attempts_used = attempts_used + delivery.GATE_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
   local snapshot = snapshot_for("before the pr gate")
   require_listable(snapshot, "the pr gate")
   local head = snapshot ~= nil and snapshot.head or nil
@@ -370,6 +372,7 @@ end
 -- verdict `escalated` and returns the result, reject ends the run.
 local function escalate(reason)
   wf.phase("Escalate")
+  attempts_used = attempts_used + delivery.GATE_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
   local snapshot = snapshot_for("before the escalate gate")
   local failing = failing_text(last.acceptance, last.steps, last.blocking)
   local approved, answer_reason = ask_with_paths("escalate", "The chain stops here: " .. reason .. "\n\n" ..
@@ -405,11 +408,11 @@ local function fits(name, bounds)
     return false, "the " .. name .. " stage needs up to " .. bounds.attempts .. " attempts with " .. attempts_used ..
       " used, over the " .. input.attempt_budget .. " the run may use"
   end
-  -- The reads that name the committed paths before the escalate and pr gates are held back, so they never pass the budget.
-  if attempts_used + bounds.attempts + delivery.PATH_READ_ATTEMPTS > input.attempt_budget then
+  -- The escalate and pr gates and the reads that name the committed paths before them are held back, so they never pass the budget.
+  if attempts_used + bounds.attempts + delivery.HELD_ATTEMPTS > input.attempt_budget then
     return false, "the " .. name .. " stage needs up to " .. bounds.attempts .. " attempts with " .. attempts_used .. " used and " ..
-      delivery.PATH_READ_ATTEMPTS .. " held for reading the committed paths, over the " .. input.attempt_budget ..
-      " the run may use"
+      delivery.HELD_ATTEMPTS .. " held for the escalate and pr gates and the reads of the committed paths, over the " ..
+      input.attempt_budget .. " the run may use"
   end
   if children_used + bounds.children > delivery.CHILD_CEILING then
     return false, "the " .. name .. " stage starts up to " .. bounds.children .. " child runs with " .. children_used ..
@@ -539,7 +542,7 @@ local function chain()
     local bounds = delivery.stage_bounds("plan")
     -- The plan must leave room for this stage, the decide stage and its own worst case.
     local left = input.attempt_budget - attempts_used - bounds.attempts - delivery.stage_bounds("decide").attempts -
-      delivery.PATH_READ_ATTEMPTS
+      delivery.HELD_ATTEMPTS
     local result, _, final = stage("plan", "centurion-delivery-plan@1", stage_input({
       check_programs = input.check_programs,
       attempts_left = math.max(left, 0),

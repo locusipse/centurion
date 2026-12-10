@@ -153,7 +153,8 @@ struct gate_row {
 
 /// How a bench differs from the binary's composition, for the tests of what the conductor does when its store is not there.
 struct bench_options {
-  bool store_grant_     = true; ///< `false` installs the conductor without its `store.put` grant.
+  bool store_grant_     = true; ///< `false` installs the conductor without its `store.put` and `store.read` grants.
+  bool plan_grant_      = true; ///< `false` lets `store.put` write gates and their outcomes but not the plan.
   bool store_reachable_ = true; ///< `false` points the store at a directory that does not exist, so it cannot be opened.
 };
 
@@ -178,6 +179,7 @@ class chain_bench {
     REQUIRE(centurion::host::add_agent_activity(*registry).has_value());
     REQUIRE(centurion::host::add_workspace_activity(*registry).has_value());
     REQUIRE(centurion::host::add_store_activity(*registry).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(*registry).has_value());
     auto const agent = settings();
     auto       out   = _bench.store_reachable_
                            ? centurion::host::runtime_options(_root / "centurion.db", registry, agent)
@@ -305,8 +307,11 @@ public:
     REQUIRE(listed.code_ == 0);
     auto const rows = parse(listed.out_);
     auto       out  = std::vector<gate_row>{};
-    for (auto index = 0; has(rows, std::format("/{}/gate", index)); ++index) {
-      out.push_back({string_at(rows, std::format("/{}/gate", index)), string_at(rows, std::format("/{}/summary", index))});
+    for (auto index = 0; has(rows, std::format("/gates/{}/name", index)); ++index) {
+      if (string_at(rows, std::format("/gates/{}/status", index)) == "pending") {
+        out.push_back(
+            {string_at(rows, std::format("/gates/{}/name", index)), string_at(rows, std::format("/gates/{}/summary", index))});
+      }
     }
     return out;
   }
@@ -420,6 +425,15 @@ private:
       "capability": "workspace.changes",)");
       REQUIRE(to != std::string::npos);
       write(file, text.erase(from, to - from));
+    }
+    if (!_bench.plan_grant_) {
+      auto const file = bundles / "delivery-conductor" / "bundle.json";
+      auto       text = read(file);
+      auto const from = text.find(R"("records": ["plan", "gate", "gate_settlement"])");
+      REQUIRE(from != std::string::npos);
+      text.replace(from, std::string_view{R"("records": ["plan", "gate", "gate_settlement"])"}.size(),
+                   R"("records": ["gate", "gate_settlement"])");
+      write(file, text);
     }
     copy_bundle(fs::path{CENTURION_TEST_BUNDLES} / "delivery-module", bundles / "delivery-module", repository().string(), _git);
     copy_bundle(CENTURION_AGENT_CALL, bundles / "agent-call", repository().string(), _git);
@@ -563,26 +577,43 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
 #endif
 }
 
+// The store is the record of a gate and of the plan: when it cannot be written the run ends by name before the gate is asked
+// (ADR-0094 section 3). The spec stage has spent by then, and nothing is committed or built.
+TEST_CASE("a conductor that cannot use the store ends the run store_unavailable before its first gate",
+          "[delivery][chain][store]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  for (auto const& [name, bench] : {std::pair{"no store grant", bench_options{.store_grant_ = false}},
+                                    std::pair{"a store that cannot be opened", bench_options{.store_reachable_ = false}}}) {
+    CAPTURE(name);
+    auto const space = chain_bench{bench};
+    auto const ended = space.start(conductor_input("happy"));
+    REQUIRE(status_of(ended) == "failed");
+    CHECK(string_at(ended, "/error/code") == "store_unavailable");
+    CHECK(string_at(ended, "/error/message").contains("recording gate spec"));
+    CHECK(space.pending(string_at(ended, "/id")).empty());
+    CHECK(space.logged("[stage:spec]") == 1);
+    CHECK(space.logged("[stage:plan]") == 0);
+    CHECK(space.git("log --format=%s main") == "init");
+  }
+#endif
+}
+
 // The store is the record of the plan: when it cannot be written the run ends by name before the plan gate is asked, and nothing
 // is built. The plan stage has spent by then, which the message says.
 TEST_CASE("a conductor that cannot record the plan ends the run store_unavailable before the plan gate",
           "[delivery][chain][store]") {
 #ifdef CENTURION_IMPULSOR_SESSION
-  for (auto const& [name, bench] : {std::pair{"no store.put grant", bench_options{.store_grant_ = false}},
-                                    std::pair{"a store that cannot be opened", bench_options{.store_reachable_ = false}}}) {
-    CAPTURE(name);
-    auto const space = chain_bench{bench};
-    auto const run   = string_at(space.start(conductor_input("happy")), "/id");
-    auto const ended = space.answer(run, "spec", true);
-    REQUIRE(status_of(ended) == "failed");
-    CHECK(string_at(ended, "/error/code") == "store_unavailable");
-    CHECK(string_at(ended, "/error/message").contains("plan revision 1 could not be recorded"));
-    CHECK(string_at(ended, "/error/message").contains("nothing was built"));
-    CHECK(space.pending(run).empty());
-    CHECK(space.logged("[stage:plan]") == 1);
-    CHECK(space.logged("[stage:build]") == 0);
-    CHECK_FALSE(space.stored_plan(run).has_value());
-  }
+  auto const space = chain_bench{bench_options{.plan_grant_ = false}};
+  auto const run   = string_at(space.start(conductor_input("happy")), "/id");
+  auto const ended = space.answer(run, "spec", true);
+  REQUIRE(status_of(ended) == "failed");
+  CHECK(string_at(ended, "/error/code") == "store_unavailable");
+  CHECK(string_at(ended, "/error/message").contains("plan revision 1 could not be recorded"));
+  CHECK(string_at(ended, "/error/message").contains("nothing was built"));
+  CHECK(space.pending(run).empty());
+  CHECK(space.logged("[stage:plan]") == 1);
+  CHECK(space.logged("[stage:build]") == 0);
+  CHECK_FALSE(space.stored_plan(run).has_value());
 #endif
 }
 
@@ -776,13 +807,13 @@ TEST_CASE("the spend bound escalates before a stage that might not fit, and the 
 TEST_CASE("the attempt bound escalates before the round that would pass it", "[delivery][chain][bounds]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
-  // Round 1 reserves 48 of 60 attempts (spec 5, plan 6 with the store write, build 24, acceptance 1, review 8, decide 4); the
-  // rework build needs 16.
-  auto const run = string_at(space.start(conductor_input("block-once", R"(,"attempt_budget":60)")), "/id");
+  // Round 1 reserves 56 of 70 attempts (spec 9 and plan 10 with the gate that follows each and the store write, build 24,
+  // acceptance 1, review 8, decide 4); the rework build needs 16.
+  auto const run = string_at(space.start(conductor_input("block-once", R"(,"attempt_budget":70)")), "/id");
   REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
   REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
   auto const gate = space.only_gate(run, "escalate");
-  CHECK(gate.summary_.contains("the build stage needs up to 16 attempts with 48 used, over the 60 the run may use"));
+  CHECK(gate.summary_.contains("the build stage needs up to 16 attempts with 56 used, over the 70 the run may use"));
   CHECK(gate.summary_.contains("The file is wrong"));
   REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
   auto const finished = space.answer(run, "pr", true);
@@ -834,24 +865,26 @@ TEST_CASE("a worktree git cannot read before the pr gate ends the run by name, w
 #endif
 }
 
-TEST_CASE("the reads that name the committed paths are held back from the attempt budget, so a run never passes it",
+TEST_CASE("the last two gates and the reads that name the committed paths are held back from the attempt budget, so a run never "
+          "passes it",
           "[delivery][chain][bounds]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
-  // A round reserves 48 attempts (spec 5, plan 6 with the store write, build 24, acceptance 1, review 8, decide 4). With exactly
-  // 48 the run would reach the pr gate, and the one read that names the committed paths before it would be the 49th attempt. Two
-  // reads (the escalate and the pr gate) are held back, so the decide stage does not fit and the run escalates before it.
-  auto const run = string_at(space.start(conductor_input("happy", R"(,"attempt_budget":48)")), "/id");
+  // A round reserves 56 attempts (spec 9 and plan 10 with the gate that follows each and the store write, build 24, acceptance
+  // 1, review 8, decide 4). The escalate and pr gates (4 each) and the two reads that name the committed paths before them
+  // (1 each) come after it: 10 are held back from every stage. With a budget of 64 the decide stage (52 used and 4 needed)
+  // fits the budget but not what is held, so the run escalates before it, and the end of the run (4 + 1 + 4 + 1 more) fits.
+  auto const run = string_at(space.start(conductor_input("happy", R"(,"attempt_budget":64)")), "/id");
   REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
   REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
   auto const gate = space.only_gate(run, "escalate");
-  CHECK(gate.summary_.contains("the decide stage needs up to 4 attempts with 44 used and 2 held for reading the committed paths, "
-                               "over the 48 the run may use"));
+  CHECK(gate.summary_.contains("the decide stage needs up to 4 attempts with 52 used and 10 held for the escalate and pr gates "
+                               "and the reads of the committed paths, over the 64 the run may use"));
   REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
   auto const finished = space.answer(run, "pr", true);
   REQUIRE(status_of(finished) == "completed");
   CHECK(string_at(finished, "/result/verdict") == "escalated");
-  // 44 reserved and two reads: 46 of the 48.
+  // 52 reserved, then the escalate gate, a read, the pr gate and a read: 62 of the 64.
   CHECK(count_of(space.effects(), "paths committed since the base") <= 2);
 #endif
 }
@@ -1206,9 +1239,10 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
     return int_at(bounds, std::format("/result/results/{}/value/{}", index, field));
   };
   CHECK(at(0, "calls") == 1);
-  CHECK(at(0, "attempts") == 5);
-  // The plan stage also reserves the attempt that records each revision in Centurion's store.
-  CHECK(at(1, "attempts") == 6);
+  // The spec stage reserves the gate that follows it: 4 attempts (ADR-0094 section 8).
+  CHECK(at(0, "attempts") == 5 + 4);
+  // The plan stage also reserves the attempt that records each revision in Centurion's store, and its gate.
+  CHECK(at(1, "attempts") == 6 + 4);
   CHECK(at(2, "calls") == 8);
   // Per step (1 check + 3) * 2 passes + 2 commit attempts = 10, twice, and 4 for the conductor's own.
   CHECK(at(2, "attempts") == 24);

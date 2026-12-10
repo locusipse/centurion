@@ -167,6 +167,11 @@ A bundle that calls `wf.gate` or `wf.steering`
 [ADR-0089](https://github.com/locusipse/centurion/blob/main/docs/adr/0089-gates-steering-and-the-workspace-snapshot.md))
 keeps the rules above and adds these:
 
+- **Declare the store grants.** A bundle that gates holds `store.put`
+  (`gate`, `gate_settlement`) and `store.read` (`gate_answer`, `steering_note`);
+  a child that gates is given both capabilities by its parent's `grants` list.
+  Without them the run ends `store_unavailable` at the first gate. Install the
+  bundle from a file, not as a script.
 - **Sequential only.** Neither call runs inside a `parallel` thunk
   (`gate_in_thunk`, `steering_in_thunk`). Gates are allowed in child runs, and
   steering is drained by the conductor, the root run, between stages.
@@ -174,8 +179,9 @@ keeps the rules above and adds these:
   returns with the run `waiting_user`. List the gates with
   `centurion --json gate list RUN`, answer one with `centurion gate approve ID`
   or `centurion gate reject ID --reason '...'`, and run the run again. Exercise
-  an approval, a reject with a reason and, through `interaction answer`, a text
-  that is neither, which must reject. A stale id for a settled gate is refused.
+  an approval, a reject with a reason (which the workflow reads from the store)
+  and, through `interaction answer`, a text that is neither, which must reject
+  and has no reason. A stale id for a settled gate is refused.
 - **No expiry, and a deadline that covers the wait.** The library sets no
   expiry. The run deadline is absolute and the next activity after a gate ends
   the run with `run_deadline_exceeded` if it has passed, so state the

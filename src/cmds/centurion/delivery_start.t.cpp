@@ -66,13 +66,17 @@ public:
     auto made = centurion::host::make_extensions(_executor);
     REQUIRE(made.has_value());
     _registry = std::move(*made);
-    _options  = centurion::host::runtime_options(_root / "centurion.db", _registry);
+    REQUIRE(centurion::host::add_store_activity(*_registry).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(*_registry).has_value());
+    _options = centurion::host::runtime_options(_root / "centurion.db", _registry);
     REQUIRE(centurion::process::install(*_registry, _options).has_value());
     // A client process has a registry of its own, apart from the one a daemon's runtime serves.
     auto client = centurion::host::make_extensions(_client_executor);
     REQUIRE(client.has_value());
     _client_registry = std::move(*client);
-    _client_options  = centurion::host::runtime_options(_root / "centurion.db", _client_registry);
+    REQUIRE(centurion::host::add_store_activity(*_client_registry).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(*_client_registry).has_value());
+    _client_options = centurion::host::runtime_options(_root / "centurion.db", _client_registry);
     REQUIRE(centurion::process::install(*_client_registry, _client_options).has_value());
     install_bundle();
   }
@@ -95,7 +99,9 @@ public:
                       R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
                       R"("required":{{}}}},"authorized_principals":["local"],"grants":[)"
                       R"({{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/sh"],)"
-                      R"("max_deadline_ms":60000,"max_output_bytes":4096}}}}]}})",
+                      R"("max_deadline_ms":60000,"max_output_bytes":4096}}}},)"
+                      R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
+                      R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
                       (_root / "wt").string()));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")

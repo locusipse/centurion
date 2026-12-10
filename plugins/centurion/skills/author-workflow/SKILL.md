@@ -61,7 +61,10 @@ Checklist for agent calls in a bundle:
 - Count the calls against the tree-wide 16, and check with the checks in
   [library bundles](references/validation.md#check-a-bundle-that-uses-the-workflow-library).
 - `wf.gate(name, summary)` stops for a person and returns `approved, answer`;
-  any answer that is not an approval rejects. It is sequential only, allowed in
+  any answer that is not an approval rejects. It records the gate in Centurion's
+  store, so the bundle needs `store.put` for `gate` and `gate_settlement` and
+  `store.read` for `gate_answer` and `steering_note`, and must be installed from
+  a file (a script run cannot gate). It is sequential only, allowed in
   child runs, has no expiry, and needs a run deadline that covers the human
   wait (the default 30 minutes is absolute). `wf.steering()` returns the notes
   sent to the run; the conductor, the root run, drains it between stages. A

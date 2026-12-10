@@ -48,19 +48,23 @@ auto watch(engine::cli::arguments const& args, engine::commands::context& invoca
 /// @return The text, with control and non-ASCII characters escaped.
 auto display(std::string_view text) -> std::string;
 
-/// Returns the gate a question's prompt names: the exact prefix `[gate <name>] ` with a name of 1 to 64 of
-/// `[a-z0-9._-]` (ADR-0089 section 1).
-/// @param prompt The interaction's prompt.
-/// @return The name, a view into @p prompt, or none when the prompt is not a gate's.
-auto gate_name(std::string_view prompt) -> std::optional<std::string_view>;
+/// The prompt of the engine interaction a gate opens: the fixed reference `centurion gate <key>` to the gate's key in
+/// Centurion's store (ADR-0094 section 3). A reader finds a gate by the run and by exact equality with this text, and never
+/// parses a prompt.
+/// @param key The gate's key, `phase-N.gate-M`.
+/// @return The prompt.
+auto gate_reference(std::string_view key) -> std::string;
 
-/// Lists the pending interactions in a run's tree, gates marked (`gate list`, ADR-0089 section 3).
+/// Lists the gates of a run's tree as Centurion's store records them, with the engine's pending status, and the other
+/// pending interactions (`gate list`, ADR-0094 section 7; `--json` is `centurion.gates.v1`).
 /// @param args The run.
 /// @param invocation The database, principal and output streams.
 /// @return The exit code.
 auto gate_list(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
-/// Approves one gate by interaction id, or by run when exactly one gate is pending in its tree (ADR-0089 section 2).
+/// Approves one gate by interaction id, or by run when exactly one gate is pending in its tree (ADR-0089 section 2). It
+/// records the answer attempt in Centurion's store, then answers the engine with the decision and the ids of the record
+/// (ADR-0094 section 4).
 /// @param args The target, `--gate`, `--note` and `--key`.
 /// @param invocation The database, principal and output streams.
 /// @return The exit code.

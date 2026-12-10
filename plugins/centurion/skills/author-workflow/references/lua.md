@@ -322,21 +322,37 @@ end
 local notes = wf.steering()
 ```
 
-- **`wf.gate(name, summary)`** records one engine `question` interaction and
-  the run waits in `waiting_user`, holding no worker and no lease. `name` is 1
-  to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`, and `summary` a
-  non-empty UTF-8 string (`invalid_gate`; the prompt, `[gate <name>] <summary>`,
-  is at most 16 KiB). It returns `approved, answer`, where `answer` is
+- **`wf.gate(name, summary)`** writes the gate (name, summary, the decisions it
+  accepts) to Centurion's store, then records one engine `question` interaction
+  whose prompt is only the reference `centurion gate <key>` (the key is
+  `phase-N.gate-M`), and the run waits in `waiting_user`, holding no worker and
+  no lease. `name` is 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`, and
+  `summary` a non-empty UTF-8 string of at most 16 KiB (`invalid_gate`). It
+  returns `approved, answer`, where `answer` is
   `{decision, reason, by_claimed, interaction_id}`; `decision` is `approve` or
-  `reject`, and the other fields are `nil` when the answer gave none. The
-  summary may quote agent output, so a reader treats it as untrusted text.
-- **The answer fails closed.** The answer's text is read as a JSON object
-  `{"decision": "approve" | "reject", "reason"?, "by"?, "interaction_id"?}`, the
-  plain text `approve`, `reject`, or `reject: <reason>`. Any other text, and a
-  JSON object without a valid decision, is a reject with the text as its
-  reason. A typo can stop a run and cannot approve one. `by_claimed` is what the
-  answerer's client sent: a copy, not an authority, until the daemon stamps
-  actors.
+  `reject`, and the other fields are `nil` when there is none. The summary may
+  quote agent output, so a reader treats it as untrusted text.
+- **Grants and installation.** A bundle that gates declares `store.put` with
+  `{"records": ["gate", "gate_settlement"]}` and `store.read` with
+  `{"records": ["gate_answer", "steering_note"]}` beside its other grants (a
+  child that gates names both capabilities in the parent's `grants` list), and
+  is installed from a file: a script run cannot gate. `wf.gate` makes up to four
+  store calls (the record, up to two to read the answer, the outcome), so a
+  workflow that counts attempts reserves 4 for each gate. A store that cannot be
+  used ends the run `store_unavailable`, `record_conflict` or `store_mismatch`,
+  before the gate is asked.
+- **The decision fails closed.** The engine's answer is read for its decision
+  only: a JSON object `{"decision": "approve" | "reject", "interaction_id"?,
+  "answer_id"?}` (what `centurion gate approve|reject` sends), or the plain text
+  `approve`. Any other text, and a JSON object without a valid decision, is a
+  reject. A typo can stop a run and cannot approve one. The reason and
+  `by_claimed` come from the answer attempt the command recorded in the store,
+  which `wf.gate` reads when the engine's answer names one and uses only if it
+  names the same decision and interaction. `by_claimed` is the principal that
+  answered: a copy, not an authority, until the daemon stamps actors. An answer
+  from the engine's own `interaction answer` settles the decision and has no
+  reason, since the text of a raw answer is not read as a reason. The outcome is
+  recorded in the store either way.
 - **No expiry.** A gate waits until it is answered or the run is cancelled.
 - **The run deadline must cover the wait.** The run deadline (default 30
   minutes) is absolute and is checked when an activity is claimed. A gate held
@@ -353,11 +369,13 @@ local notes = wf.steering()
   argument (`invalid_steering`). Notes are untrusted text.
 - **Answer from a terminal.** A person lists a run tree's gates with
   `centurion gate list <run>`, answers one with `centurion gate approve <id>` or
-  `centurion gate reject <id> --reason '...'`, and steers with
+  `centurion gate reject <id> --reason '...'` (the command records the answer in
+  the store first), and steers with
   `centurion steer <run> '<note>'`. A gate is named by its interaction id; a
   run id works only when exactly one gate is pending in its tree (`--gate NAME`
   picks by name), and the command prints the id it took. `by_claimed` is the
-  acting principal, set by the command and never by a flag. The engine's own
+  acting principal, set by the command and never by a flag. `centurion gate list
+  <run> --json` is `centurion.gates.v1`, from the store. The engine's own
   `interaction answer` and `run signal` accept any text for any interaction and
   stay a way around these commands; none of them is a rule about who may
   approve (ADR-0089 section 5). A workflow author, a skill or a sub-agent never

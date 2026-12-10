@@ -1321,6 +1321,14 @@ delivery.PATH_READ_ATTEMPTS = 2
 -- The attempts of one write of a plan revision to Centurion's store (`centurion.store@1`, one attempt: the conductor ends the
 -- run by name when it fails). Every revision reserves it in the plan stage's bounds.
 delivery.STORE_ATTEMPTS = 1
+-- The attempts one gate reserves (ADR-0094 section 8): the store calls of `wf.gate`, which are one to record the gate, up to two to
+-- read the answer attempt and one to record the outcome, and one more for safety. A stage that ends in a gate (spec, plan) reserves
+-- them in its own bounds; the escalate and pr gates, which come at the end of a run, are held back from every stage's bound with the
+-- path reads.
+delivery.GATE_ATTEMPTS = 4
+-- What the run holds back from `attempt_budget` for its last stretch: the escalate gate, the pr gate and the two reads that name the
+-- committed paths before them.
+delivery.HELD_ATTEMPTS = delivery.PATH_READ_ATTEMPTS + 2 * delivery.GATE_ATTEMPTS
 
 -- @p text cut to @p max bytes (on a character boundary) and then without control characters (a line feed and a tab stay).
 -- Text that is not UTF-8 keeps only its ASCII. Blank text becomes @p fallback (default "(none)"), so the result always passes a
@@ -1446,10 +1454,12 @@ function delivery.stage_bounds(stage, opts)
     fix_rounds = 1
   end
   if stage == "spec" then
-    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS, children = 1 }
+    -- The stage's own attempt and the conductor's, and the spec gate that follows it (ADR-0094 section 8).
+    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.GATE_ATTEMPTS, children = 1 }
   elseif stage == "plan" then
-    -- The stage's own attempt and the conductor's, and the one that records the plan revision in the store (ADR-0093).
-    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.STORE_ATTEMPTS, children = 1 }
+    -- The stage's own attempt and the conductor's, the one that records the plan revision in the store (ADR-0093), and the plan
+    -- gate that follows it.
+    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.STORE_ATTEMPTS + delivery.GATE_ATTEMPTS, children = 1 }
   elseif stage == "build" then
     local calls, attempts = 0, CONDUCTOR_ATTEMPTS
     for _, step in ipairs(opts.steps or {}) do

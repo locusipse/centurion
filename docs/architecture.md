@@ -506,13 +506,23 @@ The `gate` and `steer` commands (`src/cmds/centurion/gates.cpp`,
 [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md)) are thin over
 what the engine has, and change nothing in it:
 
-- `gate list` and `gate approve|reject` use the daemon's `interaction.list`,
-  `run.get` and `interaction.answer` through `engine::client` when
-  `transport::served_by` finds a daemon, and the runtime's interaction and
-  workflow repositories in-process otherwise. The run tree is found by walking
-  each pending interaction's run up its `parent_run_id`, so the daemon needs no
-  tree operation. An answer carries a request key, so the request ledger holds
-  the principal.
+- A gate is a row of Centurion's store that `wf.gate` writes before it opens
+  one engine `question` interaction whose prompt is the reference
+  `centurion gate <key>` ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md)).
+  `gate list` and `run watch` read the gates, their summaries and their outcomes
+  from the store, and ask the engine only which gates are pending and which
+  runs the principal owns; a gate is found by the run that opened it and by
+  exact equality of the interaction's prompt with the reference, never by parsing
+  a prompt. `gate approve|reject` writes an answer attempt (reason, principal)
+  to the store, then answers the engine with only `{decision, interaction_id,
+  answer_id}`; `wf.gate` reads the attempt back through `store.read`. A store
+  that belongs to another engine database is refused for a write.
+- They use the daemon's `interaction.list`, `run.get` and `interaction.answer`
+  through `engine::client` when `transport::served_by` finds a daemon, and the
+  runtime's interaction and workflow repositories in-process otherwise. The run
+  tree is found by walking each pending interaction's run up its
+  `parent_run_id`, so the daemon needs no tree operation. An answer carries a
+  request key, so the request ledger holds the principal.
 - `steer` calls `runtime::signal` in this process: the engine has no
   `run.signal` operation on the wire. Every action reaching a run through the
   daemon is R76, which this falls short of until the engine adds one.

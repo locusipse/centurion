@@ -563,6 +563,12 @@ run whose budget leaves no room escalates by name before the stage that would
 take it (for example "the decide stage needs up to 4 attempts with 43 used and 2
 held for reading the committed paths, over the 47 the run may use").
 
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) section 8 makes every gate an attempt
+> cost: the store calls of `wf.gate` reserve 4 attempts a gate (`GATE_ATTEMPTS`). The spec and plan stages include the gate that
+> follows them in their bounds (5 + 4 and 6 + 4), and the escalate and pr gates are held back from every stage with the two reads,
+> 10 attempts in all (`HELD_ATTEMPTS`), so the message reads "with 52 used and 10 held for the escalate and pr gates and the reads of
+> the committed paths".
+
 **Steering** is drained before each stage (spec, plan, build, review, decide) and
 the last four notes, each cut to 1000 bytes and cleaned, go into the stage's input as
 `notes`. Signals reach the root run only, so a note is not read between the steps of

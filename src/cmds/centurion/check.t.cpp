@@ -69,6 +69,8 @@ public:
     fs::create_directories(worktree());
     auto extensions = centurion::host::make_extensions(_executor);
     REQUIRE(extensions.has_value());
+    REQUIRE(centurion::host::add_store_activity(**extensions).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(**extensions).has_value());
     _options = centurion::host::runtime_options(_root / "centurion.db", *extensions);
     if (with_install) {
       auto installed = centurion::process::install(**extensions, _options);
@@ -297,6 +299,8 @@ auto compose(engine::async::executor& executor, fs::path const& database, centur
   REQUIRE(made.has_value());
   auto out = composition{.registry_ = std::move(*made), .options_ = {}};
   REQUIRE(centurion::host::add_agent_activity(*out.registry_).has_value());
+  REQUIRE(centurion::host::add_store_activity(*out.registry_).has_value());
+  REQUIRE(centurion::host::add_store_read_activity(*out.registry_).has_value());
   out.options_   = centurion::host::runtime_options(database, out.registry_, agent);
   auto installed = centurion::process::install(*out.registry_, out.options_,
                                                {.worktree_for_root_run_ = centurion::host::worktree_resolver(agent)});
@@ -359,7 +363,9 @@ public:
                       R"({{"capability":"agent.run","limits":{{"repository":{},"vendors":["claude"],"models":["haiku"],)"
                       R"("efforts":["low"],"tools":["Read","Grep","Glob"],"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
                       R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
-                      R"("programs":["/bin/sh"],"max_deadline_ms":60000,"max_output_bytes":65536}}}}]}})",
+                      R"("programs":["/bin/sh"],"max_deadline_ms":60000,"max_output_bytes":65536}}}},)"
+                      R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
+                      R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
                       quote(repository().string()), quote(repository().string())));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")

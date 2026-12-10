@@ -73,9 +73,13 @@
     {
       "capability": "store.put",
       "limits": {
-        "records": [
-          "plan"
-        ]
+        "records": ["plan", "gate", "gate_settlement"]
+      }
+    },
+    {
+      "capability": "store.read",
+      "limits": {
+        "records": ["gate_answer", "steering_note"]
       }
     },
     {
