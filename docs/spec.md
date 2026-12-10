@@ -925,7 +925,11 @@ checked when an activity is claimed, so a gate-bearing run needs a
 `run_deadline_ms` that covers the human wait; the host's budget profile does
 not yet. A gate is sequential only, allowed in child runs, and refused inside a
 `parallel` thunk. `wf.steering()` reads `centurion.steer` signals without
-waiting, and the conductor drains it. `wf.changes(label)` gives the person who answers a recorded snapshot of what changed ([workspace snapshot](#the-workspace-snapshot)); call it before each gate. See
+waiting, and the conductor drains it. A signal carries only the id of a note that
+`centurion steer` recorded in Centurion's store, and the drain reads the notes of the
+ids it received with one `store.read` call (up to two attempts, and a bundle that
+drains needs `store.read` for `steering_note`); a signal with no id, a repeated id and an
+id with no note for this run are logged and skipped. `wf.changes(label)` gives the person who answers a recorded snapshot of what changed ([workspace snapshot](#the-workspace-snapshot)); call it before each gate. See
 [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md) (proposed).
 
 **Built in the CLI.** Global options such as `--json`, `--principal` and
@@ -936,7 +940,7 @@ waiting, and the conductor drains it. `wf.changes(label)` gives the person who a
 | `gate list RUN` | The gates of the run's tree (the run and every descendant) from Centurion's store: name, summary, status (`pending` with its interaction id, `settled` with the decision and who gave it, or `closed`: neither pending nor settled, such as a gate answered whose run has not resumed, or whose run ended), plus the other pending interactions, marked `not a gate`. `--json` is `centurion.gates.v1`: `{format, root_run_id, gates: [{run_id, key, name, summary, answers, opened_at_ms, status, interaction_id?, settlement?: {decision, reason?, by?, settled_at_ms}}], other_interactions: [{id, run_id, type}]}`. It never parses an interaction's prompt. Exit 1 with no store configured, 2 for a store written by a newer Centurion (a store of another engine database warns). |
 | `gate approve TARGET [--gate NAME] [--note TEXT] [--key K]` | Approves one gate. `--note` is the reason. |
 | `gate reject TARGET --reason TEXT [--gate NAME] [--key K]` | Rejects one gate. A reason is required. |
-| `steer RUN NOTE [--key K]` | Sends the note to the run as the `centurion.steer` signal with payload `{note, by}`. |
+| `steer RUN NOTE [--key K]` | Records the note (at most 8 KiB) in Centurion's store, under the run's root and addressed to RUN, and sends RUN the `centurion.steer` signal with the payload `{note_id}`. The run must exist and be the principal's, or nothing is written (exit 1). The same key with the same note is a no-op and returns the same `note_id`; another note under the key is refused (exit 1) before any signal; two principals using one key have separate notes. `--json` prints `{note_id, signal_id, ordinal, outcome, replayed}`. |
 
 - **Addressing.** `TARGET` is an interaction id: an id names one interaction,
   so an answer settles only that gate. A run id is accepted only when exactly
@@ -965,14 +969,17 @@ waiting, and the conductor drains it. `wf.changes(label)` gives the person who a
   (R74, R75). A principal that does not own the run gets `not_found`.
 - **Transport.** `gate` commands go through the daemon that serves the
   database when there is one (`engine::client`), and in-process otherwise.
-  `steer` is always in-process through `runtime::signal`, as `run signal` is,
+  `steer` checks the run through the daemon or in-process, writes the note to the
+  store, and sends the signal in-process through `runtime::signal`, as `run signal` is,
   because the engine has no `run.signal` operation on the wire. That falls
   short of R76 until the engine has one (an engine ADR, the owner's call).
 - **A way around.** The engine's `interaction answer` and `run signal`, which
   Centurion also exposes, answer or steer with any text and no rule about gates.
   Nothing here enforces who may approve. A raw `interaction answer` still
   settles the decision, which the store records, but it has no reason or
-  approver, since those come from an answer attempt.
+  approver, since those come from an answer attempt. A raw `run signal` of a
+  steering note is skipped by the drain, since the text of a note comes from the
+  store; only an id of a note recorded for the receiving run is read.
 
 ## The delivery chain
 
@@ -1001,7 +1008,8 @@ recorded spend and the attempts and child runs it has reserved with the stage's 
 goes to the `escalate` gate first when the stage might not fit, so no engine limit ends the run; approving an escalation
 presents the branch as it is with the verdict `escalated` and a pull-request body that starts with what failed. It drains
 `wf.steering()` before each stage and passes the notes to the stage as input; steering reaches the root run only, so it is
-not read between the steps of a build.
+not read between the steps of a build. The drain reads the notes of the ids it received in one store call, and every drained stage's
+bound reserves `delivery.STEER_ATTEMPTS` (2) attempts for it.
 
 **The plan's record.** Centurion's store, not the run's history, is the record of the plan
 ([ADR-0093](adr/0093-centurions-store-and-the-plan-table.md), proposed). After the plan stage returns a validated plan the
@@ -1014,7 +1022,7 @@ store with [`plan show`](#plan-show). The plan also sits in the plan stage's res
 effect log's call record: those are by-products of the engine, and nothing in Centurion reads them. The write is one attempt
 inside the plan stage's reserved bounds (`delivery.STORE_ATTEMPTS`, 1), so every revision reserves it, and it costs no USD.
 Every gate reserves `delivery.GATE_ATTEMPTS` (4) attempts for its store calls ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md) section 8):
-the spec and plan stages include the gate that follows them in their bounds (5 + 4 and 6 + 4 attempts), and the escalate and pr gates,
+the spec and plan stages include the gate that follows them in their bounds (5 + 4 and 6 + 4 attempts, plus 2 for the steering drain before each), and the escalate and pr gates,
 which come at the end, are held back from every stage's bound with the two path reads (`delivery.HELD_ATTEMPTS`, 10).
 A gate whose store call fails ends the run `store_unavailable`, `record_conflict` or `store_mismatch` before the gate is asked.
 When it fails the run ends after the plan stage spent, before the gate: `record_conflict` for other content under the same

@@ -67,7 +67,7 @@ Checklist for agent calls in a bundle:
   a file (a script run cannot gate). It is sequential only, allowed in
   child runs, has no expiry, and needs a run deadline that covers the human
   wait (the default 30 minutes is absolute). `wf.steering()` returns the notes
-  sent to the run; the conductor, the root run, drains it between stages. A
+  sent to the run, read from the store; the conductor, the root run, drains it between stages. A
   person answers with `centurion gate approve|reject` and steers with
   `centurion steer`; you and any skill that watches a run never do.
   Details and checks:

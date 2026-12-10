@@ -95,7 +95,8 @@ with that code instead of asking a gate that hides a path. A worktree git cannot
 with `workspace_unavailable` (never a gate that says "No worktree yet"). The branch keeps what was committed. The two reads that name
 the committed paths before the escalate and pr gates count against `attempt_budget`, and so do the store calls of every gate (4 per gate,
 ADR-0094): the spec and plan stages include the gate that follows them in their bounds, and the escalate and pr gates are held back
-from every stage with the two reads, 10 attempts in all.
+from every stage with the two reads, 10 attempts in all. Each stage the conductor drains steering before (spec, plan, build, review,
+decide) also includes 2 attempts for the drain's store read (`delivery.STEER_ATTEMPTS`).
 
 Every gate is recorded in the same store before it is asked (name, summary, the decisions it accepts), and so is each answer
 (the reason and who gave it) and each outcome; the engine's interaction carries only a reference to the gate, and `centurion gate

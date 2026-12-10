@@ -523,9 +523,14 @@ what the engine has, and change nothing in it:
   tree is found by walking each pending interaction's run up its
   `parent_run_id`, so the daemon needs no tree operation. An answer carries a
   request key, so the request ledger holds the principal.
-- `steer` calls `runtime::signal` in this process: the engine has no
-  `run.signal` operation on the wire. Every action reaching a run through the
-  daemon is R76, which this falls short of until the engine adds one.
+- `steer` checks that the run exists and is the principal's (through the daemon's
+  `run.get` or the runtime), writes the note to Centurion's store under the run's
+  root, addressed to the run, and then calls `runtime::signal` in this process
+  with the payload `{note_id}` and the same request key: the engine has no
+  `run.signal` operation on the wire, and carries the id and no text. Every
+  action reaching a run through the daemon is R76, which this falls short of
+  until the engine adds one. `wf.steering` drains the ids and reads the notes in
+  one `store.read` call, which returns only a note addressed to the calling run.
 - The engine's own `interaction answer` and `run signal` remain: they take any
   text for any interaction, so they are a way around the gate commands until the
   engine has a rule about which principal may take which action (R75).

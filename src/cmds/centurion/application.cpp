@@ -229,7 +229,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                              .handler_ = engine::commands::bind(base, gate_reject)},
         engine::cli::command{
             .path_        = {"steer"},
-            .help_        = "send a steering note to a run as the centurion.steer signal",
+            .help_        = "record a steering note for a run in the store and signal the run with its id",
             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}, {.name_ = "note", .help_ = "the note"}},
             .options_     = {key},
             .handler_     = engine::commands::bind(base, steer)}}) {

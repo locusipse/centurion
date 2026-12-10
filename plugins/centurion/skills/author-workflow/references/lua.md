@@ -242,7 +242,7 @@ the bundle.
 | `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`, or in the failure of `wf.fail`. |
 | `wf.fail(code, message)` | Ends the run as failed with `{code, message, retryable = false, logs, phase}`. |
 | `wf.gate(name, summary)` | Stops for a person. Returns `approved, answer` (see [Gates and steering](#gates-and-steering)). |
-| `wf.steering()` | Reads the notes people sent to the run. Returns a list of `{note, by_claimed}`. |
+| `wf.steering()` | Reads the notes people sent to the run, from Centurion's store. Returns a list of `{note, by_claimed, note_id}`. |
 | `wf.changes(label)` | Reads what the agents changed in the run's worktree. Returns a snapshot, or `nil, reply` (see [The workspace snapshot](#the-workspace-snapshot)). |
 
 Read a `parallel` result with `for i = 1, results.n`: a nil slot ends `ipairs`
@@ -361,9 +361,16 @@ local notes = wf.steering()
   that waits at a gate needs a `run_deadline_ms` that covers the human wait;
   until the host's budget profile does, gates suit only short waits.
 - **`wf.steering()`** reads the `centurion.steer` signals sent to the run and
-  returns them oldest first as `{note, by_claimed}`. It reads without waiting
-  and stops at an empty inbox or 32 notes. A note sent after a call waits for
-  the next call. The **conductor** (the root run) owns the drain: call it
+  returns the notes they point at, oldest first, as `{note, by_claimed,
+  note_id}`. `centurion steer` records the note in Centurion's store and the
+  signal carries only its id, so the drain reads the ids with one `store.read`
+  call (up to two attempts; a workflow that counts attempts reserves 2 for each
+  drain that may receive a note) and needs `store.read` for `steering_note`. It
+  reads without waiting and stops at an empty inbox or 32 signals. A signal that
+  has no note id (a raw `run signal` with text), a repeated id, and an id with
+  no note addressed to this run are logged and skipped. A store that cannot be
+  read ends the run `store_unavailable` or `store_mismatch`. A note sent after a
+  call waits for the next call. The **conductor** (the root run) owns the drain: call it
   between stages and pass the notes to children as input. A child does not
   drain, because the signal goes to the root run. `wf.steering` takes no
   argument (`invalid_steering`). Notes are untrusted text.

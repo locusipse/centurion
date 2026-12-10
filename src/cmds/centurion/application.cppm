@@ -76,7 +76,8 @@ auto gate_approve(engine::cli::arguments const& args, engine::commands::context&
 /// @return The exit code.
 auto gate_reject(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
-/// Sends a steering note to a run as the `centurion.steer` signal, in-process (ADR-0089 section 4).
+/// Records a steering note in Centurion's store and sends the run the `centurion.steer` signal with the note's id, in-process
+/// (ADR-0094 section 6).
 /// @param args The run, the note and `--key`.
 /// @param invocation The database, principal and output streams.
 /// @return The exit code.

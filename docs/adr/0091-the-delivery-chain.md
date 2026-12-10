@@ -567,7 +567,8 @@ held for reading the committed paths, over the 47 the run may use").
 > cost: the store calls of `wf.gate` reserve 4 attempts a gate (`GATE_ATTEMPTS`). The spec and plan stages include the gate that
 > follows them in their bounds (5 + 4 and 6 + 4), and the escalate and pr gates are held back from every stage with the two reads,
 > 10 attempts in all (`HELD_ATTEMPTS`), so the message reads "with 52 used and 10 held for the escalate and pr gates and the reads of
-> the committed paths".
+> the committed paths". The steering drain before the spec, plan, build, review and decide stages adds 2 to each of their bounds
+> (`STEER_ATTEMPTS`), so that round reserves 66 and the message reads "with 60 used" (ADR-0094 section 8).
 
 **Steering** is drained before each stage (spec, plan, build, review, decide) and
 the last four notes, each cut to 1000 bytes and cleaned, go into the stage's input as

@@ -25,7 +25,8 @@
 -- lease. The store, not the engine, is the record of the gate's name and summary, of each answer (its reason and the
 -- approver) and of the outcome (ADR-0094). A bundle that gates holds `store.put` for the records gate and gate_settlement and
 -- `store.read` for gate_answer and steering_note, and is installed from a file. Steering (wf.steering) reads the
--- `centurion.steer` signals sent to the run. Both are sequential calls with keys from the same counter, refused inside a
+-- `centurion.steer` signals sent to the run, each of which carries only the id of a note in the store, and reads the notes from
+-- the store (ADR-0094 section 6). Both are sequential calls with keys from the same counter, refused inside a
 -- parallel thunk, and allowed in a child run (ADR-0089).
 
 local wf = {}
@@ -63,6 +64,8 @@ wf.GATE_REFERENCE_PREFIX = "centurion gate "
 local STEER_SIGNAL = "centurion.steer"
 wf.STEER_SIGNAL = STEER_SIGNAL
 local STEER_NOTES_PER_DRAIN = 32
+local STEER_NOTE_ID_MAX_BYTES = 128 -- the store's bound on a note's identifier
+local STEER_READ_ATTEMPTS = 2 -- attempts of the one store read of a drain (delivery.STEER_ATTEMPTS reserves them)
 local CHANGES_LABEL_MAX_BYTES = 128
 local CHANGES_TIMEOUT_MS = 120000 -- the snapshot's git read ends within a minute
 local MAX_CONCURRENCY = 256
@@ -332,16 +335,25 @@ local function parse_gate_answer(text)
   return { decision = "reject" }
 end
 
--- The note a steering signal carries: {note, by_claimed}. A payload that is not {note, by} is kept as its JSON text.
-local function steering_note(payload)
+-- The note id a steering signal carries: the payload is `{note_id}`, an identifier that points at a note in Centurion's store
+-- (ADR-0094 section 6). It is nil for any other payload (a raw text note, a payload with no id, an id that is not a plain
+-- identifier of at most 128 bytes), which the drain skips: the text of a note is read from the store and never from a signal.
+local function steering_note_id(payload)
   local ok, document = pcall(json.decode, payload)
-  if ok and type(document) == "string" then
-    return { note = document }
+  if not ok or type(document) ~= "table" then
+    return nil
   end
-  if ok and type(document) == "table" and type(document.note) == "string" then
-    return { note = document.note, by_claimed = text_or_nil(document.by) }
+  local id = document.note_id
+  if type(id) ~= "string" or #id < 1 or #id > STEER_NOTE_ID_MAX_BYTES or utf8.len(id) == nil then
+    return nil
   end
-  return { note = payload }
+  for index = 1, #id do
+    local byte = string.byte(id, index)
+    if byte < 32 or byte == 127 then
+      return nil
+    end
+  end
+  return id
 end
 
 -- Ends the run for a call to Centurion's store that failed, by the code of the failure: `record_conflict` (other content is
@@ -452,11 +464,17 @@ function wf.gate(name, summary)
   return answer.decision == "approve", answer
 end
 
--- The notes sent to this run with `centurion steer` since the last call, oldest first: a list of {note, by_claimed}.
--- It reads the `centurion.steer` inbox with a receive that does not wait, under the keys phase-N.steer-M, until the
--- inbox is empty or 32 notes were read; a note sent after the call returned waits for the next call, and so does the
--- 33rd. `by_claimed` is what the sender's client sent, a copy and not an authority. The conductor (the root run) calls
--- this between stages and passes the notes to its children as input; a child does not drain.
+-- The notes sent to this run with `centurion steer` since the last call, oldest first: a list of {note, by_claimed, note_id}.
+-- `centurion steer` records the note in Centurion's store and sends this run a `centurion.steer` signal that carries only the
+-- note's id (ADR-0094 section 6). The drain reads the `centurion.steer` inbox with a receive that does not wait, under the keys
+-- phase-N.steer-M, until the inbox is empty or 32 signals were read, and then reads every id it got in one `store.read` call
+-- under the key of the first signal plus `.notes` (none when no id arrived). A signal that carries no id (a raw text payload), a
+-- repeated id, and an id the store does not have for this run (another run's note, or no note) are logged and skipped. A note
+-- sent after the call returned waits for the next call, and so does the 33rd signal. `by_claimed` is the principal `centurion
+-- steer` recorded: a copy, not an authority. The conductor (the root run) calls this between stages and passes the notes to
+-- its children as input; a child does not drain.
+-- The read takes up to two attempts and needs `store.read` for `steering_note` in the bundle's manifest and a bundle installed
+-- from a file; a store that cannot be read ends the run `store_unavailable` or `store_mismatch`.
 -- Sequential only: refused inside a parallel thunk. Takes no argument.
 function wf.steering(...)
   if collecting then
@@ -465,15 +483,49 @@ function wf.steering(...)
   if select("#", ...) ~= 0 then
     refuse("invalid_steering", "steering takes no arguments")
   end
-  local notes = {}
-  while #notes < STEER_NOTES_PER_DRAIN do
+  local ids = {}
+  local seen = {}
+  local first_key = nil
+  local received = 0
+  while received < STEER_NOTES_PER_DRAIN do
     sequence = sequence + 1
     local key = "phase-" .. phase_index .. ".steer-" .. sequence
     local payload = workflow.receive(key, STEER_SIGNAL, { timeout_ms = 0 })
     if payload == nil then
       break
     end
-    notes[#notes + 1] = steering_note(payload)
+    received = received + 1
+    first_key = first_key or key
+    local id = steering_note_id(payload)
+    if id == nil then
+      wf.log("steering: " .. key .. " carries no note id and is skipped")
+    elseif seen[id] then
+      wf.log("steering: " .. key .. " repeats note " .. id .. " and is skipped")
+    else
+      seen[id] = true
+      ids[#ids + 1] = id
+    end
+  end
+  local notes = {}
+  if #ids == 0 then
+    return notes
+  end
+  local result = store_call(wf.STORE_READ_ACTIVITY, first_key .. ".notes", { record = "steering_note", keys = ids },
+    STEER_READ_ATTEMPTS, "reading the steering notes")
+  local stored = {}
+  local items = type(result) == "table" and type(result.items) == "table" and result.items or {}
+  for _, item in ipairs(items) do
+    if type(item) == "table" and type(item.key) == "string" and type(item.value) == "table" then
+      stored[item.key] = item.value
+    end
+  end
+  for _, id in ipairs(ids) do
+    local value = stored[id]
+    if value ~= nil and type(value.note) == "string" then
+      notes[#notes + 1] = { note = value.note, by_claimed = text_or_nil(value.by), note_id = id }
+    else
+      wf.log("steering: note " .. id .. " is not in the store for this run and is skipped")
+    end
   end
   if #notes > 0 then
     wf.log("steering: " .. #notes .. " note(s) read")

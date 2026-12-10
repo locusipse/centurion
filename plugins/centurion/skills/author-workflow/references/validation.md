@@ -190,7 +190,8 @@ keeps the rules above and adds these:
 - **Read `by_claimed` as a claim.** It is not the actor.
 - **Check steering with the command.** `centurion steer RUN 'a note'` while the
   run waits at a gate, then answer the gate: the next `wf.steering()` returns the note, and one sent after the call
-  waits for the next.
+  waits for the next. The note is in Centurion's store and the run's history holds its id; a raw `run signal` with
+  text is skipped, so test with the command.
 
 ## Check a bundle that calls `wf.changes`
 

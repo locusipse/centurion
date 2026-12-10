@@ -807,13 +807,13 @@ TEST_CASE("the spend bound escalates before a stage that might not fit, and the 
 TEST_CASE("the attempt bound escalates before the round that would pass it", "[delivery][chain][bounds]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
-  // Round 1 reserves 56 of 70 attempts (spec 9 and plan 10 with the gate that follows each and the store write, build 24,
-  // acceptance 1, review 8, decide 4); the rework build needs 16.
-  auto const run = string_at(space.start(conductor_input("block-once", R"(,"attempt_budget":70)")), "/id");
+  // Round 1 reserves 66 of 80 attempts (spec 11 and plan 12 with the steering drain before each, the gate that follows each and
+  // the store write, build 26, acceptance 1, review 10, decide 6); the rework build needs 18.
+  auto const run = string_at(space.start(conductor_input("block-once", R"(,"attempt_budget":80)")), "/id");
   REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
   REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
   auto const gate = space.only_gate(run, "escalate");
-  CHECK(gate.summary_.contains("the build stage needs up to 16 attempts with 56 used, over the 70 the run may use"));
+  CHECK(gate.summary_.contains("the build stage needs up to 18 attempts with 66 used, over the 80 the run may use"));
   CHECK(gate.summary_.contains("The file is wrong"));
   REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
   auto const finished = space.answer(run, "pr", true);
@@ -870,21 +870,22 @@ TEST_CASE("the last two gates and the reads that name the committed paths are he
           "[delivery][chain][bounds]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
-  // A round reserves 56 attempts (spec 9 and plan 10 with the gate that follows each and the store write, build 24, acceptance
-  // 1, review 8, decide 4). The escalate and pr gates (4 each) and the two reads that name the committed paths before them
-  // (1 each) come after it: 10 are held back from every stage. With a budget of 64 the decide stage (52 used and 4 needed)
-  // fits the budget but not what is held, so the run escalates before it, and the end of the run (4 + 1 + 4 + 1 more) fits.
-  auto const run = string_at(space.start(conductor_input("happy", R"(,"attempt_budget":64)")), "/id");
+  // A round reserves 66 attempts (spec 11 and plan 12 with the steering drain before each, the gate that follows each and the
+  // store write, build 26, acceptance 1, review 10, decide 6). The escalate and pr gates (4 each) and the two reads that name
+  // the committed paths before them (1 each) come after it: 10 are held back from every stage. With a budget of 72 the decide
+  // stage (60 used and 6 needed) fits the budget but not what is held, so the run escalates before it, and the end of the run
+  // (4 + 1 + 4 + 1 more) fits.
+  auto const run = string_at(space.start(conductor_input("happy", R"(,"attempt_budget":72)")), "/id");
   REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
   REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
   auto const gate = space.only_gate(run, "escalate");
-  CHECK(gate.summary_.contains("the decide stage needs up to 4 attempts with 52 used and 10 held for the escalate and pr gates "
-                               "and the reads of the committed paths, over the 64 the run may use"));
+  CHECK(gate.summary_.contains("the decide stage needs up to 6 attempts with 60 used and 10 held for the escalate and pr gates "
+                               "and the reads of the committed paths, over the 72 the run may use"));
   REQUIRE(status_of(space.answer(run, "escalate", true)) == "waiting_user");
   auto const finished = space.answer(run, "pr", true);
   REQUIRE(status_of(finished) == "completed");
   CHECK(string_at(finished, "/result/verdict") == "escalated");
-  // 52 reserved, then the escalate gate, a read, the pr gate and a read: 62 of the 64.
+  // 60 reserved, then the escalate gate, a read, the pr gate and a read: 70 of the 72.
   CHECK(count_of(space.effects(), "paths committed since the base") <= 2);
 #endif
 }
@@ -1239,18 +1240,19 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
     return int_at(bounds, std::format("/result/results/{}/value/{}", index, field));
   };
   CHECK(at(0, "calls") == 1);
-  // The spec stage reserves the gate that follows it: 4 attempts (ADR-0094 section 8).
-  CHECK(at(0, "attempts") == 5 + 4);
+  // The spec stage reserves the steering drain before it (2 attempts) and the gate that follows it (4): ADR-0094 section 8.
+  CHECK(at(0, "attempts") == 5 + 2 + 4);
   // The plan stage also reserves the attempt that records each revision in Centurion's store, and its gate.
-  CHECK(at(1, "attempts") == 6 + 4);
+  CHECK(at(1, "attempts") == 6 + 2 + 4);
   CHECK(at(2, "calls") == 8);
-  // Per step (1 check + 3) * 2 passes + 2 commit attempts = 10, twice, and 4 for the conductor's own.
-  CHECK(at(2, "attempts") == 24);
+  // Per step (1 check + 3) * 2 passes + 2 commit attempts = 10, twice, and 4 for the conductor's own and 2 for the drain.
+  CHECK(at(2, "attempts") == 26);
   CHECK(at(3, "calls") == 2);
-  CHECK(at(3, "attempts") == 4 + 6);
+  CHECK(at(3, "attempts") == 4 + 2 + 6);
   CHECK(at(4, "children") == 4);
-  CHECK(at(4, "attempts") == 1 + 3 + 4);
+  CHECK(at(4, "attempts") == 1 + 3 + 4 + 2);
   CHECK(at(5, "children") == 1);
+  CHECK(at(5, "attempts") == 4 + 2);
   CHECK(at(6, "attempts") == 2);
   CHECK(at(6, "children") == 0);
   CHECK_FALSE(has(bounds, "/result/results/7/value"));

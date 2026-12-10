@@ -1326,6 +1326,10 @@ delivery.STORE_ATTEMPTS = 1
 -- them in its own bounds; the escalate and pr gates, which come at the end of a run, are held back from every stage's bound with the
 -- path reads.
 delivery.GATE_ATTEMPTS = 4
+-- The attempts one steering drain reserves (ADR-0094 section 8): the one `store.read` of the notes that arrived, which takes up to two.
+-- The conductor drains before the spec, plan, build, review and decide stages, so each of them includes it in its bound, whether or
+-- not a note came.
+delivery.STEER_ATTEMPTS = 2
 -- What the run holds back from `attempt_budget` for its last stretch: the escalate gate, the pr gate and the two reads that name the
 -- committed paths before them.
 delivery.HELD_ATTEMPTS = delivery.PATH_READ_ATTEMPTS + 2 * delivery.GATE_ATTEMPTS
@@ -1454,14 +1458,19 @@ function delivery.stage_bounds(stage, opts)
     fix_rounds = 1
   end
   if stage == "spec" then
-    -- The stage's own attempt and the conductor's, and the spec gate that follows it (ADR-0094 section 8).
-    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.GATE_ATTEMPTS, children = 1 }
+    -- The stage's own attempt and the conductor's, the steering drain before it and the spec gate that follows it (ADR-0094
+    -- section 8).
+    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.GATE_ATTEMPTS, children = 1 }
   elseif stage == "plan" then
-    -- The stage's own attempt and the conductor's, the one that records the plan revision in the store (ADR-0093), and the plan
-    -- gate that follows it.
-    return { calls = 1, attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.STORE_ATTEMPTS + delivery.GATE_ATTEMPTS, children = 1 }
+    -- The stage's own attempt and the conductor's, the steering drain before it, the one that records the plan revision in the
+    -- store (ADR-0093), and the plan gate that follows it.
+    return {
+      calls = 1,
+      attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.STORE_ATTEMPTS + delivery.GATE_ATTEMPTS,
+      children = 1,
+    }
   elseif stage == "build" then
-    local calls, attempts = 0, CONDUCTOR_ATTEMPTS
+    local calls, attempts = 0, CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS
     for _, step in ipairs(opts.steps or {}) do
       calls = calls + 2 * (1 + fix_rounds)
       attempts = attempts + delivery.step_attempts(step, fix_rounds)
@@ -1469,9 +1478,9 @@ function delivery.stage_bounds(stage, opts)
     return { calls = calls, attempts = attempts, children = 1 }
   elseif stage == "review" then
     local lenses = opts.lenses or 0
-    return { calls = lenses, attempts = 1 + lenses + CONDUCTOR_ATTEMPTS, children = 1 + lenses }
+    return { calls = lenses, attempts = 1 + lenses + CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS, children = 1 + lenses }
   elseif stage == "decide" then
-    return { calls = 0, attempts = CONDUCTOR_ATTEMPTS, children = 1 }
+    return { calls = 0, attempts = CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS, children = 1 }
   elseif stage == "acceptance" then
     return { calls = 0, attempts = opts.acceptance or 0, children = 0 }
   end

@@ -63,6 +63,21 @@ modes["child"] = function()
   return wf.finish({ child_status = status, child = json.decode(body) })
 end
 
+-- A child that holds a gate and then drains its own steering notes, and the root's own drain after it: a note id sent to the child
+-- that is another run's note is skipped there (ADR-0094 section 6).
+modes["steer-child"] = function()
+  workflow.children("phase-0.gate-group", {
+    workflow = "workflow-gate-child@1",
+    items = { { key = "item-1", input = json.encode({ name = "held", drain = true }) } },
+    concurrency = 1,
+    on_failure = "collect_all",
+    grants = { "store.put", "store.read" },
+  })
+  local status, body = workflow.child_result("phase-0.gate-group", "item-1")
+  local mine = wf.steering()
+  return wf.finish({ child_status = status, child = json.decode(body), mine = mine })
+end
+
 -- Two gates in two child runs at once, in one tree: a run id alone cannot say which to answer.
 modes["children"] = function()
   workflow.children("phase-0.gate-group", {

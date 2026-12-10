@@ -24,7 +24,9 @@
 -- tree) with that stage's worst case (delivery.stage_bounds) and escalates when the stage might not fit, so an engine limit
 -- never ends the run first. Spend counts the cost recorded in each stage's result, so replay repeats it; the attempts and
 -- the children are counted by the worst case of every stage that ran. It drains wf.steering() before each stage and passes
--- the notes to the stage as input; steering reaches the root only, so it is not read between the steps of a build.
+-- the notes to the stage as input; steering reaches the root only, so it is not read between the steps of a build. A note is
+-- recorded in Centurion's store by `centurion steer` and the signal carries its id (ADR-0094 section 6): the drain reads the
+-- ids it received in one store read, which every stage's bound reserves (delivery.STEER_ATTEMPTS, 2 attempts).
 --
 -- Input: see delivery.conductor_input. Start it only with `centurion delivery start` (a plain `run start` has the default
 -- 30-minute budget, which no gate wait fits). Completes with {actor, verdict = done | escalated, branch, head, pr_title,

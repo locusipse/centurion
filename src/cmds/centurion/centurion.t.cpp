@@ -1293,8 +1293,19 @@ auto answer_question(agent_bench const& bench, std::string const& id, std::strin
   return bench.cli({"interaction", "answer", id, text, "--key", key});
 }
 
-// Sends the steering signal to @p run through `run signal`, the path `centurion steer` takes (ADR-0089 section 4).
-auto send_steering(agent_bench const& bench, std::string const& run, std::string const& payload, std::string const& key) -> void {
+// Sends the steering note @p note to @p run with `centurion steer`: the note goes to the store and the run gets a signal with
+// its id (ADR-0094 section 6). Returns the note's id.
+auto send_steering(agent_bench const& bench, std::string const& run, std::string const& note, std::string const& key)
+    -> std::string {
+  auto const sent = bench.cli({"--json", "steer", run, note, "--key", key});
+  INFO(sent.out_ << sent.err_);
+  REQUIRE(sent.code_ == 0);
+  return text_field(parsed(sent), "/note_id");
+}
+
+// Sends the steering signal to @p run through `run signal` with the raw @p payload, as a client that did not use `steer` would.
+auto send_raw_steering(agent_bench const& bench, std::string const& run, std::string const& payload, std::string const& key)
+    -> void {
   auto const sent = bench.cli({"run", "signal", run, "centurion.steer", "--payload", payload, "--key", key});
   INFO(sent.out_ << sent.err_);
   REQUIRE(sent.code_ == 0);
@@ -1538,9 +1549,9 @@ TEST_CASE("steering returns the notes queued before the drain and holds later on
   REQUIRE(text_field(waiting, "/status") == "waiting_user");
   auto const run = text_field(waiting, "/id");
 
-  // Two notes while the first gate is open: a note with its sender, and a bare string.
-  send_steering(bench, run, R"({"note":"use tabs","by":"mn"})", "s-1");
-  send_steering(bench, run, R"("keep it short")", "s-2");
+  // Two notes while the first gate is open.
+  send_steering(bench, run, "use tabs", "s-1");
+  send_steering(bench, run, "keep it short", "s-2");
   auto first = pending_questions(bench);
   REQUIRE(first.size() == 1);
   CHECK(first.front().prompt_ == "centurion gate phase-0.gate-1");
@@ -1557,7 +1568,7 @@ TEST_CASE("steering returns the notes queued before the drain and holds later on
   CHECK_FALSE(drained.contains(R"("command_key":"phase-0.steer-5")"));
 
   // A note sent after the drain is not in the first result. It waits for the second drain.
-  send_steering(bench, run, R"({"note":"too late for the first"})", "s-3");
+  send_steering(bench, run, "too late for the first", "s-3");
   auto second = pending_questions(bench);
   REQUIRE(second.size() == 1);
   CHECK(second.front().prompt_ == "centurion gate phase-0.gate-5");
@@ -1567,7 +1578,7 @@ TEST_CASE("steering returns the notes queued before the drain and holds later on
   auto const doc = parsed(finished);
   REQUIRE(text_field(doc, "/status") == "completed");
   CHECK(text_field(doc, "/result/result/first/0/note") == "use tabs");
-  CHECK(text_field(doc, "/result/result/first/0/by_claimed") == "mn");
+  CHECK(text_field(doc, "/result/result/first/0/by_claimed") == "local");
   CHECK(text_field(doc, "/result/result/first/1/note") == "keep it short");
   CHECK_FALSE(doc.root().at_pointer("/result/result/first/2").has_value());
   CHECK(text_field(doc, "/result/result/second/0/note") == "too late for the first");
@@ -2014,11 +2025,27 @@ TEST_CASE("steer sends a note the next drain reads, and not one sent after it", 
   INFO(sent.out_ << sent.err_);
   REQUIRE(sent.code_ == 0);
   CHECK(text_field(parsed(sent), "/outcome") == "queued");
+  auto const note_id = text_field(parsed(sent), "/note_id");
+  CHECK_FALSE(note_id.empty());
+  // The same key and note again is a no-op: the same note, and the signal is the engine's replay of the first.
   auto const replayed = bench.cli({"--json", "steer", run, "use tabs", "--key", "s-1"});
   REQUIRE(replayed.code_ == 0);
   CHECK(replayed.out_.contains(R"("replayed":true)"));
+  CHECK(text_field(parsed(replayed), "/note_id") == note_id);
+  // Another note under the same key is refused before any signal, and leaves the first note alone.
   auto const different = bench.cli({"steer", run, "something else", "--key", "s-1"});
   CHECK(different.code_ == 1);
+  CHECK(different.err_.contains("already used with another note"));
+  {
+    auto reader = open_gate_store(bench);
+    auto notes  = store::list_steering_notes(reader.connection_, run);
+    REQUIRE(notes.has_value());
+    REQUIRE(notes->size() == 1);
+    CHECK(notes->front().content_.note_id_ == note_id);
+    CHECK(notes->front().content_.note_ == "use tabs");
+    CHECK(notes->front().content_.by_principal_ == "local");
+    CHECK(notes->front().content_.target_run_id_ == run);
+  }
 
   REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
   REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
@@ -2031,6 +2058,7 @@ TEST_CASE("steer sends a note the next drain reads, and not one sent after it", 
   REQUIRE(text_field(doc, "/status") == "completed");
   CHECK(text_field(doc, "/result/result/first/0/note") == "use tabs");
   CHECK(text_field(doc, "/result/result/first/0/by_claimed") == "local");
+  CHECK(text_field(doc, "/result/result/first/0/note_id") == note_id);
   CHECK_FALSE(doc.root().at_pointer("/result/result/first/1").has_value());
   CHECK(text_field(doc, "/result/result/second/0/note") == "too late for the first");
 
@@ -2039,6 +2067,134 @@ TEST_CASE("steer sends a note the next drain reads, and not one sent after it", 
   INFO(ended.out_ << ended.err_);
   CHECK(ended.code_ == 1);
   CHECK(ended.err_.contains("error:"));
+#endif
+}
+
+// The signal is control data: it carries the id of the note, and the text and the sender come from the store.
+TEST_CASE("the steering signal carries only the note id and the drain reads the note from the store",
+          "[centurion][agent][gate-cli][steering]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run     = text_field(parsed(bench.start("workflow-gate", R"({"mode":"steer"})")), "/id");
+  auto const note_id = send_steering(bench, run, "text that only the store may hold", "n-1");
+
+  // The signal waits in the inbox; the history shows it only when a receive takes it, further down.
+
+  // Raw payloads of the old kind, and an id nobody recorded, are skipped. They are logged and never read as text.
+  send_raw_steering(bench, run, R"({"note":"raw text","by":"someone"})", "r-1");
+  send_raw_steering(bench, run, R"("a bare string")", "r-2");
+  send_raw_steering(bench, run, R"({"note_id":"no-such-note"})", "r-3");
+  send_raw_steering(bench, run, std::format(R"({{"note_id":"{}"}})", note_id), "r-4");
+
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+  // The history's record of the signal the receive took is the id and nothing else.
+  auto const exported = bench.cli({"run", "export", run});
+  INFO(exported.out_ << exported.err_);
+  REQUIRE(exported.code_ == 0);
+  CHECK(exported.out_.contains(
+      std::format(R"("name":"centurion.steer","ordinal":1,"payload":{{"note_id":"{}"}},"schema_version":1)", note_id)));
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/first/0/note") == "text that only the store may hold");
+  // The same note id sent twice is one note.
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/1").has_value());
+  auto const logs = doc.root().at_pointer("/result/logs").and_then([](engine::json::value v) { return v.get_array(); });
+  REQUIRE(logs.has_value());
+  auto joined = std::string{};
+  for (auto const line : *logs) {
+    joined += line.get<std::string>().value_or("") + "\n";
+  }
+  CHECK(joined.contains("steer-3 carries no note id and is skipped"));
+  CHECK(joined.contains("steer-4 carries no note id and is skipped"));
+  CHECK(joined.contains("note no-such-note is not in the store for this run and is skipped"));
+  CHECK(joined.contains("repeats note " + note_id));
+  // The drain read the notes in one store call, under the key of the first signal.
+  CHECK(history_of(bench, run).contains(R"("command_key":"phase-0.steer-2.notes")"));
+#endif
+}
+
+TEST_CASE("steering a run that is unknown, or not the principal's, writes no note", "[centurion][agent][gate-cli][steering]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run = text_field(parsed(bench.start("workflow-gate", R"({"mode":"steer"})")), "/id");
+
+  auto const unknown = bench.cli({"steer", "no-such-run", "hello", "--key", "u-1"});
+  CHECK(unknown.code_ == 1);
+  CHECK(unknown.err_.contains("not found"));
+  CHECK(bench.cli({"--principal", "mallory", "steer", run, "hello", "--key", "u-2"}).code_ == 1);
+
+  {
+    auto reader = open_gate_store(bench);
+    for (auto const& root : {run, std::string{"no-such-run"}}) {
+      auto notes = store::list_steering_notes(reader.connection_, root);
+      REQUIRE(notes.has_value());
+      CHECK(notes->empty());
+    }
+  }
+  // And no signal was sent: the first drain finds nothing.
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/0").has_value());
+#endif
+}
+
+// A drain reads at most 32 signals, as it did when the note was in the signal: the 33rd waits for the next drain.
+TEST_CASE("a drain reads at most 32 notes and the rest wait for the next", "[centurion][agent][gate-cli][steering]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run = text_field(parsed(bench.start("workflow-gate", R"({"mode":"steer"})")), "/id");
+  for (int number = 1; number <= 33; ++number) {
+    send_steering(bench, run, std::format("note-{}", number), std::format("k-{}", number));
+  }
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/first/0/note") == "note-1");
+  CHECK(text_field(doc, "/result/result/first/31/note") == "note-32");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/32").has_value());
+  CHECK(text_field(doc, "/result/result/second/0/note") == "note-33");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/second/1").has_value());
+#endif
+}
+
+// A note is for one run. Its id, sent to another run of the tree, finds no note there; the run's own note is read.
+TEST_CASE("a note id delivered to another run of the tree is skipped there", "[centurion][agent][gate-cli][steering]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const ran = bench.start("workflow-gate", R"({"mode":"steer-child"})");
+  INFO(ran.out_ << ran.err_);
+  auto const root      = text_field(parsed(ran), "/id");
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  auto const child = questions.front().run_id_;
+  REQUIRE(child != root);
+
+  auto const root_note  = send_steering(bench, root, "for the root", "t-1");
+  auto const child_note = send_steering(bench, child, "for the child", "t-2");
+  CHECK(root_note != child_note);
+  // The root's note id reaches the child as well, after the child's own.
+  send_raw_steering(bench, child, std::format(R"({{"note_id":"{}"}})", root_note), "t-3");
+
+  REQUIRE(bench.cli({"gate", "approve", questions.front().id_}).code_ == 0);
+  auto const finished = settle(bench, root);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/child/notes/0") == "for the child");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/child/notes/1").has_value());
+  CHECK(text_field(doc, "/result/result/mine/0/note") == "for the root");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/mine/1").has_value());
 #endif
 }
 

@@ -182,9 +182,19 @@ by_principal, request_key))`. `run_id` is the root. `note_id` is a fresh UUID.
   same note returns the existing `note_id`. A different note under the same key
   is refused with exit 1 before any signal is sent. Then it signals
   `centurion.steer` with the payload `{note_id}` and the same request key.
-- `wf.steering` drains ids under the unchanged keys, at most 32, and reads
-  them in one `store.read` under `<first key>.notes`. A missing id and a
-  payload that is not an id are logged and skipped.
+- `wf.steering` drains signals under the unchanged keys, at most 32, and reads
+  the ids they carry in one `store.read` under `<first key>.notes`, in the
+  order received. A drain that received no id makes no call. A payload that is
+  not an id (a raw text note, an id that is not a plain identifier of at most
+  128 bytes), an id that repeats, and an id with no note addressed to the
+  calling run are logged and skipped. The note is read for the run that drains:
+  a note id delivered to another run of the tree is missing there. The limit of
+  32 counts the signals taken, so a flood of payloads that are not ids does not
+  lengthen a drain. `wf.steering` returns `{note, by_claimed, note_id}`.
+- `centurion steer` checks the run through the daemon's `run.get` or the
+  runtime before it opens the store, so a run that is unknown or not the
+  principal's writes no row. A signal that fails after the row was written (an
+  ended run) leaves the row, and a retry with the same key finds it.
 
 ### 7. Readers
 
@@ -210,10 +220,15 @@ Each attempt has a 60 s timeout. A gate takes up to 3 attempts: record 1,
 answer read 2 (counted only when an `answer_id` came back) and settlement 1.
 The conductor reserves 4 per gate to be safe (`delivery.GATE_ATTEMPTS`). The
 spec and plan stages include the gate that follows them in their bounds
-(`stage_bounds` gives 5 + 4 and 6 + 4), and the escalate and pr gates, which
-come at the end of a run, are held back from every stage's bound together with
-the two reads that name the committed paths (`delivery.HELD_ATTEMPTS`, 10). A drain that received ids takes 2
-attempts. A failure ends the run `store_unavailable`, `record_conflict` or
+(`stage_bounds` gives 5 + 4 and 6 + 4 before the drains below), and the escalate
+and pr gates, which come at the end of a run, are held back from every stage's
+bound together with the two reads that name the committed paths
+(`delivery.HELD_ATTEMPTS`, 10). A drain that received ids takes 2 attempts: the
+one `store.read`. The conductor drains before the spec, plan, build, review and
+decide stages, so each of their bounds includes `delivery.STEER_ATTEMPTS` (2)
+whether or not a note came, which makes `stage_bounds` give 11 (spec), 12
+(plan), 26 for a build of two steps with one fix pass, 10 for a review of three
+lenses, and 6 (decide). A failure ends the run `store_unavailable`, `record_conflict` or
 `store_mismatch`.
 
 ### 9. Visible changes

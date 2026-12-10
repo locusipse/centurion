@@ -7,8 +7,10 @@
 /// parses a prompt. `gate approve|reject` records the answer attempt (the decision, the reason and the principal) in the
 /// store and then answers the engine with only the decision and the ids that point at the record. `gate list` reads the
 /// store, and asks the engine only which gates are pending and which runs the principal owns. The commands list and answer
-/// through the daemon when one serves the database (`engine::client`) and in-process otherwise. Steering is always
-/// in-process, through `runtime::signal`, as `run signal` does: the engine has no `run.signal` operation on the wire.
+/// through the daemon when one serves the database (`engine::client`) and in-process otherwise. `steer` checks the run the
+/// same way, records the note in the store under the run's root, addressed to the run, and then signals the run with only the
+/// note's id, always in-process through `runtime::signal`, as `run signal` does: the engine has no `run.signal` operation on
+/// the wire.
 ///
 /// `by` in an answer or a note is the acting principal and nothing else: there is no `--by` flag. It is a copy that the
 /// workflow reads as `by_claimed`, and not an authority, until the daemon stamps actors.
@@ -76,6 +78,10 @@ public:
   virtual auto pending() -> result<std::vector<row>>                                                        = 0;
   virtual auto run(std::string_view id) -> result<std::optional<run_info>>                                  = 0;
   virtual auto answer(std::string_view id, std::string_view text, std::string_view key) -> result<answered> = 0;
+  // The runtime in this process when the source is one, and null for a daemon.
+  virtual auto local_runtime() -> engine::runtime::runtime* {
+    return nullptr;
+  }
 };
 
 auto failed(std::string message, exit_code code = exit_code::failure) -> failure {
@@ -105,6 +111,10 @@ class local_source final : public source {
 
 public:
   local_source(engine::runtime::runtime host, std::string principal) : _host(std::move(host)), _principal(std::move(principal)) {
+  }
+
+  auto local_runtime() -> engine::runtime::runtime* override {
+    return &_host;
   }
 
   auto pending() -> result<std::vector<row>> override {
@@ -870,29 +880,68 @@ auto steer(engine::cli::arguments const& args, engine::commands::context& invoca
   if (note.size() > note_max) {
     return usage(invocation, std::format("the note is longer than {} bytes", note_max));
   }
-  auto payload = engine::json::writer{}
-                     .begin_object()
-                     .key("note")
-                     .value(std::string_view{note})
-                     .key("by")
-                     .value(invocation.principal_)
-                     .end_object()
-                     .finish();
+  auto const target = *args.value("run");
+  auto       from   = open_source(invocation);
+  if (!from) {
+    return fail(invocation, from.error());
+  }
+  // The run must exist and be the principal's before anything is written: a run the principal does not own is absent.
+  auto info = (*from)->run(target);
+  if (!info) {
+    return fail(invocation, info.error());
+  }
+  if (!*info) {
+    return fail(invocation, failed(std::format("workflow run {} not found", target)));
+  }
+  auto root = lineage{**from}.root_of(target);
+  if (!root) {
+    return fail(invocation, root.error());
+  }
+  // The note is recorded in Centurion's store, under the root run, before the signal: the signal carries only its id. The
+  // store's identity check refuses a store that belongs to another engine database before anything is sent.
+  auto recorded = open_store_writer(invocation.options_.database_.path_);
+  if (!recorded) {
+    invocation.err_ << "error: " << display(recorded.error().message()) << '\n';
+    return store_exit_code(recorded.error());
+  }
+  auto const key     = args.value("key").value_or(new_key());
+  auto const written = store::put_steering_note(*recorded, *root,
+                                                store::steering_note{.note_id_       = new_uuid(),
+                                                                     .target_run_id_ = target,
+                                                                     .by_principal_  = invocation.principal_,
+                                                                     .request_key_   = key,
+                                                                     .note_          = note});
+  if (!written) {
+    auto const& cause = written.error();
+    if (cause.code() == store::error_code::record_conflict) {
+      return fail(invocation, failed(std::format("request key {} was already used with another note", display(key))));
+    }
+    return fail(invocation, failed(std::string{cause.message()},
+                                   cause.code() == store::error_code::invalid_input ? exit_code::usage : exit_code::failure));
+  }
+  auto payload =
+      engine::json::writer{}.begin_object().key("note_id").value(std::string_view{written->note_id_}).end_object().finish();
   if (!payload) {
     return usage(invocation, std::format("the note cannot be encoded: {}", payload.error().message()));
   }
-  // Always in-process: the engine has no run.signal operation on the wire (ADR-0089 section 6).
-  auto host = engine::runtime::runtime::open(invocation.options_);
-  if (!host) {
-    invocation.err_ << "error: " << display(host.error().message()) << '\n';
-    return exit_code::failure;
+  // Always in-process: the engine has no run.signal operation on the wire (ADR-0089 section 6). A daemon source has no runtime
+  // of its own, so the command opens one.
+  auto* host = (*from)->local_runtime();
+  auto  own  = std::optional<engine::runtime::runtime>{};
+  if (host == nullptr) {
+    auto opened = engine::runtime::runtime::open(invocation.options_);
+    if (!opened) {
+      invocation.err_ << "error: " << display(opened.error().message()) << '\n';
+      return exit_code::failure;
+    }
+    host = &own.emplace(std::move(*opened));
   }
-  auto sent = host->signal(engine::runtime::signal_send{.run_id_       = *args.value("run"),
+  auto sent = host->signal(engine::runtime::signal_send{.run_id_       = target,
                                                         .name_         = std::string{steer_signal},
                                                         .payload_json_ = *payload,
                                                         .principal_    = invocation.principal_,
                                                         .lineage_ref_  = std::nullopt,
-                                                        .request_key_  = args.value("key").value_or(new_key())});
+                                                        .request_key_  = key});
   if (!sent) {
     auto message = std::string{sent.error().message()};
     // A durable refusal's message is "<code>\n<message>"; print it on one line.
@@ -905,12 +954,13 @@ auto steer(engine::cli::arguments const& args, engine::commands::context& invoca
   auto const outcome = sent->delivered_ ? "delivered" : "queued";
   if (invocation.json_) {
     auto out = engine::json::writer{};
-    out.begin_object().key("signal_id").value(sent->signal_id_).key("ordinal").value(sent->ordinal_);
+    out.begin_object().key("note_id").value(std::string_view{written->note_id_});
+    out.key("signal_id").value(sent->signal_id_).key("ordinal").value(sent->ordinal_);
     out.key("outcome").value(outcome).key("replayed").value(sent->replayed_).end_object();
     invocation.out_ << out.finish().value_or("{}") << '\n';
     return exit_code::ok;
   }
-  invocation.out_ << std::format("{}  ordinal {}  {}{}\n", sent->signal_id_, sent->ordinal_, outcome,
+  invocation.out_ << std::format("{}  note {}  ordinal {}  {}{}\n", sent->signal_id_, written->note_id_, sent->ordinal_, outcome,
                                  sent->replayed_ ? "  (replayed)" : "");
   return exit_code::ok;
 }
