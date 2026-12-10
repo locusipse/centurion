@@ -34,6 +34,16 @@ modes["twice"] = function()
   return wf.finish({ first = first, second = second })
 end
 
+-- The same capability key twice with an edit between: the second call returns the snapshot the first one recorded, because
+-- the first write wins (ADR-0095 section 2). Raw activity calls, so both name the key themselves.
+modes["repeat-key"] = function()
+  wf.agent("ok-text", LIMITS)
+  local first = json.decode(workflow.activity("snap-1", wf.WORKSPACE_ACTIVITY, json.encode({ label = "first", key = "same" })))
+  wf.agent("edit-files", LIMITS)
+  local second = json.decode(workflow.activity("snap-2", wf.WORKSPACE_ACTIVITY, json.encode({ label = "second", key = "same" })))
+  return wf.finish({ first = first, second = second })
+end
+
 modes["default-label"] = function()
   wf.agent("ok-text", LIMITS)
   local snapshot = wf.changes()

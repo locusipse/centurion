@@ -1,0 +1,35 @@
+# Centurion's store
+
+Centurion keeps what it records about a delivery run in a SQLite file of its own,
+beside the engine's database: `$CENTURION_STORE` when that is set, otherwise
+`<database stem>-store.db` (`centurion-store.db` for the default `centurion.db`).
+The file is created with mode 0600 on the first write, under its own version
+table, `_centurion_migrations`. A writer migrates it, except a command while a
+daemon serves the database (it asks you to restart `centurion serve`); a reader
+migrates nothing and refuses a store a newer Centurion wrote. The store records
+which engine database it belongs to and refuses a writer for another one. A
+database of `:memory:` has no store unless `CENTURION_STORE` names one. Back up
+both files together. The `centurion.store@1` activity, over the `store.put`
+capability, writes a plan, a gate, a gate's outcome or a delivery record (request, pull
+request, review, decision) to it; a bundle that calls it declares
+`{"capability": "store.put", "limits": {"records": ["plan", "gate",
+"gate_settlement"]}}`, naming the kinds it writes. The `centurion.store-read@1` activity, over `store.read`,
+reads what the CLI recorded for the run (a gate's answers, steering notes); its
+grant is `{"capability": "store.read", "limits": {"records": ["gate_answer",
+"steering_note"]}}`.
+The `centurion.store-document@1` activity, over `store.document`, records each spec
+version (and the answers to a comment batch) in the same store and reads the
+batches `centurion annotate send` wrote there.
+`centurion pr show RUN [--writer W] [--json]`, `centurion review show RUN [--writer W]
+[--round N] [--json]` and `centurion request show RUN [--writer W] [--json]` print what a delivery run
+recorded (the pull request text, each round's review with its findings and its decision, and the
+request that started the run with its limits; `centurion.pull_request.v1`,
+`centurion.review.v1` and `centurion.delivery_request.v1`) from the store alone.
+`centurion plan show RUN [--revision N] [--json]` prints a recorded revision from
+the store alone, with no daemon and no engine database; `--json` is the
+`centurion.plan.v1` contract (exit 1: nothing recorded or no store configured; 2:
+store written by a newer Centurion). The
+[spec](../spec.md#centurions-store) has the contract, and
+[ADR-0093](../adr/0093-centurions-store-and-the-plan-table.md) and
+[ADR-0094](../adr/0094-gates-answers-and-steering-in-the-store.md) (both
+proposed) the decisions.

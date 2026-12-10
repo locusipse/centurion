@@ -89,7 +89,7 @@ struct observed {
 };
 
 auto invoke(cap::capability& capability, std::string const& call_input, std::string const& limits, std::stop_token stop = {},
-            std::optional<std::chrono::steady_clock::time_point> deadline = {}) -> observed {
+            std::optional<std::chrono::steady_clock::time_point> deadline = {}, std::string root_run = {}) -> observed {
   auto const data         = json::document::parse(call_input);
   auto const grant_limits = json::document::parse(limits);
   INFO(call_input);
@@ -103,6 +103,7 @@ auto invoke(cap::capability& capability, std::string const& call_input, std::str
     auto context          = cap::capability_context{};
     context.cancellation_ = stop;
     context.deadline_     = deadline;
+    context.root_run_id_  = root_run;
     seen.before_          = std::this_thread::get_id();
     seen.outcome_         = co_await capability.call(std::move(context), data->root(), grant_limits->root());
     seen.after_           = std::this_thread::get_id();
@@ -577,4 +578,169 @@ TEST_CASE("the call resumes on the caller's executor, and the supervisor runs of
   REQUIRE(scope.spawn(tick()));
   REQUIRE(scope.join().failures_.empty());
   CHECK(ticks.load() >= 5);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The root run's own worktree, `worktree: {"root_run": true, "repository": ...}` (ADR-0091 section 1).
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// A repository and the linked work trees of it that tests lay out the way `git worktree add` does, without git.
+class linked_repository {
+  fs::path _repository;
+
+public:
+  explicit linked_repository(fs::path const& repository) : _repository(repository) {
+    fs::create_directories(_repository / ".git/worktrees");
+  }
+  [[nodiscard]] auto repository() const -> fs::path const& {
+    return _repository;
+  }
+  /// Makes the work tree @p top with its admin directory @p name: the `.git` file, `commondir` and the back pointer.
+  auto add(fs::path const& top, std::string const& name) const -> void {
+    auto const admin = _repository / ".git/worktrees" / name;
+    fs::create_directories(admin);
+    fs::create_directories(top);
+    std::ofstream{top / ".git"} << "gitdir: " << admin.string() << '\n';
+    std::ofstream{admin / "commondir"} << "../..\n";
+    std::ofstream{admin / "gitdir"} << (top / ".git").string() << '\n';
+  }
+};
+
+/// A grant of the fixture in the root run's own worktree of @p repository.
+auto root_run_grant(fs::path const& repository) -> std::string {
+  return std::format(
+      R"({{"worktree":{{"root_run":true,"repository":{}}},"programs":{},"max_deadline_ms":600000,"max_output_bytes":1048576}})",
+      quote(repository.string()), list({std::string{fixture}}));
+}
+
+constexpr auto first_run  = std::string_view{"11111111-1111-4111-8111-111111111111"};
+constexpr auto second_run = std::string_view{"22222222-2222-4222-8222-222222222222"};
+
+/// A capability whose resolver is a table from root run to path, and the ids it was asked for.
+struct resolving {
+  std::map<std::string, fs::path, std::less<>> paths_;
+  std::vector<std::string>                     asked_;
+  std::shared_ptr<cap::capability>             capability_ = centurion::process::exec::make_capability(
+      {.worktree_for_root_run_ = [this](std::string_view id) -> std::optional<fs::path> {
+        asked_.emplace_back(id);
+        auto const found = paths_.find(id);
+        return found == paths_.end() ? std::nullopt : std::optional{found->second};
+      }});
+  resolving()                                    = default;
+  resolving(resolving const&)                    = delete;
+  auto operator=(resolving const&) -> resolving& = delete;
+
+  auto call(std::string_view root_run, std::string const& limits, std::vector<std::string> const& flags = {"--print-cwd"}) const
+      -> cap::call_outcome {
+    return std::move(*invoke(*capability_, input(flags), limits, {}, {}, std::string{root_run}).outcome_);
+  }
+};
+
+} // namespace
+
+TEST_CASE("a root-run worktree is resolved for each call by the calling root run", "[process][exec][worktree]") {
+  auto const dir  = tree{};
+  auto const repo = linked_repository{dir.root() / "repo"};
+  auto       host = resolving{};
+  auto const wt1  = dir.root() / "state/one";
+  auto const wt2  = dir.root() / "state/two";
+  repo.add(wt1, "one");
+  repo.add(wt2, "two");
+  host.paths_[std::string{first_run}]  = wt1;
+  host.paths_[std::string{second_run}] = wt2;
+  auto const limits                    = root_run_grant(repo.repository());
+
+  // One grant, two root runs: each command runs in the worktree of the run that asked, and in a subdirectory of it.
+  fs::create_directories(wt2 / "sub");
+  auto const one = host.call(first_run, limits);
+  REQUIRE(one.has_value());
+  CHECK(text(*one, "stdout") == wt1.string() + "\n");
+  auto const two = host.call(second_run, limits);
+  REQUIRE(two.has_value());
+  CHECK(text(*two, "stdout") == wt2.string() + "\n");
+  auto const sub = std::move(
+      *invoke(*host.capability_, input({"--print-cwd"}, R"("cwd":"sub")"), limits, {}, {}, std::string{second_run}).outcome_);
+  REQUIRE(sub.has_value());
+  CHECK(text(*sub, "stdout") == (wt2 / "sub").string() + "\n");
+  CHECK(host.asked_ == std::vector<std::string>{std::string{first_run}, std::string{second_run}, std::string{second_run}});
+
+  // The cwd rules still hold inside it.
+  refused(
+      std::move(
+          *invoke(*host.capability_, input({"--print-cwd"}, R"("cwd":"..")"), limits, {}, {}, std::string{first_run}).outcome_),
+      "cwd_outside_worktree");
+}
+
+TEST_CASE("a root-run worktree that does not exist yet is worktree_missing, and then is found once made",
+          "[process][exec][worktree]") {
+  auto const dir    = tree{};
+  auto const repo   = linked_repository{dir.root() / "repo"};
+  auto       host   = resolving{};
+  auto const limits = root_run_grant(repo.repository());
+  auto const wt     = dir.root() / "state/one";
+
+  // No resolver entry (a runtime that cannot name one), then a name for a directory the first agent call has not made.
+  refused(host.call(first_run, limits), "worktree_missing");
+  host.paths_[std::string{first_run}] = wt;
+  refused(host.call(first_run, limits), "worktree_missing");
+  repo.add(wt, "one");
+  auto const found = host.call(first_run, limits);
+  REQUIRE(found.has_value());
+  CHECK(text(*found, "stdout") == wt.string() + "\n");
+
+  // A capability built without a resolver never finds one.
+  auto const bare = centurion::process::exec::make_capability();
+  refused(std::move(*invoke(*bare, input({"--print-cwd"}), limits, {}, {}, std::string{first_run}).outcome_), "worktree_missing");
+}
+
+TEST_CASE("a root-run worktree that is not a work tree of the repository is worktree_mismatch", "[process][exec][worktree]") {
+  auto const dir    = tree{};
+  auto const repo   = linked_repository{dir.root() / "repo"};
+  auto const other  = linked_repository{dir.root() / "other"};
+  auto       host   = resolving{};
+  auto const limits = root_run_grant(repo.repository());
+  auto const wt     = dir.root() / "state/one";
+  repo.add(wt, "one");
+  host.paths_[std::string{first_run}] = wt;
+  REQUIRE(host.call(first_run, limits).has_value());
+
+  SECTION("a symlink to a filesystem root") {
+    fs::remove_all(wt);
+    fs::create_symlink("/", wt);
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a symlink to another real directory, even a work tree of the repository") {
+    auto const real = dir.root() / "state/real";
+    repo.add(real, "real");
+    fs::remove_all(wt);
+    fs::create_symlink(real, wt);
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a .git file rewritten to another repository's gitdir") {
+    other.add(dir.root() / "state/elsewhere", "one");
+    std::ofstream{wt / ".git", std::ios::trunc} << "gitdir: " << (other.repository() / ".git/worktrees/one").string() << '\n';
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a .git file rewritten to the admin directory of another work tree of the same repository") {
+    repo.add(dir.root() / "state/two", "two");
+    std::ofstream{wt / ".git", std::ios::trunc} << "gitdir: " << (repo.repository() / ".git/worktrees/two").string() << '\n';
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a .git file whose admin directory points elsewhere in its commondir") {
+    std::ofstream{repo.repository() / ".git/worktrees/one/commondir", std::ios::trunc} << other.repository().string() + "/.git\n";
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a .git file that is not a gitdir pointer, and a .git directory of its own") {
+    std::ofstream{wt / ".git", std::ios::trunc} << "not a pointer\n";
+    refused(host.call(first_run, limits), "worktree_mismatch");
+    fs::remove(wt / ".git");
+    fs::create_directories(wt / ".git");
+    refused(host.call(first_run, limits), "worktree_mismatch");
+  }
+  SECTION("a directory that was never a work tree") {
+    host.paths_[std::string{second_run}] = dir.root() / "wt";
+    refused(host.call(second_run, limits), "worktree_mismatch");
+  }
 }

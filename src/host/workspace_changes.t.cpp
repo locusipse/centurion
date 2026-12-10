@@ -462,13 +462,117 @@ TEST_CASE("grant limits are exactly a normalized absolute repository", "[host][w
   CHECK_FALSE(snap::validate_limits(""));
 }
 
-TEST_CASE("the call input is exactly a label", "[host][workspace]") {
-  CHECK(snap::validate_input(R"({"label":"before the review"})").value() == "before the review");
-  CHECK(snap::validate_input(R"({"label":""})").value().empty());
+TEST_CASE("a snapshot call is exactly a label and a key", "[host][workspace]") {
+  auto const call = snap::validate_input(R"({"label":"before the review","key":"phase-1.changes-2"})");
+  REQUIRE(call.has_value());
+  CHECK(call->label_ == "before the review");
+  CHECK(call->key_ == "phase-1.changes-2");
+  CHECK_FALSE(call->branch_.has_value());
+  CHECK(snap::validate_input(R"({"label":"","key":"k"})").value().label_.empty());
   CHECK_FALSE(snap::validate_input(R"({})"));
-  CHECK_FALSE(snap::validate_input(R"({"label":"a","extra":1})"));
-  CHECK_FALSE(snap::validate_input(R"({"label":1})"));
-  CHECK_FALSE(snap::validate_input(R"({"label":"line\nbreak"})"));
-  CHECK_FALSE(snap::validate_input(R"({"label":")" + std::string(129, 'a') + R"("})"));
-  CHECK(snap::validate_input(R"({"label":")" + std::string(128, 'a') + R"("})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"a"})"));
+  CHECK_FALSE(snap::validate_input(R"({"key":"k"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"a","key":"k","extra":1})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":1,"key":"k"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"line\nbreak","key":"k"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":")" + std::string(129, 'a') + R"(","key":"k"})"));
+  CHECK(snap::validate_input(R"({"label":")" + std::string(128, 'a') + R"(","key":"k"})"));
+}
+
+TEST_CASE("the key is a plain token of at most 64 characters", "[host][workspace]") {
+  CHECK(snap::validate_input(R"({"label":"","key":"a.B_c-9"})"));
+  CHECK(snap::validate_input(R"({"label":"","key":")" + std::string(64, 'k') + R"("})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"","key":""})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"","key":")" + std::string(65, 'k') + R"("})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"","key":"a b"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"","key":"a/b"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"","key":7})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"","key":"a","key":"b"})"));
+}
+
+TEST_CASE("the call input may carry a plain branch name to probe instead of a key", "[host][workspace][branch]") {
+  auto const call = snap::validate_input(R"({"label":"branch free","branch":"feat/chain"})");
+  REQUIRE(call.has_value());
+  CHECK(call->label_ == "branch free");
+  CHECK(call->branch_ == "feat/chain");
+  CHECK_FALSE(call->key_.has_value());
+  CHECK(snap::validate_input(R"({"label":"","branch":"fix/a.b_c-1"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a","key":"k"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":""})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":7})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"-d"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a..b"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a//b"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a/"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a.lock"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a b"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a@{1}"})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":")" + std::string(129, 'a') + R"("})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a","extra":1})"));
+  CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a","branch":"b"})"));
+}
+
+TEST_CASE("branch_exists answers from the repository's refs, with no worktree", "[host][workspace][branch]") {
+  auto const tree = bench{};
+  REQUIRE(shell("git -C '" + tree.repository.string() + "' branch feat/chain") == 0);
+  auto request = tree.request();
+  // The worktree is not read: a path that does not exist, or none, changes nothing.
+  request.worktree_ = tree.root() / "worktrees" / "absent";
+  CHECK(snap::branch_exists(request, "feat/chain") == R"({"branch_exists":true})");
+  CHECK(snap::branch_exists(request, "main") == R"({"branch_exists":true})");
+  CHECK(snap::branch_exists(request, "feat/other") == R"({"branch_exists":false})");
+  // Only a local branch counts: the name of a tag, a prefix of a branch and a remote-style name do not.
+  REQUIRE(shell("git -C '" + tree.repository.string() + "' tag v1") == 0);
+  CHECK(snap::branch_exists(request, "v1") == R"({"branch_exists":false})");
+  CHECK(snap::branch_exists(request, "feat") == R"({"branch_exists":false})");
+  CHECK(snap::branch_exists(request, "feat/chai") == R"({"branch_exists":false})");
+  // A refusal says git_failed and never reaches git.
+  CHECK(snap::branch_exists(request, "-d") == R"({"error":"git_failed"})");
+  CHECK(snap::branch_exists(request, "a..b") == R"({"error":"git_failed"})");
+  CHECK(snap::branch_exists(request, "") == R"({"error":"git_failed"})");
+}
+
+TEST_CASE("branch_exists reads nothing it should not: a failing git, a foreign directory, a cancel and a passed deadline",
+          "[host][workspace][branch]") {
+  auto const tree = bench{};
+  SECTION("a git that fails") {
+    auto request = tree.request();
+    request.git_ = "/usr/bin/false";
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a git that does not exist, or is not absolute") {
+    auto request = tree.request();
+    request.git_ = "/no/such/git";
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+    request.git_ = "git";
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a directory that is not a repository") {
+    auto const plain = tree.root() / "plain";
+    std::filesystem::create_directories(plain);
+    auto request        = tree.request();
+    request.repository_ = plain;
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+    request.repository_ = tree.root() / "absent";
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a cancelled read") {
+    auto source = std::stop_source{};
+    source.request_stop();
+    auto request  = tree.request();
+    request.stop_ = source.get_token();
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a deadline that has passed") {
+    auto request      = tree.request();
+    request.deadline_ = std::chrono::steady_clock::now() - std::chrono::seconds{1};
+    CHECK(snap::branch_exists(request, "main") == R"({"error":"git_failed"})");
+  }
+  SECTION("a hook in the repository is not run") {
+    auto const marker = tree.root() / "hook-ran";
+    write(tree.repository / ".git" / "hooks" / "reference-transaction", "#!/bin/sh\ntouch '" + marker.string() + "'\n");
+    REQUIRE(shell("chmod +x '" + (tree.repository / ".git" / "hooks" / "reference-transaction").string() + "'") == 0);
+    CHECK(snap::branch_exists(tree.request(), "main") == R"({"branch_exists":true})");
+    CHECK_FALSE(std::filesystem::exists(marker));
+  }
 }

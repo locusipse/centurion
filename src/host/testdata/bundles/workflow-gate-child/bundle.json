@@ -12,5 +12,19 @@
   },
   "authorized_principals": [
     "local"
+  ],
+  "grants": [
+    {
+      "capability": "store.put",
+      "limits": {
+        "records": ["gate", "gate_settlement"]
+      }
+    },
+    {
+      "capability": "store.read",
+      "limits": {
+        "records": ["gate_answer", "steering_note"]
+      }
+    }
   ]
 }

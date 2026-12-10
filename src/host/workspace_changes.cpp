@@ -27,9 +27,9 @@ using namespace std::chrono_literals;
 
 // ADR-0089 section 7.
 constexpr auto input_schema = std::string_view{
-    R"({"type":"object","required":["label"],"additionalProperties":false,"properties":{"label":{"type":"string","maxLength":128}}})"};
+    R"({"type":"object","required":["label"],"additionalProperties":false,"properties":{"label":{"type":"string","maxLength":128},"key":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9._-]+$"},"branch":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._/-]*$"}},"oneOf":[{"required":["key"]},{"required":["branch"]}]})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","additionalProperties":false,"properties":{"error":{"enum":["no_worktree","git_failed"]},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"head":{"type":"string","pattern":"^[0-9a-f]{40}$"},"files":{"type":"array","maxItems":256,"items":{"type":"object","required":["path","status","added","removed"],"additionalProperties":false,"properties":{"path":{"type":"string","maxLength":1024},"path_truncated":{"const":true},"status":{"enum":["A","M","D","T","?"]},"added":{"type":"integer","minimum":0},"removed":{"type":"integer","minimum":0}}}},"diff":{"type":"string","maxLength":32768},"truncated":{"type":"boolean"}},"oneOf":[{"required":["error"]},{"required":["base_commit","head","files","diff","truncated"]}]})"};
+    R"({"type":"object","additionalProperties":false,"properties":{"error":{"enum":["no_worktree","git_failed"]},"branch_exists":{"type":"boolean"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"head":{"type":"string","pattern":"^[0-9a-f]{40}$"},"files":{"type":"array","maxItems":256,"items":{"type":"object","required":["path","status","added","removed"],"additionalProperties":false,"properties":{"path":{"type":"string","maxLength":1024},"path_truncated":{"const":true},"status":{"enum":["A","M","D","T","?"]},"added":{"type":"integer","minimum":0},"removed":{"type":"integer","minimum":0}}}},"diff":{"type":"string","maxLength":32768},"truncated":{"type":"boolean"}},"oneOf":[{"required":["error"]},{"required":["branch_exists"]},{"required":["base_commit","head","files","diff","truncated"]}]})"};
 constexpr auto limits_schema = std::string_view{
     R"({"type":"object","required":["repository"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096}}})"};
 
@@ -86,6 +86,22 @@ constexpr auto limits_schema = std::string_view{
     text.remove_prefix(length);
   }
   return true;
+}
+
+// A conservative branch name, as centurion.commit@1 takes one: git accepts more, and a leading '-' or an '@' has no place here.
+[[nodiscard]] auto plain_branch(std::string_view name) -> bool {
+  auto const alphanumeric = [](char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+  };
+  if (name.empty() || name.size() > max_branch_bytes || !alphanumeric(name.front())) {
+    return false;
+  }
+  auto const allowed = [&](char ch) { return alphanumeric(ch) || ch == '.' || ch == '_' || ch == '/' || ch == '-'; };
+  if (!std::ranges::all_of(name, allowed)) {
+    return false;
+  }
+  return !name.contains("..") && !name.contains("//") && !name.contains("/.") && !name.ends_with('/') && !name.ends_with('.') &&
+         !name.ends_with(".lock");
 }
 
 // How many bytes the JSON writer spends on one byte of a string.
@@ -175,7 +191,7 @@ auto validate_limits(std::string_view limits_json) -> std::expected<limits, std:
   return limits{std::move(*path)};
 }
 
-auto validate_input(std::string_view input_json) -> std::expected<std::string, std::string> {
+auto validate_input(std::string_view input_json) -> std::expected<call_input, std::string> {
   if (input_json.empty() || input_json.size() > 1'024) {
     return fixed("the input is empty or too large");
   }
@@ -188,10 +204,19 @@ auto validate_input(std::string_view input_json) -> std::expected<std::string, s
   if (!object) {
     return fixed("the input is not one JSON object with unique keys");
   }
+  auto has_branch = false;
+  auto has_key    = false;
   for (auto const entry : *object) {
-    if (entry.key_ != "label") {
-      return fixed("the input must have exactly label");
+    if (entry.key_ == "branch") {
+      has_branch = true;
+    } else if (entry.key_ == "key") {
+      has_key = true;
+    } else if (entry.key_ != "label") {
+      return fixed("the input must have a label and a key, or a label and a branch");
     }
+  }
+  if (has_branch == has_key) {
+    return fixed("the input must have a label and either a key or a branch");
   }
   auto const label = root.at_key("label").and_then([](json::value v) { return v.get<std::string_view>(); });
   if (!label || label->size() > max_label_bytes ||
@@ -199,7 +224,25 @@ auto validate_input(std::string_view input_json) -> std::expected<std::string, s
       !utf8_valid(*label)) {
     return fixed("label must be a UTF-8 string of at most 128 bytes without control characters");
   }
-  return std::string{*label};
+  auto call = call_input{.label_ = std::string{*label}, .key_ = std::nullopt, .branch_ = std::nullopt};
+  if (has_branch) {
+    auto const branch = root.at_key("branch").and_then([](json::value v) { return v.get<std::string_view>(); });
+    if (!branch || !plain_branch(*branch)) {
+      return fixed("branch must be a plain branch name of at most 128 characters");
+    }
+    call.branch_ = std::string{*branch};
+  } else {
+    auto const key   = root.at_key("key").and_then([](json::value v) { return v.get<std::string_view>(); });
+    auto const plain = [](char ch) {
+      return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ||
+             ch == '-';
+    };
+    if (!key || key->empty() || key->size() > max_key_bytes || !std::ranges::all_of(*key, plain)) {
+      return fixed("key must be 1 to 64 characters of letters, digits and '.', '_' and '-'");
+    }
+    call.key_ = std::string{*key};
+  }
+  return call;
 }
 
 auto sanitize_utf8(std::string_view text) -> std::string {
@@ -487,6 +530,64 @@ struct reader {
   }
 };
 
+// The read-only git of a reader: an explicit environment with a private HOME and hooks, the file-system monitor, external
+// diff and the user's attributes off, rooted at @p worktree.
+auto make_tool(request const& where, std::filesystem::path const& home, std::filesystem::path const& worktree) -> reader {
+  auto tool    = reader{where, where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_};
+  tool.plain_  = {{"PATH", std::string{fixed_path}},
+                  {"HOME", home.string()},
+                  {"LANG", "C"},
+                  {"LC_ALL", "C"},
+                  {"GIT_CONFIG_GLOBAL", "/dev/null"},
+                  {"GIT_CONFIG_NOSYSTEM", "1"},
+                  {"GIT_ATTR_NOSYSTEM", "1"},
+                  {"GIT_OPTIONAL_LOCKS", "0"},
+                  {"GIT_TERMINAL_PROMPT", "0"}};
+  tool.prefix_ = {"--no-optional-locks",
+                  "-c",
+                  "core.hooksPath=/dev/null",
+                  "-c",
+                  "core.fsmonitor=false",
+                  "-c",
+                  "core.attributesFile=/dev/null",
+                  "-c",
+                  "core.excludesFile=/dev/null",
+                  "-c",
+                  "core.untrackedCache=false",
+                  "-c",
+                  "diff.external=",
+                  "-c",
+                  "diff.noprefix=false",
+                  "-c",
+                  "diff.mnemonicPrefix=false",
+                  "-c",
+                  "color.ui=false",
+                  "-C",
+                  worktree.string()};
+  return tool;
+}
+
+// The repository's common git directory when @p worktree is the top of a work tree of the granted repository, else nothing.
+auto verified_common(reader const& tool, request const& where, std::filesystem::path const& worktree)
+    -> std::optional<std::filesystem::path> {
+  auto const repository = real(where.repository_.string());
+  auto const expected =
+      tool.run({"-C", where.repository_.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, tool.plain_);
+  auto const found = tool.run({"rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"}, tool.plain_);
+  if (!repository || !expected || expected->code_ != 0 || !found || found->code_ != 0) {
+    return std::nullopt;
+  }
+  auto const lines   = trimmed(found->out_);
+  auto const newline = lines.find('\n');
+  auto const common  = newline == std::string::npos ? std::nullopt : real(lines.substr(0, newline));
+  auto const top     = newline == std::string::npos ? std::nullopt : real(lines.substr(newline + 1));
+  auto const wanted  = real(trimmed(expected->out_));
+  if (!common || !top || !wanted || *top != worktree || *common != *wanted) {
+    return std::nullopt;
+  }
+  return common;
+}
+
 } // namespace
 
 auto snapshot(request const& where) -> std::string {
@@ -519,57 +620,11 @@ auto snapshot(request const& where) -> std::string {
       return git_failed_json();
     }
 
-    auto tool    = reader{where, where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_};
-    tool.plain_  = {{"PATH", std::string{fixed_path}},
-                    {"HOME", home.string()},
-                    {"LANG", "C"},
-                    {"LC_ALL", "C"},
-                    {"GIT_CONFIG_GLOBAL", "/dev/null"},
-                    {"GIT_CONFIG_NOSYSTEM", "1"},
-                    {"GIT_ATTR_NOSYSTEM", "1"},
-                    {"GIT_OPTIONAL_LOCKS", "0"},
-                    {"GIT_TERMINAL_PROMPT", "0"}};
-    tool.prefix_ = {"--no-optional-locks",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "core.symlinks=false",
-                    "-c",
-                    "core.attributesFile=/dev/null",
-                    "-c",
-                    "core.excludesFile=/dev/null",
-                    "-c",
-                    "core.untrackedCache=false",
-                    "-c",
-                    "diff.external=",
-                    "-c",
-                    "diff.noprefix=false",
-                    "-c",
-                    "diff.mnemonicPrefix=false",
-                    "-c",
-                    "color.ui=false",
-                    "-C",
-                    worktree->string()};
-
-    // The worktree must be the top of a work tree of the granted repository.
-    auto const repository = real(where.repository_.string());
-    auto const expected =
-        tool.run({"-C", where.repository_.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, tool.plain_);
-    auto const found = tool.run({"rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"}, tool.plain_);
-    if (!repository || !expected || expected->code_ != 0 || !found || found->code_ != 0) {
+    auto tool   = make_tool(where, home, *worktree);
+    auto common = verified_common(tool, where, *worktree);
+    if (!common) {
       return git_failed_json();
     }
-    auto const lines   = trimmed(found->out_);
-    auto const newline = lines.find('\n');
-    auto const common  = newline == std::string::npos ? std::nullopt : real(lines.substr(0, newline));
-    auto const top     = newline == std::string::npos ? std::nullopt : real(lines.substr(newline + 1));
-    auto const wanted  = real(trimmed(expected->out_));
-    if (!common || !top || !wanted || *top != *worktree || *common != *wanted) {
-      return git_failed_json();
-    }
-
     auto const head = tool.run({"rev-parse", "HEAD"}, tool.plain_);
     if (!head || head->code_ != 0 || !hex40(trimmed(head->out_))) {
       return git_failed_json();
@@ -681,5 +736,102 @@ auto snapshot(request const& where) -> std::string {
   }
 }
 /// @endcond
+
+auto branch_exists(request const& where, std::string_view branch) -> std::string {
+  try {
+    if (!plain_branch(branch) || (!where.git_.empty() && !where.git_.is_absolute())) {
+      return git_failed_json();
+    }
+    auto const repository = real(where.repository_.string());
+    if (!repository) {
+      return git_failed_json();
+    }
+    auto const git = where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_;
+    // Only the refs are read, in the repository itself: no worktree, no hook, no configuration of the user's.
+    auto const env  = environment{{"PATH", std::string{fixed_path}},
+                                  {"HOME", "/nonexistent"},
+                                  {"LANG", "C"},
+                                  {"LC_ALL", "C"},
+                                  {"GIT_CONFIG_GLOBAL", "/dev/null"},
+                                  {"GIT_CONFIG_NOSYSTEM", "1"},
+                                  {"GIT_OPTIONAL_LOCKS", "0"},
+                                  {"GIT_TERMINAL_PROMPT", "0"}};
+    auto const argv = std::vector<std::string>{git.string(),
+                                               "--no-optional-locks",
+                                               "-c",
+                                               "core.hooksPath=/dev/null",
+                                               "-c",
+                                               "core.fsmonitor=false",
+                                               "-C",
+                                               repository->string(),
+                                               "for-each-ref",
+                                               "--format=%(refname)",
+                                               "refs/heads/" + std::string{branch}};
+    // The pattern also matches the branches below a name of the same path (feat matches feat/chain), so the answer is the exact
+    // line.
+    auto const found = capture(where, argv, env, 65'536);
+    if (!found || found->cut_ || found->code_ != 0) {
+      return git_failed_json();
+    }
+    auto const wanted = "refs/heads/" + std::string{branch};
+    for (auto const line : std::views::split(std::string_view{found->out_}, '\n')) {
+      if (std::string_view{line.begin(), line.end()} == wanted) {
+        return R"({"branch_exists":true})";
+      }
+    }
+    return R"({"branch_exists":false})";
+  } catch (...) {
+    return git_failed_json();
+  }
+}
+
+auto blob_id(request const& where, std::string_view bytes) -> std::optional<std::string> {
+  try {
+    auto       error  = std::error_code{};
+    auto const status = std::filesystem::symlink_status(where.worktree_, error);
+    if (error || !std::filesystem::is_directory(status) || std::filesystem::is_symlink(status)) {
+      return std::nullopt;
+    }
+    auto const worktree = real(where.worktree_.string());
+    if (!worktree || (!where.git_.empty() && !where.git_.is_absolute())) {
+      return std::nullopt;
+    }
+    auto const scratch = scratch_directory{};
+    if (scratch.path().empty()) {
+      return std::nullopt;
+    }
+    auto const home = scratch.path() / "home";
+    std::filesystem::create_directories(home, error);
+    if (error) {
+      return std::nullopt;
+    }
+    auto const tool = make_tool(where, home, *worktree);
+    if (!verified_common(tool, where, *worktree)) {
+      return std::nullopt;
+    }
+    // The bytes go to a private file, hashed as they are: no filter, no end-of-line conversion. git hashes in the
+    // repository's own object format, so the id is the one the spec commit holds. Nothing is written to the repository.
+    auto const file = scratch.path() / "blob";
+    {
+      auto out = std::ofstream{file, std::ios::binary};
+      out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+      if (!out.good()) {
+        return std::nullopt;
+      }
+    }
+    auto const hashed = tool.run({"hash-object", "--no-filters", "--", file.string()}, tool.plain_, 1'024);
+    if (!hashed || hashed->code_ != 0 || hashed->cut_) {
+      return std::nullopt;
+    }
+    auto       id        = trimmed(hashed->out_);
+    auto const lower_hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
+    if (!(id.size() == 40 || id.size() == 64) || !std::ranges::all_of(id, lower_hex)) {
+      return std::nullopt;
+    }
+    return id;
+  } catch (...) {
+    return std::nullopt;
+  }
+}
 
 } // namespace centurion::host::workspace_changes

@@ -5,7 +5,8 @@
 /// The snapshot describes the root run's existing worktree: the files that differ from where the worktree began, with
 /// their counts, and one unified diff that includes untracked files that are not ignored. It reads the worktree and
 /// writes nothing in it or in the repository: the diff is built in a private temporary index and object directory. Git
-/// runs with an explicit environment and with hooks, the file-system monitor, symlinks, external diff and textconv off.
+/// runs with an explicit environment and with hooks, the file-system monitor, external diff and textconv off. A symlink is
+/// read as a symlink: the worktree is made with the repository's own `core.symlinks`, and no caller overrides it.
 module;
 
 #include <cstddef>
@@ -33,6 +34,10 @@ export inline constexpr std::size_t max_path_bytes = 1'024;
 export inline constexpr std::size_t max_files_bytes = 32'768;
 /// Bytes of a call's label, at most.
 export inline constexpr std::size_t max_label_bytes = 128;
+/// Bytes of a probed branch name, at most.
+export inline constexpr std::size_t max_branch_bytes = 128;
+/// Bytes of a snapshot's call key, at most.
+export inline constexpr std::size_t max_key_bytes = 64;
 
 /// The canonical (minified) input schema of `centurion.workspace@1`. Its SHA-256 is the descriptor's input digest.
 /// @return The schema's canonical text.
@@ -64,10 +69,22 @@ export struct limits {
 /// @return The limits, or a fixed reason that never repeats the caller's text.
 export [[nodiscard]] auto validate_limits(std::string_view limits_json) -> std::expected<limits, std::string>;
 
-/// Validates one call's input: exactly `label`, a UTF-8 string of at most 128 bytes without control characters.
+/// A validated call: a snapshot of the worktree under a key, or a probe of the repository for a branch.
+export struct call_input {
+  std::string                label_;  ///< At most 128 bytes of UTF-8 without control characters; names the call.
+  std::optional<std::string> key_;    ///< A snapshot's key, 1 to 64 characters of letters, digits and `._-`; none for a probe.
+  std::optional<std::string> branch_; ///< A probe's branch name; none for a snapshot.
+};
+
+/// Validates one call's input, which is exactly one of two shapes (ADR-0095 section 2):
+/// - a snapshot, `{label, key}`: `label` a UTF-8 string of at most 128 bytes without control characters, `key` 1 to 64
+///   characters of letters, digits and `._-`, the workflow's key for the call, under which the snapshot is recorded;
+/// - a probe, `{label, branch}`: `branch` a plain branch name (a letter or digit first, then letters, digits and `._/-`, at
+///   most 128 bytes, no `..`, `//`, `/.`, no end of `/`, `.` or `.lock`). A probe reads no worktree: it asks whether the
+///   repository has that branch, and records nothing.
 /// @param input_json The activity's input object.
-/// @return The label, or a fixed reason.
-export [[nodiscard]] auto validate_input(std::string_view input_json) -> std::expected<std::string, std::string>;
+/// @return The call, or a fixed reason.
+export [[nodiscard]] auto validate_input(std::string_view input_json) -> std::expected<call_input, std::string>;
 
 /// One changed file.
 export struct file_change {
@@ -127,5 +144,24 @@ export struct request {
 /// @param where The worktree, the repository and the bounds.
 /// @return The result JSON, at most 65,536 bytes.
 export [[nodiscard]] auto snapshot(request const& where) -> std::string;
+
+/// Whether the granted repository has the local branch @p branch: `{"branch_exists":true}` or `{"branch_exists":false}`. It
+/// runs `git for-each-ref` in the repository with the explicit environment of the snapshot, hooks and the
+/// file-system monitor off, and needs no worktree, so it answers before the first agent call made one. It writes nothing. A
+/// branch that is not plain, a git that fails or does not exist, a cancellation and a passed deadline give `git_failed`.
+/// @param where The repository, the git and the bounds; the worktree is not used.
+/// @param branch A plain branch name.
+/// @return The result JSON.
+export [[nodiscard]] auto branch_exists(request const& where, std::string_view branch) -> std::string;
+
+/// The git blob id of @p bytes, in the object format of the repository the worktree belongs to (40 lowercase hex digits for
+/// SHA-1, 64 for SHA-256): what `git hash-object` prints, with no filter and no end-of-line conversion, so it equals the id
+/// the repository holds for a file with those bytes (ADR-0092 section 3). The worktree must be the top of a work tree of the
+/// granted repository, as for `snapshot`. The bytes are written to a private temporary file; nothing is written in the
+/// worktree, its index or the repository, and git runs with the explicit environment of the snapshot. It never throws.
+/// @param where The worktree, the repository and the bounds.
+/// @param bytes The content to name.
+/// @return The blob id, or nothing when the worktree is not a work tree of the repository or git fails.
+export [[nodiscard]] auto blob_id(request const& where, std::string_view bytes) -> std::optional<std::string>;
 
 } // namespace centurion::host::workspace_changes

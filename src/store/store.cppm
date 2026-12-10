@@ -1,0 +1,1010 @@
+/// @file
+/// @brief Centurion's own SQLite store (ADR-0084, ADR-0093, ADR-0094, ADR-0092): the file, its migration series, the
+/// identity that ties it to one engine database, and the records of the plan, the gates, the steering notes and the spec
+/// (versions, comment batches, comments and answers).
+///
+/// The store is a file of its own beside the engine's database. It has its own version table, `_centurion_migrations`,
+/// and its own connection. Its rows name engine objects by identifier only: nothing here reads an engine table,
+/// attaches the engine's file or calls the engine's migrator. A writer pre-creates an absent file at mode 0600 and
+/// records which engine database the store belongs to; a reader never creates, migrates or changes anything.
+export module centurion.store;
+
+import std;
+import centurion.engine.error;
+import centurion.engine.store.sqlite;
+
+namespace centurion::store {
+
+/// The version table of Centurion's migrations.
+export inline constexpr std::string_view migrations_table = "_centurion_migrations";
+/// The environment variable that names the store's file.
+export inline constexpr std::string_view location_variable = "CENTURION_STORE";
+
+/// Stable classification of store failures.
+export enum class error_code {
+  invalid_input,       ///< A record or an identifier breaks the bounds of its kind.
+  record_conflict,     ///< A record already exists under its key with different content. Not retryable.
+  too_many_batches,    ///< A root run already holds the most comment batches (`max_batches_per_root`).
+  ambiguous_conductor, ///< More than one conductor of a root run recorded spec versions and none was named.
+  store_unavailable,   ///< The file cannot be created or opened, or no store is configured.
+  version_skew,        ///< The file records a migration this binary does not know, or one it changed.
+  migration_failed,    ///< A migration could not be applied.
+  storage,             ///< SQLite rejected an operation, or a stored record is not what its writer made.
+  store_mismatch,      ///< The store belongs to another engine database than the one the caller serves (ADR-0094 section 0).
+  migration_required,  ///< The store is not at this binary's version and this caller may not migrate it.
+};
+
+/// The store's classified error.
+export using error = engine::error::basic_error<error_code>;
+
+/// A connection to Centurion's store.
+export using database = engine::store::sqlite::database;
+
+/// Where the store's file lives, from the engine's database path and the value of `CENTURION_STORE`: that value when it
+/// is not empty, otherwise the engine file's directory plus its stem and `-store.db`. Both are made absolute. An engine
+/// database of `:memory:` (or an empty path) with no `CENTURION_STORE` has no store.
+/// @param engine_database The engine's database path, as the engine resolves it.
+/// @param configured The value of `CENTURION_STORE`; empty when it is unset.
+/// @return The path, or empty when the store is disabled.
+export [[nodiscard]] auto location(std::filesystem::path const& engine_database, std::string_view configured)
+    -> std::optional<std::filesystem::path>;
+
+/// The store's location with `CENTURION_STORE` read from the process environment.
+/// @param engine_database The engine's database path.
+/// @return The path, or empty when the store is disabled.
+export [[nodiscard]] auto environment_location(std::filesystem::path const& engine_database)
+    -> std::optional<std::filesystem::path>;
+
+/// The embedded migration scripts, `NNNN_name.up.sql` and `.down.sql`, in file-name order.
+/// @return The scripts.
+export [[nodiscard]] auto migration_files() -> std::span<engine::store::sqlite::migration_file const>;
+
+/// Applies every pending migration to @p target and checks that all are applied. The engine's migrator reads the
+/// applied versions outside its transaction, so two first openers of one file can both try version 1 and one fails; a
+/// failed run is retried once, and accepted only when every migration then shows as applied. An applied version this
+/// binary does not know, or one whose script changed, is `version_skew`: the file is left as it is.
+/// @param target An open connection to the store.
+/// @return Success, or `version_skew` or `migration_failed`.
+export auto migrate(database& target) -> std::expected<void, error>;
+
+/// What a writer does about the store's schema when it opens the store (ADR-0094 section 0).
+export enum class migration_mode {
+  apply,   ///< Migrate to this binary's version. The host, and a command when no daemon serves the database.
+  require, ///< Never migrate: the store must be at this binary's version already, else `migration_required`.
+};
+
+/// The text that names an engine database in the store's identity row: its absolute path with symbolic links resolved
+/// as far as the path exists, or the text itself for `:memory:` and a `file:` URI.
+/// @param engine_database The engine's database path, as the engine resolves it.
+/// @return The identity.
+export [[nodiscard]] auto identity_of(std::filesystem::path const& engine_database) -> std::string;
+
+/// Opens the store for writing, creating it when absent at mode 0600 (so its `-wal` and `-shm` files get 0600). With
+/// `migration_mode::apply` it migrates the store and then records @p identity when the store has none. With
+/// `migration_mode::require` it changes no schema: an absent store or one with a pending migration is
+/// `migration_required`. Either way a store that names another identity is `store_mismatch`.
+/// @param path The file.
+/// @param identity The engine database the caller serves, from `identity_of`.
+/// @param mode Whether this caller may migrate the store.
+/// @return The connection, or `store_unavailable`, `version_skew`, `migration_failed`, `migration_required` or
+///         `store_mismatch`.
+export [[nodiscard]] auto open_writer(std::filesystem::path const& path, std::string_view identity,
+                                      migration_mode mode = migration_mode::apply) -> std::expected<database, error>;
+
+/// A connection that only reads, and what the open found worth telling.
+export struct reader {
+  database    connection_; ///< The connection.
+  std::string warning_;    ///< Empty, or that the store names another engine database than the one asked for.
+};
+
+/// Opens an existing store for reading and changes nothing: it creates no file and applies no migration. It reads
+/// `_centurion_migrations` and refuses a store that records a migration this binary does not know or a script it
+/// changed (`version_skew`). An older store is read as it is: a table it lacks has nothing recorded. A store that names
+/// another engine database than @p identity opens with a warning, since a reader does no harm.
+/// @param path The file.
+/// @param identity The engine database the caller asks about, from `identity_of`.
+/// @return The connection and its warning, empty when the file does not exist, or `store_unavailable` or
+///         `version_skew`.
+export [[nodiscard]] auto open_reader(std::filesystem::path const& path, std::string_view identity)
+    -> std::expected<std::optional<reader>, error>;
+
+/// The most steps in a plan.
+export inline constexpr std::size_t max_steps = 12;
+/// The most paths one step lists.
+export inline constexpr std::size_t max_paths = 16;
+/// The most checks one step runs.
+export inline constexpr std::size_t max_checks = 4;
+/// The most words in one check's argv.
+export inline constexpr std::size_t max_argv = 16;
+
+/// One check a plan step runs.
+export struct plan_check {
+  std::string              name_; ///< One line, 1 to 64 bytes.
+  std::vector<std::string> argv_; ///< 1 to 16 words of 1 to 1024 bytes.
+};
+
+/// One step of a plan.
+export struct plan_step {
+  std::string              id_;             ///< 1 to 32 characters of a-z, 0-9, `_` and `-`; unique in the plan.
+  std::string              title_;          ///< One line, 1 to 120 bytes.
+  std::string              commit_message_; ///< One line, 1 to 100 bytes.
+  std::vector<std::string> paths_;          ///< At most 16 relative paths of 1 to 256 bytes.
+  std::vector<plan_check>  checks_;         ///< At most 4 checks.
+  std::string              instructions_;   ///< 1 to 4000 bytes.
+};
+
+/// A plan: what a delivery run is to build, in order.
+export struct plan {
+  std::string            summary_; ///< 1 to 2000 bytes.
+  std::vector<plan_step> steps_;   ///< 1 to 12 steps.
+};
+
+/// The most bytes of a plan's canonical serialization.
+export inline constexpr std::size_t max_plan_bytes = 49152;
+
+/// Checks a plan against the bounds above: sizes, UTF-8, no control characters, step identifiers unique, and the
+/// canonical serialization within `max_plan_bytes`.
+/// @param value The plan.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(plan const& value) -> std::expected<void, error>;
+
+/// The canonical serialization of a plan: compact JSON with fixed key order and the steps in position order. The
+/// digest is taken over it.
+/// @param value The plan.
+/// @return The text.
+export [[nodiscard]] auto canonical(plan const& value) -> std::string;
+
+/// The SHA-256 of `canonical(value)`, in lowercase hexadecimal.
+/// @param value The plan.
+/// @return The digest.
+export [[nodiscard]] auto digest(plan const& value) -> std::string;
+
+/// What a write of a plan revision did.
+export struct put_result {
+  std::string sha256_;  ///< The digest of the stored plan.
+  bool        created_; ///< `false` when the identical revision was already stored.
+};
+
+/// Records revision @p revision of a plan under @p run_id in one transaction. When the revision is absent it is
+/// inserted. When it exists with the same digest nothing changes (rows and `recorded_at_ms` stay) and `created_` is
+/// false. When it exists with another digest the write is refused as `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The engine's root run identifier, opaque text.
+/// @param writer_run_id The identifier of the run that made the write, opaque text.
+/// @param revision The revision, from 1.
+/// @param value The plan.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_plan(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                   std::int64_t revision, plan const& value) -> std::expected<put_result, error>;
+
+/// A plan revision as stored.
+export struct stored_plan {
+  std::string  run_id_;         ///< The root run it was recorded under.
+  std::int64_t revision_;       ///< The revision.
+  std::string  writer_run_id_;  ///< The run that wrote it.
+  std::string  sha256_;         ///< The digest of the plan.
+  std::int64_t recorded_at_ms_; ///< When it was first written, in milliseconds since the epoch.
+  plan         content_;        ///< The summary and the steps in position order.
+};
+
+/// Reads a plan revision.
+/// @param source An open connection to the store.
+/// @param run_id The root run identifier.
+/// @param revision The revision, or empty for the latest.
+/// @return The plan, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_plan(database& source, std::string_view run_id, std::optional<std::int64_t> revision)
+    -> std::expected<std::optional<stored_plan>, error>;
+
+/// The most bytes of a gate's summary.
+export inline constexpr std::size_t max_gate_summary_bytes = 16384;
+/// The most answers a gate accepts.
+export inline constexpr std::size_t max_gate_answers = 8;
+/// The most bytes of the reason that comes with a gate answer.
+export inline constexpr std::size_t max_reason_bytes = 8192;
+/// The most bytes of a steering note.
+export inline constexpr std::size_t max_note_bytes = 8192;
+
+/// A gate a workflow opens (ADR-0094 section 3).
+export struct gate {
+  std::string              name_;    ///< 1 to 64 characters of a-z, 0-9, `.`, `_` and `-`.
+  std::string              summary_; ///< 1 to 16384 bytes of UTF-8, with newlines and tabs allowed.
+  std::vector<std::string> answers_; ///< 1 to 8 decisions the gate accepts, each 1 to 32 characters of a-z, 0-9, `_`, `-`.
+};
+
+/// A gate as stored, with the identity it was written under.
+export struct stored_gate {
+  std::string  run_id_;       ///< The root run.
+  std::string  gate_run_id_;  ///< The run that opened the gate.
+  std::string  gate_key_;     ///< The workflow's key for the gate, `phase-N.gate-M`.
+  std::string  sha256_;       ///< The digest of the gate.
+  std::int64_t opened_at_ms_; ///< When it was first written, in milliseconds since the epoch.
+  gate         content_;      ///< The name, summary and answers.
+};
+
+/// One attempt to answer a gate (ADR-0094 section 4).
+export struct gate_answer {
+  std::string answer_id_;      ///< 1 to 128 bytes; unique among the gate's answers.
+  std::string interaction_id_; ///< The engine interaction the answer was given to, 1 to 128 bytes.
+  std::string decision_;       ///< One of the gate's answers.
+  std::string reason_;         ///< At most 8192 bytes of UTF-8, empty allowed.
+  std::string by_principal_;   ///< Who answered, 1 to 128 bytes.
+};
+
+/// An answer as stored.
+export struct stored_gate_answer {
+  std::string  run_id_;         ///< The root run.
+  std::string  gate_run_id_;    ///< The run that opened the gate.
+  std::string  gate_key_;       ///< The gate's key.
+  std::string  sha256_;         ///< The digest of the answer.
+  std::int64_t answered_at_ms_; ///< When it was first written.
+  gate_answer  content_;        ///< The answer.
+};
+
+/// The recorded outcome of a gate (ADR-0094 section 5).
+export struct gate_settlement {
+  std::optional<std::string> answer_id_; ///< The answer attempt the engine's answer named, 1 to 128 bytes, or none.
+  std::string                decision_;  ///< 1 to 32 characters of a-z, 0-9, `_`, `-`.
+};
+
+/// A settlement as stored.
+export struct stored_gate_settlement {
+  std::string     run_id_;        ///< The root run.
+  std::string     gate_run_id_;   ///< The run that opened the gate.
+  std::string     gate_key_;      ///< The gate's key.
+  std::string     sha256_;        ///< The digest of the settlement.
+  std::int64_t    settled_at_ms_; ///< When it was first written.
+  gate_settlement content_;       ///< The outcome.
+};
+
+/// A steering note (ADR-0094 section 6).
+export struct steering_note {
+  std::string note_id_;       ///< The identifier a new note gets, 1 to 128 bytes; ignored when the request already has a note.
+  std::string target_run_id_; ///< The run the note is for, 1 to 128 bytes.
+  std::string by_principal_;  ///< Who sent it, 1 to 128 bytes.
+  std::string request_key_;   ///< The request's idempotency key, 1 to 128 bytes.
+  std::string note_;          ///< 1 to 8192 bytes of UTF-8, with newlines and tabs allowed.
+};
+
+/// A note as stored.
+export struct stored_steering_note {
+  std::string   run_id_;     ///< The root run.
+  std::string   sha256_;     ///< The digest of the note's content, which leaves out its identifier.
+  std::int64_t  sent_at_ms_; ///< When it was first written.
+  steering_note content_;    ///< The note, with the identifier it holds.
+};
+
+/// Checks a gate: its name, summary and answers.
+/// @param value The gate.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(gate const& value) -> std::expected<void, error>;
+/// Checks a gate's outcome: its decision and, when there is one, the answer's identifier.
+/// @param value The settlement.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(gate_settlement const& value) -> std::expected<void, error>;
+/// Checks a gate key: `phase-N.gate-M`, N and M whole numbers of up to 6 digits.
+/// @param key The key.
+/// @return Success, or `invalid_input`.
+export [[nodiscard]] auto validate_gate_key(std::string_view key) -> std::expected<void, error>;
+/// The canonical serialization of a gate: compact JSON with fixed key order. The digest is taken over it.
+/// @param value The gate.
+/// @return The text.
+export [[nodiscard]] auto canonical(gate const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`, in lowercase hexadecimal.
+/// @param value The gate.
+/// @return The digest.
+export [[nodiscard]] auto digest(gate const& value) -> std::string;
+/// The canonical serialization of an answer (all of it, including its identifiers).
+/// @param value The answer.
+/// @return The text.
+export [[nodiscard]] auto canonical(gate_answer const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The answer.
+/// @return The digest.
+export [[nodiscard]] auto digest(gate_answer const& value) -> std::string;
+/// The canonical serialization of a settlement.
+/// @param value The settlement.
+/// @return The text.
+export [[nodiscard]] auto canonical(gate_settlement const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The settlement.
+/// @return The digest.
+export [[nodiscard]] auto digest(gate_settlement const& value) -> std::string;
+/// The canonical serialization of a note's content: its target, sender, request key and text, not its identifier.
+/// @param value The note.
+/// @return The text.
+export [[nodiscard]] auto canonical(steering_note const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The note.
+/// @return The digest.
+export [[nodiscard]] auto digest(steering_note const& value) -> std::string;
+
+/// Records a gate under (@p run_id, @p gate_run_id, @p gate_key). The same digest again changes nothing; another digest
+/// is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opens the gate.
+/// @param gate_key The workflow's key for the gate.
+/// @param value The gate.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_gate(database& target, std::string_view run_id, std::string_view gate_run_id,
+                                   std::string_view gate_key, gate const& value) -> std::expected<put_result, error>;
+
+/// Records an answer attempt to a recorded gate. The decision must be one of the gate's answers; a gate that is not
+/// recorded is `invalid_input`. The same digest under the same `answer_id` changes nothing; another digest is
+/// `record_conflict`. Other answers to the same gate are not affected.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param value The answer.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id,
+                                          std::string_view gate_key, gate_answer const& value)
+    -> std::expected<put_result, error>;
+
+/// Records the outcome of a recorded gate: written once, and the same digest again changes nothing; another digest is
+/// `record_conflict`. A gate that is not recorded is `invalid_input`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param value The outcome.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_gate_settlement(database& target, std::string_view run_id, std::string_view gate_run_id,
+                                              std::string_view gate_key, gate_settlement const& value)
+    -> std::expected<put_result, error>;
+
+/// What a write of a steering note did.
+export struct note_result {
+  std::string note_id_; ///< The identifier of the note the request has: the new one, or the one found.
+  std::string sha256_;  ///< The digest of the note's content.
+  bool        created_; ///< `false` when the request already had this note.
+};
+
+/// Records a note under the root run @p run_id. When the principal's request key already has a note with the same
+/// content, nothing changes and the existing identifier comes back; with other content the write is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param value The note, with a candidate identifier.
+/// @return The identifier, digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_steering_note(database& target, std::string_view run_id, steering_note const& value)
+    -> std::expected<note_result, error>;
+
+/// Reads a gate. A store without the table has nothing recorded.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @return The gate, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_gate(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                   std::string_view gate_key) -> std::expected<std::optional<stored_gate>, error>;
+/// Lists the gates of a root run, oldest first.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The gates, or `storage`.
+export [[nodiscard]] auto list_gates(database& source, std::string_view run_id) -> std::expected<std::vector<stored_gate>, error>;
+/// Reads one answer attempt.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param answer_id The attempt.
+/// @return The answer, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_gate_answer(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                          std::string_view gate_key, std::string_view answer_id)
+    -> std::expected<std::optional<stored_gate_answer>, error>;
+/// Lists the answer attempts of one gate, oldest first.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @return The answers, or `storage`.
+export [[nodiscard]] auto list_gate_answers(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                            std::string_view gate_key) -> std::expected<std::vector<stored_gate_answer>, error>;
+/// Reads the outcome of a gate.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @return The settlement, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_gate_settlement(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                              std::string_view gate_key)
+    -> std::expected<std::optional<stored_gate_settlement>, error>;
+/// Lists the outcomes of a root run's gates, oldest first.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The settlements, or `storage`.
+export [[nodiscard]] auto list_gate_settlements(database& source, std::string_view run_id)
+    -> std::expected<std::vector<stored_gate_settlement>, error>;
+/// Reads a note by its identifier.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param note_id The identifier.
+/// @return The note, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_steering_note(database& source, std::string_view run_id, std::string_view note_id)
+    -> std::expected<std::optional<stored_steering_note>, error>;
+/// Lists the notes of a root run, oldest first.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The notes, or `storage`.
+export [[nodiscard]] auto list_steering_notes(database& source, std::string_view run_id)
+    -> std::expected<std::vector<stored_steering_note>, error>;
+
+/// The most bytes of a snapshot's label.
+export inline constexpr std::size_t max_snapshot_label_bytes = 128;
+/// The most bytes of the key a snapshot is recorded under.
+export inline constexpr std::size_t max_snapshot_key_bytes = 64;
+/// The most files a snapshot lists.
+export inline constexpr std::size_t max_snapshot_files = 256;
+/// The most bytes of one listed path.
+export inline constexpr std::size_t max_snapshot_path_bytes = 1024;
+/// The most bytes of a snapshot's file list in its canonical (JSON) form.
+export inline constexpr std::size_t max_snapshot_files_bytes = 32768;
+/// The most bytes of a snapshot's diff.
+export inline constexpr std::size_t max_snapshot_diff_bytes = 32768;
+
+/// One file a snapshot lists.
+export struct snapshot_file {
+  std::string   path_;                  ///< 1 to 1024 bytes of UTF-8.
+  char          status_{'M'};           ///< `A`, `M`, `D`, `T`, or `?` for an untracked file.
+  std::uint64_t added_{0};              ///< Lines added.
+  std::uint64_t removed_{0};            ///< Lines removed.
+  bool          path_truncated_{false}; ///< The path was cut at its bound.
+};
+
+/// A snapshot of a run's worktree (ADR-0095 section 1): what differs from where the worktree began.
+export struct workspace_snapshot {
+  std::string                label_;            ///< At most 128 bytes of UTF-8 without control characters; empty allowed.
+  std::string                base_commit_;      ///< 40 lowercase hex digits.
+  std::string                head_;             ///< 40 lowercase hex digits.
+  std::vector<snapshot_file> files_;            ///< At most 256 files.
+  std::string                diff_;             ///< At most 32768 bytes of UTF-8.
+  bool                       truncated_{false}; ///< Whether a bound cut the snapshot.
+};
+
+/// A snapshot as stored, with the identity it was written under.
+export struct stored_workspace_snapshot {
+  std::string        run_id_;         ///< The root run.
+  std::string        writer_run_id_;  ///< The run that made the call.
+  std::string        call_key_;       ///< The workflow's key for the call.
+  std::string        sha256_;         ///< The digest of the snapshot.
+  std::int64_t       recorded_at_ms_; ///< When it was first written, in milliseconds since the epoch.
+  workspace_snapshot content_;        ///< The snapshot.
+};
+
+/// Checks a snapshot: label, commits, files, diff and the bounds of each.
+/// @param value The snapshot.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(workspace_snapshot const& value) -> std::expected<void, error>;
+/// The canonical serialization of a snapshot: compact JSON with fixed key order. The digest is taken over it.
+/// @param value The snapshot.
+/// @return The text.
+export [[nodiscard]] auto canonical(workspace_snapshot const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`, in lowercase hexadecimal.
+/// @param value The snapshot.
+/// @return The digest.
+export [[nodiscard]] auto digest(workspace_snapshot const& value) -> std::string;
+
+/// What a write of a snapshot did.
+export struct snapshot_result {
+  stored_workspace_snapshot stored_;  ///< The snapshot the key holds: the one just written, or the first one written.
+  bool                      created_; ///< `false` when the key already held a snapshot, which is returned unchanged.
+};
+
+/// Records a snapshot under (@p run_id, @p writer_run_id, @p call_key) in one transaction. The first write wins: when the
+/// key already holds a snapshot, nothing changes and that snapshot comes back, whatever @p value holds.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The run that made the call.
+/// @param call_key The workflow's key for the call, 1 to 64 bytes.
+/// @param value The snapshot.
+/// @return The stored snapshot and whether this call wrote it, or `invalid_input` or `storage`.
+export [[nodiscard]] auto put_workspace_snapshot(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                                 std::string_view call_key, workspace_snapshot const& value)
+    -> std::expected<snapshot_result, error>;
+/// Reads one snapshot. A store without the table has nothing recorded.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The run that made the call.
+/// @param call_key The call's key.
+/// @return The snapshot, empty when there is none, or `storage`.
+export [[nodiscard]] auto get_workspace_snapshot(database& source, std::string_view run_id, std::string_view writer_run_id,
+                                                 std::string_view call_key)
+    -> std::expected<std::optional<stored_workspace_snapshot>, error>;
+/// Lists the snapshots of a root run, oldest first, optionally those of one writer run.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The run that made the calls, or empty for every writer.
+/// @return The snapshots, or `storage`.
+export [[nodiscard]] auto list_workspace_snapshots(database& source, std::string_view run_id,
+                                                   std::optional<std::string_view> writer_run_id)
+    -> std::expected<std::vector<stored_workspace_snapshot>, error>;
+
+/// The most bytes of a pull request's title.
+export inline constexpr std::size_t max_pull_request_title_bytes = 200;
+/// The most bytes of a pull request's body.
+export inline constexpr std::size_t max_pull_request_body_bytes = 16384;
+/// The most bytes of the reason a pull request or a decision gives.
+export inline constexpr std::size_t max_delivery_reason_bytes = 2048;
+/// The most bytes of a branch name.
+export inline constexpr std::size_t max_branch_bytes = 255;
+/// The most findings a review or a rework holds.
+export inline constexpr std::size_t max_findings = 64;
+/// The most acceptance checks a decision records.
+export inline constexpr std::size_t max_acceptance_checks = 8;
+/// The most build steps a decision records.
+export inline constexpr std::size_t max_decision_steps = 64;
+/// The most bytes of a decision's canonical serialization.
+export inline constexpr std::size_t max_decision_bytes = 98304;
+/// The most rounds a delivery run has.
+export inline constexpr std::int64_t max_round = 99;
+
+/// The most bytes of a delivery request's prompt.
+export inline constexpr std::size_t max_request_prompt_bytes = 40960;
+/// The most bytes of a delivery request's specification path.
+export inline constexpr std::size_t max_request_path_bytes = 256;
+/// The most bytes of the name of a delivery request's shape.
+export inline constexpr std::size_t max_request_shape_bytes = 64;
+/// The most micro-USD a delivery request's budget names (100 USD).
+export inline constexpr std::int64_t max_request_budget_micro_usd = 100'000'000;
+/// The most micro-USD a delivery request's per-call ceiling names (20 USD).
+export inline constexpr std::int64_t max_request_call_micro_usd = 20'000'000;
+
+/// What a person asked a delivery run to do, and the limits it was started with (ADR-0096 section 4).
+export struct delivery_request {
+  std::string              prompt_;                ///< The task, 1 to 40960 bytes of UTF-8, with newlines and tabs allowed.
+  std::string              spec_path_;             ///< Where the specification is written, 1 to 256 bytes.
+  std::string              branch_;                ///< The branch the work lands on, 1 to 255 bytes.
+  std::string              shape_name_;            ///< The name of the specification shape, one line of 1 to 64 bytes.
+  std::int64_t             max_rounds_{0};         ///< 1 to 5.
+  std::int64_t             fix_rounds_{0};         ///< 0 to 3.
+  std::int64_t             max_revisions_{3};      ///< The most spec revisions the spec gate allows, 0 to 8 (ADR-0092).
+  std::int64_t             attempt_budget_{0};     ///< 1 to 4096.
+  std::int64_t             budget_micro_usd_{0};   ///< The run's budget in millionths of a US dollar, 1 to 100000000.
+  std::int64_t             max_call_micro_usd_{0}; ///< The per-call ceiling in millionths of a dollar, 1 to 20000000.
+  std::vector<std::string> lenses_;                ///< The review lenses, 1 to 3 names of 1 to 32 bytes.
+  bool                     block_on_major_{false}; ///< Whether a major finding blocks.
+};
+
+/// A delivery request as stored.
+export struct stored_delivery_request {
+  std::string      run_id_;         ///< The root run.
+  std::string      writer_run_id_;  ///< The conductor run that wrote it.
+  std::string      sha256_;         ///< The digest of the request.
+  std::int64_t     recorded_at_ms_; ///< When it was first written.
+  delivery_request content_;        ///< The request.
+};
+
+/// The pull request text a delivery run presents at its last gate (ADR-0096 section 1).
+export struct pull_request {
+  std::string                verdict_; ///< `done` or `escalated`.
+  std::string                reason_;  ///< At most 2048 bytes of UTF-8, empty allowed.
+  std::string                title_;   ///< One line, 1 to 200 bytes.
+  std::string                body_;    ///< 1 to 16384 bytes of UTF-8, with newlines and tabs allowed.
+  std::string                branch_;  ///< 1 to 255 bytes.
+  std::optional<std::string> head_;    ///< 40 lowercase hex digits, or none when no worktree was ever read.
+};
+
+/// A pull request as stored.
+export struct stored_pull_request {
+  std::string  run_id_;         ///< The root run.
+  std::string  writer_run_id_;  ///< The conductor run that wrote it.
+  std::string  sha256_;         ///< The digest of the pull request.
+  std::int64_t recorded_at_ms_; ///< When it was first written.
+  pull_request content_;        ///< The text.
+};
+
+/// One finding of a review, or of a rework (ADR-0091 section 5).
+export struct review_finding {
+  std::string                 severity_; ///< `blocking`, `major`, `minor` or `nit`.
+  std::string                 scope_;    ///< `build` or `plan`.
+  std::string                 title_;    ///< One line, 1 to 200 bytes.
+  std::string                 detail_;   ///< 1 to 2000 bytes of UTF-8, with newlines and tabs allowed.
+  std::optional<std::string>  path_;     ///< A relative path of 1 to 256 bytes.
+  std::optional<std::int64_t> line_;     ///< From 1 to 10000000.
+  std::optional<std::string>  lens_;     ///< The review lens that raised it, 1 to 32 bytes.
+};
+
+/// A round's review: the verdict the review stage gave, or the one the conductor synthesized (ADR-0096 section 1).
+export struct review {
+  std::string                 actor_;            ///< The bundle that gave it, `name@version`, 3 to 96 bytes.
+  std::string                 summary_;          ///< 1 to 2000 bytes of UTF-8, with newlines and tabs allowed.
+  std::vector<std::string>    lenses_;           ///< At most 3 lens names of 1 to 32 bytes.
+  bool                        truncated_{false}; ///< Whether a bound cut the diff the reviewers read.
+  std::optional<std::int64_t> files_changed_;    ///< How many files the reviewed change touched, when the stage said.
+  std::vector<review_finding> findings_;         ///< At most 64, most severe first.
+};
+
+/// A review as stored, with the identity it was written under.
+export struct stored_review {
+  std::string  run_id_;         ///< The root run.
+  std::string  writer_run_id_;  ///< The conductor run that wrote it.
+  std::int64_t round_;          ///< The round, from 1.
+  std::string  sha256_;         ///< The digest of the review.
+  std::int64_t recorded_at_ms_; ///< When it was first written.
+  review       content_;        ///< The verdict.
+};
+
+/// The outcome of one acceptance check.
+export struct check_outcome {
+  std::string name_;          ///< 1 to 64 bytes.
+  bool        passed_{false}; ///< Whether the check passed.
+};
+
+/// The outcome of one build step.
+export struct step_outcome {
+  std::string                id_;            ///< 1 to 64 bytes.
+  bool                       passed_{false}; ///< Whether the step passed its checks and review.
+  std::optional<std::string> commit_;        ///< The commit the step made, 1 to 64 bytes.
+  std::optional<std::string> failure_;       ///< Why the step failed, 1 to 64 bytes.
+};
+
+/// The findings a round sent back to the build or the plan.
+export struct rework {
+  std::string                 summary_;  ///< 1 to 2000 bytes of UTF-8, with newlines and tabs allowed.
+  std::vector<review_finding> findings_; ///< 1 to 64.
+};
+
+/// A round's decision: what the chain does next and the outcomes it rests on (ADR-0096 section 1).
+export struct decision {
+  std::string                action_;      ///< `done`, `rework_build`, `rework_plan` or `escalate`.
+  std::string                reason_;      ///< 1 to 2048 bytes of UTF-8, with newlines and tabs allowed.
+  std::int64_t               blocking_{0}; ///< How many findings of the round's verdict stop the work, 0 to 64.
+  std::vector<check_outcome> acceptance_;  ///< Every acceptance check the round ran, at most 8.
+  std::vector<step_outcome>  steps_;       ///< Every build step the round ran, at most 64.
+  std::optional<rework>      rework_;      ///< The findings sent back, when the action is a rework.
+};
+
+/// A decision as stored, with the identity it was written under.
+export struct stored_decision {
+  std::string  run_id_;         ///< The root run.
+  std::string  writer_run_id_;  ///< The conductor run that wrote it.
+  std::int64_t round_;          ///< The round, from 1.
+  std::string  sha256_;         ///< The digest of the decision.
+  std::int64_t recorded_at_ms_; ///< When it was first written.
+  decision     content_;        ///< The decision.
+};
+
+/// Checks a pull request: verdict, texts, branch and head.
+/// @param value The pull request.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(pull_request const& value) -> std::expected<void, error>;
+/// Checks a delivery request: the texts, the limits and the lenses.
+/// @param value The request.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(delivery_request const& value) -> std::expected<void, error>;
+/// The canonical serialization of a delivery request: compact JSON with fixed key order. The digest is taken over it.
+/// @param value The request.
+/// @return The text.
+export [[nodiscard]] auto canonical(delivery_request const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`, in lowercase hexadecimal.
+/// @param value The request.
+/// @return The digest.
+export [[nodiscard]] auto digest(delivery_request const& value) -> std::string;
+/// Checks a finding: severity, scope, title, detail, path, line and lens.
+/// @param value The finding.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(review_finding const& value) -> std::expected<void, error>;
+/// Checks a review: actor, summary, lenses, files changed and every finding.
+/// @param value The review.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(review const& value) -> std::expected<void, error>;
+/// Checks a decision: action, reason, counts, every outcome, the rework and the size of the canonical serialization.
+/// @param value The decision.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(decision const& value) -> std::expected<void, error>;
+/// The canonical serialization of a pull request: compact JSON with fixed key order. The digest is taken over it.
+/// @param value The pull request.
+/// @return The text.
+export [[nodiscard]] auto canonical(pull_request const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`, in lowercase hexadecimal.
+/// @param value The pull request.
+/// @return The digest.
+export [[nodiscard]] auto digest(pull_request const& value) -> std::string;
+/// The canonical serialization of a review, its findings in order.
+/// @param value The review.
+/// @return The text.
+export [[nodiscard]] auto canonical(review const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The review.
+/// @return The digest.
+export [[nodiscard]] auto digest(review const& value) -> std::string;
+/// The canonical serialization of a decision, its outcomes and rework in order.
+/// @param value The decision.
+/// @return The text.
+export [[nodiscard]] auto canonical(decision const& value) -> std::string;
+/// The SHA-256 of `canonical(value)`.
+/// @param value The decision.
+/// @return The digest.
+export [[nodiscard]] auto digest(decision const& value) -> std::string;
+
+/// Records the request of the conductor run @p writer_run_id under the root run @p run_id, one per writer, the first thing
+/// the run does. The same digest again changes nothing; another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run.
+/// @param value The request.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_delivery_request(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                               delivery_request const& value) -> std::expected<put_result, error>;
+/// Records the pull request of the conductor run @p writer_run_id under the root run @p run_id, one per writer. The same
+/// digest again changes nothing; another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run.
+/// @param value The pull request.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_pull_request(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                           pull_request const& value) -> std::expected<put_result, error>;
+/// Records the review of round @p round with its findings, in one transaction. The same digest again changes nothing;
+/// another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run.
+/// @param round The round, 1 to 99.
+/// @param value The review.
+/// @return The digest and whether rows were written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_review(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                     std::int64_t round, review const& value) -> std::expected<put_result, error>;
+/// Records the decision of round @p round. The same digest again changes nothing; another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run.
+/// @param round The round, 1 to 99.
+/// @param value The decision.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_decision(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                       std::int64_t round, decision const& value) -> std::expected<put_result, error>;
+
+/// Lists the delivery requests of a root run, oldest first, optionally those of one writer run. A store without the table
+/// has none.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run, or empty for every writer.
+/// @return The requests, or `storage`.
+export [[nodiscard]] auto list_delivery_requests(database& source, std::string_view run_id,
+                                                 std::optional<std::string_view> writer_run_id)
+    -> std::expected<std::vector<stored_delivery_request>, error>;
+/// Lists the pull requests of a root run, oldest first, optionally those of one writer run. A store without the table has
+/// none.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run, or empty for every writer.
+/// @return The pull requests, or `storage`.
+export [[nodiscard]] auto list_pull_requests(database& source, std::string_view run_id,
+                                             std::optional<std::string_view> writer_run_id)
+    -> std::expected<std::vector<stored_pull_request>, error>;
+/// Lists the reviews of a root run by round, optionally those of one writer run or one round.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run, or empty for every writer.
+/// @param round The round, or empty for every round.
+/// @return The reviews, or `storage`.
+export [[nodiscard]] auto list_reviews(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id,
+                                       std::optional<std::int64_t> round) -> std::expected<std::vector<stored_review>, error>;
+/// Lists the decisions of a root run by round, optionally those of one writer run or one round.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param writer_run_id The conductor run, or empty for every writer.
+/// @param round The round, or empty for every round.
+/// @return The decisions, or `storage`.
+export [[nodiscard]] auto list_decisions(database& source, std::string_view run_id, std::optional<std::string_view> writer_run_id,
+                                         std::optional<std::int64_t> round) -> std::expected<std::vector<stored_decision>, error>;
+/// The conductor runs that wrote a pull request, a review or a decision under a root run, in the order they first wrote.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The writer run identifiers, or `storage`.
+export [[nodiscard]] auto list_delivery_writers(database& source, std::string_view run_id)
+    -> std::expected<std::vector<std::string>, error>;
+
+// ---------------------------------------------------------------------------
+// The spec record (ADR-0092): versions, comment batches, comments and answers.
+
+/// The most bytes of a spec version's text.
+export inline constexpr std::size_t max_spec_bytes = 65536;
+/// The most comments in a batch.
+export inline constexpr std::size_t max_batch_comments = 64;
+/// The most bytes of a batch's canonical form.
+export inline constexpr std::size_t max_batch_bytes = 61440;
+/// The most bytes of a comment's text.
+export inline constexpr std::size_t max_comment_text_bytes = 2048;
+/// The most bytes of a comment's quote.
+export inline constexpr std::size_t max_quote_bytes = 2048;
+/// The most bytes of a comment's replacement.
+export inline constexpr std::size_t max_replacement_bytes = 4096;
+/// The most bytes of the answer to a comment.
+export inline constexpr std::size_t max_answer_bytes = 1024;
+/// The most batches one root run holds, orphans from failed sends included.
+export inline constexpr std::size_t max_batches_per_root = 64;
+/// The largest line number a comment may name.
+export inline constexpr std::int64_t max_spec_line = 10'000'000;
+
+/// One comment of a batch.
+export struct spec_comment {
+  std::string                id_;             ///< 1 to 32 characters of a-z, 0-9, `.`, `_` and `-`; unique in the batch.
+  std::string                kind_;           ///< `delete`, `insert`, `replace` or `remark`.
+  std::int64_t               first_line_{};   ///< The first line, from 1.
+  std::int64_t               last_line_{};    ///< The last line, inclusive, at least the first.
+  std::string                quote_;          ///< The text of those lines, at most 2 KiB.
+  std::optional<std::string> requirement_id_; ///< 1 to 64 characters of letters, digits, `.`, `_` and `-`.
+  std::string                text_;           ///< The comment, at most 2 KiB; empty only for `delete`.
+  std::optional<std::string> replacement_;    ///< 1 byte to 4 KiB, present exactly for `insert` and `replace`.
+};
+
+/// A comment batch, version 1 of ADR-0092 section 2.
+export struct spec_batch {
+  std::string               batch_id_;    ///< The SHA-256 of `canonical_without_id`, lowercase hexadecimal.
+  std::string               gate_run_id_; ///< The run that opened the gate the batch answers: the conductor, 1 to 128 bytes.
+  std::string               gate_key_;    ///< That gate's key in the `gates` table, `phase-N.gate-M`, 1 to 64 bytes.
+  std::string               spec_path_;   ///< The spec's path, relative, 1 to 256 bytes.
+  std::string               blob_;        ///< The version's git object id, 40 or 64 lowercase hexadecimal digits.
+  std::string               actor_kind_;  ///< `person` or `workflow`.
+  std::string               by_claimed_;  ///< The claimed principal, one line of 1 to 128 bytes.
+  std::vector<spec_comment> comments_;    ///< 1 to 64 comments, in order.
+};
+
+/// Checks a batch against the bounds above: the shape and size of every member, the replacement rule by kind, comment
+/// identifiers unique, and the canonical form within `max_batch_bytes`. It does not check that `batch_id_` is the digest
+/// (see `batch_id`), only that it is empty or 64 lowercase hexadecimal digits.
+/// @param value The batch.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(spec_batch const& value) -> std::expected<void, error>;
+
+/// The canonical form of a batch without its `batch_id` member: compact JSON, keys sorted by their bytes, the form the
+/// identifier is the digest of.
+/// @param value The batch.
+/// @return The text.
+export [[nodiscard]] auto canonical_without_id(spec_batch const& value) -> std::string;
+
+/// The SHA-256 of `canonical_without_id(value)`, in lowercase hexadecimal.
+/// @param value The batch.
+/// @return The identifier.
+export [[nodiscard]] auto batch_id(spec_batch const& value) -> std::string;
+
+/// The canonical form of a batch with its `batch_id_` member, as it is stored.
+/// @param value The batch.
+/// @return The text.
+export [[nodiscard]] auto canonical(spec_batch const& value) -> std::string;
+
+/// What a write of a comment batch did.
+export struct put_batch_result {
+  std::string batch_id_; ///< The batch's identifier.
+  bool        created_;  ///< `false` when the identical batch was already stored.
+};
+
+/// Records a batch under @p run_id for the conductor @p conductor_run_id, with its comments, in one transaction. The
+/// content of a batch is its canonical form; `sent_at_ms` is not content. The identifier is recomputed from the batch
+/// and must equal `batch_id_`. A batch already stored with the same canonical form for the same conductor is a no-op
+/// (`created_` false); the same key with other content, or for another conductor, is `record_conflict`. A root run
+/// holds at most `max_batches_per_root` batches. The batch answers a gate: the gate row named by `gate_run_id_` and
+/// `gate_key_` must be recorded under @p run_id (`put_gate`), or the batch is `invalid_input`, and the gate must be the
+/// conductor's own (`gate_run_id_` equals @p conductor_run_id).
+/// @param target A connection from `open_writer`.
+/// @param run_id The engine's root run identifier, opaque text.
+/// @param conductor_run_id The run that asks the spec gate, opaque text.
+/// @param value The batch.
+/// @return The identifier and whether rows were written, or `invalid_input`, `record_conflict`, `too_many_batches`,
+///         `store_unavailable` or `storage`.
+export [[nodiscard]] auto put_spec_batch(database& target, std::string_view run_id, std::string_view conductor_run_id,
+                                         spec_batch const& value) -> std::expected<put_batch_result, error>;
+
+/// One answer to a comment.
+export struct spec_answer {
+  std::string comment_id_; ///< The comment's identifier.
+  std::string verdict_;    ///< `applied`, `declined` or `answered`.
+  std::string text_;       ///< 1 to 1,024 bytes.
+};
+
+/// The answers a version gives to a batch: exactly one for each comment of it.
+export struct spec_answered {
+  std::string              batch_id_; ///< The batch answered.
+  std::vector<spec_answer> answers_;  ///< One for each of its comments.
+};
+
+/// A spec version.
+export struct spec_version_record {
+  std::string  path_;       ///< The spec's path, relative, 1 to 256 bytes.
+  std::string  blob_;       ///< The git object id of the bytes, 40 or 64 lowercase hexadecimal digits.
+  std::int64_t bytes_{};    ///< The size of `text_` in bytes, at most 64 KiB.
+  std::int64_t line_count_; ///< The number of lines of `text_`: a last line without a line feed counts.
+  std::string  text_;       ///< The bytes, UTF-8 without a NUL.
+};
+
+/// The number of lines of a spec's text: each line feed ends one, and a last line without a line feed counts. This is the
+/// count a version records and the library's `spec_lines` reads.
+/// @param text The text.
+/// @return The count.
+export [[nodiscard]] auto count_lines(std::string_view text) noexcept -> std::int64_t;
+
+/// What a write of a spec version did.
+export struct put_version_result {
+  bool created_; ///< `false` when the identical version was already stored.
+};
+
+/// Records revision @p revision of a spec for the conductor @p conductor_run_id under @p run_id and, when @p answered
+/// is given, the answers it gives to a batch, in one transaction. The content of a version is its path, blob, bytes,
+/// lines, text, the batch it answers and its answers; `recorded_at_ms` is not content. A version already stored with the
+/// same content is a no-op (`created_` false); the same key with other content is `record_conflict`. When answers are
+/// given the batch must be stored for this conductor and the answers must be exactly one for each of its comments
+/// (`invalid_input` otherwise, with nothing written); a batch that another revision has already answered is
+/// `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The engine's root run identifier, opaque text.
+/// @param conductor_run_id The run that asks the spec gate and writes the versions, opaque text.
+/// @param revision The revision, from 1.
+/// @param value The version.
+/// @param answered The answers this version gives, or empty for a version that answers nothing.
+/// @return Whether rows were written, or `invalid_input`, `record_conflict`, `store_unavailable` or `storage`.
+export [[nodiscard]] auto put_spec_version(database& target, std::string_view run_id, std::string_view conductor_run_id,
+                                           std::int64_t revision, spec_version_record const& value,
+                                           std::optional<spec_answered> const& answered)
+    -> std::expected<put_version_result, error>;
+
+/// A spec version as stored.
+export struct stored_spec_version {
+  std::string                run_id_;           ///< The root run it was recorded under.
+  std::string                conductor_run_id_; ///< The run that wrote it.
+  std::int64_t               revision_{};       ///< The revision.
+  spec_version_record        content_;          ///< The path, blob, size, lines and text.
+  std::optional<std::string> batch_id_;         ///< The batch this version answers; empty for a first version.
+  std::vector<spec_answer>   answers_;          ///< Its answers, in the batch's comment order.
+  std::int64_t               recorded_at_ms_{}; ///< When it was first written, in milliseconds since the epoch.
+};
+
+/// Reads a spec version.
+/// @param source An open connection to the store.
+/// @param run_id The root run identifier.
+/// @param conductor_run_id The conductor, or empty to take the only one that recorded a version.
+/// @param revision The revision, or empty for the latest of the conductor.
+/// @return The version, empty when there is none (also when the spec tables do not exist yet), or `ambiguous_conductor`
+///         (the message lists the conductors) or `storage`.
+export [[nodiscard]] auto get_spec_version(database& source, std::string_view run_id,
+                                           std::optional<std::string_view> conductor_run_id, std::optional<std::int64_t> revision)
+    -> std::expected<std::optional<stored_spec_version>, error>;
+
+/// A comment batch as stored.
+export struct stored_spec_batch {
+  std::string  run_id_;           ///< The root run it was recorded under.
+  std::string  conductor_run_id_; ///< The conductor it was recorded for.
+  spec_batch   content_;          ///< The batch, rebuilt from its rows.
+  std::string  canonical_;        ///< The canonical form as stored.
+  std::int64_t sent_at_ms_{};     ///< When it was first written, in milliseconds since the epoch.
+};
+
+/// Reads a batch of one conductor. The batch is rebuilt from its rows and must equal its stored canonical form, which
+/// must hash to the identifier.
+/// @param source An open connection to the store.
+/// @param run_id The root run identifier.
+/// @param conductor_run_id The conductor.
+/// @param id The batch's identifier.
+/// @return The batch, empty when there is none for this conductor (also when the spec tables do not exist yet), or
+///         `storage` when the stored rows are not what a writer made.
+export [[nodiscard]] auto get_spec_batch(database& source, std::string_view run_id, std::string_view conductor_run_id,
+                                         std::string_view id) -> std::expected<std::optional<stored_spec_batch>, error>;
+
+/// What the store holds for one conductor of a root run.
+export struct spec_conductor_record {
+  std::string                      conductor_run_id_; ///< The conductor.
+  std::vector<stored_spec_version> versions_;         ///< By revision.
+  std::vector<stored_spec_batch>   batches_;          ///< By `sent_at_ms`, then identifier.
+};
+
+/// Everything the store holds for one root run.
+export struct spec_record {
+  std::string                        run_id_;     ///< The root run.
+  std::vector<spec_conductor_record> conductors_; ///< By conductor run identifier; empty when nothing is recorded.
+};
+
+/// Reads every version, batch, comment and answer of a root run.
+/// @param source An open connection to the store.
+/// @param run_id The root run identifier.
+/// @return The record (empty when nothing is recorded, also when the spec tables do not exist yet), or `storage`.
+export [[nodiscard]] auto spec_history(database& source, std::string_view run_id) -> std::expected<spec_record, error>;
+
+namespace detail {
+/// The embedded scripts, defined in a generated unit.
+/// @return The scripts.
+[[nodiscard]] auto embedded_migration_files() -> std::span<engine::store::sqlite::migration_file const>;
+} // namespace detail
+
+} // namespace centurion::store

@@ -52,31 +52,46 @@ Checklist for agent calls in a bundle:
 
 - Use `require("centurion.workflow")` for agent calls, not a direct
   `workflow.activity` call, unless the call needs the raw reply.
-- `wf.agent(prompt, opts)` returns the answer, or `nil` and the reply when the
-  outcome is not `completed`; test for `nil`.
+- `wf.agent(prompt, opts)` returns `answer, reply` (the reply's `cost_usd` is the
+  recorded cost), or `nil` and the reply when the outcome is not `completed`;
+  test for `nil`.
 - `wf.parallel(thunks)` takes thunks that return a prompt and options, reads
-  to `results.n` with nil slots, and returns `failures`; its items are
+  to `results.n` with nil slots, and returns `failures` and `costs` (`costs.total`); its items are
   read-only or write disjoint paths.
 - Count the calls against the tree-wide 16, and check with the checks in
   [library bundles](references/validation.md#check-a-bundle-that-uses-the-workflow-library).
 - `wf.gate(name, summary)` stops for a person and returns `approved, answer`;
-  any answer that is not an approval rejects. It is sequential only, allowed in
+  any answer that is not an approval rejects. It records the gate in Centurion's
+  store, so the bundle needs `store.put` for `gate` and `gate_settlement` and
+  `store.read` for `gate_answer` and `steering_note`, and must be installed from
+  a file (a script run cannot gate). It is sequential only, allowed in
   child runs, has no expiry, and needs a run deadline that covers the human
   wait (the default 30 minutes is absolute). `wf.steering()` returns the notes
-  sent to the run; the conductor, the root run, drains it between stages. A
+  sent to the run, read from the store; the conductor, the root run, drains it between stages. A
   person answers with `centurion gate approve|reject` and steers with
   `centurion steer`; you and any skill that watches a run never do.
   Details and checks:
   [Lua reference](references/lua.md#gates-and-steering),
   [validation](references/validation.md#check-a-bundle-that-uses-gates-and-steering).
 
-- `wf.changes(label)` returns a recorded, read-only snapshot of what the agents
+- `wf.changes(label)` returns a read-only snapshot of what the agents
   changed in the run's worktree (files, counts and a capped diff that includes new
-  files), or `nil` and a reply. Call it before each gate so the person who answers
+  files), or `nil` and a reply, and records it in Centurion's store, where
+  `centurion workspace history` reads it. Call it before each gate so the person who answers
   sees what changed. It needs a `workspace.changes` grant beside `agent.run`, is
   sequential only, and its text is untrusted.
   [Lua reference](references/lua.md#the-workspace-snapshot),
   [validation](references/validation.md#check-a-bundle-that-calls-wfchanges).
+- `require("centurion.delivery")` holds the delivery chain's plan, findings and
+  verdict schemas, their fail-closed validators and `decide`, and the spec revision
+  loop's data layer; the six stage bundles that use it (spec, plan, build, review,
+  decide, revise) are in
+  [`plugins/centurion/delivery/`](../../delivery/README.md), with their install
+  guide. [Lua reference](references/lua.md#the-delivery-chains-module-and-stage-bundles).
+- The conductor that runs the stages, with its gates, bounds and security model, is
+  described in the [delivery chain reference](references/delivery-chain.md). Start it only
+  with `centurion delivery start`. The [hold-for-review example](examples/hold-for-review/main.lua)
+  uses `wf.changes`, `wf.gate` and `wf.steering` on their own.
 
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths

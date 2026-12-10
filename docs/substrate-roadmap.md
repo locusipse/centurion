@@ -11,7 +11,7 @@ product's roadmap, [roadmap.md](legacy/roadmap.md), is superseded.
 
 | # | What it builds | Depends on |
 |---|---|---|
-| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md) phase P5), per [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | — |
+| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md) phase P5), per [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | — |
 | 2 | Model calls as Lua activities over the process-execution capability, with replay from recorded calls. The pieces are in [Agent calls, metrics and evals](#agent-calls-metrics-and-evals). | The engine pieces a and b below; [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) and [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (proposed) |
 | 2b | Centurion's Impulsor-backed session capability and four-mode [Colours acceptance](#colours-session-acceptance). | Impulsor's library-only consumer entry and the [bounded session contract](adr/0073-bounded-impulsor-session-calls.md) |
 | 3 | A tool-call activity, starting from the existing `workspace.read_file.v1` definition. | The tool-call activity's interface, still to design; the file-read capability |
@@ -37,8 +37,8 @@ and Centurion builds on them after its pin moves.
 
 | # | Piece | Where | Decided by |
 |---|---|---|---|
-| a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. | centurion-engine | engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md)) |
-| b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/master/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names, on `lua-5.5-v11`. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | the same |
+| a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. | centurion-engine | engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)) |
+| b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/main/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names, on `lua-5.5-v11`. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | the same |
 | c | Accept Centurion's decisions | here | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md), [ADR-0061](adr/0061-lua-evals-beside-the-code.md) |
 | d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | — |
 | e | The `process.exec` capability, the supervisor from pull request #21 re-landed: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` | `src/` | ADR-0060 §1, §5 (revised 2026-12-08) |
@@ -57,7 +57,7 @@ not piece a of the table above. It is built as
 [ADR-0085](adr/0085-the-agent-activity.md) decided, runs through its own
 `agent.run` capability beside `session.run`, and is described in the
 [spec](spec.md#the-agent-activity) and
-[README](../README.md#run-the-agent-activity). Its live smoke is not run yet.
+[agent activity guide](guides/agent-activity.md). Its live smoke is not run yet.
 The delivery chain's status flips in products, in a pull request linked to the
 one that built it.
 
@@ -123,7 +123,7 @@ evidence directory. The operator signs in inside the guest before the test.
 The command records the database and sanitized casts in the evidence
 directory. Authenticated completion has yet to be verified.
 
-The [Codex exec qualification](../README.md#run-codex-exec-through-impulsor)
+The [Codex exec qualification](guides/codex-exec.md)
 completed the frozen three-task workflow through Impulsor in an authenticated
 guest. The fixture held the exact red and blue notes and the count of two.
 Each task retained a digest-bound metadata recording. The TUI and Explorer

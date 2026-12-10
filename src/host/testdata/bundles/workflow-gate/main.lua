@@ -1,4 +1,4 @@
--- The workflow library's gate and steering test bundle (ADR-0089): one main.lua, and the input's mode selects the case.
+-- The workflow library's gate and steering test bundle (ADR-0089, ADR-0094): one main.lua, and the input's mode selects the case.
 -- Every agent call passes limits inside the bench grant (max_budget_usd 0.5, max_deadline_ms 120000).
 -- Input: {"mode": "..."}. It runs against the fake claude, whose marker in a prompt selects the answer.
 
@@ -57,10 +57,25 @@ modes["child"] = function()
     items = { { key = "item-1", input = json.encode({ name = "child-check" }) } },
     concurrency = 1,
     on_failure = "collect_all",
-    grants = {},
+    grants = { "store.put", "store.read" },
   })
   local status, body = workflow.child_result("phase-0.gate-group", "item-1")
   return wf.finish({ child_status = status, child = json.decode(body) })
+end
+
+-- A child that holds a gate and then drains its own steering notes, and the root's own drain after it: a note id sent to the child
+-- that is another run's note is skipped there (ADR-0094 section 6).
+modes["steer-child"] = function()
+  workflow.children("phase-0.gate-group", {
+    workflow = "workflow-gate-child@1",
+    items = { { key = "item-1", input = json.encode({ name = "held", drain = true }) } },
+    concurrency = 1,
+    on_failure = "collect_all",
+    grants = { "store.put", "store.read" },
+  })
+  local status, body = workflow.child_result("phase-0.gate-group", "item-1")
+  local mine = wf.steering()
+  return wf.finish({ child_status = status, child = json.decode(body), mine = mine })
 end
 
 -- Two gates in two child runs at once, in one tree: a run id alone cannot say which to answer.
@@ -73,7 +88,7 @@ modes["children"] = function()
     },
     concurrency = 2,
     on_failure = "collect_all",
-    grants = {},
+    grants = { "store.put", "store.read" },
   })
   local _, first = workflow.child_result("phase-0.gate-group", "item-1")
   local _, second = workflow.child_result("phase-0.gate-group", "item-2")
@@ -114,12 +129,16 @@ modes["bad-utf8-summary"] = function()
   return wf.gate("fine", "caf\xC3 broken")
 end
 
--- A name and summary that each fit, whose prompt "[gate <name>] <summary>" is one byte over the engine's 16 KiB bound.
+-- A summary one byte over the store's 16 KiB bound.
 modes["long-summary"] = function()
   wf.log("before the refusal")
-  local name = "fine"
-  local prefix = "[gate " .. name .. "] "
-  return wf.gate(name, string.rep("a", 16 * 1024 - #prefix + 1))
+  return wf.gate("fine", string.rep("a", 16 * 1024 + 1))
+end
+
+-- A summary of exactly the bound is recorded and shown whole.
+modes["max-summary"] = function()
+  local approved = wf.gate("fine", string.rep("a", 16 * 1024))
+  return wf.finish({ approved = approved })
 end
 
 -- The signal name the library exports is the one steering reads and the CLI sends.

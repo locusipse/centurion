@@ -32,11 +32,17 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 | Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/architecture.md`, `docs/cli.md`, `docs/adr/`, `docs/use-cases.md`, `src/examples/`) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
+| Installing and starting the delivery chain: placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](docs/adr/0091-the-delivery-chain.md) |
+| Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Architecture: Centurion's store](docs/architecture.md#centurions-store), [ADR-0084](docs/adr/0084-centurion-keeps-its-own-store.md), [ADR-0093](docs/adr/0093-centurions-store-and-the-plan-table.md) (proposed), [ADR-0092](docs/adr/0092-spec-annotations-and-the-revision-loop.md) (proposed), [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
+| The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Spec: the workspace snapshot](docs/spec.md#the-workspace-snapshot), [ADR-0095](docs/adr/0095-workspace-snapshots-in-the-store.md) (proposed) |
+| The delivery conductor's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Spec: pull request and review show](docs/spec.md#pull-request-and-review-show), [ADR-0096](docs/adr/0096-delivery-records-in-the-store.md) (proposed) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
+| How-to guides: authoring, watching runs, commenting on a spec, Centurion's store, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
+| What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
-| Dated point-in-time assessments (history) | [docs/assessments/](docs/assessments/) |
+| Dated point-in-time assessments (history) | product-workbench's [records/centurion/](https://github.com/locusipse/product-workbench/tree/main/records/centurion) |
 | Raising a need, handing off work, or items addressed to this repository | [Centurion's inbox](https://github.com/locusipse/products/tree/main/centurion/inbox), per [the inbox pattern](https://github.com/locusipse/project-standards/blob/main/general/inbox.md) |
 
 Register every new README or spec in this table or from a linked document.
@@ -48,13 +54,43 @@ Register every new README or spec in this table or from a linked document.
   fixture tool.
 - `src/process/`: the `process` domain: the `process.exec` and `clock`
   capabilities, the grant checks that go with them and `centurion.process.install`,
-  which registers them and `centurion.check@1` (ADR-0060, ADR-0087).
+  which registers them, `centurion.check@1` and `centurion.commit@1`
+  (ADR-0060, ADR-0087, ADR-0091).
 - `lua/`: the flat Lua library folder (ADR-0066): `check.lua` is
-  `centurion.check@1`, embedded in the `process` library at build time.
+  `centurion.check@1` and `commit.lua` is `centurion.commit@1`, both embedded
+  in the `process` library at build time. `workflow.lua` and `delivery.lua` are
+  the `centurion.workflow` and `centurion.delivery` modules, embedded in the
+  `host` library (ADR-0088, ADR-0091).
+- `plugins/centurion/delivery/`: the delivery chain's conductor and stage
+  bundles (spec, plan, build, review, decide, and revise for spec comments,
+  ADR-0092) and their install guide (ADR-0091).
+- `src/store/`: `centurion.store`, Centurion's own SQLite file (ADR-0084,
+  ADR-0093, ADR-0094, ADR-0092): its location, its migration series under
+  `_centurion_migrations`, its identity (the engine database it belongs to), the
+  plan, gate, steering, workspace-snapshot and delivery records and the spec
+  record (versions, comment batches, comments and answers, keyed by root run
+  and conductor run), and the writer and reader open rules (a reader never
+  migrates). It never names an engine table or calls the engine's migrator.
+- `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
+  embedded in `centurion.store` at build time. A shipped script is immutable:
+  a change is the next pair.
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: the
-  registry of its activities and its runtime options.
+  registry of its activities and its runtime options. `store_capability` is the
+  `store.put` capability behind `centurion.store@1` (ADR-0093); the runtime
+  options derive the store's file from the database path and `CENTURION_STORE`,
+  and `main.cpp` resolves `--database` first so the binary and the test fixtures
+  name the same file. `spec_capability` is `store.document` behind
+  `centurion.store-document@1`: it writes each spec version to the store and
+  reads a stored comment batch (ADR-0092), over the same store options.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
-  families over Centurion's runtime options, plus `run watch` and `version`.
+  families over Centurion's runtime options, plus `run watch`, `gate`, `steer`,
+  `annotate` (spec comments, ADR-0092; every reader reads the store without
+  migrating, `history --json` is `centurion.spec.v1`), `delivery start` (the
+  delivery budget, ADR-0091), `plan show` (reads the store alone, ADR-0093),
+  `pr show`, `review show` and `request show` (the delivery records,
+  ADR-0096), `workspace history` (the recorded snapshots, ADR-0095),
+  `open_store_writer` (a command's store open: it migrates only when no daemon
+  serves the database, ADR-0094) and `version`.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
   lint, as in impulsor. `extern/centurion-engine/`: the engine.
 
@@ -67,10 +103,24 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
 
 ## Rules
 
-- **Engine boundary.** The engine never learns the words model, prompt,
-  token or tool. A feature an application with no AI in it could not use
-  belongs here, not in the engine. A feature Centurion needs from the engine
-  lands there first, then the pin moves here in its own change.
+- **Engine boundary.** The engine never learns the words plan, spec,
+  comment, annotation, model, prompt, token or tool. A feature an application
+  with no AI in it could not use belongs here, not in the engine. A feature
+  Centurion needs from the engine lands there first, then the pin moves here in
+  its own change. Application data (plans, gates and their answers, steering
+  notes, snapshots, delivery records) lives in Centurion's own store
+  ([ADR-0084](docs/adr/0084-centurion-keeps-its-own-store.md)): the engine
+  carries ids and opaque payloads, and readers read the store.
+  `scripts/check-boundary.py` fails when the store or its migrations name
+  `ATTACH`, the engine's migrator or an engine table, when a registration the
+  engine sees (an activity, capability, signal or interaction prompt in
+  `host.cpp`, the capability files or `lua/workflow.lua`, or an activity-key
+  template in `lua/*.lua`) or a key or child group name in the delivery bundles
+  (`plugins/centurion/delivery`, `lua/delivery.lua`) contains one of those
+  words, or when `src/cmds` parses `[gate ` or reads a signal payload. It runs
+  in `make test` as `centurion.docs.boundary`, with a self-test that plants each
+  violation. A rejected gate's reason is the person's text and stays in the
+  store: `wf.fail` and `wf.log` never copy it into the engine's run record.
 - **ADR first** for anything that changes Centurion's own contracts: activity
   contracts (model call, tools, sandbox), capabilities and their grants, the
   content-block message format and provider adapters, the run-event stream,
@@ -107,7 +157,7 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/proje
   repository; behaviour to [docs/spec.md](docs/spec.md); construction to
   [docs/architecture.md](docs/architecture.md); decisions to ADRs. A step's
   status flips in products, in a pull request linked to the one here.
-- **Git.** Branch by intent (`feat/`, `fix/`, `docs/`, `chore/`), never commit
+- **Git.** Name branches as the git rules below say, never commit
   to `main`, open draft pull requests; the owner merges. Conventional commit
   subjects, signed off (`git commit -s`). Bug fixes start with a failing test
   committed first, its subject starting `Red test:`
@@ -125,7 +175,7 @@ Codex login. It copies only the auth cache into the guest. If there is
 no usable cache, approve the device code in your browser while the
 command runs. The guest's in-memory home loses its login on stop.
 
-For the separate authenticated Codex exec qualification, use the [Codex exec guest procedure](README.md#run-codex-exec-through-impulsor).
+For the separate authenticated Codex exec qualification, use the [Codex exec guest procedure](docs/guides/codex-exec.md).
 
 ## Build and verify
 
@@ -133,11 +183,22 @@ For the separate authenticated Codex exec qualification, use the [Codex exec gue
 git submodule update --init extern/centurion-engine extern/impulsor
 make -C extern/impulsor git-setup
 make build                    # PRESET=debug|asan|tsan|release, default debug
-make test-all                 # unit and docs tests, discovery, format check, doc lint
+make test-all                 # unit and docs tests (the ADR and engine-boundary checks), discovery, format check, doc lint, SQL lint
 make test PRESET=asan
+make sql-lint                 # SQLFluff (sqlite dialect) over migrations/; part of test-all
 ```
+
+The migration tests are the `[store]` cases in `src/store/store.t.cpp`: fresh
+initialization, a repeated and a racing migrate, revert and reapply, a tampered
+applied script and an unknown applied version, readers that write nothing (an
+unmigrated file, a store that is behind, one that is ahead), the spec record's
+write rules, and a grep that the store names no engine table. The `[store]` cases in `src/host/store_capability.t.cpp` cover the
+capability (write, retry past the commit, replay and resume, conflict, refusals, location)
+and the one in `src/cmds/centurion/centurion.t.cpp` checks that `main`'s
+database resolution agrees with the engine's. They run in both presets. SQLFluff must be installed (`sqlfluff` on the
+`PATH`, or `make sql-lint SQLFLUFF=<path>`).
 
 Run both `make test-all` and `make test PRESET=asan` before reporting work
 done. `make fmt` formats; `make cpp-lint` is advisory. The toolchain is the
 engine's: LLVM clang 23+ with its libc++ modules, CMake 4.5+ and Ninja (engine
-[docs/toolchain.md](https://github.com/locusipse/centurion-engine/blob/master/docs/toolchain.md)).
+[docs/toolchain.md](https://github.com/locusipse/centurion-engine/blob/main/docs/toolchain.md)).

@@ -4,27 +4,39 @@ An agent-facing harness substrate: the building blocks a person or an agent
 uses to construct, run, watch and evaluate agent loops. Loops are Lua workflows
 on [centurion-engine](https://github.com/locusipse/centurion-engine); model
 calls and tools are activities, which may be Lua over native capabilities
-implemented here.
+implemented here. The owning product is Centurion, in the products repository
+([centurion/prd.md](https://github.com/locusipse/products/blob/main/centurion/prd.md),
+private).
 
-- Spec, what Centurion does and what is built: [docs/spec.md](docs/spec.md)
-- Architecture, how it is built: [docs/architecture.md](docs/architecture.md)
-- Construction plan: [docs/substrate-roadmap.md](docs/substrate-roadmap.md)
-- Decisions: [docs/adr/](docs/adr/README.md)
-- The engine dependency: [docs/engine.md](docs/engine.md)
-- Owning product: Centurion, in the products repository
-  ([centurion/prd.md](https://github.com/locusipse/products/blob/main/centurion/prd.md),
-  private)
+## Status
 
-**Status:** see [docs/spec.md §Implementation status](docs/spec.md#implementation-status).
+Status (2026-12-09), from [the spec's implementation status](docs/spec.md#implementation-status):
+
+- Works: the `centurion` command runs Lua bundles and scripts through the
+  engine's command families with Centurion's activities registered, plus
+  `version` and `run watch`. Registered activities are the agent activity
+  `centurion.agent@1` (headless Claude Code in a run's worktree, tested
+  offline against a fake `claude`; its live smoke has not been run) and
+  `centurion.check@1` over the `process.exec` and `clock` capabilities
+  (no replay substitute, no resource ceilings, no contained execution).
+- Partial: the session capability over the Impulsor library is exercised
+  offline, and one authenticated Codex exec qualification has passed; the
+  full four-profile Colours acceptance is open. The local TUI and Explorer
+  read run history; general pushed activity progress is planned.
+- Not built: model calls as Lua activities with the content-block format,
+  the Codex, replay and Anthropic API backends, the eval framework, write
+  and exec tools in a sandbox, the Lua loop framework, `centuriond` on the
+  engine, and the PR triage and build loops.
+
 The previous product's code, the old `centuriond` with its console, TUI and
-gRPC contract, is at the tag `legacy/daemon-final` and its docs are in
+gRPC contract, is at the tag `legacy/daemon-final`; its docs are in
 [docs/legacy/](docs/legacy/).
 
-## Build
+## Getting started
 
 Centurion needs LLVM clang 23+ with its libc++ modules, CMake 4.5+ and Ninja.
 The default arm64 macOS build also needs Zig 0.17.1 for Impulsor. See the
-[engine toolchain guide](https://github.com/locusipse/centurion-engine/blob/master/docs/toolchain.md)
+[engine toolchain guide](https://github.com/locusipse/centurion-engine/blob/main/docs/toolchain.md)
 and [Impulsor build options](docs/impulsor.md).
 
 ```sh
@@ -38,238 +50,25 @@ build/debug/bin/centurion --help
 make test-all
 ```
 
-## Author a workflow from a spec
+## Documentation
 
-Run the [author-workflow skill](plugins/centurion/skills/author-workflow/SKILL.md)
-with the approved spec and acceptance-check paths, the target Centurion
-executable and activity contracts, and the output directory. It writes Lua
-bundles and a preflight handoff. In Claude Code, the
-[workflow-author agent](plugins/centurion/agents/workflow-author.md) can do
-the same job in a separate context.
-
-From the repository root, register and install the plugin in your authoring
-host:
-
-```sh
-# Codex
-codex plugin marketplace add "$PWD"
-codex plugin add centurion@centurion
-
-# Claude Code
-claude plugin marketplace add "$PWD"
-claude plugin install centurion@centurion
-```
-
-Use [local runtime checks](plugins/centurion/skills/author-workflow/references/validation.md)
-before handing a bundle to its submitter.
-
-## Watch a local run
-
-Start the daemon with `centurion --database ./workflows.db serve`. Open a second
-terminal and run `centurion --database ./workflows.db run watch RUN_ID` with
-the identifier printed when the run started. The view shows the latest twelve
-events, pending approvals, worker waits and the recorded outcome. Ctrl-C leaves
-the workflow running. Redirect output to keep every event in a plain transcript.
-Point [Explorer](https://github.com/locusipse/centurion-explorer#run-locally)
-at the same database socket and scope to open the same run in a browser.
-
-## Watch a live terminal
-
-Pass `--live-terminals` to the experimental `centurion colours claude-print`
-command to create `terminals.sock` in that run's evidence directory. In a
-second terminal, list the active attempts and attach to a session ID from
-the list.
-
-```sh
-centurion terminal list /absolute/evidence/terminals.sock
-centurion terminal attach /absolute/evidence/terminals.sock SESSION_ID
-```
-
-Ctrl-C closes the viewer. The Claude print profile withholds screen content.
-The viewer can show permitted frames for a profile that publishes them.
-The socket serves that one private runtime and closes when the run ends.
-
-To list terminals across runs, place their evidence directories under one
-absolute directory you own. Set `CENTURION_TERMINALS_DIR` to that parent,
-then use `centurion terminal list` and `centurion terminal attach SESSION_ID`.
-You can also pass the parent in place of the socket path. Discovery checks
-only immediate private run directories and skips unavailable sockets.
-
-To open that same run in Explorer while it is active, start Explorer with
-`EXPLORER_SOCKET=/absolute/evidence/run.sock`,
-`EXPLORER_SCOPE=centurion.session`, and
-`EXPLORER_TERMINAL_SOCKET=/absolute/evidence/terminals.sock`. Use a short
-absolute evidence path to fit both Unix socket paths. The query socket is
-read-only and closes at the end of the invocation. The database remains
-in the evidence directory. After the invocation ends, run
-`centurion colours inspect /absolute/evidence` to serve its retained history
-on the same `run.sock` without resuming workflows. Keep Explorer on that
-socket and scope, and set `EXPLORER_RECORDINGS_DIR=/absolute/evidence` to
-inspect the attempt's recording or artifact.
-
-### Run Codex exec through Impulsor
-
-On the macOS Docker Desktop host with the pinned Colours image already installed,
-prepare a new guest. The setup prints its full ID and leaves the ordinary Codex
-guest available. Use the same local Docker endpoint for setup and execution.
-With the default Docker Desktop context:
-
-```sh
-guest=$(scripts/prepare-codex-exec-guest.sh)
-make codex-login CODEX_GUEST="$guest"
-endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)")
-build/debug/bin/centurion colours codex-exec "${endpoint#unix://}" "$guest" "$PWD/codex-run-1"
-```
-
-The login target reuses a usable local file-backed Codex login. It starts
-device sign-in when no usable local login is available.
-
-Add `--all-tasks --live-terminals` to run the full frozen workflow and make
-the active attempts visible in both viewers. The fixture oracle checks the
-red-then-blue notes and the separate count file. Codex exec publishes attempt
-metadata and withholds terminal contents.
-
-For the interactive profile, use `centurion colours codex-interactive` with
-the same arguments, on a fresh prepared guest. It waits for a verified
-composer, submits one frozen task per terminal, and records the matching
-turn IDs and prompt digest. The live viewers can show the approved Codex
-screen rows. Use `--all-tasks --live-terminals` for all three tasks with both
-viewer sockets enabled. [Interactive turn decision](docs/adr/0077-codex-interactive-evidence.md)
-
-For three concurrent interactive children, prepare and authenticate the
-`red`, `count`, and `green` guests. Give the red ID as the primary guest and
-the other full IDs as `--parallel-count-guest` and `--parallel-green-guest`.
-The joined result has `red`, `count`, and `green` receipts. The regular
-red-before-blue workflow still uses one guest.
-[Three-way Colours decision](docs/adr/0080-three-way-colours.md)
-
-```sh
-red=$(scripts/prepare-codex-exec-guest.sh red)
-count=$(scripts/prepare-codex-exec-guest.sh count)
-green=$(scripts/prepare-codex-exec-guest.sh green)
-for guest in "$red" "$count" "$green"; do make codex-login CODEX_GUEST="$guest"; done
-endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)")
-build/debug/bin/centurion colours codex-interactive "${endpoint#unix://}" "$red" "$PWD/parallel-colours-1" \
-  --parallel-count-guest "$count" --parallel-green-guest "$green" --live-terminals
-```
-
-Choose a new evidence directory for each run. With the default single-task
-command, the host verifies the guest, dispatches the fixed T-001 task and
-checks for the expected red line. The private directory holds the run database
-and the digest-bound metadata recordings. After inspecting the result, remove the
-single-use guest with `docker rm -f "$guest"`. [Codex guest decision](docs/adr/0075-codex-exec-guest.md)
-
-## Run the agent activity
-
-`centurion.agent@1` runs one headless Claude Code call on a prompt, in a git
-worktree of a repository you name, and returns a bounded result: the outcome,
-the answer, the cost and a recording. Its contract, bounds and refusals are in
-the [spec](docs/spec.md#the-agent-activity) and
-[ADR-0085](docs/adr/0085-the-agent-activity.md). Everything below uses a real
-Claude Code login and spends money, so run it on purpose. The test suite never
-does: it runs a fake `claude` (`src/host/testdata/fake-claude`).
-
-**Install.** Build `centurion` (see [Build](#build)). The activity is built in
-only when the Impulsor session library is (`CENTURION_IMPULSOR_SESSION`, the
-default arm64 macOS build); otherwise a call returns a `launch_failure` with
-reason `profile_unavailable`. Claude Code 2.1.337 or later must be signed in
-for the same user and on `PATH` as an absolute executable, or named by
-`CENTURION_CLAUDE` (an absolute path).
-
-**Grant.** Copy the
-[agent-answer example](plugins/centurion/skills/author-workflow/examples/agent-answer/bundle.json)
-and replace `repository` in its `agent.run` grant with the absolute path of a
-non-bare git work tree, normalized and equal to its real path. The grant also
-closes the models, efforts, tools (Read, Grep, Glob, Edit, Write), a budget of
-at most 20 USD and a deadline of at most 1,500,000 ms. Each call must lie
-within it. Only an installed bundle is admitted: a `script run` that asks for
-the grant starts and then fails at the call with `agent_admission_refused`.
-
-**Run.** Install the bundle and start it with its input. `--local` runs it in
-this process, so no daemon is needed:
-
-```sh
-centurion --database /absolute/agent.db bundle install /absolute/bundle-dir
-centurion --database /absolute/agent.db --json run start example-agent-answer \
-  --input '{"question":"What does this repository do?"}' --wait --timeout 400 --local
-```
-
-A call that does not complete is still a result of the activity, not an error:
-its `outcome` (`blocked`, `schema_unmet`, `timed_out` and so on) is in the
-activity's result, which `run effects` shows. The example workflow turns a
-call that did not complete into the run failure `agent_not_completed` with the
-`outcome` in its error; a completed run's result is only `{"summary": ...}`.
-
-**Inspect.** The prompt and the answer are workflow data in the run's history
-and in its effect log, so keep secrets out of both. List the calls with
-`centurion --database /absolute/agent.db --json run effects RUN`: one
-`agent.run` entry per call, with rule `once`, implementation
-`agent.run/claude-headless@1` and its state. Re-evaluate a finished run with
-`centurion --database /absolute/agent.db run replay RUN`; replay reads the
-recorded call and never launches Claude. A call whose outcome is unclear (the
-process died mid-call) fails with `effect_outcome_unknown` and is never
-launched again. Start a new run to ask again.
-
-**Where things live.** One worktree per root run, shared by its child runs, at
-`$CENTURION_WORKTREES/<root run id>`, else
-`$HOME/.local/state/centurion/worktrees/<root run id>`. It is a detached
-checkout of the repository's `HEAD` when the first call ran, so uncommitted
-changes are not in it, and the result's `workspace.base_commit` names it. A
-call that is granted Edit or Write changes files there, never in the
-repository itself. The recording of each call (a cast of at most 32 KiB, its
-SHA-256 in the result) is at `evidence/<run id>/<activity id>.cast` beside the
-worktrees root.
-
-**Clean up.** Nothing removes a worktree. After you have read or taken what
-you need from it, remove the worktree, its `<root run id>.lock` file beside it
-and the run's evidence. Set `root` to `$CENTURION_WORKTREES` when it is set,
-else to `$HOME/.local/state/centurion/worktrees`:
-
-```sh
-root="${CENTURION_WORKTREES:-$HOME/.local/state/centurion/worktrees}"
-git -C /absolute/repository worktree remove --force "$root/ROOT_RUN_ID"
-git -C /absolute/repository worktree prune
-rm -f "$root/ROOT_RUN_ID.lock"
-rm -r "$(dirname "$root")/evidence/RUN_ID"
-```
-
-**Live smoke.** Not part of any test and not yet run. It checks the points
-the fake `claude` cannot: the flags and exit codes of Claude Code 2.1.339 and
-the login under the explicit environment. Run it once against a scratch
-repository and record the output in the pull request:
-
-```sh
-repo=$(mktemp -d) && git -C "$repo" init -q && echo hello > "$repo/README.md" \
-  && git -C "$repo" add . && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm init
-repo=$(cd "$repo" && pwd -P)
-work=$(mktemp -d) && cp -R plugins/centurion/skills/author-workflow/examples/agent-answer "$work/bundle"
-sed -i.bak "s|/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH|$repo|" "$work/bundle/bundle.json" && rm "$work/bundle/bundle.json.bak"
-export CENTURION_WORKTREES="$work/worktrees"
-build/debug/bin/centurion --database "$work/agent.db" bundle install "$work/bundle"
-build/debug/bin/centurion --database "$work/agent.db" --json run start example-agent-answer \
-  --input '{"question":"What does README.md say?"}' --wait --timeout 400 --local
-```
-
-Expect a completed run whose result is `{"summary": ...}`. Then
-`run effects RUN` shows one `agent.run` entry with rule `once` and an output
-whose `outcome` is `completed` and which has `structured.summary`, and the
-worktree is under `$work/worktrees`.
-
-## Link a pull-request check to Explorer
-
-After CI submits the workflow to the tenant runtime, pass its returned run ID and the public HTTPS origin of that runtime's Explorer deployment to the composite action. The job summary links to the run. Supply `event-sequence` to open a specific event. The action also returns `markdown` for an existing PR comment and `url` for other integrations.
-
-```yaml
-- name: Link workflow evidence
-  id: evidence
-  uses: locusipse/centurion/.github/actions/explorer-link@main
-  with:
-    origin: ${{ vars.CENTURION_EXPLORER_ORIGIN }}
-    run-id: ${{ steps.submit.outputs.run_id }}
-```
-
-The configured deployment must retain the run after the job ends. The reviewer signs in through the deployment gateway when opening the link. Generating the link requires no Explorer credential.
-
-## Publish approved process output
-
-A trusted activity worker can wrap a fixed, noninteractive command with `scripts/publish-attempt-output.py`. Supply its private evidence directory, the run, activity, attempt and position from the capability context, and one `--allow-line` per complete line released for viewers. Pass the worker-selected argv after `--`. Enable publication only on profiles that allow full capture. The wrapper preserves the child's exit status. Its bounded feed labels each line by the descriptor on which it arrived and marks withheld lines. Delete the snapshot to expire it. The recorded retry fixture exercises this path for both attempts. [Publication contract](docs/adr/0079-publish-approved-attempt-output.md)
+| Document | What it covers |
+|---|---|
+| [Spec](docs/spec.md) | What Centurion does and what is built |
+| [Architecture](docs/architecture.md) | How it is built |
+| [Construction plan](docs/substrate-roadmap.md) | What each next step builds |
+| [Decisions](docs/adr/README.md) | Why choices were made |
+| [Engine dependency](docs/engine.md) | The engine pin and how it builds |
+| [Impulsor](docs/impulsor.md) | The Impulsor session library pin, platform option and fixture test |
+| [Author a workflow from a spec](docs/guides/author-a-workflow.md) | The authoring skill and agent, and installing the plugin |
+| [Watch a run](docs/guides/watch-a-run.md) | `run watch`, live terminals and Explorer on a local run |
+| [Comment on a spec a run waits on](docs/guides/comment-on-a-spec.md) | `centurion annotate` at a delivery run's spec gate |
+| [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities and `plan`, `pr`, `review` and `request show` |
+| [Run Codex exec through Impulsor](docs/guides/codex-exec.md) | The authenticated Codex exec and interactive qualifications |
+| [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1` |
+| [Link a pull-request check to Explorer](docs/guides/explorer-link.md) | The `explorer-link` composite action |
+| [Publish approved process output](docs/guides/publish-process-output.md) | `scripts/publish-attempt-output.py` |
+| [Documentation guide](docs/documentation-guide.md) | Where documentation goes and how it is written |
+| [Direction (pointer)](docs/direction.md) | Where each part of the former direction document went |
+| [Legacy](docs/legacy/) | The retired product's docs (history) |
+| [Changelog](CHANGELOG.md) | What changed in each release |

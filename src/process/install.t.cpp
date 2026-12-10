@@ -2,6 +2,8 @@
 // digests that make a schema change a new activity version.
 #include <catch2/catch_test_macros.hpp>
 
+#include <unistd.h>
+
 import std;
 import centurion.engine.async;
 import centurion.engine.capability;
@@ -60,8 +62,10 @@ TEST_CASE("install registers and authorizes the check activity", "[process][inst
   REQUIRE(centurion::process::install(*registry, options).has_value());
 
   CHECK(registry->is_authorized("centurion.check@1"));
+  CHECK(registry->is_authorized("centurion.commit@1"));
   CHECK(centurion::process::check_activity == "centurion.check@1");
-  CHECK(registry->lua_activity_slots() == 4); // max_concurrent_attempts
+  CHECK(centurion::process::commit_activity == "centurion.commit@1");
+  CHECK(registry->lua_activity_slots() == 5); // the check's 4 and the commit's 1
   CHECK(names_of(options) == std::vector<std::string>{"process.exec", "clock"});
   CHECK(static_cast<bool>(options.grant_policy_));
 }
@@ -135,8 +139,42 @@ TEST_CASE("the installed policy checks the process grants", "[process][install]"
   CHECK_FALSE(options.grant_policy_("local", clock_bad).has_value());
 }
 
+TEST_CASE("the installed policy admits the root-run worktree form without a static path", "[process][install]") {
+  auto registry = std::make_shared<ext::registry>();
+  auto options  = rt::runtime_options{.extensions_ = registry};
+  REQUIRE(centurion::process::install(*registry, options).has_value());
+
+  auto const base = std::filesystem::canonical(std::filesystem::temp_directory_path());
+  auto const repo = base / std::format("centurion-install-policy-{}", ::getpid());
+  std::filesystem::create_directories(repo / ".git");
+  auto const grant = [&](std::string_view worktree) {
+    return exec_grant(
+        std::format(R"({{"worktree":{},"programs":["/bin/sh"],"max_deadline_ms":1000,"max_output_bytes":1024}})", worktree));
+  };
+  auto const object = std::format(R"({{"root_run":true,"repository":"{}"}})", repo.string());
+
+  // The worktree of a root run does not exist when the run starts, and the policy does not ask for it.
+  auto const accepted = std::array{grant(object)};
+  CHECK(options.grant_policy_("local", accepted).has_value());
+  auto const unknown = std::array{grant(std::format(R"({{"root_run":true,"repository":"{}","path":"/tmp"}})", repo.string()))};
+  auto const refused = options.grant_policy_("local", unknown);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().contains("unknown key 'path'"));
+  auto const absent = std::array{grant(R"({"root_run":true,"repository":"/no/such/repository"})")};
+  CHECK_FALSE(options.grant_policy_("local", absent).has_value());
+  auto const no_repository = std::array{grant(R"({"root_run":true})")};
+  CHECK_FALSE(options.grant_policy_("local", no_repository).has_value());
+  std::filesystem::remove_all(repo);
+}
+
 TEST_CASE("the schemas of centurion.check@1 are pinned", "[process][install]") {
   // A change to either digest is a new activity version (ADR-0087 section 1).
   CHECK(centurion::process::check_input_schema_digest() == "3188da7f182a280b29bbd3768566c6aaa573367d93551086810db8b12c6c5c4d");
   CHECK(centurion::process::check_result_schema_digest() == "8f85bab3bc77b15a353081caee0acafe0540a7c8bb16232ccaf187bb4834c171");
+}
+
+TEST_CASE("the schemas of centurion.commit@1 are pinned", "[process][install]") {
+  // A change to either digest is a new activity version (ADR-0091 section 3).
+  CHECK(centurion::process::commit_input_schema_digest() == "05cc9f7798961c54b2aeea3e0ed407ecbe863188c6a620844b8a86e263f0f089");
+  CHECK(centurion::process::commit_result_schema_digest() == "4843d5a7da720bc5882c13554d0938c5fcb72630b33ea8d6740b7653c319913e");
 }

@@ -376,8 +376,8 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
       return std::unexpected(reason::worktree_mismatch);
     }
   } else if (!git(program,
-                  {"-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "core.fsmonitor=false", "-C",
-                   repo.string(), "worktree", "add", "--detach", path.string(), "HEAD"},
+                  {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", repo.string(), "worktree", "add",
+                   "--detach", path.string(), "HEAD"},
                   env, 120s)) {
     return std::unexpected(reason::worktree_failed);
   }

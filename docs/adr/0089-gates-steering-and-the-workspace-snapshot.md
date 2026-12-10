@@ -27,12 +27,12 @@ What the engine already offers, and this ADR builds on without changing:
    it. An interaction that expires ends with a bare `interaction_expired`.
 2. `workflow.receive` takes the oldest signal of a name from the run's inbox,
    and with `timeout_ms = 0` returns at once
-   ([engine ADR-0022](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0022-signals.md)).
+   ([engine ADR-0022](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0022-signals.md)).
    `run signal` and `runtime::signal` send one.
 3. Every outside write carries a request key, and the engine's request ledger
    records the key with the principal
-   ([engine ADR-0002](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0002-engine-owned-request-idempotency.md),
-   [ADR-0003](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0003-generic-run-ownership.md)).
+   ([engine ADR-0002](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0002-engine-owned-request-idempotency.md),
+   [ADR-0003](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0003-generic-run-ownership.md)).
 4. The run deadline is absolute. It is set at start and checked when an
    activity is claimed. Time spent in `waiting_user` counts against it.
 5. The engine's own `interaction answer` and `run signal` commands, which the
@@ -55,6 +55,8 @@ Two facts about the surrounding system limit the design:
 ## Decision
 
 ### 1. The gate
+
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) sections 3 to 5 record the gate in Centurion's store. The prompt becomes the fixed reference `centurion gate <key>`, and a reader no longer finds a gate by the `[gate <name>] ` prefix.
 
 The library ([ADR-0088](0088-the-workflow-library.md)) gains
 `wf.gate(name, summary)`. It records one engine interaction of type
@@ -122,6 +124,8 @@ Every client escapes it.
 
 ### 4. Steering
 
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) section 6 records the note in Centurion's store. The signal carries only `{note_id}`.
+
 Steering is a signal named `centurion.steer` with the payload `{note, by}`.
 The inbox proposed the name `steer`; the namespaced name is chosen here and is
 an open point.
@@ -141,6 +145,8 @@ an open point.
   refused.
 
 ### 5. Who acted
+
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) sections 4 and 5 record the answer, its reason and its approver, and the gate's settlement, in Centurion's store. The engine answer carries only the decision and ids.
 
 Every mutation (`gate approve`, `gate reject`, `steer`) sends a request key,
 `--key` or one the command makes, so the engine's request ledger records the
@@ -163,6 +169,8 @@ ADR and the owner's call. This ADR does not claim to enforce who may approve.
 
 ### 6. Transport
 
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) section 0 adds the store identity check and says when a CLI writer may migrate; section 4 gives the order of a `gate approve` or `gate reject`.
+
 A gate is listed and answered through the daemon when one serves the
 database, using `engine::client`, as the colours session commands do, and
 in-process otherwise. Steering is always in-process through
@@ -175,14 +183,18 @@ untouched.
 
 ### 7. The workspace snapshot
 
+> **Amended, if accepted:** [ADR-0095](0095-workspace-snapshots-in-the-store.md) (proposed) records the snapshot in Centurion's store. The effect log keeps only a by-product, and the capability's input becomes `{label, key}`.
+
 `centurion.agent@1` stays unchanged (ADR-0085 section 11). A new read-only
 host capability, **`workspace.changes`**, with the contract
 `centurion.workspace@1`, is registered beside `agent.run`. It reads the root
 run's existing worktree; it creates none. With no worktree yet it returns
 `{error: "no_worktree"}`. A workflow reaches it through the Lua activity
 `centurion.workspace@1` (idempotent, requiring the `workspace.changes` grant),
-whose input is exactly `{"label": text}`: at most 128 bytes of UTF-8 without
+whose input is `{"label": text}`: at most 128 bytes of UTF-8 without
 control characters, naming the call in the effect record and never reaching git.
+(ADR-0091 section 5 adds an optional `branch` to this input, which asks the
+repository instead of the worktree.)
 The capability defaults to `run_again`, because a read repeats safely.
 
 **Grant.** `workspace.changes` is declared in the bundle manifest with
@@ -230,7 +242,7 @@ to list the capability; it is read-only and confined to the run's worktree.
 
 **Git hardening.** Git runs with `--no-optional-locks`,
 `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, hooks, fsmonitor,
-symlinks, external diff, textconv and attribute and ignore files off, an empty
+external diff, textconv and attribute and ignore files off, an empty
 `HOME` and an explicit environment. The
 **residual risk**: repository-local git configuration, which an agent cannot
 normally write, can still define filter drivers that a `.gitattributes` in the
@@ -250,6 +262,8 @@ guide tells authors to call it before each gate, so the person who answers
 sees what changed.
 
 ### 8. Explorer and the write path (EX21)
+
+> **Amended, if accepted:** [ADR-0094](0094-gates-answers-and-steering-in-the-store.md) (proposed) section 7 and [ADR-0095](0095-workspace-snapshots-in-the-store.md) (proposed) replace `run.effects` and the prompt regex: Explorer reads `centurion gate list --json` and `centurion workspace history --json`.
 
 Explorer reads the recorded snapshot from `run.effects`, never from disk, and
 shows pending gates across the run tree. Specs and the plan appear as changed

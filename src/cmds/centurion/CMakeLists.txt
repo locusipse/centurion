@@ -4,10 +4,11 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm
-  SOURCES application.cpp colours_inspect.cpp colours_preflight.cpp gates.cpp terminal.cpp watch.cpp
+  SOURCES annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp delivery_show.cpp delivery_start.cpp gates.cpp plan.cpp store_access.cpp terminal.cpp watch.cpp workspace.cpp
   DEPS
     centurion::host
     centurion::process
+    centurion::store
     centurion_engine::async
     centurion_engine::cli
     centurion_engine::client
@@ -22,7 +23,8 @@ centurion_add_executable(centurion
     centurion_engine::activity
     centurion_engine::capability
     centurion_engine::extension
-    centurion_engine::store)
+    centurion_engine::store
+    centurion_engine::store_sqlite)
 
 foreach(target centurion centurion_tests)
   if(TARGET ${target})
@@ -38,11 +40,13 @@ if(TARGET centurion_tests)
     CENTURION_CHECK_EXAMPLE="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples/check"
     CENTURION_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-claude"
     CENTURION_EXAMPLES="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples"
+    CENTURION_DELIVERY_BUNDLES="${PROJECT_SOURCE_DIR}/plugins/centurion/delivery"
     CENTURION_AGENT_CALL="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/library/agent-call"
     CENTURION_WORKFLOW_LIBRARY="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-library"
     CENTURION_WORKFLOW_GATE="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-gate"
     CENTURION_WORKFLOW_GATE_CHILD="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-gate-child"
-    CENTURION_WORKFLOW_CHANGES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-changes")
+    CENTURION_WORKFLOW_CHANGES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-changes"
+    CENTURION_WORKFLOW_SPEC="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-spec")
   # The check tests run the supervisor's fixture tool; the build order is not a link edge.
   add_dependencies(centurion_tests centurion_supervisor_fixture)
   target_compile_definitions(centurion_tests PRIVATE
