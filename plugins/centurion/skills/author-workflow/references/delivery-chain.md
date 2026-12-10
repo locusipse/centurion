@@ -3,7 +3,7 @@
 The delivery chain turns a task into a branch of reviewed commits and a pull-request text, with a person at four gates.
 It is seven installed bundles in [`plugins/centurion/delivery/`](../../../delivery/README.md): the conductor (the root run)
 and the stages spec, plan, build, review, decide and revise (the last answers a person's comments on the spec). The decisions and their reasons are in
-[ADR-0091](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md) (proposed). The workflow
+[ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md) (proposed). The workflow
 never pushes: its last gate presents the branch and the text, and a person pushes.
 
 ## Install it
@@ -94,7 +94,7 @@ With `centurion serve` already running on the same database, start without `--lo
 ## Comment on the spec
 
 While the `spec` gate waits, a person can comment on the lines of the specification and have each comment answered
-([ADR-0092](https://github.com/locusipse/centurion/blob/main/docs/adr/0092-spec-annotations-and-the-revision-loop.md),
+([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md),
 proposed). The gate is opened with `wf.gate("spec", summary, {revise = true})`, which records the gate in Centurion's store
 with `revise` among the answers it takes (no line is added to the summary, and no code reads its text); the conductor has recorded the specification as version 1 (the git blob
 id of its bytes) through the `store.document` capability, which its manifest grants and which writes the version to Centurion's

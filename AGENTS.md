@@ -6,12 +6,13 @@ watching and evaluating agent loops. Loops are Lua workflows on
 and tools are activities, which may be Lua over native capabilities
 implemented here. Owning product: Centurion
 ([PRD](https://github.com/locusipse/products/blob/main/centurion/prd.md),
-private). Behaviour: [docs/spec.md](docs/spec.md). Construction:
-[docs/architecture.md](docs/architecture.md).
+private). Behaviour: [the spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md). Construction:
+[the architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md). Both, and
+the ADRs, live in products since change P-53.
 
 C++26 with named modules and `import std`, built with CMake presets on the
 engine's toolchain, and laid out like centurion-engine and impulsor
-([ADR-0058](docs/adr/0058-centurion-consumes-centurion-engine.md)). The engine
+([ADR-0058](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0058-centurion-consumes-centurion-engine.md)). The engine
 is a submodule at `extern/centurion-engine` ([docs/engine.md](docs/engine.md)).
 The previous product's code (the old `centuriond`, console, TUI and gRPC
 contract) is at the tag `legacy/daemon-final`. `centuriond` comes back on the
@@ -22,23 +23,24 @@ cooldown, or long-running, over the engine's socket protocol. No gRPC.
 
 | If the work is about… | Read first |
 |---|---|
-| What Centurion does: behaviour, implementation status, invariants, open design questions | [docs/spec.md](docs/spec.md) |
-| How it is built: boundary with the engine, parts, layout, effect layers, `centuriond`, engine constraints | [docs/architecture.md](docs/architecture.md) |
+| What Centurion does: behaviour, implementation status, invariants, open design questions | [the spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md), in products (its anchor; the engine's spec is linked from it) |
+| How it is built: boundary with the engine, parts, layout, effect layers, `centuriond`, engine constraints | [the architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md), in products |
 | What each next step builds, where, and what it depends on | [docs/substrate-roadmap.md](docs/substrate-roadmap.md) (the construction plan) |
 | Why, for whom, in what order (including the order and status of the construction steps), non-goals | Products repository: [centurion/prd.md](https://github.com/locusipse/products/blob/main/centurion/prd.md), `centurion/roadmap.md`, `centurion/positioning.md`, `centurion/open-questions.md` (private; link, never copy) |
 | Old links into the former direction document | [docs/direction.md](docs/direction.md), a pointer: each heading names where its content lives |
 | The engine pin, how it builds, and the one dependency set | [docs/engine.md](docs/engine.md) |
 | The Impulsor session library pin, platform option and fixture test | [docs/impulsor.md](docs/impulsor.md) |
-| Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/architecture.md`, `docs/cli.md`, `docs/adr/`, `docs/use-cases.md`, `src/examples/`) |
+| Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/cli.md`, `docs/use-cases.md`, `src/examples/`); its spec, architecture and ADRs are in products' [centurion/](https://github.com/locusipse/products/tree/main/centurion) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
-| Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py), [ADR-0090](docs/adr/0090-the-workflow-translator.md) |
-| Installing and starting the delivery chain: placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](docs/adr/0091-the-delivery-chain.md) |
-| Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Architecture: Centurion's store](docs/architecture.md#centurions-store), [ADR-0084](docs/adr/0084-centurion-keeps-its-own-store.md), [ADR-0093](docs/adr/0093-centurions-store-and-the-plan-table.md) (proposed), [ADR-0092](docs/adr/0092-spec-annotations-and-the-revision-loop.md) (proposed), [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
-| The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Spec: the workspace snapshot](docs/spec.md#the-workspace-snapshot), [ADR-0095](docs/adr/0095-workspace-snapshots-in-the-store.md) (proposed) |
-| The delivery conductor's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Spec: pull request and review show](docs/spec.md#pull-request-and-review-show), [ADR-0096](docs/adr/0096-delivery-records-in-the-store.md) (proposed) |
+| Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py), [ADR-0090](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0090-the-workflow-translator.md) |
+| Installing and starting the delivery chain: placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md) |
+| Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Architecture: Centurion's store](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md#centurions-store), [ADR-0084](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0084-centurion-keeps-its-own-store.md), [ADR-0093](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0093-centurions-store-and-the-plan-table.md) (proposed), [ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md) (proposed), [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
+| The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Spec: the workspace snapshot](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#the-workspace-snapshot), [ADR-0095](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0095-workspace-snapshots-in-the-store.md) (proposed) |
+| The delivery conductor's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Spec: pull request and review show](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#pull-request-and-review-show), [ADR-0096](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0096-delivery-records-in-the-store.md) (proposed) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
-| Recorded architecture decisions | [docs/adr/](docs/adr/README.md) |
+| Recorded architecture decisions, and the ratification convention | [the ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md), in products: `centurion-NNNN` are this repository's, `centurion-engine-NNNN` the engine's |
+| How the product is tested and verified | [centurion/verification](https://github.com/locusipse/products/tree/main/centurion/verification) |
 | How-to guides: authoring, watching runs, commenting on a spec, Centurion's store, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
 | What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
@@ -110,7 +112,7 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   Centurion needs from the engine lands there first, then the pin moves here in
   its own change. Application data (plans, gates and their answers, steering
   notes, snapshots, delivery records) lives in Centurion's own store
-  ([ADR-0084](docs/adr/0084-centurion-keeps-its-own-store.md)): the engine
+  ([ADR-0084](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0084-centurion-keeps-its-own-store.md)): the engine
   carries ids and opaque payloads, and readers read the store.
   `scripts/check-boundary.py` fails when the store or its migrations name
   `ATTACH`, the engine's migrator or an engine table, when a registration the
@@ -127,8 +129,9 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   content-block message format and provider adapters, the run-event stream,
   eval and trace records, Centurion's own tables, security boundaries, or a
   dependency outside the convention.
-  Engine-surface changes need an engine ADR. Conventions and the index are in
-  [docs/adr/README.md](docs/adr/README.md); accepted ADRs are immutable.
+  Engine-surface changes need an engine ADR. Conventions, the ratification record and the index are in
+  [the ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md), in products, where the
+  workspace's `check-docs` checks the convention; accepted ADRs are immutable.
 - **C++** follows [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp), as the engine does: named modules `centurion.<name>`,
   namespaces `centurion::<name>`, `snake_case`, private members with a leading
   underscore at the top of the class, a `@file`/`@brief` on every `.cppm` and a
@@ -141,7 +144,9 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   ([docs/engine.md](docs/engine.md)). Never `find_package`, `FetchContent`
   or git sources for third-party dependencies. ADR-0073 pins first-party
   Impulsor as a library-only source submodule ([docs/impulsor.md](docs/impulsor.md)).
-- **Docs** change in the same commit as what they describe. One source of
+- **Docs** change in the same commit as what they describe; for the spec,
+  architecture and ADRs, in products, in a linked pull request of the same
+  change. One source of
   truth per fact: link, never duplicate.
 - **Keep workflow authoring guidance in sync.** When a change affects the
   author-facing Lua surface, activity or capability contracts, grants,
@@ -151,12 +156,13 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   same check when an engine pin changes one of these surfaces. Update
   affected guidance in the same change, rerun affected examples against
   the target runtime, and summarize the check in the PR's Verification
-  section. See [ADR-0066](docs/adr/0066-where-lua-files-and-the-authoring-skills-live.md).
+  section. See [ADR-0066](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0066-where-lua-files-and-the-authoring-skills-live.md).
 - **Docs by layer**
   ([documentation standard](https://github.com/locusipse/project-standards/blob/main/general/documentation.md#layers)):
   product content (why, for whom, in what order) goes only to the products
-  repository; behaviour to [docs/spec.md](docs/spec.md); construction to
-  [docs/architecture.md](docs/architecture.md); decisions to ADRs. A step's
+  repository; behaviour to [the spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md); construction to
+  [the architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md); decisions to ADRs, all
+  three in products. A step's
   status flips in products, in a pull request linked to the one here.
 - **Git.** Name branches as the git rules below say, never commit
   to `main`, open draft pull requests; the owner merges. Conventional commit
@@ -184,7 +190,7 @@ For the separate authenticated Codex exec qualification, use the [Codex exec gue
 git submodule update --init extern/centurion-engine extern/impulsor
 make -C extern/impulsor git-setup
 make build                    # PRESET=debug|asan|tsan|release, default debug
-make test-all                 # unit and docs tests (the ADR and engine-boundary checks), discovery, format check, doc lint, SQL lint
+make test-all                 # unit and docs tests (the engine-boundary check), discovery, format check, doc lint, SQL lint
 make test PRESET=asan
 make sql-lint                 # SQLFluff (sqlite dialect) over migrations/; part of test-all
 ```

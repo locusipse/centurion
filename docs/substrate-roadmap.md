@@ -3,43 +3,43 @@
 The order of these steps and their status live in the products repository, in
 [products/centurion/roadmap.md](https://github.com/locusipse/products/blob/main/centurion/roadmap.md)
 (private). This document is the construction plan: what each step builds,
-where, and what it depends on. What Centurion does is in [spec.md](spec.md);
-how it is built is in [architecture.md](architecture.md). The previous
+where, and what it depends on. What Centurion does is in [spec.md](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md);
+how it is built is in [architecture.md](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md). The previous
 product's roadmap, [roadmap.md](legacy/roadmap.md), is superseded.
 
 ## Steps
 
 | # | What it builds | Depends on |
 |---|---|---|
-| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md) phase P5), per [ADR-0058](adr/0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | — |
-| 2 | Model calls as Lua activities over the process-execution capability, with replay from recorded calls. The pieces are in [Agent calls, metrics and evals](#agent-calls-metrics-and-evals). | The engine pieces a and b below; [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) and [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md) (proposed) |
-| 2b | Centurion's Impulsor-backed session capability and four-mode [Colours acceptance](#colours-session-acceptance). | Impulsor's library-only consumer entry and the [bounded session contract](adr/0073-bounded-impulsor-session-calls.md) |
+| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md) phase P5), per [ADR-0058](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0058-centurion-consumes-centurion-engine.md): retire the old product, then rebuild on the engine. | — |
+| 2 | Model calls as Lua activities over the process-execution capability, with replay from recorded calls. The pieces are in [Agent calls, metrics and evals](#agent-calls-metrics-and-evals). | The engine pieces a and b below; [ADR-0059](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0059-model-calls-as-lua-activities-and-content-blocks.md) and [ADR-0060](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0060-process-execution-and-clock-capabilities-and-replay.md) (proposed) |
+| 2b | Centurion's Impulsor-backed session capability and four-mode [Colours acceptance](#colours-session-acceptance). | Impulsor's library-only consumer entry and the [bounded session contract](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0073-bounded-impulsor-session-calls.md) |
 | 3 | A tool-call activity, starting from the existing `workspace.read_file.v1` definition. | The tool-call activity's interface, still to design; the file-read capability |
 | 4 | One short Lua loop that uses both. | Steps 2 and 3. A loop without tools needs only step 2 (piece l below). |
-| 4b | `centuriond` on the engine ([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md) decision 7): `centuriond` composes the engine's socket transport and on-demand lifecycle with Centurion's activities. The CLI runs a loop in-process, in an on-demand daemon with an idle cooldown, or in a long-running one. | The engine's socket transport (engine ADR-0014) and on-demand lifecycle, which land in the engine first |
-| 5 | A live TUI that watches that run, as a client of `centuriond`'s run-event stream ([ADR-0070](adr/0070-one-run-event-stream-with-two-clients.md)). | Pushed activity progress from the engine ([Notes](#notes)) |
-| 6 | The Anthropic API adapter, so the loop can run in CI: a Lua activity over an HTTP capability. | The HTTP capability, which this step adds ([spec](spec.md#capabilities-and-grants)) |
-| 7 | The PR triage loop in shadow mode on centurion-engine's own pull requests, as one CI step ([spec](spec.md#pr-triage-loop)). | |
+| 4b | `centuriond` on the engine ([ADR-0058](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0058-centurion-consumes-centurion-engine.md) decision 7): `centuriond` composes the engine's socket transport and on-demand lifecycle with Centurion's activities. The CLI runs a loop in-process, in an on-demand daemon with an idle cooldown, or in a long-running one. | The engine's socket transport (engine ADR-0014) and on-demand lifecycle, which land in the engine first |
+| 5 | A live TUI that watches that run, as a client of `centuriond`'s run-event stream ([ADR-0070](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0070-one-run-event-stream-with-two-clients.md)). | Pushed activity progress from the engine ([Notes](#notes)) |
+| 6 | The Anthropic API adapter, so the loop can run in CI: a Lua activity over an HTTP capability. | The HTTP capability, which this step adds ([spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#capabilities-and-grants)) |
+| 7 | The PR triage loop in shadow mode on centurion-engine's own pull requests, as one CI step ([spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#pr-triage-loop)). | |
 | 8 | A web run page that the pull-request comment links to. | |
-| 9 | Loop authoring skills and agent ([spec](spec.md#loop-authoring-skills-and-agent)): author a loop from a spec bundle and submit the loop and the bundle together, starting with a loop of step 4's kind. | What the bundle must carry |
+| 9 | Loop authoring skills and agent ([spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#loop-authoring-skills-and-agent)): author a loop from a spec bundle and submit the loop and the bundle together, starting with a loop of step 4's kind. | What the bundle must carry |
 
 The content-block format for step 2 is proposed in
-[ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md).
+[ADR-0059](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0059-model-calls-as-lua-activities-and-content-blocks.md).
 
 ## Agent calls, metrics and evals
 
 Individual Claude and Codex calls, an example workflow, metrics for those
 calls, and an eval framework in Lua with `<name>_eval.lua` beside the code
-([spec](spec.md), [ADR-0062 to ADR-0070](adr/README.md#index)). The pieces
+([spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md), [ADR-0062 to ADR-0070](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md#index)). The pieces
 cover step 2 with Codex added, a loop *without* tools (part of step 4), and
 evals. Capabilities, Lua activities and the effect log are engine features,
 and Centurion builds on them after its pin moves.
 
 | # | Piece | Where | Decided by |
 |---|---|---|---|
-| a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. | centurion-engine | engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md)) |
+| a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. | centurion-engine | engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md)) |
 | b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/main/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names, on `lua-5.5-v11`. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | the same |
-| c | Accept Centurion's decisions | here | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md), [ADR-0061](adr/0061-lua-evals-beside-the-code.md) |
+| c | Accept Centurion's decisions | here | [ADR-0059](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0060-process-execution-and-clock-capabilities-and-replay.md), [ADR-0061](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0061-lua-evals-beside-the-code.md) |
 | d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | — |
 | e | The `process.exec` capability, the supervisor from pull request #21 re-landed: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` | `src/` | ADR-0060 §1, §5 (revised 2026-12-08) |
 | f | The `clock` capability | `src/` | ADR-0060 §2 |
@@ -54,9 +54,9 @@ The agent activity (`centurion.agent@1`, headless Claude Code on any prompt in
 a run's worktree) is piece a of the delivery chain in the products
 [roadmap](https://github.com/locusipse/products/blob/main/centurion/roadmap.md),
 not piece a of the table above. It is built as
-[ADR-0085](adr/0085-the-agent-activity.md) decided, runs through its own
+[ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md) decided, runs through its own
 `agent.run` capability beside `session.run`, and is described in the
-[spec](spec.md#the-agent-activity) and
+[spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#the-agent-activity) and
 [agent activity guide](guides/agent-activity.md). Its live smoke is not run yet.
 The delivery chain's status flips in products, in a pull request linked to the
 one that built it.
@@ -102,7 +102,7 @@ exercise Impulsor's transport and the one-turn prompt gate separately.
 The file oracle checks the exact notes and count checkpoints, rejects
 unexpected fixture entries, and requires regular files. Live acceptance
 requires the four vendor profiles and the file oracle together.
-[ADR-0073](adr/0073-bounded-impulsor-session-calls.md)
+[ADR-0073](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0073-bounded-impulsor-session-calls.md)
 
 The Herdr campaigns bootstrapped trust for the exact disposable fixture
 before launch and restored the previous setting at teardown. Apply that
@@ -143,7 +143,7 @@ and verifies one submitted and completed vendor turn per task. The authenticated
 three-task run passed the exact fixture oracle and produced three different
 vendor turns. The TUI and Explorer opened all three projected screens, and
 the workflow finished after detaching the TUI.
-[Interactive turn decision](adr/0077-codex-interactive-evidence.md)
+[Interactive turn decision](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0077-codex-interactive-evidence.md)
 
 The [guest image recipe](../src/host/testdata/colours-guest/Dockerfile)
 pins the client versions. The first test harness pins the exact local image
@@ -154,6 +154,6 @@ rejects that image until its identity has been reviewed and pinned.
 ## Notes
 
 - **Fan-out maps to engine child runs**
-  ([architecture](architecture.md#fan-out)).
+  ([architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md#fan-out)).
 - **Step 5 needs an engine piece.** Activity progress is recorded but not
-  pushed; see [architecture.md §Engine constraints](architecture.md#engine-constraints).
+  pushed; see [architecture.md §Engine constraints](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md#engine-constraints).

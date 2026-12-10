@@ -1,6 +1,6 @@
 # The Impulsor dependency
 
-[ADR-0073](adr/0073-bounded-impulsor-session-calls.md) pins Impulsor as a
+[ADR-0073](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0073-bounded-impulsor-session-calls.md) pins Impulsor as a
 first-party source submodule at `extern/impulsor`.
 
 **Pinned:** `bee39ae7cdfee0ad665f85fd4d7cb3e54727692b`, the Impulsor commit
@@ -29,7 +29,7 @@ linked with the local session library must stage the Impulsor
 
 `session_process::request` has an opt-in `stdout_sink_` for a caller that
 classifies its own stdout, which the agent runner
-([ADR-0085](adr/0085-the-agent-activity.md), proposed) uses: it receives the
+([ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md), proposed) uses: it receives the
 complete captured bytes once and `run` reports only the lifecycle. The Colours
 path leaves it empty, so its receipts still carry no output.
 

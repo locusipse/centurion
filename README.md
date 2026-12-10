@@ -10,7 +10,7 @@ private).
 
 ## Status
 
-Status (2026-12-09), from [the spec's implementation status](docs/spec.md#implementation-status):
+Status (2026-12-09), from [the spec's implementation status](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#implementation-status):
 
 - Works: the `centurion` command runs Lua bundles and scripts through the
   engine's command families with Centurion's activities registered, plus
@@ -54,10 +54,10 @@ make test-all
 
 | Document | What it covers |
 |---|---|
-| [Spec](docs/spec.md) | What Centurion does and what is built |
-| [Architecture](docs/architecture.md) | How it is built |
+| [Spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md) | What Centurion does and what is built |
+| [Architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md) | How it is built |
 | [Construction plan](docs/substrate-roadmap.md) | What each next step builds |
-| [Decisions](docs/adr/README.md) | Why choices were made |
+| [Decisions](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md) | Why choices were made |
 | [Engine dependency](docs/engine.md) | The engine pin and how it builds |
 | [Impulsor](docs/impulsor.md) | The Impulsor session library pin, platform option and fixture test |
 | [Author a workflow from a spec](docs/guides/author-a-workflow.md) | The authoring skill and agent, and installing the plugin |

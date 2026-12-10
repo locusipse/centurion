@@ -127,7 +127,7 @@ private CMake library target without becoming a shared `src/lib` component.
 When a second concrete consumer justifies extracting command-owned code, first
 identify the smaller command-neutral contract. Do not promote an application
 facade wholesale. See
-[ADR-0010](../adr/0010-command-owned-application-layers.md) for the governing
+[ADR-0010](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0010-command-owned-application-layers.md) for the governing
 decision.
 
 ## Class and struct layout

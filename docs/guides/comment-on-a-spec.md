@@ -4,7 +4,7 @@ A delivery run that waits at a `spec` gate that takes `revise` takes comments
 on the spec's lines. Centurion's store records which gate does: `centurion gate
 list` shows the gate's answers, and `revise` is among them. No text of the
 summary or the prompt marks one
-([ADR-0092](../adr/0092-spec-annotations-and-the-revision-loop.md), proposed).
+([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md), proposed).
 `centurion gate list ROOT --recorded` gives the same list from the store alone,
 with no engine database or daemon, for a root run id. The commands:
 

@@ -177,7 +177,7 @@ loopback transport.
 
 `RunService` also defines the non-console host-installed bundle surface
 (`StartBundleRun`, `ListWorkflowBundles`,
-[ADR-0047](../adr/0047-host-installed-bundle-admission.md)). It is deliberately
+[ADR-0047](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0047-host-installed-bundle-admission.md)). It is deliberately
 absent from the roster above: it has no loopback method tag and is armed only on
 the owner-only Unix gRPC listener. Both operations declare the
 capability key `centurion.workflow.bundles`, resolved by a probe over the live
@@ -187,7 +187,7 @@ to `nullopt` and refuses the operation. A client therefore learns that support i
 absent from the advertised capability set rather than inferring it from the
 Protobuf declaration. The probe covers both the immutable bundle tables and the
 mutable admission lifecycle migration 0028 adds
-([ADR-0048](../adr/0048-bundle-admission-lifecycle.md)): a start consults the
+([ADR-0048](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0048-bundle-admission-lifecycle.md)): a start consults the
 lifecycle, so a database migrated to 0027 but not 0028 reports the surface
 unsupported instead of advertising it and refusing every call.
 

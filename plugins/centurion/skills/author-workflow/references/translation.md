@@ -2,7 +2,7 @@
 
 A Claude Code dynamic workflow script (JavaScript: `export const meta`, `agent()`, `parallel()`, `phase()`,
 `log()`, `args`) becomes a Centurion bundle with
-[`translate/js2lua.py`](../translate/js2lua.py) ([ADR-0090](https://github.com/locusipse/centurion/blob/main/docs/adr/0090-the-workflow-translator.md)).
+[`translate/js2lua.py`](../translate/js2lua.py) ([ADR-0090](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0090-the-workflow-translator.md)).
 The bundle uses the [workflow library](lua.md#the-workflow-library) (ADR-0088), so it keeps every rule of the
 [validation reference](validation.md#check-a-bundle-that-uses-the-workflow-library).
 
@@ -79,7 +79,7 @@ The grant always lists `tools`; a call that names none gets the read-only set `R
 
 ### JSON text, sets and sorting
 
-`JSON.stringify` and the helpers behind it write what the engine's encoder writes ([ADR-0007](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0007-lua-v5-standard-library-and-json.md)),
+`JSON.stringify` and the helpers behind it write what the engine's encoder writes ([ADR-0007](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0007-lua-v5-standard-library-and-json.md)),
 so every use is the meaning change `json_format`: object keys are sorted by their bytes and not in insertion order,
 a number is written in the encoder's form (`1.5`, `3`), and text outside ASCII is written as it is. An empty array and
 an empty object stay different (`[]` and `{}`), including the empty result of `filter`, `map`, a spread or `flatMap`.
@@ -127,7 +127,7 @@ becomes `note = wf.agent(prompt, opts)` and `if note == nil then note = "none" e
 assignment of one already declared name to the call in the `try`, and in the `catch` one assignment of the same name to
 an expression that does not read the caught error and does not call `agent` or `parallel`. The translation is the
 meaning change `try_fallback`: the `catch` of Claude Code also takes a refused input and an unknown outcome, which end
-the run here ([ADR-0088](https://github.com/locusipse/centurion/blob/main/docs/adr/0088-the-workflow-library.md)).
+the run here ([ADR-0088](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0088-the-workflow-library.md)).
 Every other `try`, such as one with a `finally`, a second statement, a `catch` that reads the error or assigns
 another name, or a `const` inside the `try`, is `try_catch`.
 

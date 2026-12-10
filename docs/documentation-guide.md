@@ -5,7 +5,7 @@ How to decide *where* a piece of documentation goes, *what voice* it uses, and
 READMEs and `docs/` pages. It does **not** cover in-code comments or Doxygen
 (that policy lives in project-standards' [C++ guide](https://github.com/locusipse/project-standards/tree/main/cpp),
 which Centurion follows) or the ADR process
-(that lives in [adr/README.md](adr/README.md)); it references both at the seam.
+(that lives in [the ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md), in products); it references both at the seam.
 
 This guide is itself normative and timeless — it describes rules, not an
 evolving implementation, so it carries no status matrix.
@@ -44,7 +44,7 @@ status matrix — never re-litigated in a spec's prose.
 - **Spans directories, or describes intent / target / a cross-cutting
   contract?** → a `docs/` spec.
 - **A significant, hard-to-reverse architecture decision?** → an ADR (see
-  [adr/README.md](adr/README.md)).
+  [the ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md), in products).
 - **Recoverable by reading the code?** → an in-code comment, or nothing —
   not a document.
 

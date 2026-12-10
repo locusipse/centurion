@@ -21,9 +21,9 @@ describe the current slice of each subsystem. General tools, skills, context
 capsules, broader model/tool behavior, gRPC clients beyond the run slice, and
 complete cross-adapter operation parity remain design or later roadmap work.
 
-[ADR-0031](../adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+[ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
-[ADR-0032](../adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+[ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
 are accepted and now govern the generalized-turn and complete-service-plane
 target architecture. Their additive common, generalized-turn inspection, and
 artifact service wire contracts plus golden descriptor fixtures are now
@@ -95,7 +95,7 @@ entry/tool/artifact/response authority; a complete
 terminal response resolves an owning completed assistant entry or accepted
 checkpointed activity result and verifies its exact content digest atomically.
 
-[ADR-0020](../adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
+[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) accepts the
 architecture for the first registered workspace and read-only tool. The
 additive `centurion.v1` workspace messages, canonical schema/repository, daemon
 application service, CLI/TUI client, and installed mapping lifecycle now exist.
@@ -110,7 +110,7 @@ session and freezes either no tools or that exact definition from the context
 console's selected workspace, current owner grant, revisions, and bounded limits.
 Snapshot construction is internal to that transaction; the registry exposes no
 raw caller-authoritative freeze operation.
-[ADR-0021](../adr/0021-console-bound-workflow-agent-context.md) extends that same
+[ADR-0021](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0021-console-bound-workflow-agent-context.md) extends that same
 admission boundary to a distinct console-started workflow. The daemon seeds
 `builtin.workflow-agent` version 1; `/workflow run` accepts only a prompt and
 replaces it with frozen owner, console, qualified routes, one-read capability,
@@ -123,7 +123,7 @@ command key, and never manufactures a
 or grant revocation/expiry, workspace removal, or revision drift therefore
 freezes an empty tool snapshot through the same admission path. Non-builtin
 lookalikes and bare `StartRun` runs cannot create workflow context.
-[ADR-0022](../adr/0022-versioned-builtin-workflow-evolution.md) keeps the shipped
+[ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0022-versioned-builtin-workflow-evolution.md) keeps the shipped
 zero-tool `interactive.chat.turn` version 1 immutable and adds version 2 under a
 distinct stable definition ID with ADR-0020's read-tool policy. Startup verifies
 both exact contracts, new turns select version 2, and recovery continues to
@@ -168,7 +168,7 @@ Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
 intent and user journeys are defined in [product-spec.md](product-spec.md). The
 accepted adversarial worklist and closure criteria are tracked in
 [gap-analysis.md](gap-analysis.md). Architecture decisions are recorded in
-[adr/](../adr/); decisions predating that directory are being captured
+[adr/](https://github.com/locusipse/products/tree/main/centurion/adrs); decisions predating that directory are being captured
 retroactively per its backlog.
 
 ## Architectural principle
@@ -259,7 +259,7 @@ embedded service access.
 The terminal CLI, REPL, and TUI do not import the engine. They communicate with
 the daemon through the shared Protobuf service contract, and all workflow and
 model execution remains in the daemon. This command ownership and dependency
-direction is fixed by [ADR-0010](../adr/0010-command-owned-application-layers.md).
+direction is fixed by [ADR-0010](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0010-command-owned-application-layers.md).
 
 The implemented run-service slice follows that boundary: `run_service` and the
 loopback TCP listener are daemon-private, while the CLI's request framing,
@@ -332,9 +332,9 @@ terminal-ready daemon strings; controls, invalid UTF-8, bidi overrides, and
 oversized text are escaped or bounded before display. The full-screen adapter
 owns its alternate-screen and terminal-mode lifetime and restores it on normal
 exit, cancellation, connection loss, and handled signals. These constraints are
-the implementation of [ADR-0010](../adr/0010-command-owned-application-layers.md),
-[ADR-0012](../adr/0012-console-service-v1-contract.md), and
-[ADR-0016](../adr/0016-ftxui-cli-terminal-renderer.md).
+the implementation of [ADR-0010](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0010-command-owned-application-layers.md),
+[ADR-0012](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0012-console-service-v1-contract.md), and
+[ADR-0016](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0016-ftxui-cli-terminal-renderer.md).
 
 ### Coroutine runtime
 
@@ -414,7 +414,7 @@ continue it.
 ### Runtime topology
 
 The runtime topology is fixed by
-[ADR-0002](../adr/0002-libuv-libcurl-runtime-topology.md): one libuv-backed logical
+[ADR-0002](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0002-libuv-libcurl-runtime-topology.md): one libuv-backed logical
 coroutine I/O executor, one serialized SQLite writer queue, separate read-only
 SQLite connections, and one bounded blocking/CPU pool. The executor backend is
 replaceable, but executor migration is never implicit across `co_await`.
@@ -506,7 +506,7 @@ leaves an in-flight `running` projection for the startup recovery path instead
 of inventing a terminal result.
 
 Accepted
-[ADR-0018](../adr/0018-durable-run-control-and-safe-quiescence.md) fixes the target
+[ADR-0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0018-durable-run-control-and-safe-quiescence.md) fixes the target
 run-control contract. Pause first commits durable intent and stops new evaluator,
 activity, timer, interaction, and child admission; `paused` is written only
 after the affected owned tree has no live evaluator, claimable/running activity,
@@ -653,7 +653,7 @@ first deterministic bridge; richer effect and retry policy APIs require a new
 versioned host surface.
 
 Accepted
-[ADR-0019](../adr/0019-durable-workflow-interactions.md) defines the next frozen
+[ADR-0019](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0019-durable-workflow-interactions.md) defines the next frozen
 surface, `lua-5.5-v2`, as the complete v1 API plus
 `workflow.interact(command_key, interaction_json)`. The versioned bounded JSON
 defines a question, approval, or choice, prompt, optional choices, and optional
@@ -705,7 +705,7 @@ before making the next model request.
 
 The router intersects CLIProxyAPI inventory with Centurion-owned trusted
 capability metadata under the contract fixed by
-[ADR-0017](../adr/0017-sqlite-model-registry-and-discovery-readiness.md). The raw
+[ADR-0017](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0017-sqlite-model-registry-and-discovery-readiness.md). The raw
 `/v1/models` response proves current identity and availability only; neither a
 non-standard proxy capability object nor an unknown discovered model can grant
 Centurion execution authority.
@@ -721,8 +721,8 @@ entry is `openai/gpt-5.4-mini` using
 
 The first milestone of the reviewed multi-provider expansion established its
 contract and release gate.
-[ADR-0025](../adr/0025-exact-multi-provider-model-trust.md) and
-[ADR-0026](../adr/0026-durable-console-model-selection-and-frozen-routing.md) are
+[ADR-0025](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0025-exact-multi-provider-model-trust.md) and
+[ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0026-durable-console-model-selection-and-frozen-routing.md) are
 accepted. The daemon compiles an exact 34-identity manifest and marks only five
 fixture-proven text-chat identities as supported: `openai/gpt-5.4`,
 `openai/gpt-5.4-mini`, `openai/gpt-5.5`,
@@ -906,7 +906,7 @@ authorization: an installed workspace is mounted read/write for later
 capability-gated tools while this snapshot contains either the read tool or no
 tool at all. Interactive and workflow-started agents use the same snapshot,
 logical-call ledger, and executor. See
-[ADR-0020](../adr/0020-durable-read-only-workspace-tool-boundary.md).
+[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md).
 SQLite rejects child insertion beneath an empty snapshot and accepts only the
 exact ordinal-one compiled read definition beneath complete context-owner and
 workspace-grant authority. Typed snapshot reads recompute the canonical digest
@@ -1192,7 +1192,7 @@ Partial model turns require special care. A recorded completed tool call must
 never be repeated because a later stream or model connection failed. The next
 attempt receives the recorded call and result through the portable checkpoint.
 
-Per [ADR-0031](../adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md),
+Per [ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md),
 a generalized logical turn advances through generation-fenced `prepared`,
 `model_pending`, `model_streaming`, `tool_calls_pending`, and
 `tool_results_recorded` states before exactly one terminal
@@ -1447,7 +1447,7 @@ optional remote server transports. The workflow, agent, and store layers depend 
 channels nor socket types.
 
 The complete target contract is fixed by
-[ADR-0032](../adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
+[ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
 Every public operation declares capability and principal requirements, byte
 limits, canonical input handling, idempotency or achieved-state behavior,
 pagination or durable cursor semantics, deadlines and cancellation boundaries,

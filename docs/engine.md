@@ -1,7 +1,7 @@
 # The engine dependency
 
 Centurion runs on [centurion-engine](https://github.com/locusipse/centurion-engine)
-([ADR-0058](adr/0058-centurion-consumes-centurion-engine.md)). The engine is a
+([ADR-0058](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0058-centurion-consumes-centurion-engine.md)). The engine is a
 **git submodule** at `extern/centurion-engine`, pinned to an engine commit and
 built from source as a CMake subproject, as
 [impulsor](https://github.com/locusipse/impulsor/blob/main/docs/engine.md)
@@ -9,7 +9,7 @@ does. That is ADR-0058's recorded exception to the dependency convention, for
 the first-party engine only: the engine has no releases, and features Centurion
 needs land there first.
 
-**Pinned:** `4b9669b` (engine 0.1.0 with [calling run provenance in the capability context](https://github.com/locusipse/centurion-engine/blob/4b9669bf76cca7a3fb32408e0b73b72b9c71ac36/docs/adr/0036-calling-run-provenance-in-capability-context.md), ADR-0036). A capability sees the root of the calling run's tree, the executing definition's id, name, version, source digest and origin, and who fixed the run's grants; the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)) uses them for one worktree per tree and admission of installed bundles.
+**Pinned:** `4b9669b` (engine 0.1.0 with [calling run provenance in the capability context](https://github.com/locusipse/centurion-engine/blob/4b9669bf76cca7a3fb32408e0b73b72b9c71ac36/docs/adr/0036-calling-run-provenance-in-capability-context.md), ADR-0036). A capability sees the root of the calling run's tree, the executing definition's id, name, version, source digest and origin, and who fixed the run's grants; the agent activity ([ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md)) uses them for one worktree per tree and admission of installed bundles.
 Bump the pin in its own change, and say in the pull request what the bump
 brings.
 
