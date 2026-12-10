@@ -19,7 +19,7 @@
     {
       "capability": "store.put",
       "limits": {
-        "records": ["plan"]
+        "records": ["plan", "gate", "gate_settlement"]
       }
     }
   ]

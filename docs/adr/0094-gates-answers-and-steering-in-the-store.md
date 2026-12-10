@@ -100,12 +100,17 @@ activity `centurion.store-read@1` (idempotent, effect policy `run_again`).
 
 - **Grant** `{"capability": "store.read", "limits": {"records": [...]}}`, a
   non-empty list of readable kinds without repeats.
-- **Input** `{record, keys}`, closed keys, 1 to 32 keys.
+- **Input** `{record, keys}`, closed keys, 1 to 32 distinct keys of at most 192
+  bytes. A gate answer's key is `<gate key>/<answer id>`, so two gates of one run
+  can have answers with the same identifier; a note's key is its note id.
 - **Result** `{record, run_id, items: [{key, sha256, value}], missing: [...]}`.
 - **Scope** is the caller's root run. In addition `gate_answer` is limited to
   rows whose `gate_run_id` is the calling run, and `steering_note` to rows
   whose `target_run_id` is the calling run. A row outside the scope is
   reported as missing, never as forbidden, so a run cannot probe other runs.
+- A store that belongs to another engine database is not read from a workflow:
+  the call fails `store_mismatch`. A command reads such a store with a warning
+  (section 0); a workflow acts on what it reads, so it fails closed.
 - The result lands in history as a by-product. The store is the record.
 
 ### 3. Gates (migration `0003_gates`)

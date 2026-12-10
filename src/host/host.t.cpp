@@ -130,14 +130,17 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   // Registering it twice is refused: the contract is frozen.
   CHECK_FALSE(centurion::host::add_agent_activity(**extensions).has_value());
   auto const options = centurion::host::runtime_options(":memory:", *extensions);
-  REQUIRE(options.capabilities_.size() == 3);
+  REQUIRE(options.capabilities_.size() == 4);
   CHECK(options.capabilities_.front()->descriptor().name_ == "agent.run");
   CHECK(options.capabilities_.front()->descriptor().default_ == engine::capability::call_default::once);
   // The read-only workspace capability is served beside it, and a read repeats safely.
   CHECK(options.capabilities_[1]->descriptor().name_ == "workspace.changes");
   CHECK(options.capabilities_[1]->descriptor().default_ == engine::capability::call_default::run_again);
   // The store capability writes to Centurion's own store; the same record again changes nothing, so it repeats safely.
-  CHECK(options.capabilities_.back()->descriptor().name_ == "store.put");
+  CHECK(options.capabilities_[2]->descriptor().name_ == "store.put");
+  CHECK(options.capabilities_[2]->descriptor().default_ == engine::capability::call_default::run_again);
+  // The store reader reads what the CLI recorded and changes nothing, so it repeats safely too.
+  CHECK(options.capabilities_.back()->descriptor().name_ == "store.read");
   CHECK(options.capabilities_.back()->descriptor().default_ == engine::capability::call_default::run_again);
   auto host = engine::runtime::runtime::open(options);
   CHECK(host.has_value());

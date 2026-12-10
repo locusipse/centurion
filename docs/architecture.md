@@ -291,7 +291,10 @@ never calls the engine's migrator.
 
 - **Writing.** The `store.put` capability in `src/host/` writes it from a
   workflow ([spec](spec.md#centurions-store)); each call opens a connection of
-  its own. The environment variable `CENTURION_STORE` is read when
+  its own. A workflow writes a plan, a gate and a gate's outcome; the answers and
+  steering notes are the CLI's rows, and a workflow reads those with the
+  `store.read` capability ([spec](spec.md#reading-the-store-from-a-workflow)),
+  which opens a reader of its own and never changes the store. The environment variable `CENTURION_STORE` is read when
   `runtime_options` builds the capability, which also records the engine
   database's identity there.
 

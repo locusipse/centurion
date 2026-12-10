@@ -46,7 +46,7 @@ Status (2026-12-07).
 | Session capability: agent command-line calls in a virtual terminal, over the Impulsor library (Centurion) | Impulsor integration, the private session activity and Colours response replay exercise the contract offline. The Codex exec qualification completed one authenticated T-001 activity and verified its file change. The full four-profile Colours acceptance remains open. | [ADR-0073](adr/0073-bounded-impulsor-session-calls.md), [Colours acceptance](substrate-roadmap.md#colours-session-acceptance) |
 | The agent activity `centurion.agent@1` over the `agent.run` capability: headless Claude Code on any prompt in a run's worktree | Built (2026-12-08) and registered in the `centurion` binary; tested offline against a fake `claude`; the live smoke is not run yet | [The agent activity](#the-agent-activity), [ADR-0085](adr/0085-the-agent-activity.md) |
 | The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and `wf.changes` | Built (2026-12-09), proposed in [ADR-0089](adr/0089-gates-steering-and-the-workspace-snapshot.md); tested offline with the fake claude and real temporary repositories. Live tree browsing waits on the daemon (R77). | [The workspace snapshot](#the-workspace-snapshot) |
-| Centurion's own store: the file, its migration series, and the `store.put` capability and `centurion.store@1` activity that write a plan revision to it | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict and the refusals. `centurion plan show` reads a revision back from the store alone. The delivery conductor records each plan revision through the activity before its `plan` gate. | [Centurion's store](#centurions-store) |
+| Centurion's own store: the file, its migration series and identity, the `store.put` capability and `centurion.store@1` activity that write a plan, a gate or a gate's outcome to it, and the `store.read` capability and `centurion.store-read@1` activity that read the CLI's rows | Built (2026-12-09), proposed in [ADR-0093](adr/0093-centurions-store-and-the-plan-table.md) and [ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md); tested offline: a write, a retry after a failure past the commit, a replay, a conflict, a scoped read, a replayed read and the refusals. The gate and steering commands do not use the new tables yet. `centurion plan show` reads a revision back from the store alone. The delivery conductor records each plan revision through the activity before its `plan` gate. | [Centurion's store](#centurions-store) |
 | The delivery chain: the module `centurion.delivery`, the stage bundles spec, plan, build, review, decide and the conductor with its gates | Built (2026-12-09), proposed in [ADR-0091](adr/0091-the-delivery-chain.md); tested offline end to end with the fake claude: the happy path, rework to the build and to the plan, escalation by rounds, budget and attempts, rejected gates, steering and `serve`. One live run reached the `pr` gate at 0.57 USD (ADR-0091 section 7); it also found a defect the offline tests missed, left for its own Red-test commit: a denied read tool fails a review call as `blocked`. | [The delivery chain](#the-delivery-chain) |
 | Model calls: content-block format, and Claude and Codex as Lua activities | Planned; proposed | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [construction plan](substrate-roadmap.md) |
 | Backends: headless Claude Code, headless Codex, replay, Anthropic API | Headless Claude Code built as the agent activity ([ADR-0085](adr/0085-the-agent-activity.md)); Codex, replay and the Anthropic API planned | [ADR-0059](adr/0059-model-calls-as-lua-activities-and-content-blocks.md) (proposed), [ADR-0085](adr/0085-the-agent-activity.md) (accepted). Vendor agents never run through `process.exec` ([ADR-0060](adr/0060-process-execution-and-clock-capabilities-and-replay.md)) |
@@ -522,8 +522,16 @@ tables are in [architecture](architecture.md#centurions-store).
   is idempotent and the capability defaults to `run_again`.
 - **Input** `{"record": "plan", "key": "1", "value": {...}}`, closed keys. The
   engine sees a record kind, a key and an opaque value. `record` is a closed
-  list, today `plan`; each later kind needs its own ADR and table. For `plan` the
-  key is the revision (digits, no leading zero) and the value is
+  list: `plan`, `gate` and `gate_settlement`; each later kind needs its own ADR
+  and table. `gate_answer`, `steering_note` and `workspace_snapshot` are known
+  kinds that a workflow never writes (the CLI and the workspace capability do), so
+  a call naming one fails `record_not_writable`, and no `store.put` grant can name
+  one. For `gate` the key is the gate key (`phase-N.gate-M`, numbers of up to 6
+  digits) and the value is `{name, summary, answers: [...]}` (the name 1 to 64 of
+  `a-z0-9._-`; a summary of 1 to 16 KiB; 1 to 8 decisions, each 1 to 32 of
+  `a-z0-9_-`); for `gate_settlement` the key is the same gate key and the value
+  `{decision}` or `{decision, answer_id}`, written for a gate that is recorded. For
+  `plan` the key is the revision (digits, no leading zero) and the value is
   `{summary, steps: [{id, title, commit, instructions, paths, checks: [{name,
   argv}]}]}` with the bounds of the delivery plan (1 to 12 steps; the store holds
   at most 49,152 bytes of it). The call's value is limited to 256 KiB before it is
@@ -536,7 +544,8 @@ tables are in [architecture](architecture.md#centurions-store).
   is `record_conflict`, which is not retryable. The effect log keeps the same
   object as the call's record.
 - **Grant.** A bundle declares `store.put` with exactly
-  `{"records": ["plan"]}`: a non-empty list of kinds, none twice, refused at the
+  `{"records": ["plan", ...]}`: a non-empty list of the kinds a workflow writes,
+  none twice, refused at the
   start with `grant_refused` otherwise. Admission is the same provenance rule as
   `agent.run`: only an installed bundle, else `store_admission_refused`. A call
   for a kind outside the grant is `record_not_granted`. A run without the grant
@@ -562,6 +571,44 @@ tables are in [architecture](architecture.md#centurions-store).
   database, and under a daemon exits 2 with "restart centurion serve" when the
   store is not at this version. Tests: `src/store/store.t.cpp` and
   `src/cmds/centurion/store_access.t.cpp`.
+
+### Reading the store from a workflow
+
+`centurion.store-read@1` is a Lua activity over the read-only `store.read` v1
+capability ([ADR-0094](adr/0094-gates-answers-and-steering-in-the-store.md)
+section 2, proposed). It reads rows the CLI wrote, which a workflow cannot write
+(`gate_answer`, `steering_note`), and it writes nothing.
+
+- **Input** `{"record": "gate_answer", "keys": [...]}`, closed keys, 1 to 32
+  distinct keys of 1 to 192 bytes. `record` is `gate_answer` or `steering_note`; any
+  other name is `invalid_input`. A gate answer's key is the gate key, a slash and
+  the answer id (`phase-1.gate-1/<answer id>`); a note's key is its note id.
+- **Result** `{record, run_id, items: [{key, sha256, value}], missing: [...]}`,
+  the items in the order of the keys. A gate answer's value is `{gate_key,
+  interaction_id, decision, reason, by, answered_at_ms}` and a note's `{note, by,
+  sent_at_ms}`. The result lands in the run's history as a by-product; the store is
+  the record.
+- **Scope.** The caller's root run. A gate answer is found only under a gate the
+  calling run itself opened, and a steering note only when its target is the
+  calling run. A row outside the scope is in `missing`, as is one that does not
+  exist, so a run cannot probe another. A store that does not exist, or that an
+  older Centurion left without the table, has nothing recorded: every key is
+  missing, and nothing is created or migrated.
+- **Grant.** `{"capability": "store.read", "limits": {"records": [...]}}`, the same
+  closed shape as `store.put`, naming `gate_answer` and `steering_note` only. A
+  call for a kind outside it is `record_not_granted`; code that is not an
+  installed bundle's, `store_admission_refused`. The default is `run_again`: a read
+  repeats safely, and a replayed or resumed run does not read again.
+- **Failures.** `store_mismatch` for a store of another engine database (a workflow
+  acts on what it reads, so unlike a command it does not read it with a warning);
+  `store_unavailable` for no store configured, one a newer Centurion wrote (not
+  retried), or a read that failed.
+- **Tests.** `src/host/store_read_capability.t.cpp`: both kinds read back, the order
+  of the keys, every scope (another root, another run of the tree, another
+  target), a store that is absent or older (left as it is), a store of another
+  engine database, version skew, every refusal of origin, grant and input, 32
+  keys, a run that reads what the CLI wrote under its own identifier with a replay
+  and a restart that do not read again, and a run without the grant.
 
 ### Plan show
 

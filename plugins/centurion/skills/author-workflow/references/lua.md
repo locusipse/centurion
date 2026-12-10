@@ -411,6 +411,37 @@ local approved = wf.gate("build", "Review the change before the merge step")
   wrote lands in the effect log. Replay returns the recorded snapshot and reads
   nothing.
 
+### Reading what the CLI recorded
+
+`centurion.store-read@1` reads rows of Centurion's own store that a workflow
+cannot write: a gate's answers and steering notes
+([ADR-0094](../../../../../docs/adr/0094-gates-answers-and-steering-in-the-store.md)
+section 2, proposed). `wf.gate` and `wf.steering` will use it; a bundle that calls
+it directly declares the grant
+
+```json
+{ "capability": "store.read", "limits": { "records": ["gate_answer", "steering_note"] } }
+```
+
+```lua
+local body = workflow.activity("phase-1.gate-1.answer", "centurion.store-read@1",
+  json.encode({ record = "gate_answer", keys = { "phase-1.gate-1/" .. answer_id } }))
+local read = json.decode(body)  -- {record, run_id, items = {{key, sha256, value}}, missing = {...}}
+```
+
+- **Keys.** 1 to 32 distinct keys. A gate answer's key is the gate key, a slash
+  and the answer id; a steering note's key is its note id.
+- **Scope.** Your own root run's rows only. A gate answer is found only under a gate
+  that run itself opened, and a note only when it is addressed to that run. Anything
+  else, and anything that does not exist, is in `missing`; the call does not say
+  which.
+- **It changes nothing and repeats safely.** A replayed run does not read again,
+  and the result is a by-product in the history: the store is the record. A grant
+  naming another kind, or none, is refused when the run starts.
+- **Failures** end the run unless you use `try_activity`: `store_mismatch` (the
+  store belongs to another engine database), `store_unavailable` (no store, or
+  one a newer Centurion wrote), `record_not_granted`, `invalid_input`.
+
 ## The delivery chain's module and stage bundles
 
 [`require("centurion.delivery")`](https://github.com/locusipse/centurion/blob/main/docs/adr/0091-the-delivery-chain.md)

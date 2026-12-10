@@ -23,11 +23,11 @@ constexpr auto pool_workers  = std::size_t{2};
 constexpr auto pool_capacity = std::size_t{16};
 
 constexpr auto input_schema = std::string_view{
-    R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
+    R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","required":["record","run_id","key","sha256","created"],"additionalProperties":false,"properties":{"record":{"enum":["plan"]},"run_id":{"type":"string"},"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"created":{"type":"boolean"}}})"};
+    R"({"type":"object","required":["record","run_id","key","sha256","created"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement"]},"run_id":{"type":"string"},"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"created":{"type":"boolean"}}})"};
 constexpr auto limits_schema = std::string_view{
-    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan"]}}}})"};
+    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan","gate","gate_settlement"]}}}})"};
 
 // The failures a call returns. `invalid_input` and the others are the codes a workflow sees.
 auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
@@ -37,15 +37,6 @@ auto refuse(std::string code, std::string message, bool retryable = false) -> ca
 
 auto fixed(std::string_view text) -> std::unexpected<std::string> {
   return std::unexpected{std::string{text}};
-}
-
-auto kind_of(std::string_view name) -> std::optional<record_kind> {
-  for (auto const kind : {record_kind::plan}) {
-    if (record_name(kind) == name) {
-      return kind;
-    }
-  }
-  return std::nullopt;
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +172,55 @@ auto parse_plan(json::value const& element) -> parsed {
   return content;
 }
 
+// The value of a gate: {name, summary, answers: [...]}. The bounds of each are the store's.
+auto parse_gate(json::value const& element) -> std::expected<store::gate, std::string> {
+  if (auto closed = only_keys(element, {"name", "summary", "answers"}, "value"); !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto name    = text_at(element, "name", "value");
+  auto summary = text_at(element, "summary", "value");
+  auto answers = words_at(element, "answers", "value");
+  if (!name) {
+    return std::unexpected(std::move(name.error()));
+  }
+  if (!summary) {
+    return std::unexpected(std::move(summary.error()));
+  }
+  if (!answers) {
+    return std::unexpected(std::move(answers.error()));
+  }
+  return store::gate{.name_ = std::move(*name), .summary_ = std::move(*summary), .answers_ = std::move(*answers)};
+}
+
+// The value of a gate's outcome: {decision} or {decision, answer_id}.
+auto parse_settlement(json::value const& element) -> std::expected<store::gate_settlement, std::string> {
+  auto const object = element.get_object();
+  if (!object || object->size() < 1 || object->size() > 2) {
+    return std::unexpected("value must be an object with decision, and answer_id when there is one");
+  }
+  for (auto const member : *object) {
+    if (member.key_ != "decision" && member.key_ != "answer_id") {
+      return std::unexpected("value has an unknown key");
+    }
+  }
+  auto decision = text_at(element, "decision", "value");
+  if (!decision) {
+    return std::unexpected(std::move(decision.error()));
+  }
+  auto settlement = store::gate_settlement{.answer_id_ = std::nullopt, .decision_ = std::move(*decision)};
+  if (object->size() == 2) {
+    auto answer = text_at(element, "answer_id", "value");
+    if (!answer) {
+      return std::unexpected(std::move(answer.error()));
+    }
+    settlement.answer_id_ = std::move(*answer);
+  }
+  return settlement;
+}
+
+/// What one call writes: the parsed value of its kind.
+using record_value = std::variant<store::plan, store::gate, store::gate_settlement>;
+
 // A plan's key is its revision: digits, no leading zero, at most nine of them.
 auto revision_of(std::string_view key) -> std::optional<std::int64_t> {
   if (key.empty() || key.size() > 9 || key.front() == '0' ||
@@ -243,7 +283,7 @@ class store_put_capability final : public cap::capability {
 
   // One write on a connection of its own: open (creating and migrating), write in one transaction, commit, close.
   auto write(record_kind kind, std::string_view run_id, std::string_view writer_run_id, std::string_view key,
-             store::plan const& value) -> cap::call_outcome {
+             record_value const& value) -> cap::call_outcome {
     if (_settings.identity_.empty()) {
       return refuse("store_unavailable", "the host names no engine database for the store");
     }
@@ -260,11 +300,23 @@ class store_put_capability final : public cap::capability {
         return refuse("store_unavailable", std::string{opened.error().message()}, true);
       }
     }
-    auto const revision = revision_of(key);
-    if (!revision) {
-      return refuse("invalid_input", "key must be the revision: digits, no leading zero");
-    }
-    auto put = store::put_plan(*opened, run_id, writer_run_id, *revision, value);
+    auto put = std::visit(
+        [&](auto const& content) -> std::expected<store::put_result, store::error> {
+          using content_type = std::decay_t<decltype(content)>;
+          if constexpr (std::is_same_v<content_type, store::plan>) {
+            auto const revision = revision_of(key);
+            if (!revision) {
+              return std::unexpected(
+                  store::error(store::error_code::invalid_input, "key must be the revision: digits, no leading zero"));
+            }
+            return store::put_plan(*opened, run_id, writer_run_id, *revision, content);
+          } else if constexpr (std::is_same_v<content_type, store::gate>) {
+            return store::put_gate(*opened, run_id, writer_run_id, key, content);
+          } else {
+            return store::put_gate_settlement(*opened, run_id, writer_run_id, key, content);
+          }
+        },
+        value);
     if (!put) {
       switch (put.error().code()) {
       case store::error_code::record_conflict:
@@ -326,9 +378,13 @@ public:
     if (!name || !key || !body || key->empty() || key->size() > 64) {
       co_return refuse("invalid_input", "record and key must be strings, and value an object");
     }
-    auto const kind = kind_of(*name);
+    auto const kind = record_kind_named(*name);
     if (!kind) {
       co_return refuse("invalid_input", "record is not a kind the store keeps");
+    }
+    if (!workflow_writes(*kind)) {
+      // The CLI writes answers and notes, and the workspace capability writes snapshots, so a workflow cannot forge one.
+      co_return refuse("record_not_writable", "a workflow does not write this kind of record");
     }
     if (!std::ranges::contains(granted->records_, *kind)) {
       co_return refuse("record_not_granted", "the grant does not allow this kind of record");
@@ -338,30 +394,62 @@ public:
       co_return refuse("invalid_input", std::format("value must be an object of at most {} bytes", max_value_bytes));
     }
 
-    // One branch per kind; each later kind has its own parser and table.
+    // One branch per kind; each has its own parser and table.
+    auto content = std::expected<record_value, std::string>{};
     switch (*kind) {
     case record_kind::plan: {
-      auto content = parse_plan(*body);
-      if (!content) {
-        co_return refuse("invalid_input", std::move(content.error()));
+      auto parsed_plan = parse_plan(*body);
+      if (!parsed_plan) {
+        co_return refuse("invalid_input", std::move(parsed_plan.error()));
       }
-      if (auto valid = store::validate(*content); !valid) {
+      if (auto valid = store::validate(*parsed_plan); !valid) {
         co_return refuse("invalid_input", std::string{valid.error().message()});
       }
       if (!revision_of(*key)) {
         co_return refuse("invalid_input", "key must be the revision: digits, no leading zero");
       }
-      if (!_settings.file_) {
-        co_return refuse("store_unavailable", "no store is configured");
-      }
-      if (_settings.probe_) {
-        _settings.probe_->puts_.fetch_add(1);
-      }
-      co_await async::resume_on(pool());
-      co_return write(*kind, context.root_run_id_, context.run_id_, *key, *content);
+      content = record_value{std::move(*parsed_plan)};
+      break;
     }
+    case record_kind::gate: {
+      auto parsed_gate = parse_gate(*body);
+      if (!parsed_gate) {
+        co_return refuse("invalid_input", std::move(parsed_gate.error()));
+      }
+      if (auto valid = store::validate(*parsed_gate); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      if (auto valid = store::validate_gate_key(*key); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      content = record_value{std::move(*parsed_gate)};
+      break;
     }
-    co_return refuse("invalid_input", "record is not a kind the store keeps");
+    case record_kind::gate_settlement: {
+      auto parsed_settlement = parse_settlement(*body);
+      if (!parsed_settlement) {
+        co_return refuse("invalid_input", std::move(parsed_settlement.error()));
+      }
+      if (auto valid = store::validate(*parsed_settlement); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      if (auto valid = store::validate_gate_key(*key); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      content = record_value{std::move(*parsed_settlement)};
+      break;
+    }
+    default:
+      co_return refuse("record_not_writable", "a workflow does not write this kind of record");
+    }
+    if (!_settings.file_) {
+      co_return refuse("store_unavailable", "no store is configured");
+    }
+    if (_settings.probe_) {
+      _settings.probe_->puts_.fetch_add(1);
+    }
+    co_await async::resume_on(pool());
+    co_return write(*kind, context.root_run_id_, context.run_id_, *key, *content);
   }
 };
 
@@ -372,8 +460,36 @@ auto record_name(record_kind kind) -> std::string_view {
   switch (kind) {
   case record_kind::plan:
     return "plan";
+  case record_kind::gate:
+    return "gate";
+  case record_kind::gate_settlement:
+    return "gate_settlement";
+  case record_kind::gate_answer:
+    return "gate_answer";
+  case record_kind::steering_note:
+    return "steering_note";
+  case record_kind::workspace_snapshot:
+    return "workspace_snapshot";
   }
   return {};
+}
+
+auto record_kind_named(std::string_view name) -> std::optional<record_kind> {
+  for (auto const kind : {record_kind::plan, record_kind::gate, record_kind::gate_settlement, record_kind::gate_answer,
+                          record_kind::steering_note, record_kind::workspace_snapshot}) {
+    if (record_name(kind) == name) {
+      return kind;
+    }
+  }
+  return std::nullopt;
+}
+
+auto workflow_writes(record_kind kind) -> bool {
+  return kind == record_kind::plan || kind == record_kind::gate || kind == record_kind::gate_settlement;
+}
+
+auto workflow_reads(record_kind kind) -> bool {
+  return kind == record_kind::gate_answer || kind == record_kind::steering_note;
 }
 
 auto input_schema_json() -> std::string_view {
@@ -396,6 +512,10 @@ auto limits_schema_sha256() -> std::string {
 }
 
 auto validate_limits(std::string_view limits_json) -> std::expected<limits, std::string> {
+  return validate_limits_for(limits_json, workflow_writes);
+}
+
+auto validate_limits_for(std::string_view limits_json, bool (*allowed)(record_kind)) -> std::expected<limits, std::string> {
   if (limits_json.empty() || limits_json.size() > 1'024) {
     return fixed("limits are empty or too large");
   }
@@ -420,9 +540,9 @@ auto validate_limits(std::string_view limits_json) -> std::expected<limits, std:
   auto granted = limits{};
   for (auto const item : *list) {
     auto const name = item.get<std::string_view>();
-    auto const kind = name ? kind_of(*name) : std::nullopt;
-    if (!kind) {
-      return fixed("records must name kinds the store keeps");
+    auto const kind = name ? record_kind_named(*name) : std::nullopt;
+    if (!kind || !allowed(*kind)) {
+      return fixed("records must name kinds this capability serves");
     }
     if (std::ranges::contains(granted.records_, *kind)) {
       return fixed("records must not repeat a kind");

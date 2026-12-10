@@ -274,6 +274,10 @@ export struct stored_steering_note {
 /// @param value The gate.
 /// @return Success, or `invalid_input` naming the first problem.
 export [[nodiscard]] auto validate(gate const& value) -> std::expected<void, error>;
+/// Checks a gate's outcome: its decision and, when there is one, the answer's identifier.
+/// @param value The settlement.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(gate_settlement const& value) -> std::expected<void, error>;
 /// Checks a gate key: `phase-N.gate-M`, N and M whole numbers of up to 6 digits.
 /// @param key The key.
 /// @return Success, or `invalid_input`.

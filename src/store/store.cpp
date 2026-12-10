@@ -894,6 +894,18 @@ auto validate(gate const& value) -> std::expected<void, error> {
   return {};
 }
 
+auto validate(gate_settlement const& value) -> std::expected<void, error> {
+  if (auto problem = id_problem(value.decision_)) {
+    return invalid(std::format("decision {}", *problem));
+  }
+  if (value.answer_id_) {
+    if (auto problem = token_problem(*value.answer_id_, max_identifier_bytes)) {
+      return invalid(std::format("answer id {}", *problem));
+    }
+  }
+  return {};
+}
+
 auto validate_gate_key(std::string_view key) -> std::expected<void, error> {
   if (auto problem = gate_key_problem(key)) {
     return invalid(std::format("gate key {}", *problem));
@@ -1191,13 +1203,8 @@ auto put_gate_settlement(database& target, std::string_view run_id, std::string_
   if (auto checked = check_gate_identity(run_id, gate_run_id, gate_key); !checked) {
     return std::unexpected(std::move(checked.error()));
   }
-  if (auto problem = id_problem(value.decision_)) {
-    return invalid(std::format("decision {}", *problem));
-  }
-  if (value.answer_id_) {
-    if (auto problem = token_problem(*value.answer_id_, max_identifier_bytes)) {
-      return invalid(std::format("answer id {}", *problem));
-    }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
   }
   auto const connection = handle_of(target);
   if (!connection) {

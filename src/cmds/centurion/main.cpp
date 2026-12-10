@@ -33,6 +33,11 @@ auto main(int argc, char** argv) -> int {
     std::cerr << "error: " << added.error().message() << '\n';
     return 1;
   }
+  // Delivery chain piece e (ADR-0094 section 2): `centurion.store-read@1`, which reads what the CLI recorded for a run.
+  if (auto added = centurion::host::add_store_read_activity(**extensions); !added) {
+    std::cerr << "error: " << added.error().message() << '\n';
+    return 1;
+  }
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the
   // three name one directory (ADR-0091 section 1).
   auto const agent = centurion::host::agent_run::options{};

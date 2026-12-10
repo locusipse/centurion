@@ -199,8 +199,8 @@ auto stored(fs::path const& file, std::string_view run_id, std::optional<std::in
 }
 
 /// Plan rows times 1000 plus step rows, in the file.
-auto plan_rows(fs::path const& file) -> std::int64_t {
-  auto reader = store::open_writer(file, engine_identity(file));
+auto plan_rows(fs::path const& file, std::optional<std::string_view> identity = std::nullopt) -> std::int64_t {
+  auto reader = store::open_writer(file, identity ? std::string{*identity} : engine_identity(file));
   REQUIRE(reader.has_value());
   auto query = centurion::engine::store::sqlite::statement{};
   REQUIRE(query.prepare(reader->native_handle(), "SELECT (SELECT count(*) FROM plans) * 1000 + (SELECT count(*) FROM plan_steps)")
@@ -543,4 +543,221 @@ TEST_CASE("the store activity is registered, authorized and refused a second tim
   // A retry calls it again, which is safe because the same record again changes nothing.
   CHECK((*found)->descriptor().default_ == cap::call_default::run_again);
   CHECK((*found)->descriptor().version_ == 1);
+}
+
+namespace {
+
+/// The JSON text of a gate value.
+auto gate_value(std::string_view summary = "Review the change before the merge step.") -> std::string {
+  return std::format(R"({{"name":"review","summary":"{}","answers":["approve","reject"]}})", summary);
+}
+
+/// The JSON text of a gate settlement value.
+auto settlement_value(std::string_view decision = "approve", std::optional<std::string_view> answer = std::nullopt)
+    -> std::string {
+  return answer ? std::format(R"({{"decision":"{}","answer_id":"{}"}})", decision, *answer)
+                : std::format(R"({{"decision":"{}"}})", decision);
+}
+
+auto flag(json::document const& document, std::string_view pointer) -> bool {
+  return document.root().at_pointer(pointer).and_then([](json::value v) { return v.get<bool>(); }).value_or(false);
+}
+
+/// The gate and its settlement as the store holds them, found by the root run and the run that wrote them.
+struct stored_gate_state {
+  std::optional<store::stored_gate>            gate_;
+  std::optional<store::stored_gate_settlement> settlement_;
+};
+
+auto stored_gate(fs::path const& file, std::string_view run_id, std::string_view key) -> stored_gate_state {
+  auto reader = store::open_reader(file, engine_identity(file));
+  REQUIRE(reader.has_value());
+  auto state = stored_gate_state{};
+  if (!*reader) {
+    return state;
+  }
+  auto gate = store::get_gate((*reader)->connection_, run_id, run_id, key);
+  REQUIRE(gate.has_value());
+  state.gate_     = std::move(*gate);
+  auto settlement = store::get_gate_settlement((*reader)->connection_, run_id, run_id, key);
+  REQUIRE(settlement.has_value());
+  state.settlement_ = std::move(*settlement);
+  return state;
+}
+
+} // namespace
+
+TEST_CASE("a granted bundle records a gate and then its settlement under its own keys", "[host][store][gate]") {
+  auto       test = bench{};
+  auto const run  = test.run(calls_input({put_input(gate_value(), "phase-1.gate-1", "gate"),
+                                          put_input(settlement_value("reject"), "phase-1.gate-1", "gate_settlement")}));
+  INFO(run.error_json_.value_or("") << run.result_json_.value_or(""));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+
+  auto const result = parse(*run.result_json_);
+  CHECK(text_at(result, "/replies/0/record") == "gate");
+  CHECK(text_at(result, "/replies/0/key") == "phase-1.gate-1");
+  CHECK(flag(result, "/replies/0/created"));
+  CHECK(text_at(result, "/replies/1/record") == "gate_settlement");
+  CHECK(flag(result, "/replies/1/created"));
+
+  auto const state = stored_gate(test.store_file(), run.id_, "phase-1.gate-1");
+  REQUIRE(state.gate_.has_value());
+  CHECK(state.gate_->content_.name_ == "review");
+  CHECK(state.gate_->content_.summary_ == "Review the change before the merge step.");
+  CHECK(state.gate_->content_.answers_ == std::vector<std::string>{"approve", "reject"});
+  CHECK(state.gate_->sha256_ == text_at(result, "/replies/0/sha256"));
+  REQUIRE(state.settlement_.has_value());
+  CHECK(state.settlement_->content_.decision_ == "reject");
+  CHECK_FALSE(state.settlement_->content_.answer_id_.has_value());
+  CHECK(state.settlement_->sha256_ == text_at(result, "/replies/1/sha256"));
+}
+
+TEST_CASE("a settlement names the answer the engine's answer pointed at", "[host][store][gate]") {
+  auto       test = bench{};
+  auto const run =
+      test.run(calls_input({put_input(gate_value(), "phase-1.gate-1", "gate"),
+                            put_input(settlement_value("approve", "answer-1"), "phase-1.gate-1", "gate_settlement")}));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+  auto const state = stored_gate(test.store_file(), run.id_, "phase-1.gate-1");
+  REQUIRE(state.settlement_.has_value());
+  CHECK(state.settlement_->content_.answer_id_ == std::optional<std::string>{"answer-1"});
+}
+
+TEST_CASE("a gate and a settlement repeat as no-ops, and other content is a conflict", "[host][store][gate]") {
+  auto       test = bench{};
+  auto const run =
+      test.run(calls_input({put_input(gate_value(), "phase-1.gate-1", "gate"), put_input(gate_value(), "phase-1.gate-1", "gate"),
+                            put_input(gate_value("Another summary."), "phase-1.gate-1", "gate"),
+                            put_input(settlement_value("approve"), "phase-1.gate-1", "gate_settlement"),
+                            put_input(settlement_value("approve"), "phase-1.gate-1", "gate_settlement"),
+                            put_input(settlement_value("reject"), "phase-1.gate-1", "gate_settlement")}));
+  INFO(run.error_json_.value_or("") << run.result_json_.value_or(""));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+  auto const result = parse(*run.result_json_);
+  CHECK(flag(result, "/replies/0/created"));
+  CHECK_FALSE(flag(result, "/replies/1/created"));
+  CHECK(flag(result, "/replies/2/failed"));
+  CHECK(text_at(result, "/replies/2/error").contains("record_conflict"));
+  CHECK(flag(result, "/replies/3/created"));
+  CHECK_FALSE(flag(result, "/replies/4/created"));
+  CHECK(flag(result, "/replies/5/failed"));
+  CHECK(text_at(result, "/replies/5/error").contains("record_conflict"));
+  // The conflicting writes left the first rows as they were.
+  auto const state = stored_gate(test.store_file(), run.id_, "phase-1.gate-1");
+  REQUIRE((state.gate_ && state.settlement_));
+  CHECK(state.gate_->content_.summary_ == "Review the change before the merge step.");
+  CHECK(state.settlement_->content_.decision_ == "approve");
+}
+
+TEST_CASE("a settlement for a gate that was never recorded is refused", "[host][store][gate]") {
+  auto       test = bench{};
+  auto const run  = test.run(calls_input({put_input(settlement_value("approve"), "phase-1.gate-1", "gate_settlement")}));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+  auto const result = parse(*run.result_json_);
+  CHECK(flag(result, "/replies/0/failed"));
+  CHECK(text_at(result, "/replies/0/error").contains("invalid_input"));
+}
+
+TEST_CASE("a workflow cannot write an answer, a note or a snapshot, whatever it is granted", "[host][store][gate]") {
+  auto const space = directory{};
+  auto const file  = space.path("store.db");
+  auto const probe = std::make_shared<sc::probe>();
+  auto       store = sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = probe});
+  auto const code  = [&](cap::call_outcome const& outcome) {
+    REQUIRE_FALSE(outcome.has_value());
+    return outcome.error().code_;
+  };
+  auto const everything = R"({"records":["plan","gate","gate_settlement"]})";
+  for (auto const* kind : {"gate_answer", "steering_note", "workspace_snapshot"}) {
+    CAPTURE(kind);
+    CHECK(code(invoke(*store, put_input(R"({"decision":"approve"})", "phase-1.gate-1", kind), everything)) ==
+          "record_not_writable");
+    // A grant cannot name them either.
+    auto const grant = std::format(R"({{"records":["{}"]}})", kind);
+    CHECK(code(invoke(*store, put_input(R"({"decision":"approve"})", "phase-1.gate-1", kind), grant)) ==
+          "store_admission_refused");
+  }
+  CHECK(probe->puts_.load() == 0);
+  CHECK_FALSE(fs::exists(file));
+}
+
+TEST_CASE("a gate or a settlement that breaks its shape or its key is refused and nothing is written", "[host][store][gate]") {
+  auto const space = directory{};
+  auto const file  = space.path("store.db");
+  auto const probe = std::make_shared<sc::probe>();
+  auto       store = sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = probe});
+  auto const grant = R"({"records":["plan","gate","gate_settlement"]})";
+  auto const code  = [&](std::string_view input) {
+    auto const outcome = invoke(*store, input, grant);
+    REQUIRE_FALSE(outcome.has_value());
+    return outcome.error().code_;
+  };
+  SECTION("a gate value") {
+    CHECK(code(put_input(R"({"name":"review","summary":"s"})", "phase-1.gate-1", "gate")) == "invalid_input");
+    CHECK(code(put_input(R"({"name":"review","summary":"s","answers":["approve"],"extra":1})", "phase-1.gate-1", "gate")) ==
+          "invalid_input");
+    CHECK(code(put_input(R"({"name":"Review","summary":"s","answers":["approve"]})", "phase-1.gate-1", "gate")) ==
+          "invalid_input");
+    CHECK(code(put_input(R"({"name":"review","summary":"","answers":["approve"]})", "phase-1.gate-1", "gate")) ==
+          "invalid_input");
+    CHECK(code(put_input(R"({"name":"review","summary":"s","answers":[]})", "phase-1.gate-1", "gate")) == "invalid_input");
+    CHECK(code(put_input(R"({"name":"review","summary":"s","answers":["a","a"]})", "phase-1.gate-1", "gate")) == "invalid_input");
+    CHECK(code(put_input(R"({"name":"review","summary":"s","answers":[1]})", "phase-1.gate-1", "gate")) == "invalid_input");
+  }
+  SECTION("a settlement value") {
+    CHECK(code(put_input("{}", "phase-1.gate-1", "gate_settlement")) == "invalid_input");
+    CHECK(code(put_input(R"({"decision":"approve","extra":1})", "phase-1.gate-1", "gate_settlement")) == "invalid_input");
+    CHECK(code(put_input(R"({"decision":"Approve"})", "phase-1.gate-1", "gate_settlement")) == "invalid_input");
+    CHECK(code(put_input(R"({"decision":"approve","answer_id":7})", "phase-1.gate-1", "gate_settlement")) == "invalid_input");
+    CHECK(code(put_input(R"({"answer_id":"a"})", "phase-1.gate-1", "gate_settlement")) == "invalid_input");
+  }
+  SECTION("a key that is not a gate key") {
+    for (auto const* key :
+         {"1", "gate-1", "phase-1", "phase-.gate-1", "phase-1.gate-", "phase-1.gate-1x", "phase-1234567.gate-1"}) {
+      CAPTURE(key);
+      CHECK(code(put_input(gate_value(), key, "gate")) == "invalid_input");
+      CHECK(code(put_input(settlement_value(), key, "gate_settlement")) == "invalid_input");
+    }
+  }
+  CHECK(probe->puts_.load() == 0);
+  CHECK_FALSE(fs::exists(file));
+}
+
+TEST_CASE("the regular Centurion runtime checks store.put's kinds and store.read's limits", "[host][store]") {
+  auto const options = host::runtime_options(":memory:", nullptr);
+  REQUIRE(options.grant_policy_);
+  auto const put = [](std::string limits) {
+    return std::array{engine::store::capability_grant{.capability_ = "store.put", .limits_json_ = std::move(limits)}};
+  };
+  auto const read = [](std::string limits) {
+    return std::array{engine::store::capability_grant{.capability_ = "store.read", .limits_json_ = std::move(limits)}};
+  };
+  CHECK(options.grant_policy_("local", put(R"({"records":["plan","gate","gate_settlement"]})")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", put(R"({"records":["gate_answer"]})")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", put(R"({"records":["steering_note"]})")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", put(R"({"records":["workspace_snapshot"]})")).has_value());
+
+  CHECK(options.grant_policy_("local", read(R"({"records":["gate_answer"]})")).has_value());
+  CHECK(options.grant_policy_("local", read(R"({"records":["gate_answer","steering_note"]})")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", read(R"({"records":["plan"]})")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", read(R"({"records":["gate"]})")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", read("{}")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", read(R"({"records":[]})")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", read(R"({"records":["steering_note","steering_note"]})")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", read(R"({"records":["steering_note"],"extra":1})")).has_value());
+}
+
+TEST_CASE("a store that belongs to another engine database refuses a host's write", "[host][store][gate]") {
+  auto test = bench{};
+  {
+    auto other = store::open_writer(test.store_file(), "/somewhere/else/centurion.db");
+    REQUIRE(other.has_value());
+  }
+  auto const run = test.run(calls_input({put_input(plan_value())}));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+  auto const result = parse(*run.result_json_);
+  CHECK(flag(result, "/replies/0/failed"));
+  CHECK(text_at(result, "/replies/0/error").contains("store_mismatch"));
+  CHECK(plan_rows(test.store_file(), "/somewhere/else/centurion.db") == 0);
 }
