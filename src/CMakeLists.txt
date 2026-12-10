@@ -7,4 +7,6 @@ add_subdirectory(host)
 
 add_subdirectory(process)
 
+add_subdirectory(store)
+
 add_subdirectory(cmds/centurion)

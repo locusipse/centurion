@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "name": "store-put-wait",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": true,
+    "required": {
+      "call": "string"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "grants": [
+    {
+      "capability": "store.put",
+      "limits": {
+        "records": ["plan"]
+      }
+    }
+  ]
+}

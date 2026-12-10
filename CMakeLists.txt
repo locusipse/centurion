@@ -74,6 +74,16 @@ if(BUILD_TESTING)
            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
   set_tests_properties(centurion.docs.adr-ratification centurion.docs.adr-ratification.self-test
                        PROPERTIES LABELS "docs")
+
+  # The engine boundary (ADR-0084, ADR-0094): the store, the registrations the engine sees and the commands keep the
+  # application's data and words out of the engine. The self-test plants each violation.
+  add_test(NAME centurion.docs.boundary
+           COMMAND python3 "${PROJECT_SOURCE_DIR}/scripts/check-boundary.py" --root "${PROJECT_SOURCE_DIR}"
+           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+  add_test(NAME centurion.docs.boundary.self-test
+           COMMAND python3 "${PROJECT_SOURCE_DIR}/scripts/test-boundary.py"
+           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+  set_tests_properties(centurion.docs.boundary centurion.docs.boundary.self-test PROPERTIES LABELS "docs")
 endif()
 
 centurion_check_architecture()

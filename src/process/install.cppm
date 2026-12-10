@@ -1,6 +1,6 @@
 /// @file
-/// @brief Registers Centurion's process capabilities and the `centurion.check@1` activity on a runtime's options
-/// (ADR-0087).
+/// @brief Registers Centurion's process capabilities and the `centurion.check@1` and `centurion.commit@1` activities on a
+/// runtime's options (ADR-0087, ADR-0091).
 ///
 /// One call adds everything piece b contributes to a process: the Lua activity over `process.exec`, the `process.exec`
 /// and `clock` capabilities, and the check of their grants at root start. It adds to what the options already hold and
@@ -10,6 +10,7 @@ export module centurion.process.install;
 import std;
 import centurion.engine.extension;
 import centurion.engine.runtime;
+import centurion.process.exec;
 
 namespace centurion::process {
 
@@ -27,13 +28,26 @@ export [[nodiscard]] auto check_input_schema_digest() -> std::string;
 /// @return Lowercase hexadecimal SHA-256.
 export [[nodiscard]] auto check_result_schema_digest() -> std::string;
 
-/// Registers and authorizes `centurion.check@1` on @p registry, appends the `process.exec` and `clock` capabilities to
-/// `options.capabilities_`, and wraps `options.grant_policy_` so that the previous policy runs first and then every
-/// `process.exec` and `clock` grant is checked.
+/// The qualified name of the commit activity (ADR-0091 section 3).
+export inline constexpr std::string_view commit_activity = "centurion.commit@1";
+
+/// The digest of `centurion.commit@1`'s input schema. A change to it is a new activity version.
+/// @return Lowercase hexadecimal SHA-256.
+export [[nodiscard]] auto commit_input_schema_digest() -> std::string;
+
+/// The digest of `centurion.commit@1`'s result schema. A change to it is a new activity version.
+/// @return Lowercase hexadecimal SHA-256.
+export [[nodiscard]] auto commit_result_schema_digest() -> std::string;
+
+/// Registers and authorizes `centurion.check@1` and `centurion.commit@1` on @p registry, appends the `process.exec` and `clock`
+/// capabilities to `options.capabilities_`, and wraps `options.grant_policy_` so that the previous policy runs first and then
+/// every `process.exec` and `clock` grant is checked.
 /// @param registry The registry the options serve. It must be the registry in `options.extensions_`.
 /// @param options The runtime composition to extend.
+/// @param exec How `process.exec` is built. A runtime that evaluates runs sets `worktree_for_root_run_` (the host's
+///        `worktree_resolver`), or a grant of `worktree: {"root_run": true, ...}` fails every call (ADR-0091 section 1).
 /// @return Success, or the registry's refusal. On failure the options are unchanged.
-export [[nodiscard]] auto install(engine::extension::registry& registry, engine::runtime::runtime_options& options)
-    -> std::expected<void, engine::extension::error>;
+export [[nodiscard]] auto install(engine::extension::registry& registry, engine::runtime::runtime_options& options,
+                                  exec::options exec = {}) -> std::expected<void, engine::extension::error>;
 
 } // namespace centurion::process

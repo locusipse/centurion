@@ -4,7 +4,7 @@ PRESET ?= debug
 BUILD_DIR := build/$(PRESET)
 
 .DEFAULT_GOAL := help
-.PHONY: codex-login help configure build test test-all fmt fmt-check cpp-lint doc-lint clean
+.PHONY: codex-login help configure build test test-all fmt fmt-check cpp-lint doc-lint sql-lint clean
 
 help:
 	@printf '%s\n' \
@@ -12,11 +12,12 @@ help:
 	  '  configure  Configure the preset (re-run after changing presets or toolchains)' \
 	  '  build      Build all targets' \
 	  '  test       Build, run unit and docs tests, verify test discovery' \
-	  '  test-all   Full pre-PR gate: test + fmt-check + doc-lint' \
+	  '  test-all   Full pre-PR gate: test + fmt-check + doc-lint + sql-lint' \
 	  '  fmt        Format first-party sources in place' \
 	  '  fmt-check  Fail if first-party sources are not formatted' \
 	  '  cpp-lint   Advisory clang-tidy over first-party sources' \
 	  '  doc-lint   Doxygen documentation lint (gate)' \
+	  '  sql-lint   SQLFluff (sqlite dialect) over migrations/ (gate)' \
 	  '  codex-login  Sign in to Codex in the running Colours guest' \
 	  '  clean      Remove the preset build directory'
 
@@ -36,7 +37,7 @@ test: build
 
 # Integration suites are labelled "integration"; add their run here once the
 # first suite exists so the full gate covers them.
-test-all: test fmt-check doc-lint
+test-all: test fmt-check doc-lint sql-lint
 	scripts/test-codex-guest-login.sh
 	python3 scripts/test-attempt-output.py
 
@@ -51,6 +52,11 @@ cpp-lint: build
 
 doc-lint:
 	doxygen Doxyfile.lint
+
+SQLFLUFF ?= sqlfluff
+
+sql-lint:
+	$(SQLFLUFF) lint migrations
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -41,10 +41,12 @@ export struct env_limits {
 
 /// The limits of a `process.exec` grant, checked against the file system as they stood when they were parsed.
 export struct exec_limits {
-  std::filesystem::path     worktree_;         ///< `realpath` of the worktree: an existing directory, never a root.
-  std::vector<program>      programs_;         ///< One to `max_programs` entries.
-  env_limits                env_;              ///< The environment.
-  std::chrono::milliseconds max_deadline_;     ///< The longest a call may run.
+  std::filesystem::path     worktree_; ///< `realpath` of a static worktree: an existing directory, never a root.
+  bool                      worktree_per_root_run_{false}; ///< `{"root_run": true, "repository": ...}` (ADR-0091 section 1).
+  std::filesystem::path     repository_;   ///< With `worktree_per_root_run_`: the repository the run's worktree must belong to.
+  std::vector<program>      programs_;     ///< One to `max_programs` entries.
+  env_limits                env_;          ///< The environment.
+  std::chrono::milliseconds max_deadline_; ///< The longest a call may run.
   std::size_t               max_output_bytes_; ///< The most encoded bytes kept of each stream.
 };
 
@@ -69,6 +71,22 @@ export [[nodiscard]] auto is_vendor_agent_path(std::filesystem::path const& path
 /// @param limits The grant's limits.
 /// @return The limits with every path resolved, or why the grant is refused.
 export [[nodiscard]] auto parse_exec_limits(engine::json::value limits) -> std::expected<exec_limits, std::string>;
+
+/// Why a root run's worktree was refused: `worktree_missing` or `worktree_mismatch`. Neither is retryable.
+export struct worktree_refusal {
+  std::string code_;    ///< `worktree_missing` or `worktree_mismatch`.
+  std::string message_; ///< A fixed text that names no path.
+};
+
+/// Checks the worktree a root-run grant resolved to, as `agent.run` checks the one it creates (ADR-0091 section 1). The
+/// candidate must be a real directory (not a symlink) that is not a filesystem root; its `.git` must be a regular file
+/// that names a linked work tree's admin directory; that directory's `gitdir` file must point back at this `.git`; and its
+/// `commondir` must resolve to the git common directory of `limits.repository_`. It reads files and runs no program.
+/// @param limits Parsed limits with `worktree_per_root_run_` set.
+/// @param candidate The path the host resolved for the root run.
+/// @return The worktree's `realpath`, or `worktree_missing` (nothing there yet) or `worktree_mismatch` (not a work tree of the repository).
+export [[nodiscard]] auto verify_root_run_worktree(exec_limits const& limits, std::filesystem::path const& candidate)
+    -> std::expected<std::filesystem::path, worktree_refusal>;
 
 /// Finds the program `argv[0]` names: an exact entry, or a bare name equal to the basename of exactly one entry. It
 /// never looks in `PATH`.

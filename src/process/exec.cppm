@@ -16,6 +16,11 @@ namespace centurion::process::exec {
 export struct options {
   /// How long a group has after SIGTERM before SIGKILL. Production uses five seconds; a test may shorten it.
   std::chrono::milliseconds grace_{5000};
+  /// The worktree path of a root run, by its id, or none when this runtime cannot name one (ADR-0091 section 1). A grant
+  /// with `worktree: {"root_run": true, "repository": ...}` needs it. The path is checked on every call: it is missing
+  /// (`worktree_missing`) until the run's first agent call makes it, and a path that is not a work tree of the granted
+  /// repository is `worktree_mismatch`.
+  std::function<std::optional<std::filesystem::path>(std::string_view)> worktree_for_root_run_{};
 };
 
 /// Builds the capability, with default `once` and implementation `real`.

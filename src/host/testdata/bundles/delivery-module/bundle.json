@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "name": "delivery-module",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": true,
+    "required": {
+      "fn": "string"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ]
+}

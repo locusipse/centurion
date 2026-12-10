@@ -1,17 +1,24 @@
 // The `centurion` command tree: the engine's command families run Lua workflows that call activities on Centurion's
 // registry (ADR-0058's exit criterion), and `version` prints both versions.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <sqlite3.h>
+#include <stdlib.h>
 
 import std;
 import centurion.cmd.centurion.application;
 import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.capability;
+import centurion.engine.cli;
+import centurion.engine.commands;
 import centurion.engine.crypto;
 import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.engine.transport;
 import centurion.engine.version;
 import centurion.host;
 import centurion.host.agent_capability;
@@ -19,12 +26,14 @@ import centurion.host.agent_run;
 import centurion.host.colours_fixture;
 import centurion.host.live_terminal;
 import centurion.host.live_terminal_socket;
+import centurion.store;
 
 namespace {
 
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace files  = centurion::host::colours_fixture;
+namespace store  = centurion::store;
 
 constexpr std::string_view echo_schema = R"({"type":"object","required":["text"],"properties":{"text":{"type":"string"}}})";
 
@@ -807,6 +816,10 @@ struct agent_bench {
     REQUIRE(made.has_value());
     registry_ = std::move(*made);
     REQUIRE(centurion::host::add_agent_activity(*registry_).has_value());
+    REQUIRE(centurion::host::add_workspace_activity(*registry_).has_value());
+    REQUIRE(centurion::host::add_store_activity(*registry_).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(*registry_).has_value());
+    REQUIRE(centurion::host::add_store_document_activity(*registry_).has_value());
     base_ = centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings());
   }
 
@@ -962,6 +975,1685 @@ TEST_CASE("the agent-answer example installs and completes with the fake claude"
 #endif
 }
 
+// The review example (ADR-0088): parallel reviewers, each a child run of the library's agent-call bundle, then one
+// verify call. It installs with the child bundle and completes against the fake claude; the marker in the focus reaches
+// every reviewer prompt, and a finding's title carries the verify marker. A focus without the marker makes every
+// reviewer's outcome invalid_stdout, a value: every slot is nil and the example ends the run with wf.fail.
+TEST_CASE("the review example fans out child reviewers and verifies through the fake claude",
+          "[centurion][agent][example][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+
+  auto const example = std::filesystem::path{CENTURION_EXAMPLES} / "review";
+  auto const review  = bench.bundles_ / "review";
+  std::filesystem::create_directories(review);
+  std::filesystem::copy_file(example / "main.lua", review / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{example / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  // A second grant, so the children's narrowing to agent.run shows.
+  constexpr auto opening = std::string_view{R"("grants": [)"};
+  auto const     where   = manifest.find(opening);
+  REQUIRE(where != std::string::npos);
+  manifest.insert(where + opening.size(), R"({"capability": "clock"},)");
+  write_file(review / "bundle.json", manifest);
+
+  // The child bundle the library's parallel runs, from the authoring plugin.
+  auto const child = bench.bundles_ / "agent-call";
+  std::filesystem::create_directories(child);
+  for (auto const* file : {"bundle.json", "main.lua"}) {
+    std::filesystem::copy_file(std::filesystem::path{CENTURION_AGENT_CALL} / file, child / file);
+  }
+
+  bench.install();
+  auto const ran = bench.start("example-review", R"({"focus":"ok-findings"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/phase") == "Verify");
+  CHECK(ran.out_.contains(R"("reviewed":3)"));
+  CHECK(ran.out_.contains(R"("done":true)"));
+  // Three reviewers and one verify call, each one launch of the fake claude.
+  CHECK(launches(bench.log_) == 4);
+  // The history names the calls by deterministic keys: the phase number, the call kind and the call's sequence.
+  auto const history = bench.cli({"--json", "run", "history", text_field(doc, "/id")});
+  INFO(history.out_ << history.err_);
+  REQUIRE(history.code_ == 0);
+  CHECK(history.out_.contains(R"("command_key":"phase-1.parallel-1")"));
+  CHECK(history.out_.contains(R"("command_key":"phase-2.agent-2")"));
+
+  // The review bundle also holds a clock grant. Each child holds only the parent's agent.run grant, with its limits.
+  auto host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  auto const& store  = host->workflows();
+  auto const  parent = store.grants(text_field(doc, "/id"));
+  REQUIRE(parent.has_value());
+  CHECK(parent->size() == 2);
+  for (auto const* item : {"item-1", "item-2", "item-3"}) {
+    CAPTURE(item);
+    auto const held = store.grants(owned_child(store, text_field(doc, "/id"), "phase-1.parallel-1", item));
+    REQUIRE(held.has_value());
+    REQUIRE(held->size() == 1);
+    CHECK(held->front().capability_ == "agent.run");
+    CHECK(std::ranges::contains(*parent, held->front()));
+  }
+
+  // A focus without the marker: the reviewers' answers are unreadable, every slot is nil, and the example fails the run.
+  auto const failed = bench.start("example-review", R"({"focus":"no marker here"})");
+  INFO(failed.out_ << failed.err_);
+  auto const failed_doc = parsed(failed);
+  CHECK(text_field(failed_doc, "/status") == "failed");
+  CHECK(text_field(failed_doc, "/error/code") == "no_review_completed");
+#endif
+}
+
+// Installs the workflow-library test bundle on the bench, with its repository placeholder replaced, and the library's
+// child bundle unless @p with_child is false.
+auto install_library_test(agent_bench const& bench, bool with_child = true) -> void {
+  auto const source = std::filesystem::path{CENTURION_WORKFLOW_LIBRARY};
+  auto const test   = bench.bundles_ / "workflow-library";
+  std::filesystem::create_directories(test);
+  std::filesystem::copy_file(source / "main.lua", test / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  write_file(test / "bundle.json", manifest);
+
+  if (with_child) {
+    auto const child = bench.bundles_ / "agent-call";
+    std::filesystem::create_directories(child);
+    for (auto const* file : {"bundle.json", "main.lua"}) {
+      std::filesystem::copy_file(std::filesystem::path{CENTURION_AGENT_CALL} / file, child / file);
+    }
+  }
+  bench.install();
+}
+
+// A thunk that raises must not leave the parallel guard set (ADR-0088). The bundle catches the raise with pcall and then
+// makes an ordinary agent call. The library resets its guard and re-raises the thunk's error, so the pcall sees the
+// raise, the later call runs and the run completes.
+TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"guard-reset"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("parallel_raised":true)"));
+  CHECK(ran.out_.contains(R"("answer":"the answer")"));
+  CHECK(launches(bench.log_) == 1);
+#endif
+}
+
+// An agent outcome that is not completed is a value (ADR-0088 section 2): parallel leaves a nil slot and lists the
+// item, and the run completes. The two other items are unaffected.
+TEST_CASE("a parallel item whose outcome is not completed is a nil slot and a failure value", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"partial"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("n":3)"));
+  CHECK(ran.out_.contains(R"("compact":2)"));
+  CHECK(ran.out_.contains(R"("first":"the answer")"));
+  CHECK(ran.out_.contains(R"("second_is_nil":true)"));
+  CHECK(ran.out_.contains(R"("failures":[{"index":2,"outcome":"schema_unmet")"));
+  CHECK(launches(bench.log_) == 3);
+#endif
+}
+
+// A workflow that sums the recorded cost replays the same spend (ADR-0091 section 5): wf.agent returns the reply, and
+// wf.parallel returns what each call cost, for every outcome.
+TEST_CASE("wf.agent returns the reply and wf.parallel returns the recorded costs", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"costs"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("answer":"the answer")"));
+  CHECK(ran.out_.contains(R"("reply_outcome":"completed")"));
+  CHECK(ran.out_.contains(R"("agent_cost":0.0055)"));
+  CHECK(ran.out_.contains(R"("cost_n":2)"));
+  CHECK(ran.out_.contains(R"("cost_first":0.0055)"));
+  CHECK(ran.out_.contains(R"("cost_second":0.0055)"));
+  CHECK(ran.out_.contains(R"("failures":1)"));
+  CHECK(ran.out_.contains(R"("empty_n":0)"));
+  CHECK(ran.out_.contains(R"("empty_total":0)"));
+  CHECK(launches(bench.log_) == 3);
+#endif
+}
+
+TEST_CASE("a sequential agent call whose outcome is not completed returns nil and the reply", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"agent-value"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("answer_is_nil":true)"));
+  CHECK(ran.out_.contains(R"("outcome":"schema_unmet")"));
+  CHECK(launches(bench.log_) == 1);
+#endif
+}
+
+// A library refusal ends the run through workflow.fail: the record carries the library's code, the log so far and the
+// phase, and the fake claude is never launched.
+TEST_CASE("a library refusal fails the run with its code and the log", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const [mode, code] = GENERATE(table<std::string_view, std::string_view>({
+      {"bad-option", "invalid_options"},
+      {"agent-type", "unsupported_option"},
+      {"in-thunk", "agent_in_thunk"},
+  }));
+  CAPTURE(mode, code);
+  auto const ran = bench.start("workflow-library", R"({"mode":")" + std::string{mode} + R"("})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == code);
+  CHECK(text_field(doc, "/error/logs/0") == "before the refusal");
+  CHECK(text_field(doc, "/error/phase") == "start");
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+// label and phase are accepted, logged with the call's key, and never sent to the agent call.
+TEST_CASE("label and phase are accepted and logged", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"label-phase"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains("lone (Alpha)"));
+  CHECK(ran.out_.contains("fanned (Beta)"));
+  CHECK(launches(bench.log_) == 2);
+  auto const args = log_lines(bench.log_, "arg=");
+  CHECK_FALSE(std::ranges::contains(args, "lone"));
+  CHECK_FALSE(std::ranges::contains(args, "Alpha"));
+#endif
+}
+
+// A child that does not complete is an infrastructure failure: with the child bundle not installed the child run is
+// refused, and parallel ends the run with parallel_child_failed, naming the status.
+TEST_CASE("a parallel whose child bundle is not installed fails the run", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench, false);
+  auto const ran = bench.start("workflow-library", R"({"mode":"parallel-one"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == "parallel_child_failed");
+  CHECK(text_field(doc, "/error/status") == "refused");
+  CHECK(text_field(doc, "/error/error/code") == "not_found");
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+// The tree's 16 attempts (ADR-0088 section 5): the 17th item is refused by the engine, so the run ends with
+// parallel_child_failed whose error carries resource_exhausted, and the fake claude launched exactly 16 times. Which
+// item fails depends on scheduling, so none is asserted.
+TEST_CASE("a parallel of 17 items stops at the tree's 16 attempts", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"ceiling"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == "parallel_child_failed");
+  CHECK(text_field(doc, "/error/status") == "failed");
+  CHECK(text_field(doc, "/error/error/code") == "resource_exhausted");
+  CHECK(text_field(doc, "/error/error/ceiling") == "attempt_ceiling");
+  CHECK(launches(bench.log_) == 16);
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Gates and steering in the workflow library (ADR-0089): wf.gate, wf.steering, answered through the engine commands.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Installs the workflow-gate test bundle and the child bundle its `child` mode starts, with the repository placeholder
+// of the first replaced, and the library's own child bundle.
+auto install_gate_test(agent_bench const& bench) -> void {
+  auto const source = std::filesystem::path{CENTURION_WORKFLOW_GATE};
+  auto const test   = bench.bundles_ / "workflow-gate";
+  std::filesystem::create_directories(test);
+  std::filesystem::copy_file(source / "main.lua", test / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  write_file(test / "bundle.json", manifest);
+
+  auto const child = bench.bundles_ / "workflow-gate-child";
+  std::filesystem::create_directories(child);
+  for (auto const* file : {"bundle.json", "main.lua"}) {
+    std::filesystem::copy_file(std::filesystem::path{CENTURION_WORKFLOW_GATE_CHILD} / file, child / file);
+  }
+  bench.install();
+}
+
+struct pending_question {
+  std::string id_;
+  std::string run_id_;
+  std::string type_;
+  std::string prompt_;
+};
+
+// The pending interactions of the principal's runs, oldest first, through `interaction list --json`.
+auto pending_questions(agent_bench const& bench) -> std::vector<pending_question> {
+  auto const listed = bench.cli({"--json", "interaction", "list"});
+  INFO(listed.out_ << listed.err_);
+  REQUIRE(listed.code_ == 0);
+  auto const doc   = parsed(listed);
+  auto       found = std::vector<pending_question>{};
+  auto const array = doc.root().get_array();
+  REQUIRE(array.has_value());
+  for (auto const item : *array) {
+    auto const text = [&](std::string_view key) {
+      return item.at_key(key).and_then([](engine::json::value v) { return v.get<std::string>(); }).value_or("");
+    };
+    found.push_back({text("id"), text("run_id"), text("type"), text("prompt")});
+  }
+  return found;
+}
+
+// Answers one interaction with @p text, as `interaction answer` does, under the request key @p key.
+auto answer_question(agent_bench const& bench, std::string const& id, std::string const& text, std::string const& key = "a-1")
+    -> outcome {
+  return bench.cli({"interaction", "answer", id, text, "--key", key});
+}
+
+// Sends the steering note @p note to @p run with `centurion steer`: the note goes to the store and the run gets a signal with
+// its id (ADR-0094 section 6). Returns the note's id.
+auto send_steering(agent_bench const& bench, std::string const& run, std::string const& note, std::string const& key)
+    -> std::string {
+  auto const sent = bench.cli({"--json", "steer", run, note, "--key", key});
+  INFO(sent.out_ << sent.err_);
+  REQUIRE(sent.code_ == 0);
+  return text_field(parsed(sent), "/note_id");
+}
+
+// Sends the steering signal to @p run through `run signal` with the raw @p payload, as a client that did not use `steer` would.
+auto send_raw_steering(agent_bench const& bench, std::string const& run, std::string const& payload, std::string const& key)
+    -> void {
+  auto const sent = bench.cli({"run", "signal", run, "centurion.steer", "--payload", payload, "--key", key});
+  INFO(sent.out_ << sent.err_);
+  REQUIRE(sent.code_ == 0);
+}
+
+// Runs a run that an answer or a signal made runnable until it settles again, and shows it.
+auto settle(agent_bench const& bench, std::string const& run) -> outcome {
+  {
+    auto host = engine::runtime::runtime::open(bench.base_);
+    REQUIRE(host.has_value());
+    REQUIRE(host->recover().has_value());
+    auto const waited = host->run_until_settled(run, std::chrono::seconds{60});
+    REQUIRE(waited.has_value());
+  }
+  return bench.cli({"--json", "run", "show", run});
+}
+
+auto history_of(agent_bench const& bench, std::string const& run) -> std::string {
+  auto const history = bench.cli({"--json", "run", "history", run});
+  INFO(history.out_ << history.err_);
+  REQUIRE(history.code_ == 0);
+  return history.out_;
+}
+
+// Centurion's store beside the bench's database, opened for reading: where the gates, their answer attempts and their
+// outcomes are recorded (ADR-0094).
+auto open_gate_store(agent_bench const& bench) -> store::reader {
+  auto const& database = bench.base_.database_.path_;
+  auto const  where    = store::environment_location(database);
+  REQUIRE(where.has_value());
+  auto opened = store::open_reader(*where, store::identity_of(database));
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->has_value());
+  return std::move(**opened);
+}
+
+// Centurion's store opened for writing, as the gate command does.
+auto open_gate_writer(agent_bench const& bench) -> store::database {
+  auto const& database = bench.base_.database_.path_;
+  auto        opened   = store::open_writer(*store::environment_location(database), store::identity_of(database));
+  REQUIRE(opened.has_value());
+  return std::move(*opened);
+}
+
+// The settlement of the gate @p key opened by @p run (a root run), or none.
+auto settlement_of(agent_bench const& bench, std::string const& run, std::string const& key)
+    -> std::optional<store::stored_gate_settlement> {
+  auto reader  = open_gate_store(bench);
+  auto settled = store::get_gate_settlement(reader.connection_, run, run, key);
+  REQUIRE(settled.has_value());
+  return std::move(*settled);
+}
+
+} // namespace
+
+// A gate is one question interaction under a deterministic key. The run waits in waiting_user and holds no activity,
+// so no worker and no lease; an answer through the engine's own command resumes it, and replay makes the same calls.
+TEST_CASE("a gate waits for an answer, records one question and resumes the run on approve",
+          "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const ran = bench.start("workflow-gate", R"({"mode":"flow"})");
+  INFO(ran.out_ << ran.err_);
+  auto const waiting = parsed(ran);
+  CHECK(ran.code_ != 0);
+  CHECK(text_field(waiting, "/status") == "waiting_user");
+  auto const run = text_field(waiting, "/id");
+  CHECK(launches(bench.log_) == 1);
+
+  // One pending question whose prompt is the reference to the gate's key, and nothing pending that a worker would hold.
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  CHECK(questions.front().run_id_ == run);
+  CHECK(questions.front().type_ == "question");
+  CHECK(questions.front().prompt_ == "centurion gate phase-2.gate-2");
+  {
+    // The gate is recorded in Centurion's store before it is asked: its name, its summary and the decisions it accepts.
+    auto reader = open_gate_store(bench);
+    auto gates  = store::list_gates(reader.connection_, run);
+    REQUIRE(gates.has_value());
+    REQUIRE(gates->size() == 1);
+    CHECK(gates->front().gate_run_id_ == run);
+    CHECK(gates->front().gate_key_ == "phase-2.gate-2");
+    CHECK(gates->front().content_.name_ == "review");
+    CHECK(gates->front().content_.summary_ == "Review the plan before the build step");
+    CHECK(gates->front().content_.answers_ == std::vector<std::string>{"approve", "reject"});
+    CHECK_FALSE(settlement_of(bench, run, "phase-2.gate-2").has_value());
+  }
+  auto const shown = bench.cli({"run", "show", run});
+  INFO(shown.out_ << shown.err_);
+  CHECK(shown.out_.contains("waiting_user"));
+  CHECK_FALSE(shown.out_.contains("pending:"));
+
+  // The keys: the phase number, the call kind and the call's place in the run.
+  auto const before = history_of(bench, run);
+  CHECK(before.contains(R"("command_key":"phase-1.agent-1")"));
+  CHECK(before.contains(R"("command_key":"phase-2.gate-2")"));
+  CHECK(before.contains(R"("command_key":"phase-2.gate-2.record")"));
+
+  auto const answered = answer_question(bench, questions.front().id_, "approve");
+  INFO(answered.out_ << answered.err_);
+  REQUIRE(answered.code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(R"("approved":true)"));
+  CHECK(text_field(doc, "/result/result/decision") == "approve");
+  CHECK(text_field(doc, "/result/result/built") == "the answer");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/notes/0").has_value());
+  CHECK(text_field(doc, "/result/phase") == "Build");
+  CHECK(launches(bench.log_) == 2);
+  CHECK(pending_questions(bench).empty());
+  // The outcome is recorded too: a raw engine answer has no answer attempt behind it.
+  auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+  REQUIRE(settled.has_value());
+  CHECK(settled->content_.decision_ == "approve");
+  CHECK_FALSE(settled->content_.answer_id_.has_value());
+
+  // Replay re-evaluates against the history: the same keys, the same results, and no launch.
+  auto const replayed = bench.cli({"--json", "run", "replay", run});
+  INFO(replayed.out_ << replayed.err_);
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+  CHECK(launches(bench.log_) == 2);
+  CHECK(history_of(bench, run).contains(R"("command_key":"phase-3.agent-3")"));
+#endif
+}
+
+// The decision an engine answer carries fails closed (ADR-0089 section 1): only an approval approves, and a typo rejects. A raw
+// answer has no reason and no approver, since both come from the store, but its decision is settled there.
+TEST_CASE("a gate reads the decision of an engine answer and anything but an approval is a reject",
+          "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const [text, approved] = GENERATE(table<std::string_view, bool>({
+      {"approve", true},
+      {R"({"decision":"approve","by":"mn","interaction_id":"i-1"})", true},
+      {R"({"decision":"reject","reason":"too risky","by":"mn","interaction_id":"i-1"})", false},
+      {"reject: not yet", false},
+      {"reject", false},
+      {"go ahead", false},
+      {"Approve", false},
+      {R"({"decision":"maybe"})", false},
+      {"{not json", false},
+  }));
+  CAPTURE(text, approved);
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"flow"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const pending = pending_questions(bench);
+  REQUIRE(pending.size() == 1);
+  REQUIRE(answer_question(bench, pending.front().id_, std::string{text}).code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(approved ? R"("approved":true)" : R"("approved":false)"));
+  CHECK(text_field(doc, "/result/result/decision") == (approved ? "approve" : "reject"));
+  // The text of a raw answer is not a reason, and the sender it names is not read: the store holds neither.
+  CHECK_FALSE(finished.out_.contains(R"("reason")"));
+  CHECK_FALSE(finished.out_.contains(R"("by_claimed")"));
+  // The decision is settled in the store all the same, with no answer attempt behind it.
+  auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+  REQUIRE(settled.has_value());
+  CHECK(settled->content_.decision_ == (approved ? "approve" : "reject"));
+  CHECK_FALSE(settled->content_.answer_id_.has_value());
+  // The build call runs only after an approval: the plan call, and the build call when approved.
+  CHECK(launches(bench.log_) == (approved ? 2U : 1U));
+#endif
+}
+
+TEST_CASE("a gate or steering refusal fails the run with its code and the log", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const [mode, code] = GENERATE(table<std::string_view, std::string_view>({
+      {"bad-name", "invalid_gate"},
+      {"long-name", "invalid_gate"},
+      {"bad-summary", "invalid_gate"},
+      {"bad-utf8-summary", "invalid_gate"},
+      {"long-summary", "invalid_gate"},
+      {"gate-in-thunk", "gate_in_thunk"},
+      {"steering-in-thunk", "steering_in_thunk"},
+      {"bad-steering", "invalid_steering"},
+  }));
+  CAPTURE(mode, code);
+  auto const ran = bench.start("workflow-gate", R"({"mode":")" + std::string{mode} + R"("})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == code);
+  CHECK(text_field(doc, "/error/logs/0") == "before the refusal");
+  CHECK(text_field(doc, "/error/phase") == "start");
+  CHECK(launches(bench.log_) == 0);
+  CHECK(pending_questions(bench).empty());
+#endif
+}
+
+// A summary of exactly the store's bound is recorded whole; one byte more is refused above (`long-summary`).
+TEST_CASE("a gate summary of 16 KiB is recorded in the store whole", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"max-summary"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run    = text_field(waiting, "/id");
+  auto       reader = open_gate_store(bench);
+  auto       gates  = store::list_gates(reader.connection_, run);
+  REQUIRE(gates.has_value());
+  REQUIRE(gates->size() == 1);
+  CHECK(gates->front().content_.summary_ == std::string(16 * 1024, 'a'));
+  // The interaction holds only the reference, whatever the summary's size.
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  CHECK(questions.front().prompt_ == "centurion gate phase-0.gate-1");
+#endif
+}
+
+TEST_CASE("the library exports the signal name that steering reads", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const ran = bench.start("workflow-gate", R"({"mode":"steer-signal"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/signal") == "centurion.steer");
+#endif
+}
+
+// Steering reads the notes queued so far, under keys from the run's counter. A note sent while the first gate is open is
+// read by the first drain; one sent after that drain waits for the second.
+TEST_CASE("steering returns the notes queued before the drain and holds later ones for the next",
+          "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"steer"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run = text_field(waiting, "/id");
+
+  // Two notes while the first gate is open.
+  send_steering(bench, run, "use tabs", "s-1");
+  send_steering(bench, run, "keep it short", "s-2");
+  auto first = pending_questions(bench);
+  REQUIRE(first.size() == 1);
+  CHECK(first.front().prompt_ == "centurion gate phase-0.gate-1");
+  REQUIRE(answer_question(bench, first.front().id_, "approve", "a-1").code_ == 0);
+  auto const between = settle(bench, run);
+  INFO(between.out_ << between.err_);
+  CHECK(text_field(parsed(between), "/status") == "waiting_user");
+
+  // The first drain returned both notes, then found the inbox empty.
+  auto const drained = history_of(bench, run);
+  CHECK(drained.contains(R"("command_key":"phase-0.steer-2")"));
+  CHECK(drained.contains(R"("command_key":"phase-0.steer-3")"));
+  CHECK(drained.contains(R"("command_key":"phase-0.steer-4")"));
+  CHECK_FALSE(drained.contains(R"("command_key":"phase-0.steer-5")"));
+
+  // A note sent after the drain is not in the first result. It waits for the second drain.
+  send_steering(bench, run, "too late for the first", "s-3");
+  auto second = pending_questions(bench);
+  REQUIRE(second.size() == 1);
+  CHECK(second.front().prompt_ == "centurion gate phase-0.gate-5");
+  REQUIRE(answer_question(bench, second.front().id_, "approve", "a-2").code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/first/0/note") == "use tabs");
+  CHECK(text_field(doc, "/result/result/first/0/by_claimed") == "local");
+  CHECK(text_field(doc, "/result/result/first/1/note") == "keep it short");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/2").has_value());
+  CHECK(text_field(doc, "/result/result/second/0/note") == "too late for the first");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/second/1").has_value());
+
+  auto const replayed = bench.cli({"--json", "run", "replay", run});
+  INFO(replayed.out_ << replayed.err_);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+#endif
+}
+
+// A gate in a child run is found in the run tree and answered by its interaction id; the parent reads the child's result.
+TEST_CASE("a gate in a child run waits there and the answer reaches the parent", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const ran = bench.start("workflow-gate", R"({"mode":"child"})");
+  INFO(ran.out_ << ran.err_);
+  auto const waiting = parsed(ran);
+  CHECK(ran.code_ != 0);
+  auto const root = text_field(waiting, "/id");
+
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  CHECK(questions.front().run_id_ != root);
+  CHECK(questions.front().prompt_ == "centurion gate phase-0.gate-1");
+  // The child's gate is recorded under the root run, by the child, and answered by its interaction id.
+  auto const rejected = bench.cli({"gate", "reject", questions.front().id_, "--reason", "child says no"});
+  INFO(rejected.out_ << rejected.err_);
+  REQUIRE(rejected.code_ == 0);
+  {
+    auto reader = open_gate_store(bench);
+    auto gates  = store::list_gates(reader.connection_, root);
+    REQUIRE(gates.has_value());
+    REQUIRE(gates->size() == 1);
+    CHECK(gates->front().gate_run_id_ == questions.front().run_id_);
+    CHECK(gates->front().content_.name_ == "child-check");
+  }
+
+  auto const finished = settle(bench, root);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/child_status") == "completed");
+  CHECK(text_field(doc, "/result/result/child/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/child/reason") == "child says no");
+  CHECK(finished.out_.contains(R"("approved":false)"));
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+// The deadline precondition (ADR-0089 section 1): the run deadline is absolute and checked when an activity is claimed.
+// A gate held open past it lets the run continue, and the next agent call ends it. A gate-bearing run needs a
+// run_deadline_ms that covers the human wait.
+TEST_CASE("a gate held open past the run deadline ends the run at the next agent call", "[centurion][agent][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench                        = agent_bench{};
+  bench.base_.budget_.run_deadline_ = std::chrono::milliseconds{1000};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"deadline"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run = text_field(waiting, "/id");
+  std::this_thread::sleep_for(std::chrono::milliseconds{1300});
+
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  REQUIRE(answer_question(bench, questions.front().id_, "approve").code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == "run_deadline_exceeded");
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The gate and steer commands (ADR-0089 sections 2 to 6), on the local path and through an in-test daemon.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// The one pending gate of the principal's runs.
+auto only_gate(agent_bench const& bench) -> pending_question {
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  return questions.front();
+}
+
+} // namespace
+
+TEST_CASE("gate list shows the gates of a run tree and approve by interaction id completes the run",
+          "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"flow"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const gate    = only_gate(bench);
+
+  // The list reads the store: the gate's name and summary and its status, with the engine's interaction id while it is pending.
+  auto const listed = bench.cli({"--json", "gate", "list", run});
+  INFO(listed.out_ << listed.err_);
+  REQUIRE(listed.code_ == 0);
+  auto const rows = parsed(listed);
+  CHECK(text_field(rows, "/format") == "centurion.gates.v1");
+  CHECK(text_field(rows, "/root_run_id") == run);
+  CHECK(text_field(rows, "/gates/0/interaction_id") == gate.id_);
+  CHECK(text_field(rows, "/gates/0/run_id") == run);
+  CHECK(text_field(rows, "/gates/0/key") == "phase-2.gate-2");
+  CHECK(text_field(rows, "/gates/0/name") == "review");
+  CHECK(text_field(rows, "/gates/0/summary") == "Review the plan before the build step");
+  CHECK(text_field(rows, "/gates/0/answers/0") == "approve");
+  CHECK(text_field(rows, "/gates/0/answers/1") == "reject");
+  CHECK(text_field(rows, "/gates/0/status") == "pending");
+  CHECK_FALSE(rows.root().at_pointer("/gates/1").has_value());
+  CHECK_FALSE(rows.root().at_pointer("/gates/0/settlement").has_value());
+  CHECK_FALSE(rows.root().at_pointer("/other_interactions/0").has_value());
+  auto const text = bench.cli({"gate", "list", run});
+  CHECK(text.out_.contains(gate.id_ + "  run " + run + "  gate review  pending   Review the plan before the build step"));
+
+  // The store-only listing gives the same gate with no engine involved: open instead of pending, and no interaction id.
+  auto const recorded_open = parsed(bench.cli({"--json", "gate", "list", run, "--recorded"}));
+  CHECK(text_field(recorded_open, "/root_run_id") == run);
+  for (auto const field : {"/run_id", "/key", "/name", "/summary", "/answers/0", "/answers/1"}) {
+    INFO(field);
+    CHECK(text_field(recorded_open, std::string{"/gates/0"} + field) == text_field(rows, std::string{"/gates/0"} + field));
+  }
+  CHECK(text_field(recorded_open, "/gates/0/status") == "open");
+  CHECK_FALSE(recorded_open.root().at_pointer("/gates/0/interaction_id").has_value());
+  CHECK_FALSE(recorded_open.root().at_pointer("/gates/1").has_value());
+
+  auto const approved = bench.cli({"gate", "approve", gate.id_, "--key", "k-1"});
+  INFO(approved.out_ << approved.err_);
+  REQUIRE(approved.code_ == 0);
+  CHECK(approved.out_.contains("approve  answered"));
+  CHECK(approved.out_.contains("is runnable"));
+
+  // The same key and the same answer replay. Another key for the same answer settles nothing and is refused.
+  auto const replayed = bench.cli({"gate", "approve", gate.id_, "--key", "k-1"});
+  INFO(replayed.out_ << replayed.err_);
+  CHECK(replayed.code_ == 0);
+  CHECK(replayed.out_.contains("replayed"));
+  auto const again = bench.cli({"gate", "approve", gate.id_, "--key", "k-2"});
+  CHECK(again.code_ == 1);
+  CHECK(again.err_.contains("already answered"));
+
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "approve");
+  // `by` is the principal that answered, from the store, and the answer names the interaction it settled.
+  CHECK(text_field(doc, "/result/result/by_claimed") == "local");
+  CHECK(text_field(doc, "/result/result/interaction_id") == gate.id_);
+
+  // Settled: the store says so, with the decision and who gave it, and no interaction is left to answer.
+  auto const after = parsed(bench.cli({"--json", "gate", "list", run}));
+  CHECK(text_field(after, "/gates/0/status") == "settled");
+  CHECK(text_field(after, "/gates/0/settlement/decision") == "approve");
+  CHECK(text_field(after, "/gates/0/settlement/by") == "local");
+  CHECK_FALSE(after.root().at_pointer("/gates/0/interaction_id").has_value());
+  CHECK(bench.cli({"gate", "list", run}).out_.contains("-  run " + run + "  gate review  settled approve   Review the plan"));
+  // Once settled the two listings are the same document, byte for byte.
+  CHECK(bench.cli({"--json", "gate", "list", run, "--recorded"}).out_ == bench.cli({"--json", "gate", "list", run}).out_);
+#endif
+}
+
+TEST_CASE("gate reject carries its reason to the workflow, and approve may carry a note", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"flow"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const gate    = only_gate(bench);
+
+  // A reject needs its reason, and a reason is not empty; nothing is answered by either refusal.
+  CHECK(bench.cli({"gate", "reject", gate.id_}).code_ == 2);
+  CHECK(bench.cli({"gate", "reject", gate.id_, "--reason", ""}).code_ == 2);
+  CHECK(bench.cli({"gate", "approve", gate.id_, "--gate", "Bad Name"}).code_ == 2);
+  CHECK(bench.cli({"gate", "approve", gate.id_, "--gate", "other"}).code_ == 2);
+  CHECK(pending_questions(bench).size() == 1);
+
+  auto const rejected = bench.cli({"--json", "gate", "reject", gate.id_, "--reason", "too risky"});
+  INFO(rejected.out_ << rejected.err_);
+  REQUIRE(rejected.code_ == 0);
+  auto const done = parsed(rejected);
+  CHECK(text_field(done, "/decision") == "reject");
+  CHECK(text_field(done, "/gate") == "review");
+  CHECK(text_field(done, "/id") == gate.id_);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(R"("approved":false)"));
+  CHECK(text_field(doc, "/result/result/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/reason") == "too risky");
+  CHECK(text_field(doc, "/result/result/by_claimed") == "local");
+  CHECK(launches(bench.log_) == 1);
+
+  // The reason and the approver are in the store, in one answer attempt, and the settlement names that attempt.
+  {
+    auto reader  = open_gate_store(bench);
+    auto answers = store::list_gate_answers(reader.connection_, run, run, "phase-2.gate-2");
+    REQUIRE(answers.has_value());
+    REQUIRE(answers->size() == 1);
+    CHECK(answers->front().content_.decision_ == "reject");
+    CHECK(answers->front().content_.reason_ == "too risky");
+    CHECK(answers->front().content_.by_principal_ == "local");
+    CHECK(answers->front().content_.interaction_id_ == gate.id_);
+    auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+    REQUIRE(settled.has_value());
+    CHECK(settled->content_.decision_ == "reject");
+    CHECK(settled->content_.answer_id_ == answers->front().content_.answer_id_);
+
+    // The engine's answer is control data: the decision and the ids that point at the record, and no reason or approver.
+    auto const answered = parsed(bench.cli({"--json", "interaction", "list", "--status", "answered"}));
+    auto const response = engine::json::document::parse(text_field(answered, "/0/response"));
+    REQUIRE(response.has_value());
+    CHECK(response->root().get_object()->size() == 3);
+    CHECK(text_field(*response, "/decision") == "reject");
+    CHECK(text_field(*response, "/interaction_id") == gate.id_);
+    CHECK(text_field(*response, "/answer_id") == answers->front().content_.answer_id_);
+  }
+  auto second = agent_bench{};
+  install_gate_test(second);
+  auto const next = text_field(parsed(second.start("workflow-gate", R"({"mode":"flow"})")), "/id");
+  REQUIRE(second.cli({"gate", "approve", next, "--note", "looks fine"}).code_ == 0);
+  auto const noted = parsed(settle(second, next));
+  CHECK(text_field(noted, "/result/result/decision") == "approve");
+  CHECK(text_field(noted, "/result/result/reason") == "looks fine");
+#endif
+}
+
+// An answer is an attempt (ADR-0094 section 4): a command that recorded its attempt and died before it answered the engine left
+// a row and no answer, and the gate is still pending. The next answer is another attempt, and the workflow reads the one the
+// engine's answer names.
+TEST_CASE("an attempt that never reached the engine does not lock the gate: a later reject settles it with its own reason",
+          "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run  = text_field(parsed(bench.start("workflow-gate", R"({"mode":"flow"})")), "/id");
+  auto const gate = only_gate(bench);
+  {
+    auto writer  = open_gate_writer(bench);
+    auto written = store::put_gate_answer(writer, run, run, "phase-2.gate-2",
+                                          store::gate_answer{.answer_id_      = "lost-attempt",
+                                                             .interaction_id_ = gate.id_,
+                                                             .decision_       = "approve",
+                                                             .reason_         = "the first reason",
+                                                             .by_principal_   = "local"});
+    REQUIRE(written.has_value());
+  }
+  REQUIRE(only_gate(bench).id_ == gate.id_);
+  auto const rejected = bench.cli({"gate", "reject", gate.id_, "--reason", "the second reason"});
+  INFO(rejected.out_ << rejected.err_);
+  REQUIRE(rejected.code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/reason") == "the second reason");
+
+  auto reader  = open_gate_store(bench);
+  auto answers = store::list_gate_answers(reader.connection_, run, run, "phase-2.gate-2");
+  REQUIRE(answers.has_value());
+  REQUIRE(answers->size() == 2);
+  auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+  REQUIRE(settled.has_value());
+  CHECK(settled->content_.decision_ == "reject");
+  REQUIRE(settled->content_.answer_id_.has_value());
+  CHECK(*settled->content_.answer_id_ != "lost-attempt");
+#endif
+}
+
+// A store that belongs to another engine database is not written to: CENTURION_STORE drift between serve and a command
+// (ADR-0094 section 0). A listing only warns.
+TEST_CASE("a gate answer is refused when the store belongs to another engine database, and a listing warns",
+          "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run  = text_field(parsed(bench.start("workflow-gate", R"({"mode":"flow"})")), "/id");
+  auto const gate = only_gate(bench);
+
+  auto const foreign = bench.space_.path_ / "foreign-store.db";
+  REQUIRE(store::open_writer(foreign, "/elsewhere/other.db").has_value());
+  REQUIRE(::setenv("CENTURION_STORE", foreign.c_str(), 1) == 0);
+  auto const refused = bench.cli({"gate", "approve", gate.id_});
+  auto const listed  = bench.cli({"--json", "gate", "list", run});
+  ::unsetenv("CENTURION_STORE");
+  INFO(refused.out_ << refused.err_);
+  CHECK(refused.code_ == 2);
+  CHECK(refused.err_.contains("belongs to the engine database"));
+  CHECK(only_gate(bench).id_ == gate.id_);
+  INFO(listed.out_ << listed.err_);
+  CHECK(listed.code_ == 0);
+  CHECK(listed.err_.contains("warning:"));
+  CHECK_FALSE(parsed(listed).root().at_pointer("/gates/0").has_value());
+#endif
+}
+
+// A stale id names a settled gate. It is refused and never lands on the gate that came next.
+TEST_CASE("an id for a settled gate is refused and does not answer the next gate", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"steer"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const first   = only_gate(bench);
+  REQUIRE(bench.cli({"gate", "approve", first.id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+
+  auto const second = only_gate(bench);
+  REQUIRE(second.id_ != first.id_);
+  CHECK(second.prompt_ == "centurion gate phase-0.gate-3");
+  auto const same = bench.cli({"gate", "approve", first.id_, "--key", "stale-1"});
+  INFO(same.out_ << same.err_);
+  CHECK(same.code_ == 1);
+  auto const other = bench.cli({"gate", "reject", first.id_, "--reason", "late", "--key", "stale-2"});
+  INFO(other.out_ << other.err_);
+  CHECK(other.code_ == 1);
+  CHECK(only_gate(bench).id_ == second.id_);
+  // A refusal records nothing: the stale answers left no attempt on either gate.
+  {
+    auto reader = open_gate_store(bench);
+    for (auto const* key : {"phase-0.gate-1", "phase-0.gate-3"}) {
+      auto answers = store::list_gate_answers(reader.connection_, run, run, key);
+      REQUIRE(answers.has_value());
+      CHECK(answers->size() == (std::string_view{key} == "phase-0.gate-1" ? 1U : 0U));
+    }
+  }
+
+  // The run id resolves to the one gate that is pending and says which id it took.
+  auto const byrun = bench.cli({"gate", "approve", run});
+  INFO(byrun.out_ << byrun.err_);
+  REQUIRE(byrun.code_ == 0);
+  CHECK(byrun.out_.contains("resolved gate two to interaction " + second.id_));
+  auto const doc = parsed(settle(bench, run));
+  CHECK(text_field(doc, "/status") == "completed");
+#endif
+}
+
+TEST_CASE("a run id resolves across child runs only when exactly one gate matches", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"children"})"));
+  auto const root    = text_field(waiting, "/id");
+  auto const all     = pending_questions(bench);
+  REQUIRE(all.size() == 2);
+
+  // Two gates in the tree: a bare run id and a name that matches neither are usage errors, and nothing is answered.
+  auto const ambiguous = bench.cli({"gate", "approve", root});
+  INFO(ambiguous.out_ << ambiguous.err_);
+  CHECK(ambiguous.code_ == 2);
+  CHECK(ambiguous.err_.contains(all.front().id_));
+  CHECK(ambiguous.err_.contains(all.back().id_));
+  CHECK(ambiguous.err_.contains("gate alpha"));
+  CHECK(ambiguous.err_.contains("gate beta"));
+  CHECK(bench.cli({"gate", "approve", root, "--gate", "gamma"}).code_ == 2);
+  CHECK(pending_questions(bench).size() == 2);
+  auto const tree = parsed(bench.cli({"--json", "gate", "list", root}));
+  CHECK(text_field(tree, "/root_run_id") == root);
+  // Both gates opened in the same instant, so the store lists them in either order.
+  auto names = std::vector<std::string>{text_field(tree, "/gates/0/name"), text_field(tree, "/gates/1/name")};
+  std::ranges::sort(names);
+  CHECK(names == std::vector<std::string>{"alpha", "beta"});
+  CHECK(text_field(tree, "/gates/0/run_id") != root);
+  CHECK(text_field(tree, "/gates/0/status") == "pending");
+  CHECK(text_field(tree, "/gates/1/status") == "pending");
+
+  auto const named = bench.cli({"gate", "approve", root, "--gate", "alpha"});
+  INFO(named.out_ << named.err_);
+  REQUIRE(named.code_ == 0);
+  CHECK(named.out_.contains("resolved gate alpha to interaction"));
+  auto const left = only_gate(bench);
+  CHECK(left.prompt_ == "centurion gate phase-0.gate-1");
+  auto const remaining = parsed(bench.cli({"--json", "gate", "list", root}));
+  for (auto index = 0; index < 2; ++index) {
+    auto const at = std::format("/gates/{}", index);
+    if (text_field(remaining, at + "/name") == "beta") {
+      CHECK(text_field(remaining, at + "/status") == "pending");
+      CHECK(text_field(remaining, at + "/interaction_id") == left.id_);
+    } else {
+      // Answered, and the run has not resumed to record the outcome: neither pending nor settled.
+      CHECK(text_field(remaining, at + "/status") == "closed");
+      CHECK_FALSE(remaining.root().at_pointer(at + "/interaction_id").has_value());
+    }
+  }
+  // One gate left in the tree: the run id alone resolves it.
+  auto const rest = bench.cli({"gate", "reject", root, "--reason", "no"});
+  INFO(rest.out_ << rest.err_);
+  REQUIRE(rest.code_ == 0);
+  auto const doc = parsed(settle(bench, root));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/alpha/decision") == "approve");
+  CHECK(text_field(doc, "/result/result/beta/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/beta/reason") == "no");
+  // Nothing is pending now.
+  CHECK(bench.cli({"gate", "approve", root}).code_ == 2);
+#endif
+}
+
+TEST_CASE("an interaction that is not a gate is listed as such and never answered by a gate command",
+          "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"plain"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const plain   = only_gate(bench);
+  // No gate is recorded: an empty list is a normal state of an existing run, so it exits 0 (ADR-0094 section 7).
+  auto const empty = bench.cli({"--json", "gate", "list", run});
+  CHECK(empty.code_ == 0);
+  auto const listed = parsed(empty);
+  CHECK_FALSE(listed.root().at_pointer("/gates/0").has_value());
+  CHECK(text_field(listed, "/other_interactions/0/id") == plain.id_);
+  CHECK(text_field(listed, "/other_interactions/0/run_id") == run);
+  CHECK(text_field(listed, "/other_interactions/0/type") == "question");
+  auto const text = bench.cli({"gate", "list", run});
+  CHECK(text.code_ == 0);
+  CHECK(text.out_.contains("not a gate (question)   plain question"));
+  auto const refused = bench.cli({"gate", "approve", plain.id_});
+  INFO(refused.out_ << refused.err_);
+  CHECK(refused.code_ == 2);
+  CHECK(refused.err_.contains("not a gate"));
+  CHECK(bench.cli({"gate", "approve", run}).code_ == 2);
+  CHECK(only_gate(bench).id_ == plain.id_);
+#endif
+}
+
+TEST_CASE("another principal sees no gate and answers none", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run  = text_field(parsed(bench.start("workflow-gate", R"({"mode":"flow"})")), "/id");
+  auto const gate = only_gate(bench);
+  auto const list = bench.cli({"--principal", "mallory", "gate", "list", run});
+  CHECK(list.code_ == 1);
+  CHECK(list.err_.contains("not found"));
+  CHECK(bench.cli({"--principal", "mallory", "gate", "approve", run}).code_ == 1);
+  auto const by_id = bench.cli({"--principal", "mallory", "gate", "approve", gate.id_});
+  INFO(by_id.out_ << by_id.err_);
+  CHECK(by_id.code_ == 1);
+  CHECK(by_id.err_.contains("no pending gate or run"));
+  CHECK(only_gate(bench).id_ == gate.id_);
+  CHECK(bench.cli({"--principal", "mallory", "steer", run, "hello"}).code_ == 1);
+  CHECK(bench.cli({"gate", "list", "no-such-run"}).code_ == 1);
+#endif
+}
+
+TEST_CASE("steer sends a note the next drain reads, and not one sent after it", "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run = text_field(parsed(bench.start("workflow-gate", R"({"mode":"steer"})")), "/id");
+
+  CHECK(bench.cli({"steer", run, ""}).code_ == 2);
+  CHECK(bench.cli({"steer", run, std::string(8 * 1024 + 1, 'x')}).code_ == 2);
+  auto const sent = bench.cli({"--json", "steer", run, "use tabs", "--key", "s-1"});
+  INFO(sent.out_ << sent.err_);
+  REQUIRE(sent.code_ == 0);
+  CHECK(text_field(parsed(sent), "/outcome") == "queued");
+  auto const note_id = text_field(parsed(sent), "/note_id");
+  CHECK_FALSE(note_id.empty());
+  // The same key and note again is a no-op: the same note, and the signal is the engine's replay of the first.
+  auto const replayed = bench.cli({"--json", "steer", run, "use tabs", "--key", "s-1"});
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("replayed":true)"));
+  CHECK(text_field(parsed(replayed), "/note_id") == note_id);
+  // Another note under the same key is refused before any signal, and leaves the first note alone.
+  auto const different = bench.cli({"steer", run, "something else", "--key", "s-1"});
+  CHECK(different.code_ == 1);
+  CHECK(different.err_.contains("already used with another note"));
+  {
+    auto reader = open_gate_store(bench);
+    auto notes  = store::list_steering_notes(reader.connection_, run);
+    REQUIRE(notes.has_value());
+    REQUIRE(notes->size() == 1);
+    CHECK(notes->front().content_.note_id_ == note_id);
+    CHECK(notes->front().content_.note_ == "use tabs");
+    CHECK(notes->front().content_.by_principal_ == "local");
+    CHECK(notes->front().content_.target_run_id_ == run);
+  }
+
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+  // The first drain has read the note. This one waits for the second drain.
+  REQUIRE(bench.cli({"steer", run, "too late for the first"}).code_ == 0);
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/first/0/note") == "use tabs");
+  CHECK(text_field(doc, "/result/result/first/0/by_claimed") == "local");
+  CHECK(text_field(doc, "/result/result/first/0/note_id") == note_id);
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/1").has_value());
+  CHECK(text_field(doc, "/result/result/second/0/note") == "too late for the first");
+
+  // An ended run takes no signal.
+  auto const ended = bench.cli({"steer", run, "too late"});
+  INFO(ended.out_ << ended.err_);
+  CHECK(ended.code_ == 1);
+  CHECK(ended.err_.contains("error:"));
+#endif
+}
+
+// The signal is control data: it carries the id of the note, and the text and the sender come from the store.
+TEST_CASE("the steering signal carries only the note id and the drain reads the note from the store",
+          "[centurion][agent][gate-cli][steering]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run     = text_field(parsed(bench.start("workflow-gate", R"({"mode":"steer"})")), "/id");
+  auto const note_id = send_steering(bench, run, "text that only the store may hold", "n-1");
+
+  // The signal waits in the inbox; the history shows it only when a receive takes it, further down.
+
+  // Raw payloads of the old kind, and an id nobody recorded, are skipped. They are logged and never read as text.
+  send_raw_steering(bench, run, R"({"note":"raw text","by":"someone"})", "r-1");
+  send_raw_steering(bench, run, R"("a bare string")", "r-2");
+  send_raw_steering(bench, run, R"({"note_id":"no-such-note"})", "r-3");
+  send_raw_steering(bench, run, std::format(R"({{"note_id":"{}"}})", note_id), "r-4");
+
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+  // The history's record of the signal the receive took is the id and nothing else.
+  auto const exported = bench.cli({"run", "export", run});
+  INFO(exported.out_ << exported.err_);
+  REQUIRE(exported.code_ == 0);
+  CHECK(exported.out_.contains(
+      std::format(R"("name":"centurion.steer","ordinal":1,"payload":{{"note_id":"{}"}},"schema_version":1)", note_id)));
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/first/0/note") == "text that only the store may hold");
+  // The same note id sent twice is one note.
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/1").has_value());
+  auto const logs = doc.root().at_pointer("/result/logs").and_then([](engine::json::value v) { return v.get_array(); });
+  REQUIRE(logs.has_value());
+  auto joined = std::string{};
+  for (auto const line : *logs) {
+    joined += line.get<std::string>().value_or("") + "\n";
+  }
+  CHECK(joined.contains("steer-3 carries no note id and is skipped"));
+  CHECK(joined.contains("steer-4 carries no note id and is skipped"));
+  CHECK(joined.contains("note no-such-note is not in the store for this run and is skipped"));
+  CHECK(joined.contains("repeats note " + note_id));
+  // The drain read the notes in one store call, under the key of the first signal.
+  CHECK(history_of(bench, run).contains(R"("command_key":"phase-0.steer-2.notes")"));
+#endif
+}
+
+TEST_CASE("steering a run that is unknown, or not the principal's, writes no note", "[centurion][agent][gate-cli][steering]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run = text_field(parsed(bench.start("workflow-gate", R"({"mode":"steer"})")), "/id");
+
+  auto const unknown = bench.cli({"steer", "no-such-run", "hello", "--key", "u-1"});
+  CHECK(unknown.code_ == 1);
+  CHECK(unknown.err_.contains("not found"));
+  CHECK(bench.cli({"--principal", "mallory", "steer", run, "hello", "--key", "u-2"}).code_ == 1);
+
+  {
+    auto reader = open_gate_store(bench);
+    for (auto const& root : {run, std::string{"no-such-run"}}) {
+      auto notes = store::list_steering_notes(reader.connection_, root);
+      REQUIRE(notes.has_value());
+      CHECK(notes->empty());
+    }
+  }
+  // And no signal was sent: the first drain finds nothing.
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/0").has_value());
+#endif
+}
+
+// A drain reads at most 32 signals, as it did when the note was in the signal: the 33rd waits for the next drain.
+TEST_CASE("a drain reads at most 32 notes and the rest wait for the next", "[centurion][agent][gate-cli][steering]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const run = text_field(parsed(bench.start("workflow-gate", R"({"mode":"steer"})")), "/id");
+  for (int number = 1; number <= 33; ++number) {
+    send_steering(bench, run, std::format("note-{}", number), std::format("k-{}", number));
+  }
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  REQUIRE(text_field(parsed(settle(bench, run)), "/status") == "waiting_user");
+  REQUIRE(bench.cli({"gate", "approve", only_gate(bench).id_}).code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/first/0/note") == "note-1");
+  CHECK(text_field(doc, "/result/result/first/31/note") == "note-32");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/first/32").has_value());
+  CHECK(text_field(doc, "/result/result/second/0/note") == "note-33");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/second/1").has_value());
+#endif
+}
+
+// A note is for one run. Its id, sent to another run of the tree, finds no note there; the run's own note is read.
+TEST_CASE("a note id delivered to another run of the tree is skipped there", "[centurion][agent][gate-cli][steering]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const ran = bench.start("workflow-gate", R"({"mode":"steer-child"})");
+  INFO(ran.out_ << ran.err_);
+  auto const root      = text_field(parsed(ran), "/id");
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  auto const child = questions.front().run_id_;
+  REQUIRE(child != root);
+
+  auto const root_note  = send_steering(bench, root, "for the root", "t-1");
+  auto const child_note = send_steering(bench, child, "for the child", "t-2");
+  CHECK(root_note != child_note);
+  // The root's note id reaches the child as well, after the child's own.
+  send_raw_steering(bench, child, std::format(R"({{"note_id":"{}"}})", root_note), "t-3");
+
+  REQUIRE(bench.cli({"gate", "approve", questions.front().id_}).code_ == 0);
+  auto const finished = settle(bench, root);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/child/notes/0") == "for the child");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/child/notes/1").has_value());
+  CHECK(text_field(doc, "/result/result/mine/0/note") == "for the root");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/mine/1").has_value());
+#endif
+}
+
+namespace {
+
+// A directory whose name is short enough for a Unix socket path beside the database.
+struct short_scratch {
+  std::filesystem::path path_ = std::filesystem::temp_directory_path() /
+                                std::format("cg-{}", std::chrono::steady_clock::now().time_since_epoch().count() % 1000000000);
+  short_scratch() {
+    std::filesystem::create_directories(path_);
+  }
+  short_scratch(short_scratch const&)                    = delete;
+  auto operator=(short_scratch const&) -> short_scratch& = delete;
+  ~short_scratch() {
+    auto ignored = std::error_code{};
+    std::filesystem::remove_all(path_, ignored);
+  }
+};
+
+// Waits until @p run is completed, as `run show` reads it while a daemon drives the run. @p cli must not share an extension
+// registry with the daemon's runtime: a command that opens a runtime binds the registry's Lua activities to its own executor.
+auto wait_completed(std::function<outcome(std::vector<std::string>)> const& cli, std::string const& run) -> outcome {
+  auto shown = outcome{};
+  for (auto tries = 0; tries < 600; ++tries) {
+    shown = cli({"--json", "run", "show", run});
+    if (shown.out_.contains(R"("status":"completed")")) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+  }
+  return shown;
+}
+
+} // namespace
+
+// The same list and approve through a daemon that serves the database, as colours_session.t.cpp serves one in-process.
+TEST_CASE("gate list, approve and watch go through a daemon that serves the database", "[centurion][agent][gate-cli][daemon]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  auto space = short_scratch{};
+  // The database moves to a short path for the socket: the store moves with it, so the daemon and the commands name one file.
+  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
+  install_gate_test(bench);
+
+  auto lock = engine::transport::daemon_lock::acquire(bench.base_.database_.path_);
+  REQUIRE(lock.has_value());
+  auto host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  auto serving = engine::transport::server::start(*host, *lock, {});
+  REQUIRE(serving.has_value());
+  REQUIRE(host->start().has_value());
+  REQUIRE(engine::transport::served_by(bench.base_.database_.path_).has_value());
+
+  // The commands run as another process would: with their own registry, apart from the one the daemon's runtime serves.
+  auto clients = engine::async::thread_executor{};
+  auto made    = centurion::host::make_extensions(clients);
+  REQUIRE(made.has_value());
+  REQUIRE(centurion::host::add_agent_activity(**made).has_value());
+  REQUIRE(centurion::host::add_workspace_activity(**made).has_value());
+  REQUIRE(centurion::host::add_store_activity(**made).has_value());
+  REQUIRE(centurion::host::add_store_read_activity(**made).has_value());
+  REQUIRE(centurion::host::add_store_document_activity(**made).has_value());
+  auto const client_base = centurion::host::runtime_options(bench.base_.database_.path_, *made, bench.settings());
+  auto const cli         = [&](std::vector<std::string> words) {
+    words.insert(words.begin(), {"--database", bench.base_.database_.path_});
+    return run_app(client_base, std::move(words));
+  };
+
+  auto const started =
+      cli({"--json", "run", "start", "workflow-gate", "--input", R"({"mode":"flow"})", "--wait", "--timeout", "60"});
+  INFO(started.out_ << started.err_);
+  auto const run = text_field(parsed(started), "/id");
+  REQUIRE_FALSE(run.empty());
+  auto const pending = parsed(cli({"--json", "interaction", "list"}));
+  auto const gate    = pending_question{text_field(pending, "/0/id"), text_field(pending, "/0/run_id"),
+                                        text_field(pending, "/0/type"), text_field(pending, "/0/prompt")};
+  REQUIRE_FALSE(gate.id_.empty());
+
+  // The watch shows the gate's name and the id that `gate approve` takes.
+  auto watched = outcome{};
+  auto watcher = std::jthread([&] { watched = cli({"run", "watch", run}); });
+  std::this_thread::sleep_for(std::chrono::milliseconds{1200});
+
+  auto const listed = cli({"--json", "gate", "list", run});
+  INFO(listed.out_ << listed.err_);
+  REQUIRE(listed.code_ == 0);
+  auto const rows = parsed(listed);
+  CHECK(text_field(rows, "/gates/0/interaction_id") == gate.id_);
+  CHECK(text_field(rows, "/gates/0/name") == "review");
+  CHECK(text_field(rows, "/gates/0/status") == "pending");
+
+  // A note sent in-process while the daemon serves is read by the run's drain after the approval.
+  REQUIRE(cli({"steer", run, "from the cli"}).code_ == 0);
+  auto const approved = cli({"gate", "approve", run, "--key", "d-1"});
+  INFO(approved.out_ << approved.err_);
+  REQUIRE(approved.code_ == 0);
+  CHECK(approved.out_.contains("resolved gate review to interaction " + gate.id_));
+  auto const replayed = cli({"gate", "approve", gate.id_, "--key", "d-1"});
+  INFO(replayed.out_ << replayed.err_);
+  CHECK(replayed.code_ == 0);
+  CHECK(replayed.out_.contains("replayed"));
+  auto const again = cli({"gate", "approve", gate.id_, "--key", "d-2"});
+  CHECK(again.code_ == 1);
+  CHECK(again.err_.contains("already answered"));
+  CHECK(cli({"gate", "reject", gate.id_, "--reason", "late", "--key", "d-3"}).code_ == 1);
+
+  auto const finished = wait_completed(cli, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "approve");
+  CHECK(text_field(doc, "/result/result/by_claimed") == "local");
+  CHECK(text_field(doc, "/result/result/notes/0/note") == "from the cli");
+  // The command wrote its answer attempt to the store the daemon's workflow read, and the workflow settled the gate in it.
+  {
+    auto reader  = open_gate_store(bench);
+    auto answers = store::list_gate_answers(reader.connection_, run, run, "phase-2.gate-2");
+    REQUIRE(answers.has_value());
+    REQUIRE(answers->size() == 1);
+    CHECK(answers->front().content_.decision_ == "approve");
+    CHECK(answers->front().content_.by_principal_ == "local");
+    CHECK(answers->front().content_.interaction_id_ == gate.id_);
+    auto const settled = settlement_of(bench, run, "phase-2.gate-2");
+    REQUIRE(settled.has_value());
+    CHECK(settled->content_.answer_id_ == answers->front().content_.answer_id_);
+  }
+  watcher.join();
+  INFO(watched.out_ << watched.err_);
+  CHECK(watched.out_.contains("Awaiting gate review (" + gate.id_ + ")   Review the plan before the build step"));
+
+  // A principal that does not own the run is refused through the daemon too.
+  CHECK(cli({"--principal", "mallory", "gate", "list", run}).code_ == 1);
+  serving->stop();
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and wf.changes
+// (ADR-0089 section 7), with the fake claude. The git reads themselves are tested in src/host/workspace_changes.t.cpp.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Installs the workflow-changes test bundle, with its repository placeholders replaced, and adds a .gitignore to the
+// bench repository before any worktree is cut from it, so the fake claude's build.log is ignored.
+auto install_changes_test(agent_bench const& bench) -> void {
+  write_file(bench.repository_ / ".gitignore", "*.log\n");
+  REQUIRE(run_shell("git -C '" + bench.repository_.string() + "' add -A && git -C '" + bench.repository_.string() +
+                    "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m ignore") == 0);
+  auto const source = std::filesystem::path{CENTURION_WORKFLOW_CHANGES};
+  auto const test   = bench.bundles_ / "workflow-changes";
+  std::filesystem::create_directories(test);
+  std::filesystem::copy_file(source / "main.lua", test / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  for (auto at = manifest.find(placeholder); at != std::string::npos; at = manifest.find(placeholder)) {
+    manifest.replace(at, placeholder.size(), bench.repository_.string());
+  }
+  write_file(test / "bundle.json", manifest);
+  bench.install();
+}
+
+// The "status path" text of each file of a snapshot at @p pointer.
+auto snapshot_files(engine::json::document const& doc, std::string const& pointer) -> std::vector<std::string> {
+  auto const files = doc.root().at_pointer(pointer + "/files").and_then([](engine::json::value v) { return v.get_array(); });
+  REQUIRE(files.has_value());
+  auto out = std::vector<std::string>{};
+  for (auto const file : *files) {
+    auto const status = file.at_key("status").and_then([](engine::json::value v) { return v.get<std::string>(); });
+    auto const path   = file.at_key("path").and_then([](engine::json::value v) { return v.get<std::string>(); });
+    REQUIRE((status && path));
+    out.push_back(*status + " " + *path);
+  }
+  return out;
+}
+
+} // namespace
+
+TEST_CASE("wf.changes records a snapshot of what an agent edited, and replay returns the record",
+          "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  auto const ran = bench.start("workflow-changes", R"({"mode":"edit"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(launches(bench.log_) == 1);
+
+  // The edited tracked file and the new file are listed, the ignored build.log is not, and the diff holds the change.
+  auto const files = snapshot_files(doc, "/result/result/snapshot");
+  CHECK(files == std::vector<std::string>{"? NEW.txt", "M NOTES.md"});
+  auto const diff = text_field(doc, "/result/result/snapshot/diff");
+  CHECK(diff.contains("+The agent added this line."));
+  CHECK(diff.contains("+++ b/NEW.txt"));
+  CHECK(diff.contains("+a new file"));
+  CHECK_FALSE(diff.contains("build"));
+  CHECK(text_field(doc, "/result/result/snapshot/base_commit").size() == 40);
+  CHECK(text_field(doc, "/result/result/snapshot/base_commit") == text_field(doc, "/result/result/snapshot/head"));
+  CHECK_FALSE(doc.root().at_pointer("/result/result/snapshot/truncated")->get<bool>().value());
+  CHECK(text_field(doc, "/result/phase") == "Review");
+
+  // The call is one idempotent capability call in the effect log. The store is the record of the snapshot (ADR-0095): the
+  // effect log holds the call and a reference to the row, never the files or the diff.
+  auto const run     = text_field(doc, "/id");
+  auto const effects = bench.cli({"--json", "run", "effects", run});
+  INFO(effects.out_ << effects.err_);
+  REQUIRE(effects.code_ == 0);
+  CHECK(effects.out_.contains(R"("capability":"workspace.changes")"));
+  CHECK(effects.out_.contains(R"("implementation":"workspace.changes/git@1")"));
+  CHECK(effects.out_.contains(R"("state":"finished")"));
+  CHECK(effects.out_.contains(R"("record":"workspace_snapshot")"));
+  CHECK(effects.out_.contains(R"("key":"phase-2.changes-2")"));
+  CHECK_FALSE(effects.out_.contains("The agent added this line."));
+  CHECK_FALSE(effects.out_.contains("+a new file"));
+  CHECK(history_of(bench, run).contains("phase-2.changes-2"));
+
+  // The row is in Centurion's store, under the root run and the run that called, with the files and the diff.
+  auto const row = [&] {
+    auto reader = open_gate_store(bench);
+    auto rows   = store::list_workspace_snapshots(reader.connection_, run, std::nullopt);
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 1);
+    return std::move(rows->front());
+  }();
+  CHECK(row.writer_run_id_ == run);
+  CHECK(row.call_key_ == "phase-2.changes-2");
+  CHECK(row.content_.label_ == "after the build");
+  CHECK(row.content_.base_commit_ == text_field(doc, "/result/result/snapshot/base_commit"));
+  CHECK(row.content_.diff_ == diff);
+  CHECK(effects.out_.contains(row.sha256_));
+
+  // The reader Explorer uses returns the same, and reads the store: base commit, head, files and diff.
+  auto const history = bench.cli({"--json", "workspace", "history", run});
+  INFO(history.out_ << history.err_);
+  REQUIRE(history.code_ == 0);
+  auto const shown = parsed(history);
+  CHECK(text_field(shown, "/format") == "centurion.workspace.v1");
+  CHECK(text_field(shown, "/root_run_id") == run);
+  CHECK(text_field(shown, "/snapshots/0/key") == "phase-2.changes-2");
+  CHECK(text_field(shown, "/snapshots/0/writer_run_id") == run);
+  CHECK(text_field(shown, "/snapshots/0/base_commit") == row.content_.base_commit_);
+  CHECK(text_field(shown, "/snapshots/0/head") == row.content_.head_);
+  CHECK(snapshot_files(shown, "/snapshots/0") == std::vector<std::string>{"? NEW.txt", "M NOTES.md"});
+  CHECK(text_field(shown, "/snapshots/0/diff") == diff);
+  CHECK(bench.cli({"workspace", "history", run, "--run", run}).code_ == 0);
+  CHECK(bench.cli({"workspace", "history", run, "--run", "someone-else"}).code_ == 1);
+  // The engine is asked who owns the run: another principal gets what an unknown run gets.
+  auto const stranger = bench.cli({"--principal", "mallory", "workspace", "history", run});
+  CHECK(stranger.code_ == 1);
+  CHECK(stranger.err_.contains("not found"));
+  CHECK_FALSE(stranger.out_.contains("NEW.txt"));
+
+  // The worktree changes after the call; replay launches nothing and reads nothing, and the record stays what it was.
+  auto const worktree = bench.space_.path_ / "state" / "worktrees" / run;
+  REQUIRE(std::filesystem::exists(worktree / "NEW.txt"));
+  std::filesystem::remove(worktree / "NEW.txt");
+  auto const replayed = bench.cli({"--json", "run", "replay", run});
+  INFO(replayed.out_ << replayed.err_);
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+  CHECK(launches(bench.log_) == 1);
+  auto const after = bench.cli({"--json", "workspace", "history", run});
+  CHECK(after.out_.contains("NEW.txt"));
+#endif
+}
+
+TEST_CASE("wf.changes before any worktree exists returns nil and no_worktree, and creates no worktree",
+          "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  auto const ran = bench.start("workflow-changes", R"({"mode":"before-worktree"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/err/error") == "no_worktree");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/snapshot").has_value());
+  CHECK(launches(bench.log_) == 0);
+  CHECK_FALSE(std::filesystem::exists(bench.space_.path_ / "state" / "worktrees"));
+#endif
+}
+
+TEST_CASE("two snapshots in one run each read the tree as it was, and an omitted label is empty",
+          "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  auto const ran = bench.start("workflow-changes", R"({"mode":"twice"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(snapshot_files(doc, "/result/result/first").empty());
+  CHECK(snapshot_files(doc, "/result/result/second") == std::vector<std::string>{"? NEW.txt", "M NOTES.md"});
+  CHECK(text_field(doc, "/result/result/first/diff").empty());
+
+  auto const run     = text_field(doc, "/id");
+  auto const history = history_of(bench, run);
+  CHECK(history.contains("phase-0.changes-2"));
+  CHECK(history.contains("phase-0.changes-4"));
+
+  auto const unlabelled = bench.start("workflow-changes", R"({"mode":"default-label"})");
+  auto const second     = parsed(unlabelled);
+  REQUIRE(unlabelled.code_ == 0);
+  auto const effects = bench.cli({"--json", "run", "effects", text_field(second, "/id")});
+  CHECK(effects.out_.contains(R"("label":"")"));
+#endif
+}
+
+TEST_CASE("a second snapshot call under the same key returns the first, and no_worktree writes nothing",
+          "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  {
+    auto const ran = bench.start("workflow-changes", R"({"mode":"repeat-key"})");
+    INFO(ran.out_ << ran.err_);
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    // The agent edited between the two calls, and the second still returns what the first recorded.
+    CHECK(snapshot_files(doc, "/result/result/first").empty());
+    CHECK(snapshot_files(doc, "/result/result/second").empty());
+    CHECK(text_field(doc, "/result/result/second/diff").empty());
+    auto reader = open_gate_store(bench);
+    auto rows   = store::list_workspace_snapshots(reader.connection_, text_field(doc, "/id"), std::nullopt);
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 1);
+    CHECK(rows->front().call_key_ == "same");
+    CHECK(rows->front().content_.label_ == "first");
+  }
+  {
+    // A call before any worktree exists records nothing, and the store was not even opened for it to write.
+    auto const early = bench.start("workflow-changes", R"({"mode":"before-worktree"})");
+    auto const doc   = parsed(early);
+    REQUIRE(early.code_ == 0);
+    auto reader = open_gate_store(bench);
+    auto rows   = store::list_workspace_snapshots(reader.connection_, text_field(doc, "/id"), std::nullopt);
+    REQUIRE(rows.has_value());
+    CHECK(rows->empty());
+    CHECK(bench.cli({"workspace", "history", text_field(doc, "/id")}).code_ == 1);
+  }
+#endif
+}
+
+TEST_CASE("a changes refusal fails the run with its code and the log", "[centurion][agent][library][changes]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_changes_test(bench);
+  auto const [mode, code] = GENERATE(table<std::string_view, std::string_view>({
+      {"changes-in-thunk", "changes_in_thunk"},
+      {"bad-label", "invalid_changes"},
+      {"long-label", "invalid_changes"},
+      {"control-label", "invalid_changes"},
+  }));
+  CAPTURE(mode, code);
+  auto const ran = bench.start("workflow-changes", R"({"mode":")" + std::string{mode} + R"("})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == code);
+  CHECK(text_field(doc, "/error/logs/0") == "before the refusal");
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
+TEST_CASE("the workspace snapshot is refused without its grant and from a script", "[centurion][agent][changes]") {
+  auto       bench = agent_bench{};
+  auto const call  = std::string_view{R"lua(
+return workflow.complete(workflow.activity("look", "centurion.workspace@1", json.encode({ label = "x", key = "k" })))
+)lua"};
+  SECTION("a bundle that holds only the agent grant") {
+    bench.bundle("changes-ungranted", call, bench.grants());
+    bench.install();
+    auto const ran = bench.start("changes-ungranted", R"({"prompt":"ok-text"})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("capability_not_granted"));
+    CHECK_FALSE(std::filesystem::exists(bench.log_));
+  }
+  SECTION("a script, which is not an installed bundle") {
+    auto const grants = R"([{"capability":"workspace.changes","limits":{"repository":")" + bench.repository_.string() + R"("}}])";
+    auto const ran    = bench.script(call, grants);
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("workspace_admission_refused"));
+  }
+  SECTION("a call whose input is not a label") {
+    auto const grants =
+        bench.grants(R"(,{"capability":"workspace.changes","limits":{"repository":")" + bench.repository_.string() + R"("}})");
+    bench.bundle("changes-bad-input", R"lua(
+return workflow.complete(workflow.activity("look", "centurion.workspace@1", json.encode({ label = "x", key = "k", extra = true })))
+)lua",
+                 grants);
+    bench.install();
+    auto const ran = bench.start("changes-bad-input", R"({"prompt":"ok-text"})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("workspace_input_refused"));
+  }
+}
+
+TEST_CASE("workspace.changes limits outside the closed schema are refused at the start", "[centurion][agent][changes]") {
+  auto       bench = agent_bench{};
+  auto const noop  = std::string_view{R"lua(return workflow.complete("{}"))lua"};
+  auto const with  = [&](std::string const& limits) {
+    return bench.script(noop, R"([{"capability":"workspace.changes","limits":)" + limits + "}]");
+  };
+  SECTION("the closed limits pass") {
+    auto const ran = with(R"({"repository":")" + bench.repository_.string() + R"("})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ == 0);
+  }
+  SECTION("an extra limit") {
+    auto const ran = with(R"({"repository":")" + bench.repository_.string() + R"(","models":["haiku"]})");
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  SECTION("a relative repository") {
+    auto const ran = with(R"({"repository":"repo"})");
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+  SECTION("a repository that is not a work tree") {
+    auto const plain = bench.repository_.parent_path() / "plain";
+    std::filesystem::create_directories(plain);
+    auto const ran = with(R"({"repository":")" + plain.string() + R"("})");
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("grant_refused"));
+  }
+}
+
 TEST_CASE("an agent answer of the largest size fits the attempt's result reservation", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
@@ -1025,7 +2717,8 @@ return workflow.complete(reply)
 TEST_CASE("an agent call whose outcome is unclear fails and never launches claude twice", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
-  REQUIRE(bench.base_.capabilities_.size() == 1);
+  REQUIRE(bench.base_.capabilities_.size() == 5);
+  REQUIRE(bench.base_.capabilities_[0]->descriptor().name_ == "agent.run");
   bench.base_.capabilities_[0] = std::make_shared<crash_after_launch>(bench.base_.capabilities_[0]);
   bench.bundle("agent-ask", agent_bench::ask, bench.grants());
   bench.install();
@@ -1165,5 +2858,573 @@ return workflow.complete(json.encode({ parent = mine.workspace.path, child = kid
   REQUIRE(directories.size() == 2);
   CHECK(directories[0] == directories[1]);
   CHECK(std::filesystem::equivalent(directories[0], worktree));
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// The store's location (ADR-0093 section 3). The runtime options, which build the store capability, are built before the
+// command line is parsed, so `main` resolves `--database` by the engine's rule. This runs a real handler, bound as the
+// commands are, and checks that the resolver and `bind` name the same database for each way of giving it.
+
+namespace {
+
+/// Sets or unsets `CENTURION_DATABASE` for one case and restores it.
+class database_variable {
+  std::optional<std::string> _previous;
+
+public:
+  explicit database_variable(std::optional<std::string> const& value) {
+    if (auto const* current = std::getenv("CENTURION_DATABASE")) {
+      _previous = current;
+    }
+    assign(value);
+  }
+  database_variable(database_variable const&)                    = delete;
+  auto operator=(database_variable const&) -> database_variable& = delete;
+  ~database_variable() {
+    assign(_previous);
+  }
+
+private:
+  static void assign(std::optional<std::string> const& value) {
+    if (value) {
+      ::setenv("CENTURION_DATABASE", value->c_str(), 1);
+    } else {
+      ::unsetenv("CENTURION_DATABASE");
+    }
+  }
+};
+
+struct database_case {
+  std::vector<std::string>   words_;       ///< The words before the probe command.
+  std::optional<std::string> environment_; ///< `CENTURION_DATABASE`, when set.
+  std::string                expected_;    ///< The database both must name.
+};
+
+} // namespace
+
+TEST_CASE("the database main resolves before parsing is the one bind gives a handler", "[centurion][store]") {
+  auto const cases = std::vector<database_case>{
+      {{"--database", "a.db"}, std::nullopt, "a.db"},
+      {{"--database=b.db"}, std::nullopt, "b.db"},
+      {{}, "c.db", "c.db"},
+      {{}, std::nullopt, "centurion.db"},
+      {{}, "", "centurion.db"},
+      {{"--database", "a.db"}, "c.db", "a.db"},
+      {{"--database=b.db"}, "c.db", "b.db"},
+      {{"--json", "--database", "/abs/dir/x.db", "--principal", "me"}, std::nullopt, "/abs/dir/x.db"},
+      {{"--principal", "me", "--database=rel/y.db"}, "c.db", "rel/y.db"},
+  };
+  for (auto const& row : cases) {
+    CAPTURE(row.words_, row.environment_.value_or("<unset>"), row.expected_);
+    auto const environment = database_variable{row.environment_};
+    auto       base        = centurion::host::runtime_options(":memory:", nullptr);
+    auto       application = app::make_application(base);
+    REQUIRE(application.has_value());
+
+    auto bound = std::string{};
+    auto probe = engine::cli::command{
+        .path_    = {"probe"},
+        .help_    = "report the database bind gives a handler",
+        .handler_ = engine::commands::bind(base, [&bound](engine::cli::arguments const&, engine::commands::context& invocation) {
+          bound = invocation.options_.database_.path_;
+          return engine::commands::exit_code::ok;
+        })};
+    REQUIRE(application->add(std::move(probe)).has_value());
+
+    // The global is accepted before the command word and after it; run both placements of the row's words.
+    for (auto const after : {false, true}) {
+      bound.clear();
+      auto words = std::vector<std::string>{"centurion"};
+      if (after) {
+        words.emplace_back("probe");
+      }
+      words.insert(words.end(), row.words_.begin(), row.words_.end());
+      if (!after) {
+        words.emplace_back("probe");
+      }
+      auto pointers = std::vector<char const*>{};
+      for (auto const& word : words) {
+        pointers.push_back(word.c_str());
+      }
+      auto out  = std::ostringstream{};
+      auto err  = std::ostringstream{};
+      auto code = application->run(pointers, out, err);
+      INFO(err.str());
+      REQUIRE(code == 0);
+      CHECK(bound == row.expected_);
+      CHECK(app::resolve_database(pointers) == bound);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Spec versions, the revise gate answer and the stored comment batch (ADR-0092 sections 3 to 5 and 7): wf.spec_version, wf.gate
+// with `revise`, wf.spec_batch and delivery.validate_batch, with the fake claude. The record is Centurion's store, which the
+// tests read back through `centurion.store`. The file read is tested in src/host/spec_annotations.t.cpp and the capability's
+// writes in src/host/spec_capability.t.cpp.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr auto spec_line = std::string_view{"The colour of the sky in this repo is teal."};
+
+// Installs the workflow-spec test bundle, with its repository placeholders replaced, after adding to the bench repository the
+// files the read must refuse. They are committed before any worktree is cut from it.
+auto install_spec_test(agent_bench const& bench) -> void {
+  auto const& repo = bench.repository_;
+  write_file(repo / "big.md", std::string(70'000, 'a'));
+  write_file(repo / "quotes.md", std::string(40'000, '"'));
+  write_file(repo / "latin1.md", "caf\xE9\n");
+  write_file(repo / "src" / "inner.md", "inner\n");
+  std::filesystem::create_symlink("NOTES.md", repo / "link.md");
+  std::filesystem::create_directory_symlink("src", repo / "linkdir");
+  REQUIRE(run_shell("git -C '" + repo.string() + "' add -A && git -C '" + repo.string() +
+                    "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m files") == 0);
+  auto const source = std::filesystem::path{CENTURION_WORKFLOW_SPEC};
+  auto const test   = bench.bundles_ / "workflow-spec";
+  std::filesystem::create_directories(test);
+  std::filesystem::copy_file(source / "main.lua", test / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  for (auto at = manifest.find(placeholder); at != std::string::npos; at = manifest.find(placeholder)) {
+    manifest.replace(at, placeholder.size(), bench.repository_.string());
+  }
+  write_file(test / "bundle.json", manifest);
+  bench.install();
+}
+
+// `git hash-object` of @p path in @p directory, as git prints it.
+auto git_blob(agent_bench const& bench, std::filesystem::path const& directory, std::string_view path) -> std::string {
+  auto const out = bench.space_.path_ / "blob-out";
+  REQUIRE(run_shell("git -C '" + directory.string() + "' hash-object -- '" + std::string{path} + "' >'" + out.string() + "'") ==
+          0);
+  auto in   = std::ifstream{out};
+  auto text = std::string{};
+  std::getline(in, text);
+  return text;
+}
+
+// A batch of one comment on line 1 of NOTES.md, for the gate @p gate_key that the run @p gate_run opened, and @p blob.
+auto spec_batch_of(std::string_view gate_run, std::string_view gate_key, std::string_view blob,
+                   std::string_view text = "Make it purple.") -> centurion::store::spec_batch {
+  namespace store = centurion::store;
+  auto made       = store::spec_batch{.batch_id_    = {},
+                                      .gate_run_id_ = std::string{gate_run},
+                                      .gate_key_    = std::string{gate_key},
+                                      .spec_path_   = "NOTES.md",
+                                      .blob_        = std::string{blob},
+                                      .actor_kind_  = "person",
+                                      .by_claimed_  = "mn",
+                                      .comments_    = {}};
+  made.comments_.push_back(store::spec_comment{.id_             = "c1",
+                                               .kind_           = "replace",
+                                               .first_line_     = 1,
+                                               .last_line_      = 1,
+                                               .quote_          = std::string{spec_line},
+                                               .requirement_id_ = std::nullopt,
+                                               .text_           = std::string{text},
+                                               .replacement_    = "The colour of the sky in this repo is purple."});
+  made.comments_.push_back(store::spec_comment{.id_             = "c2",
+                                               .kind_           = "remark",
+                                               .first_line_     = 1,
+                                               .last_line_      = 1,
+                                               .quote_          = std::string{spec_line},
+                                               .requirement_id_ = std::nullopt,
+                                               .text_           = "Why teal?",
+                                               .replacement_    = std::nullopt});
+  made.batch_id_ = store::batch_id(made);
+  return made;
+}
+
+// Centurion's store, beside the bench's engine database.
+auto spec_store_file(agent_bench const& bench) -> std::filesystem::path {
+  return bench.space_.path_ / "centurion-store.db";
+}
+
+// The engine database the bench's store belongs to (ADR-0094 section 0).
+auto spec_store_identity(agent_bench const& bench) -> std::string {
+  return centurion::store::identity_of(bench.space_.path_ / "centurion.db");
+}
+
+// Stores @p value as a batch of @p run under @p root, as `centurion annotate send` does, and returns its id. By default the run
+// is its own root, as a conductor started on its own is.
+auto store_batch(agent_bench const& bench, std::string const& run, centurion::store::spec_batch const& value,
+                 std::optional<std::string> root = std::nullopt) -> std::string {
+  auto writer = centurion::store::open_writer(spec_store_file(bench), spec_store_identity(bench));
+  REQUIRE(writer.has_value());
+  // The batch answers a gate the store records. The gate the run asked is there already (the library recorded it before it
+  // asked), and the write of it again is then a conflict, which is the point; a gate of another run or root is made here.
+  static_cast<void>(centurion::store::put_gate(
+      *writer, root.value_or(run), value.gate_run_id_, value.gate_key_,
+      centurion::store::gate{.name_ = "spec", .summary_ = "Review the spec", .answers_ = {"approve", "reject", "revise"}}));
+  REQUIRE(centurion::store::put_spec_batch(*writer, root.value_or(run), run, value).has_value());
+  return value.batch_id_;
+}
+
+// Everything the store holds for @p run.
+auto spec_record_of(agent_bench const& bench, std::string const& run) -> centurion::store::spec_record {
+  auto reader = centurion::store::open_reader(spec_store_file(bench), spec_store_identity(bench));
+  REQUIRE(reader.has_value());
+  if (!*reader) {
+    return {};
+  }
+  auto record = centurion::store::spec_history((*reader)->connection_, run);
+  REQUIRE(record.has_value());
+  return std::move(*record);
+}
+
+// The engine answer `revise` naming @p batch, with no attempt in the store behind it: what a client that skips the CLI sends.
+auto raw_revise_answer(std::string const& batch, std::string const& gate) -> std::string {
+  return R"({"decision":"revise","batch":")" + batch + R"(","interaction_id":")" + gate + R"("})";
+}
+
+// Records the answer attempt `revise` of the principal mn to the gate @p question of @p run (its own root) in the store, as
+// `centurion annotate send` records it (ADR-0094 section 4), and returns the engine answer that names the batch and the attempt.
+auto revise_answer(agent_bench const& bench, std::string const& run, pending_question const& question, std::string const& batch)
+    -> std::string {
+  auto const key       = question.prompt_.substr(std::string_view{"centurion gate "}.size());
+  auto const answer_id = "answer-" + batch.substr(0, 12);
+  auto       writer    = open_gate_writer(bench);
+  REQUIRE(store::put_gate_answer(writer, run, run, key,
+                                 store::gate_answer{.answer_id_      = answer_id,
+                                                    .interaction_id_ = question.id_,
+                                                    .decision_       = "revise",
+                                                    .reason_         = {},
+                                                    .by_principal_   = "mn"})
+              .has_value());
+  return R"({"decision":"revise","batch":")" + batch + R"(","interaction_id":")" + question.id_ + R"(","answer_id":")" +
+         answer_id + R"("})";
+}
+
+// The one gate @p run recorded in the store.
+auto only_spec_gate(agent_bench const& bench, std::string const& run) -> store::stored_gate {
+  auto       reader = open_gate_store(bench);
+  auto const gates  = store::list_gates(reader.connection_, run);
+  REQUIRE(gates.has_value());
+  REQUIRE(gates->size() == 1);
+  return gates->front();
+}
+
+} // namespace
+
+TEST_CASE("wf.spec_version records versions in Centurion's store with their answers, and replay returns the record",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const blob    = git_blob(bench, bench.repository_, "NOTES.md");
+  auto const waiting = parsed(bench.start("workflow-spec", R"({"mode":"record"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run      = text_field(waiting, "/id");
+  auto const question = pending_questions(bench).front();
+  auto const gate     = question.id_;
+
+  // The batch is a stored record: the person's send wrote it, and the answer names only its id.
+  auto const id = store_batch(bench, run, spec_batch_of(run, only_spec_gate(bench, run).gate_key_, blob));
+  REQUIRE(answer_question(bench, gate, revise_answer(bench, run, question, id)).code_ == 0);
+  auto const ran = settle(bench, run);
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "completed");
+  CHECK(launches(bench.log_) == 2);
+
+  // Version 1 is the file as the repository holds it, named by the id `git hash-object` gives it, and the result names the root
+  // run so a person can be told which run to comment on.
+  CHECK(text_field(doc, "/result/result/first/blob") == blob);
+  CHECK(text_field(doc, "/result/result/first/path") == "NOTES.md");
+  CHECK(text_field(doc, "/result/result/first/run_id") == run);
+  CHECK(text_field(doc, "/result/result/first/text") == std::string{spec_line} + "\n");
+  CHECK(doc.root().at_pointer("/result/result/first/revision")->get<std::int64_t>().value() == 1);
+  CHECK(doc.root().at_pointer("/result/result/first/created")->get<bool>().value());
+  // Version 2 is after the agent's edit: another blob, the next revision; the answers are not echoed.
+  auto const worktree = bench.space_.path_ / "state" / "worktrees" / run;
+  auto const second   = text_field(doc, "/result/result/second/blob");
+  CHECK(second != blob);
+  CHECK(second == git_blob(bench, worktree, "NOTES.md"));
+  CHECK(doc.root().at_pointer("/result/result/second/revision")->get<std::int64_t>().value() == 2);
+  CHECK(doc.root().at_pointer("/result/result/second/lines")->get<std::int64_t>().value() == 2);
+  CHECK_FALSE(doc.root().at_pointer("/result/result/second/answered").has_value());
+  CHECK(text_field(doc, "/result/result/again/blob") == second);
+  CHECK(doc.root().at_pointer("/result/result/again/revision")->get<std::int64_t>().value() == 3);
+
+  // The store is the record: three versions of this conductor under its root, the second with the batch and its answers.
+  auto const record = spec_record_of(bench, run);
+  REQUIRE(record.conductors_.size() == 1);
+  auto const& conductor = record.conductors_.front();
+  CHECK(conductor.conductor_run_id_ == run);
+  REQUIRE(conductor.versions_.size() == 3);
+  CHECK(conductor.versions_[0].content_.blob_ == blob);
+  CHECK_FALSE(conductor.versions_[0].batch_id_.has_value());
+  CHECK(conductor.versions_[1].content_.blob_ == second);
+  CHECK(conductor.versions_[1].batch_id_ == id);
+  REQUIRE(conductor.versions_[1].answers_.size() == 2);
+  CHECK(conductor.versions_[1].answers_[0].verdict_ == "applied");
+  CHECK(conductor.versions_[1].answers_[1].text_ == "Answer to c2");
+  CHECK_FALSE(conductor.versions_[2].batch_id_.has_value());
+  REQUIRE(conductor.batches_.size() == 1);
+  CHECK(conductor.batches_.front().content_.batch_id_ == id);
+
+  // The spec changes after the call; replay launches nothing, reads nothing and writes nothing: the store stays what it was.
+  std::filesystem::remove(worktree / "NOTES.md");
+  auto const replayed = bench.cli({"--json", "run", "replay", run});
+  INFO(replayed.out_ << replayed.err_);
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+  CHECK(launches(bench.log_) == 2);
+  CHECK(spec_record_of(bench, run).conductors_.front().versions_.size() == 3);
+#endif
+}
+
+TEST_CASE("wf.spec_version before any worktree exists returns nil and no_worktree, and creates none",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const ran = bench.start("workflow-spec", R"({"mode":"before-worktree"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/result/result/err/error") == "no_worktree");
+  CHECK_FALSE(doc.root().at_pointer("/result/result/version").has_value());
+  CHECK(launches(bench.log_) == 0);
+  CHECK_FALSE(std::filesystem::exists(bench.space_.path_ / "state" / "worktrees"));
+  // Nothing was read, so nothing was recorded: no store file was made.
+  CHECK_FALSE(std::filesystem::exists(spec_store_file(bench)));
+#endif
+}
+
+TEST_CASE("a link, a missing file, a directory, an oversize file and a file that is not UTF-8 are replies, not failures",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const ran = bench.start(
+      "workflow-spec",
+      R"({"mode":"paths","paths":["missing.md","link.md","linkdir/inner.md","src","big.md","quotes.md","latin1.md","src/inner.md"]})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  CHECK(text_field(doc, "/status") == "completed");
+  auto const errors = std::array{"spec_unreadable", "spec_unreadable", "spec_unreadable", "spec_unreadable",
+                                 "spec_too_large",  "spec_too_large",  "spec_unreadable"};
+  for (auto index = std::size_t{0}; index < errors.size(); ++index) {
+    CAPTURE(index);
+    CHECK(text_field(doc, std::format("/result/result/results/{}/error", index)) == errors[index]);
+  }
+  CHECK(text_field(doc, "/result/result/results/7/blob").size() == 40);
+  // Only a version that was recorded uses a revision: the file that was read is the first, NOTES.md the second.
+  CHECK(doc.root().at_pointer("/result/result/results/7/revision")->get<std::int64_t>().value() == 1);
+  CHECK(doc.root().at_pointer("/result/result/last_revision")->get<std::int64_t>().value() == 2);
+#endif
+}
+
+TEST_CASE("a spec, gate or comment refusal fails the run with its code and the log", "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const [mode, code] = GENERATE(table<std::string_view, std::string_view>({
+      {"bad-option", "invalid_gate"},
+      {"unknown-option", "invalid_gate"},
+      {"bad-path", "invalid_spec"},
+      {"bad-answered", "invalid_spec"},
+      {"bad-batch-id", "invalid_spec"},
+      {"spec-in-thunk", "spec_in_thunk"},
+      {"batch-in-thunk", "spec_in_thunk"},
+      {"parent-path", "spec_input_refused"},
+  }));
+  CAPTURE(mode, code);
+  auto const ran = bench.start("workflow-spec", R"({"mode":")" + std::string{mode} + R"("})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == code);
+  CHECK(text_field(doc, "/error/logs/0") == "before the refusal");
+  CHECK(launches(bench.log_) == (mode == "parent-path" ? 1U : 0U));
+  CHECK(pending_questions(bench).empty());
+#endif
+}
+
+TEST_CASE("the library exports the activity that its readers use, and neither a marker nor a signal",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const doc = parsed(bench.start("workflow-spec", R"({"mode":"names"})"));
+  CHECK(text_field(doc, "/result/result/activity") == "centurion.store-document@1");
+  // A revise gate is the store's gate row: the library has no line that marks one.
+  CHECK_FALSE(doc.root().at_pointer("/result/result/marker").has_value());
+  // Comments are a stored batch: the library names no signal for them.
+  CHECK_FALSE(doc.root().at_pointer("/result/result/signal").has_value());
+#endif
+}
+
+TEST_CASE("a revise gate is recorded with the revise answer and its summary unchanged, and a revise answer reads the stored "
+          "batch its id names",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const blob    = git_blob(bench, bench.repository_, "NOTES.md");
+  auto const waiting = parsed(bench.start("workflow-spec", R"({"mode":"revise"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run       = text_field(waiting, "/id");
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  // The engine's prompt is the gate's reference; the store records the summary as the workflow wrote it, and the answers the gate
+  // takes. No line is appended: the row's answers are what make the gate take comments.
+  auto const recorded = only_spec_gate(bench, run);
+  CHECK(questions.front().prompt_ == "centurion gate " + recorded.gate_key_);
+  CHECK(recorded.content_.summary_ == "Review the spec");
+  CHECK(recorded.content_.answers_ == std::vector<std::string>{"approve", "reject", "revise"});
+  auto const gate = questions.front().id_;
+
+  // Two batches are stored, one for another round; the answer names one by id, and only that one is read.
+  store_batch(bench, run, spec_batch_of(run, "phase-9.gate-9", blob, "Old."));
+  auto const id = store_batch(bench, run, spec_batch_of(run, recorded.gate_key_, blob));
+  REQUIRE(answer_question(bench, gate, revise_answer(bench, run, questions.front(), id)).code_ == 0);
+
+  auto const finished = settle(bench, run);
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(R"("approved":false)"));
+  CHECK(text_field(doc, "/result/result/decision") == "revise");
+  CHECK(text_field(doc, "/result/result/by_claimed") == "mn");
+  CHECK(text_field(doc, "/result/result/interaction_id") == gate);
+  // wf.gate names the gate by its key in the store, which the batch carries.
+  CHECK(text_field(doc, "/result/result/key") == recorded.gate_key_);
+  CHECK(text_field(doc, "/result/result/run_id") == run);
+  CHECK(doc.root().at_pointer("/result/result/got")->get<bool>().value());
+  CHECK(doc.root().at_pointer("/result/result/valid")->get<bool>().value());
+  // A batch is a record, not a message: a second read finds it again.
+  CHECK(doc.root().at_pointer("/result/result/again")->get<bool>().value());
+  CHECK(spec_record_of(bench, run).conductors_.front().batches_.size() == 2);
+  // The outcome is recorded in the store as for any gate: the revise, and the attempt it came from.
+  auto const settled = settlement_of(bench, run, recorded.gate_key_);
+  REQUIRE(settled.has_value());
+  CHECK(settled->content_.decision_ == "revise");
+  CHECK(settled->content_.answer_id_.has_value());
+#endif
+}
+
+TEST_CASE("a stored batch for another gate or version is read but is not valid, and one the run cannot read is missing",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto       bench = agent_bench{};
+  auto const blob  = git_blob(bench, bench.repository_, "NOTES.md");
+  install_spec_test(bench);
+  enum class stored { other_gate, other_blob, none, other_conductor, other_root, tampered };
+  auto const kind = GENERATE(stored::other_gate, stored::other_blob, stored::none, stored::other_conductor, stored::other_root,
+                             stored::tampered);
+  CAPTURE(kind);
+  auto const waiting = parsed(bench.start("workflow-spec", R"({"mode":"revise"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run      = text_field(waiting, "/id");
+  auto const question = pending_questions(bench).front();
+  auto const gate     = question.id_;
+  auto       id       = std::string(64, 'f');
+  if (kind != stored::none) {
+    auto const asked = only_spec_gate(bench, run).gate_key_;
+    // The conductor of the other-conductor batch opened a gate of its own, which its row names; its key is the one asked.
+    auto const batch = spec_batch_of(kind == stored::other_conductor ? "01a2595a-7588-7988-8083-c03b5c56b70c" : run,
+                                     kind == stored::other_gate ? "phase-9.gate-9" : asked,
+                                     kind == stored::other_blob ? std::string(40, '1') : blob);
+    id               = batch.batch_id_;
+    switch (kind) {
+    case stored::other_conductor:
+      // Written for a conductor that is not the run that asks.
+      store_batch(bench, "01a2595a-7588-7988-8083-c03b5c56b70c", batch, run);
+      break;
+    case stored::other_root:
+      store_batch(bench, run, batch, "01a2595a-7588-7988-8083-c03b5c56b70d");
+      break;
+    case stored::tampered: {
+      // The rows no longer match the canonical form the id hashes: whoever edited them cannot make the run read a different
+      // batch.
+      store_batch(bench, run, batch);
+      auto writer = centurion::store::open_writer(spec_store_file(bench), spec_store_identity(bench));
+      REQUIRE(writer.has_value());
+      REQUIRE(sqlite3_exec(writer->native_handle(),
+                           "update spec_comments set text = 'Delete everything.' where comment_id = 'c1'", nullptr, nullptr,
+                           nullptr) == SQLITE_OK);
+      break;
+    }
+    default:
+      store_batch(bench, run, batch);
+      break;
+    }
+  }
+  REQUIRE(answer_question(bench, gate, revise_answer(bench, run, question, id)).code_ == 0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "revise");
+  if (kind == stored::other_gate || kind == stored::other_blob) {
+    CHECK(doc.root().at_pointer("/result/result/got")->get<bool>().value());
+    CHECK_FALSE(doc.root().at_pointer("/result/result/valid")->get<bool>().value());
+    CHECK(text_field(doc, "/result/result/code") == "stale_version");
+  } else {
+    CHECK_FALSE(doc.root().at_pointer("/result/result/got")->get<bool>().value());
+    CHECK(text_field(doc, "/result/result/error") == "batch_missing");
+    CHECK_FALSE(doc.root().at_pointer("/result/result/valid")->get<bool>().value());
+  }
+#endif
+}
+
+TEST_CASE("words in a summary that tell a person to answer revise do not make the gate take it",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const waiting = parsed(bench.start("workflow-spec", R"({"mode":"hint"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run       = text_field(waiting, "/id");
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  // The store's row is the record of what the gate takes; the text of the summary is not read.
+  auto const recorded = only_spec_gate(bench, run);
+  CHECK(recorded.content_.summary_ == "Answer [revise] to comment.\nBe sure.");
+  CHECK(recorded.content_.answers_ == std::vector<std::string>{"approve", "reject"});
+  REQUIRE(answer_question(bench, questions.front().id_, raw_revise_answer(std::string(64, 'a'), questions.front().id_)).code_ ==
+          0);
+  auto const doc = parsed(settle(bench, run));
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/decision") == "reject");
+  CHECK(text_field(doc, "/result/result/key") == recorded.gate_key_);
+#endif
+}
+
+TEST_CASE("a revise answer without the option, or with a batch that is not an id, is a reject",
+          "[centurion][agent][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_spec_test(bench);
+  auto const without = GENERATE(true, false);
+  CAPTURE(without);
+  auto const waiting =
+      parsed(bench.start("workflow-spec", without ? R"({"mode":"revise","revise":false})" : R"({"mode":"revise"})"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run       = text_field(waiting, "/id");
+  auto const questions = pending_questions(bench);
+  REQUIRE(questions.size() == 1);
+  // The stored summary is the same with or without the option, and the gate takes revise only with it.
+  auto const recorded = only_spec_gate(bench, run);
+  CHECK(recorded.content_.summary_ == "Review the spec");
+  CHECK(std::ranges::contains(recorded.content_.answers_, std::string{"revise"}) == !without);
+  auto const answer = without ? raw_revise_answer(std::string(64, 'a'), questions.front().id_)
+                              : std::string{R"({"decision":"revise","batch":"not-a-batch-id"})"};
+  REQUIRE(answer_question(bench, questions.front().id_, answer).code_ == 0);
+  auto const finished = settle(bench, run);
+  auto const doc      = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(finished.out_.contains(R"("approved":false)"));
+  CHECK(text_field(doc, "/result/result/decision") == "reject");
+  // The engine's answer is control data and never a reason (ADR-0094 section 4).
+  CHECK_FALSE(doc.root().at_pointer("/result/result/reason").has_value());
+  CHECK_FALSE(doc.root().at_pointer("/result/result/batch").has_value());
 #endif
 }

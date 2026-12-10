@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "name": "delivery-harness",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": true,
+    "required": {
+      "stage": "string",
+      "input": "object"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "grants": [
+    {
+      "capability": "agent.run",
+      "limits": {
+        "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH",
+        "vendors": ["claude"],
+        "models": ["haiku", "sonnet"],
+        "efforts": ["low", "medium"],
+        "tools": ["Read", "Grep", "Glob", "Edit", "Write"],
+        "max_budget_usd": 0.5,
+        "max_deadline_ms": 900000
+      }
+    },
+    {
+      "capability": "process.exec",
+      "limits": {
+        "worktree": {"root_run": true, "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"},
+        "programs": ["/REPLACE/WITH/ABSOLUTE/PATH/TO/git", "/bin/sh"],
+        "env": {"pass": ["PATH", "HOME"]},
+        "max_deadline_ms": 60000,
+        "max_output_bytes": 65536
+      }
+    },
+    {
+      "capability": "workspace.changes",
+      "limits": {
+        "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"
+      }
+    }
+  ]
+}

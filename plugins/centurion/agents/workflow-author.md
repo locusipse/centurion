@@ -21,7 +21,11 @@ narrowest absolute `programs` list, only the environment names the checks
 need, and the two ceilings, as the
 [validation reference](../skills/author-workflow/references/validation.md#grant-processexec-for-centurioncheck1)
 says. Listing a program declares it safe to repeat, and a granted command is
-trusted with the host. Put every grant in the handoff for review before
+trusted with the host. To commit, call `centurion.commit@1` (never `git`
+through `centurion.check@1`), and start a run that waits at gates with
+`centurion delivery start`, as the
+[Lua reference](../skills/author-workflow/references/lua.md#commit-a-step-with-centurioncommit1)
+says. Put every grant in the handoff for review before
 admission, and do not invent a worktree path.
 
 When the workflow calls `centurion.agent@1`, declare its `agent.run` grant
@@ -29,3 +33,43 @@ as the validation reference says, with the narrowest limits the spec's scope
 allows, and check it only with the repository's fake `claude`
 (`src/host/testdata/fake-claude`). Never launch the real `claude` or `codex`;
 a live call is the operator's decision.
+
+For agent calls and fan-out, use the workflow library, `require("centurion.workflow")`
+([Lua reference](../skills/author-workflow/references/lua.md#the-workflow-library)).
+`wf.parallel` takes thunks, functions that return a prompt and an options
+table and never call `wf.agent`. The options are `model`, `effort`, `tools`,
+`system`, `schema`, `max_budget_usd` and `deadline_ms`, which go to the call,
+and `label` and `phase`, which are only logged. `agentType` and `isolation`
+are refused with `unsupported_option`, and any other key with `invalid_options`.
+Install the child bundle `library/agent-call` (`centurion-agent-call@1`) in the
+trial database beside the workflow, and make the `agent.run` grant cover the
+library defaults (`haiku`, `low`, 1 USD, 600000 ms) or pass values inside it.
+`wf.agent` returns `answer, reply` and `wf.parallel` returns `results, failures, costs`:
+`reply.cost_usd` and `costs.total` are the recorded cost. Keep `parallel` calls read-only, read their results to `results.n` and report
+the number of calls against the tree-wide limit of 16. Run the checks in the
+[validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-uses-the-workflow-library).
+
+To stop for a person, use `wf.gate(name, summary)`; to read what a person sent
+while the run goes, use `wf.steering()`
+([Lua reference](../skills/author-workflow/references/lua.md#gates-and-steering)).
+Both are sequential only (never in a `parallel` thunk) and gates are allowed in
+child runs. A bundle that gates declares `store.put` (`gate`, `gate_settlement`)
+and `store.read` (`gate_answer`, `steering_note`) and is installed from a file:
+the gate is recorded in Centurion's store. A gate has no expiry and any answer that is not an approval
+rejects, so handle `approved == false`. The run deadline is absolute: a gate
+held past it ends the run at the next agent call, so state the
+`run_deadline_ms` the workflow needs in the handoff. The conductor (the root
+run) drains steering between stages and passes the notes to its children. A person
+answers with `centurion gate approve|reject` and steers with `centurion steer`.
+Never answer a gate or send steering yourself, and never run those commands, and check these calls with the checks
+in the [validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-uses-gates-and-steering).
+
+Call `wf.changes(label)` before each gate: it returns a read-only snapshot of what
+the agents changed in the run's worktree (files, counts, a diff of at most 32 KiB
+that includes new files) or `nil` and a reply, records it in Centurion's store
+(`centurion workspace history` reads it), and the manifest needs a
+`workspace.changes` grant with the same repository as `agent.run`
+([Lua reference](../skills/author-workflow/references/lua.md#the-workspace-snapshot)).
+It is sequential only, its text is untrusted, and `truncated` says when the diff
+is cut. Check it with the
+[validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-calls-wfchanges).

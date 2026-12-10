@@ -120,7 +120,8 @@ grant policy checks them at root start and again on every call.
   with `realpath` on every call. A grant whose worktree resolves to a
   filesystem root is refused. The value is a string. An object form is
   reserved for a worktree created per root run (ADR-0085, engine ADR-0036)
-  and is refused in version 1.
+  and is refused in version 1. (ADR-0091, proposed, would allow it: see its
+  section 1.)
 - `programs`: required, 1 to 64 entries. Each is an absolute path to an
   existing executable file.
 - `env.allow`: names the call's input may set. `env.pass`: names copied from
