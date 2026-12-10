@@ -52,6 +52,33 @@ modes["agent-value"] = function()
   return wf.finish({ answer_is_nil = answer == nil, outcome = reply.outcome })
 end
 
+-- The recorded cost: wf.agent returns the reply as its second value, and wf.parallel returns the costs of its calls.
+modes["costs"] = function()
+  local answer, reply = wf.agent("ok-text", LIMITS)
+  local results, failures, costs = wf.parallel({
+    function()
+      return "ok-text", LIMITS
+    end,
+    function()
+      return "schema-unmet", { schema = SCHEMA, max_budget_usd = LIMITS.max_budget_usd, deadline_ms = LIMITS.deadline_ms }
+    end,
+  })
+  local empty_results, _, empty_costs = wf.parallel({})
+  return wf.finish({
+    answer = answer,
+    reply_outcome = reply.outcome,
+    agent_cost = reply.cost_usd,
+    n = results.n,
+    failures = #failures,
+    cost_n = costs.n,
+    cost_first = costs[1],
+    cost_second = costs[2],
+    cost_total = costs.total,
+    empty_n = empty_costs.n,
+    empty_total = empty_costs.total,
+  })
+end
+
 -- Library refusals end the run through workflow.fail, with the code and the log in the record.
 modes["bad-option"] = function()
   wf.log("before the refusal")

@@ -224,6 +224,13 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0085 — The agent activity: headless Claude Code on any prompt in a run's worktree](0085-the-agent-activity.md) (accepted; ratified by the owner)
 - [0087 — The check activity and the process.exec and clock contracts](0087-check-activity-and-process-exec-contract.md) (accepted; ratified by the owner)
 - [0088 — The workflow library: agent, parallel, phase and log over the agent activity and child runs](0088-the-workflow-library.md) (proposed; ratification pending)
+- [0089 — Gates, steering and the recorded workspace snapshot](0089-gates-steering-and-the-workspace-snapshot.md) (proposed; ratification pending)
+- [0091 — The delivery chain: conductor, stage workflows and their host contracts](0091-the-delivery-chain.md) (proposed; ratification pending)
+- [0092 — Spec annotations and the spec revision loop](0092-spec-annotations-and-the-revision-loop.md) (proposed; ratification pending)
+- [0093 — Centurion's store and the plan table](0093-centurions-store-and-the-plan-table.md) (proposed; ratification pending)
+- [0094 — Gates, answers and steering notes in Centurion's store, and the store's read path](0094-gates-answers-and-steering-in-the-store.md) (proposed; ratification pending)
+- [0095 — Workspace snapshots in Centurion's store](0095-workspace-snapshots-in-the-store.md) (proposed; ratification pending)
+- [0096 — Delivery records in Centurion's store](0096-delivery-records-in-the-store.md) (proposed; ratification pending)
 
 
 ### Superseded by centurion-engine
@@ -233,10 +240,10 @@ As of 2026-12-05 the workflow engine lives in
 Centurion consumes ([ADR-0058](0058-centurion-consumes-centurion-engine.md),
 [architecture](../architecture.md#boundary-with-the-engine)). The decisions
 below governed engine code that moved there
-([extraction plan §3](https://github.com/locusipse/centurion-engine/blob/master/docs/extraction-plan.md)).
+([extraction plan §3](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md)).
 They stay accepted for the embedded copy, which ADR-0058 removed from `main`
 (it is at the tag `legacy/daemon-final`); new engine decisions are made by
-[engine ADRs](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/README.md),
+[engine ADRs](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/README.md),
 not here. The files themselves are unchanged.
 
 | Centurion ADR | Topic | Engine home |

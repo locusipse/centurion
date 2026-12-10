@@ -251,11 +251,11 @@ TEST_CASE("a call creates its worktree and runs claude there with the exact argv
   CHECK(result.workspace_->base_commit_ == head(f.repository));
   CHECK(std::filesystem::is_directory(f.worktrees / root));
 
-  // No repository hook ran on the host, and the tracked symlink is a plain file.
+  // No repository hook ran on the host, and the tracked symlink is a symlink, which plain git sees as unchanged.
   CHECK_FALSE(std::filesystem::exists(f.marker));
   auto const link = std::filesystem::symlink_status(f.worktrees / root / "link");
-  CHECK(std::filesystem::is_regular_file(link));
-  CHECK_FALSE(std::filesystem::is_symlink(link));
+  CHECK(std::filesystem::is_symlink(link));
+  CHECK(shell("test -z \"$(git -C '" + (f.worktrees / root).string() + "' status --porcelain)\"") == 0);
   CHECK(std::filesystem::exists(f.worktrees / root / "NOTES.md"));
 
   // The cast is where the contract puts it, and its digest is the file's.

@@ -306,7 +306,21 @@ class exec_capability final : public cap::capability {
       wanted = std::min(wanted, left);
     }
 
-    auto cwd = open_cwd(grant->worktree_, call->cwd_);
+    auto worktree = grant->worktree_;
+    if (grant->worktree_per_root_run_) {
+      // The root run's worktree is made by its first agent call, so it is resolved and checked on every call
+      // (ADR-0091 section 1): it must be a work tree of the granted repository.
+      auto const found = _settings.worktree_for_root_run_ ? _settings.worktree_for_root_run_(context.root_run_id_) : std::nullopt;
+      if (!found) {
+        return std::unexpected(fail("worktree_missing", "the root run has no worktree yet"));
+      }
+      auto verified = grants::verify_root_run_worktree(*grant, *found);
+      if (!verified) {
+        return std::unexpected(fail(std::move(verified.error().code_), std::move(verified.error().message_)));
+      }
+      worktree = std::move(*verified);
+    }
+    auto cwd = open_cwd(worktree, call->cwd_);
     if (!cwd) {
       return std::unexpected(std::move(cwd.error()));
     }

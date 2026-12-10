@@ -14,6 +14,8 @@ import centurion.engine.async;
 import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.host.agent_run;
+import centurion.host.store_capability;
+import centurion.host.store_read_capability;
 
 namespace centurion::host {
 
@@ -34,15 +36,74 @@ export [[nodiscard]] auto make_extensions(engine::async::executor& on)
 export [[nodiscard]] auto add_agent_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
+/// Registers and authorizes the workspace activity `centurion.workspace@1` (ADR-0089): a Lua activity over the read-only
+/// `workspace.changes` capability, which a runtime opened with `runtime_options` serves. It reads the root run's existing
+/// worktree and creates none.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_workspace_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
+/// Registers and authorizes the store activity `centurion.store@1` (ADR-0093 section 5): a Lua activity over the `store.put`
+/// capability, which a runtime opened with `runtime_options` serves. It writes one record to Centurion's own store under
+/// the call's root run and returns once the write is committed. It is idempotent: the same record again changes nothing.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_store_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
+/// Registers and authorizes the store-read activity `centurion.store-read@1` (ADR-0094 section 2): a Lua activity over the
+/// read-only `store.read` capability, which a runtime opened with `runtime_options` serves. It reads rows of Centurion's
+/// store that the CLI wrote (a gate's answers, a run's steering notes) for the calling run, and writes nothing. It is
+/// idempotent.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_store_read_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
+/// Registers and authorizes the spec activity `centurion.store-document@1` (ADR-0092): a Lua activity over the `store.document`
+/// capability, which a runtime opened with `runtime_options` serves. Its `version` call reads one spec file of the root run's
+/// existing worktree and records it, with the answers it gives, as a version in Centurion's store; its `batch` call returns a
+/// comment batch the store holds for the calling run. It creates no worktree.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_store_document_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
+/// The resolver of a root run's worktree, for `process.exec`'s root-run grant (ADR-0091 section 1): the directory
+/// `agent.run` makes or reuses for that root run, from the same settings. It names a path and checks nothing; the
+/// capability checks the path on every call. Pass it to `centurion::process::install` for every runtime that evaluates
+/// runs, with the same @p agent given to `runtime_options`.
+/// @param agent Host settings of `agent.run`, as given to `runtime_options`.
+/// @return A function from a root run's id to its worktree path, or none for an id that is not a UUID or when the
+///         settings name no root.
+export [[nodiscard]] auto worktree_resolver(agent_run::options agent)
+    -> std::function<std::optional<std::filesystem::path>(std::string_view)>;
+
+/// Brings Centurion's store to this binary's version and records which engine database it belongs to (ADR-0094
+/// section 0). A host that serves a database calls it once when it starts, so a served database always has a current
+/// store and a CLI writer, which may not migrate under a daemon, finds one. It does nothing when the store is
+/// disabled (`:memory:` with no `CENTURION_STORE`).
+/// @param database The engine database the process serves.
+/// @param store The store's settings, as `runtime_options` takes them.
+/// @return Success, or the reason the store could not be opened or migrated: a store written by a newer Centurion, or one
+///         that belongs to another engine database.
+export [[nodiscard]] auto migrate_store(std::filesystem::path const& database, store_capability::options store = {})
+    -> std::expected<void, std::string>;
+
 /// The runtime options a Centurion process opens the engine with.
 /// @param database The SQLite file, or `:memory:`.
 /// @param extensions The registry of activities the runtime serves.
-/// @param agent Host settings of the `agent.run` capability: the `claude` path and the worktrees and evidence roots; an
-///        empty setting resolves from the environment.
-/// @return The database, registry, worker identity, the `agent.run` capability, and a grant policy that reserves
-///         `session.run` for the controlled workflow and checks `agent.run`'s limits against their closed schema.
+/// @param agent Host settings of the `agent.run`, `workspace.changes` and `store.document` capabilities: the `claude` path
+///        and the worktrees and evidence roots; an empty setting resolves from the environment.
+/// @param store Where `store.put` writes and `store.document` writes versions and reads batches. By default the file is `store::environment_location(database)`: `$CENTURION_STORE`,
+///        else `<stem>-store.db` beside @p database, and none for `:memory:`. A given file replaces it.
+/// @return The database, registry, worker identity, the `agent.run`, `workspace.changes`, `store.document`, `store.put` and
+///         `store.read` capabilities, and a grant policy that reserves `session.run` for the controlled workflow and checks the
+///         limits of `agent.run`, `workspace.changes`, `store.document`, `store.put` and `store.read` against their closed
+///         schemas.
 export [[nodiscard]] auto runtime_options(std::filesystem::path const&                 database,
-                                          std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {})
-    -> engine::runtime::runtime_options;
+                                          std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {},
+                                          store_capability::options store = {}) -> engine::runtime::runtime_options;
 
 } // namespace centurion::host

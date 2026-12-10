@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "name": "centurion-delivery-conductor",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": true,
+    "required": {
+      "prompt": "string",
+      "shape": "object",
+      "spec_path": "string",
+      "branch": "string",
+      "acceptance_checks": "array",
+      "check_programs": "array",
+      "budget_usd": "number",
+      "max_call_usd": "number"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "grants": [
+    {
+      "capability": "agent.run",
+      "limits": {
+        "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH",
+        "vendors": [
+          "claude"
+        ],
+        "models": [
+          "haiku",
+          "sonnet"
+        ],
+        "efforts": [
+          "low",
+          "medium"
+        ],
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Edit",
+          "Write"
+        ],
+        "max_budget_usd": 0.5,
+        "max_deadline_ms": 900000
+      }
+    },
+    {
+      "capability": "process.exec",
+      "limits": {
+        "worktree": {
+          "root_run": true,
+          "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"
+        },
+        "programs": [
+          "/REPLACE/WITH/ABSOLUTE/PATH/TO/git",
+          "/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM"
+        ],
+        "env": {
+          "pass": [
+            "PATH",
+            "HOME"
+          ]
+        },
+        "max_deadline_ms": 600000,
+        "max_output_bytes": 65536
+      }
+    },
+    {
+      "capability": "store.put",
+      "limits": {
+        "records": ["plan", "gate", "gate_settlement", "delivery_request", "pull_request", "review", "decision"]
+      }
+    },
+    {
+      "capability": "store.read",
+      "limits": {
+        "records": ["gate_answer", "steering_note"]
+      }
+    },
+    {
+      "capability": "workspace.changes",
+      "limits": {
+        "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"
+      }
+    },
+    {
+      "capability": "store.document",
+      "limits": {
+        "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"
+      }
+    }
+  ]
+}

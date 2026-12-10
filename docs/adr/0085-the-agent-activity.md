@@ -41,7 +41,7 @@ Three facts about the engine decide the route.
    `workflows()` and `attempt_calls_for()`. The engine's commands open the
    runtime per invocation from the base options and apply `--database` there,
    so `make_extensions` never sees the runtime. The route that works is
-   [engine ADR-0031](https://github.com/locusipse/centurion-engine/blob/master/docs/adr/0031-lua-activities-over-capabilities.md):
+   [engine ADR-0031](https://github.com/locusipse/centurion-engine/blob/main/docs/adr/0031-lua-activities-over-capabilities.md):
    a host-registered Lua activity (effect class idempotent) whose code calls a
    host capability. `capability.call` follows the engine's `once` and
    `unclear` rules.
@@ -250,7 +250,9 @@ ADR-0081, or a host allowlist of repository roots, is for the owner (point 2).
   `git -c core.hooksPath=/dev/null -c core.symlinks=false -c
   core.fsmonitor=false -C <repo> worktree add --detach <path> HEAD` with an
   explicit environment. No repository hook runs on the host, and tracked
-  symlinks check out as plain files.
+  symlinks check out as plain files. (ADR-0091 section 3, proposed, would drop
+  `core.symlinks=false`: later git calls do not keep a `-c` setting, so they saw
+  every tracked symlink as a type change.)
 - Later calls in the tree, children included, reuse the worktree after
   checking that its git common directory equals the realpath of the
   repository's common directory. `base_commit` is recorded in the result.

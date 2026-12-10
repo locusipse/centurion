@@ -26,6 +26,43 @@ auto colours_run_reviewed(engine::cli::arguments const& args, engine::cli::strea
 #endif
 /// @endcond
 
+auto resolve_database(std::span<char const* const> argv) -> std::string {
+  constexpr auto flag   = std::string_view{"--database"};
+  auto           chosen = std::optional<std::string>{};
+  for (std::size_t index = 1; index < argv.size(); ++index) {
+    auto const word = std::string_view{argv[index]};
+    if (word == "--") {
+      break;
+    }
+    if (word == flag && index + 1 < argv.size()) {
+      chosen = std::string{argv[index + 1]};
+      ++index;
+    } else if (word.starts_with("--database=")) {
+      chosen = std::string{word.substr(flag.size() + 1)};
+    }
+  }
+  if (chosen) {
+    return *chosen;
+  }
+  auto const* environment = std::getenv(defaults.database_variable_.c_str());
+  return environment != nullptr && *environment != '\0' ? std::string{environment} : defaults.database_file_;
+}
+
+auto command_word(std::span<char const* const> argv) -> std::string_view {
+  for (std::size_t index = 1; index < argv.size(); ++index) {
+    auto const word = std::string_view{argv[index]};
+    if (word == "--") {
+      break;
+    }
+    if (word == "--database" || word == "--principal") {
+      ++index;
+    } else if (!word.starts_with('-')) {
+      return word;
+    }
+  }
+  return {};
+}
+
 auto version() -> std::string_view {
   return CENTURION_VERSION;
 }
@@ -168,6 +205,150 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                                                         .help_        = "watch a run on the local daemon",
                                                         .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
                                                         .handler_     = engine::commands::bind(base, watch)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  application.describe({"gate"}, "list and answer the gates a run waits at (ADR-0089)");
+  auto const key = engine::cli::option_spec{.name_ = "key", .help_ = "idempotency key (default: a new one)"};
+  auto const gate_option =
+      engine::cli::option_spec{.name_ = "gate", .help_ = "with a run: the gate's name, to pick one of several"};
+  for (auto command :
+       {engine::cli::command{
+            .path_        = {"gate", "list"},
+            .help_        = "list the gates in a run's tree from the store; an empty list exits 0 (--json for JSON)",
+            .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier; with --recorded, a root run's id"}},
+            .options_     = {{.name_ = "recorded",
+                              .help_ = "read the store alone, with no engine database, daemon or runtime: the gates "
+                                       "recorded under the root run id, each open (no settlement recorded) or "
+                                       "settled, with no interaction ids",
+                              .flag_ = true}},
+            .handler_     = engine::commands::bind(base, gate_list)},
+        engine::cli::command{.path_        = {"gate", "approve"},
+                             .help_        = "approve a gate by interaction id, or by run when exactly one gate is pending",
+                             .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
+                             .options_ = {gate_option, {.name_ = "note", .help_ = "an optional note, sent as the reason"}, key},
+                             .handler_ = engine::commands::bind(base, gate_approve)},
+        engine::cli::command{.path_        = {"gate", "reject"},
+                             .help_        = "reject a gate with a reason, addressed as approve is",
+                             .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
+                             .options_ = {gate_option, {.name_ = "reason", .help_ = "why the gate is rejected (required)"}, key},
+                             .handler_ = engine::commands::bind(base, gate_reject)},
+        engine::cli::command{
+            .path_        = {"steer"},
+            .help_        = "record a steering note for a run in the store and signal the run with its id",
+            .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}, {.name_ = "note", .help_ = "the note"}},
+            .options_     = {key},
+            .handler_     = engine::commands::bind(base, steer)}}) {
+    if (auto added = application.add(std::move(command)); !added) {
+      return std::unexpected(std::move(added.error()));
+    }
+  }
+  application.describe({"plan"}, "read the plans Centurion has recorded (ADR-0093)");
+  if (auto added = application.add(
+          engine::cli::command{.path_ = {"plan", "show"},
+                               .help_ = "show a recorded plan revision from Centurion's store (--json for centurion.plan.v1)",
+                               .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+                               .options_     = {{.name_ = "revision", .help_ = "the revision to show (default: the latest)"}},
+                               .handler_     = engine::commands::bind(base, plan_show)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  application.describe({"workspace"}, "read the workspace snapshots Centurion has recorded (ADR-0095)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"workspace", "history"},
+          .help_        = "show the snapshots of a run's worktree from Centurion's store (--json for centurion.workspace.v1)",
+          .positionals_ = {{.name_ = "root", .help_ = "the root run's identifier"}},
+          .options_     = {{.name_ = "run", .help_ = "only the snapshots written by this run"}},
+          .handler_     = engine::commands::bind(base, workspace_history)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  application.describe({"pr"}, "read the pull request a delivery run recorded (ADR-0096)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"pr", "show"},
+          .help_        = "show the recorded pull request text of a delivery run from Centurion's store (--json for "
+                          "centurion.pull_request.v1)",
+          .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+          .options_     = {{.name_ = "writer", .help_ = "the conductor run that wrote it, when the root has more than one"}},
+          .handler_     = engine::commands::bind(base, pr_show)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  application.describe({"request"}, "read what a delivery run was asked to do (ADR-0096)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"request", "show"},
+          .help_        = "show the recorded request of a delivery run (task, specification path, branch, limits) from "
+                          "Centurion's store (--json for centurion.delivery_request.v1)",
+          .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+          .options_     = {{.name_ = "writer", .help_ = "the conductor run that wrote it, when the root has more than one"}},
+          .handler_     = engine::commands::bind(base, request_show)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  application.describe({"review"}, "read the reviews and decisions a delivery run recorded (ADR-0096)");
+  if (auto added = application.add(engine::cli::command{
+          .path_ = {"review", "show"},
+          .help_ = "show the recorded reviews, findings and decisions of a delivery run from Centurion's store (--json for "
+                   "centurion.review.v1)",
+          .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+          .options_     = {{.name_ = "writer", .help_ = "the conductor run that wrote them, when the root has more than one"},
+                           {.name_ = "round", .help_ = "only this round (default: every round)"}},
+          .handler_     = engine::commands::bind(base, review_show)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  application.describe({"annotate"}, "comment on the lines of a spec a run waits on (ADR-0092)");
+  for (auto command :
+       {engine::cli::command{.path_        = {"annotate", "show"},
+                             .help_        = "show the latest spec version the run recorded, numbered (--json for JSON)",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .options_ = {{.name_ = "conductor", .help_ = "the run that asked the spec gate, when several did"}},
+                             .handler_ = engine::commands::bind(base, annotate_show)},
+        engine::cli::command{.path_        = {"annotate", "add"},
+                             .help_        = "draft a comment on lines of the latest spec version, kept on this machine",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .options_ = {{.name_ = "conductor", .help_ = "the run that asked the spec gate, when several did"},
+                                          {.name_ = "lines", .help_ = "the lines, N or N-M (1-based, inclusive)"},
+                                          {.name_ = "kind", .help_ = "delete, insert, replace or remark"},
+                                          {.name_ = "text", .help_ = "the comment (optional for a delete)"},
+                                          {.name_ = "with", .help_ = "the new text, for insert and replace"},
+                                          {.name_ = "requirement", .help_ = "a requirement the comment is about"}},
+                             .handler_ = engine::commands::bind(base, annotate_add)},
+        engine::cli::command{.path_        = {"annotate", "list"},
+                             .help_        = "list the drafts, the batches sent and their answers (--json for JSON)",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .handler_     = engine::commands::bind(base, annotate_list)},
+        engine::cli::command{.path_        = {"annotate", "drop"},
+                             .help_        = "remove one draft",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"},
+                                              {.name_ = "id", .help_ = "the draft's id, such as c1"}},
+                             .handler_     = engine::commands::bind(base, annotate_drop)},
+        engine::cli::command{.path_        = {"annotate", "history"},
+                             .help_        = "show everything the store holds of the run's spec (--json for centurion.spec.v1)",
+                             .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+                             .handler_     = engine::commands::bind(base, annotate_history)},
+        engine::cli::command{.path_        = {"annotate", "send"},
+                             .help_        = "send the drafts as one batch and answer the pending spec gate with revise",
+                             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .handler_     = engine::commands::bind(base, annotate_send)}}) {
+    if (auto added = application.add(std::move(command)); !added) {
+      return std::unexpected(std::move(added.error()));
+    }
+  }
+  application.describe({"delivery"}, "start runs of the delivery chain (ADR-0091)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"delivery", "start"},
+          .help_        = "start a run of an installed bundle with the delivery budget (24 h, 4096 attempts)",
+          .positionals_ = {{.name_ = "bundle", .help_ = "name (published version) or name@version"}},
+          .options_     = {{.name_ = "input", .help_ = "input JSON", .default_ = "{}"},
+                           key,
+                           {.name_ = "wait", .help_ = "wait until the run settles or reaches a gate", .flag_ = true},
+                           {.name_ = "timeout", .help_ = "seconds to wait with --wait", .default_ = "600"},
+                           {.name_ = "local",
+                            .help_ = "start and evaluate in this process; refused while a daemon serves the database",
+                            .flag_ = true},
+                           {.name_ = "effects", .help_ = "what the run's effect log records, as JSON (as run start)"}},
+          .handler_     = engine::commands::bind(base, delivery_start)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }

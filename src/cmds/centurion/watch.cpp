@@ -9,6 +9,7 @@ import std;
 import centurion.engine.client;
 import centurion.engine.json;
 import centurion.engine.transport;
+import centurion.store;
 
 namespace centurion::cmd::centurion {
 namespace {
@@ -16,29 +17,76 @@ namespace {
 using engine::commands::exit_code;
 using engine::json::value;
 
-// Escape control characters in daemon-supplied text before writing to a terminal.
-auto display(std::string_view text) -> std::string {
-  if (std::ranges::all_of(text, [](char c) { return c >= 32 && c <= 126; })) {
-    return std::string{text};
-  }
-  auto quoted = std::format("{:?}", text);
-  return quoted.substr(1, quoted.size() - 2);
-}
-
 auto field(value object, std::string_view key) -> std::string {
   return object.at_key(key).and_then([](value item) { return item.get<std::string>(); }).value_or("");
 }
 
-auto summary(value root, std::string const& status) -> std::string {
+// The gates Centurion's store records under the root run @p root_run, oldest first. A store that cannot be read, or has
+// none, gives none: the monitor shows the interaction as it is.
+auto recorded_gates(engine::commands::context& invocation, std::string const& root_run) -> std::vector<store::stored_gate> {
+  auto const where = store::environment_location(invocation.options_.database_.path_);
+  if (!where) {
+    return {};
+  }
+  auto opened = store::open_reader(*where, store::identity_of(invocation.options_.database_.path_));
+  if (!opened || !*opened) {
+    return {};
+  }
+  auto listed = store::list_gates((*opened)->connection_, root_run);
+  return listed ? std::move(*listed) : std::vector<store::stored_gate>{};
+}
+
+// The gate a pending question is: the gate recorded for the run that opened it whose reference is exactly the prompt.
+auto gate_of(std::vector<store::stored_gate> const& gates, std::string_view run, std::string_view prompt)
+    -> store::stored_gate const* {
+  auto const hit = std::ranges::find_if(gates, [&](store::stored_gate const& gate) {
+    return gate.gate_run_id_ == run && gate_reference(gate.gate_key_) == prompt;
+  });
+  return hit == gates.end() ? nullptr : &*hit;
+}
+
+// The root run of @p run's tree, through the daemon: the run with no parent. A run that cannot be read is its own root.
+auto root_of(engine::client::connection& daemon, std::string run) -> std::string {
+  for (auto depth = 0; depth < 256; ++depth) {
+    auto request = engine::json::writer{}.begin_object().key("run_id").value(run).end_object().finish();
+    if (!request) {
+      return run;
+    }
+    auto reply = daemon.call("run.get", *request);
+    if (!reply) {
+      return run;
+    }
+    auto doc = engine::json::document::parse(*reply);
+    if (!doc) {
+      return run;
+    }
+    auto parent = doc->at_pointer("/run/parent_run_id").and_then([](value v) { return v.get<std::string>(); });
+    if (!parent || parent->empty()) {
+      return run;
+    }
+    run = std::move(*parent);
+  }
+  return run;
+}
+
+auto summary(value root, std::string const& status, std::vector<store::stored_gate> const& gates) -> std::string {
   auto out = std::ostringstream{};
   out << "Status   " << display(status) << '\n';
-  if (auto gates = root.at_key("interactions").and_then([](value v) { return v.get_array(); })) {
-    for (auto gate : *gates) {
-      auto type = field(gate, "type");
+  if (auto pending = root.at_key("interactions").and_then([](value v) { return v.get_array(); })) {
+    for (auto interaction : *pending) {
+      auto type   = field(interaction, "type");
+      auto prompt = field(interaction, "prompt");
+      if (auto const* gate = type == "question" ? gate_of(gates, field(interaction, "run_id"), prompt) : nullptr) {
+        // A gate (ADR-0094): its name and summary from the store, and the interaction id that `centurion gate approve|reject`
+        // takes.
+        out << "Awaiting gate " << display(gate->content_.name_) << " (" << display(field(interaction, "id")) << ")   "
+            << display(gate->content_.summary_) << '\n';
+        continue;
+      }
       out << (type == "approval" ? "Awaiting approval"
               : type == "choice" ? "Awaiting a choice"
                                  : "Awaiting a response")
-          << "   " << display(field(gate, "prompt")) << '\n';
+          << "   " << display(prompt) << '\n';
     }
   }
   if (auto groups = root.at_key("activities").and_then([](value v) { return v.get_array(); })) {
@@ -75,7 +123,8 @@ auto watch(engine::cli::arguments const& args, engine::commands::context& invoca
     return fail(daemon.error().message());
   }
 
-  auto const* term = std::getenv("TERM");
+  auto const  root_run = root_of(*daemon, id);
+  auto const* term     = std::getenv("TERM");
   auto screen   = &invocation.out_ == &std::cout && ::isatty(STDOUT_FILENO) != 0 && std::string_view{term ? term : ""} != "dumb";
   auto cursor   = std::uint64_t{};
   auto recent   = std::deque<std::string>{};
@@ -128,7 +177,17 @@ auto watch(engine::cli::arguments const& args, engine::commands::context& invoca
       }
     }
     auto finished = *status == "completed" || *status == "failed" || *status == "cancelled" || *status == "nondeterministic";
-    auto overview = summary(doc->root(), *status);
+    // The store is read only while something waits: a finished run's overview needs no gate.
+    auto waiting = false;
+    if (auto list = doc->at_key("interactions").and_then([](value v) { return v.get_array(); })) {
+      for (auto item : *list) {
+        static_cast<void>(item);
+        waiting = true;
+        break;
+      }
+    }
+    auto gates    = waiting ? recorded_gates(invocation, root_run) : std::vector<store::stored_gate>{};
+    auto overview = summary(doc->root(), *status, gates);
     if (overview != previous || cursor != initial_cursor) {
       if (screen) {
         invocation.out_ << "\x1b[H\x1b[2J";
