@@ -1223,6 +1223,17 @@ export [[nodiscard]] auto find_action_by_request(database& source, std::string_v
                                                  std::string_view request_key)
     -> std::expected<std::optional<action_record>, error>;
 
+/// Finds the action record an actor's request wrote for one kind of row: the lookup `find_action_by_request` makes for a
+/// person, for a workflow, whose records carry no principal (ADR-0102 section 2).
+/// @param source An open connection.
+/// @param actor_id The actor.
+/// @param record The kind of row.
+/// @param request_key The request key.
+/// @return The record, none when the request wrote none, or `storage`.
+export [[nodiscard]] auto find_action_by_actor_request(database& source, std::string_view actor_id, std::string_view record,
+                                                       std::string_view request_key)
+    -> std::expected<std::optional<action_record>, error>;
+
 /// Records what `centurion.spec.send` writes (ADR-0102 section 1), in one transaction: the batch as `put_spec_batch` does, its
 /// `revise` answer attempt as `put_gate_answer` does (the gate is the batch's), and the batch's action record (`spec_batch`,
 /// keyed by the batch's identifier) in state `pending`. A retry that finds the same batch and answer writes no rows and adds the

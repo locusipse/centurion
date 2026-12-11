@@ -5,7 +5,7 @@ centurion_add_module(daemon
   LAYER domain
   DOMAIN daemon
   INTERFACES daemon.cppm
-  SOURCES daemon.cpp actors.cpp actions.cpp
+  SOURCES daemon.cpp actors.cpp actions.cpp review.cpp
   DEPS
     centurion_engine::async
     centurion_engine::cli
@@ -19,16 +19,23 @@ centurion_add_module(daemon
   PRIVATE_DEPS
     centurion::host
     centurion::process
+    centurion_engine::capability
     centurion_engine::client
     centurion_engine::crypto
     centurion_engine::json
   TEST_DEPS
     centurion::store
+    centurion_engine::async
+    centurion_engine::capability
+    centurion_engine::extension
+    centurion_engine::json
+    centurion_engine::runtime
     centurion_engine::client
     centurion_engine::store_sqlite
     centurion_engine::wire)
 
 target_compile_definitions(centurion_daemon PRIVATE CENTURION_VERSION="${PROJECT_VERSION}")
 if(TARGET centurion_daemon_tests)
-  target_compile_definitions(centurion_daemon_tests PRIVATE CENTURION_VERSION="${PROJECT_VERSION}")
+  target_compile_definitions(centurion_daemon_tests PRIVATE CENTURION_VERSION="${PROJECT_VERSION}"
+                             CENTURION_DAEMON_TEST_BUNDLES="${CMAKE_CURRENT_SOURCE_DIR}/testdata/bundles")
 endif()

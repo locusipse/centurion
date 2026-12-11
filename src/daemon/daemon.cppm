@@ -193,6 +193,92 @@ export [[nodiscard]] auto write_operation(store::database& target, std::string_v
                                           std::string_view operation, std::string_view args_json)
     -> std::expected<std::string, engine::wire::failure>;
 
+/// Who calls a write operation (ADR-0101 section 3, ADR-0102 section 4): a person, by the principal a socket caller sent or
+/// the CLI runs as; or a workflow, by the bundle of the calling run, which only the capability `spec.review` names, from the
+/// capability call context and never from an input or a scope.
+export struct write_caller {
+  /// The principal the engine is reached as: the person's own, or for a workflow the principal that owns the calling run's
+  /// root, so the engine's ownership check applies to the run acted on.
+  std::string principal_;
+  /// The calling run's bundle, for a workflow; none for a person.
+  std::optional<std::string> bundle_;
+};
+
+/// Runs one of Centurion's write operations as @p who: the same handlers, grant checks, store rows and action records as the
+/// overload that takes a principal, which is this one for a person. For a workflow the actor is the workflow its bundle maps
+/// to (none: `not_found`), the action record names no principal, the batch's `by_claimed` is the bundle, and the ids derived
+/// from the request key (an answer attempt's, a verdict's) are keyed by the bundle instead of a principal.
+/// @param target An open writer of Centurion's store.
+/// @param who The caller.
+/// @param on The engine, as `who.principal_`.
+/// @param operation `gate_answer_operation`, `steer_operation`, `spec_send_operation` or `spec_ready_operation`.
+/// @param args_json The args, a JSON object with `request_key`.
+/// @return The result JSON, or a failure with one of the protocol's codes.
+export [[nodiscard]] auto write_operation(store::database& target, write_caller const& who, run_engine& on,
+                                          std::string_view operation, std::string_view args_json)
+    -> std::expected<std::string, engine::wire::failure>;
+
+/// The capability a reviewer workflow acts through (ADR-0102 section 4), behind the Lua activity `centurion.review@1`.
+export inline constexpr std::string_view review_capability_name = "spec.review";
+
+/// Registers and authorizes the activity `centurion.review@1` in @p registry, a Lua activity over the capability
+/// `spec.review`, and adds that capability to @p options, with a grant policy that refuses a `spec.review` grant with any
+/// limit, on top of the policy @p options already holds.
+///
+/// A call's input is closed: `{"op":"send", run_id, conductor_run_id?, blob, comments}`, `{"op":"ready", run_id,
+/// conductor_run_id?, blob}` or `{"op":"answer", target, gate?, decision, reason?}`, run as `centurion.spec.send`,
+/// `centurion.spec.ready` and `centurion.gate.answer` by the same handlers, as the workflow actor the calling run's bundle
+/// maps to. The call is admitted only when the run's code and whoever fixed its grants were installed from a file. The
+/// engine is reached as the principal that owns the calling run's root, so a run that principal does not own is
+/// `not_found`. The request key derives from the activity and the call's position, so a retried activity replays its
+/// action. A call returns the operation's result, or `{"error": code, "reason": reason, "message": text}` for a refusal;
+/// `unavailable` fails the call retryable. The capability acts only through a runtime `bind_review` bound: a call in a
+/// process with none fails `review_unavailable`.
+/// @param registry The registry the runtime serves.
+/// @param options The runtime options to add the capability to; their database names Centurion's store.
+/// @return Success, or the registration's error.
+export [[nodiscard]] auto add_review(engine::extension::registry& registry, engine::runtime::runtime_options& options)
+    -> std::expected<void, std::string>;
+
+/// Binds the `spec.review` capability @p host serves to @p host for as long as the result lives, so its calls act through
+/// that runtime: on its store's executor, with its repositories, answer and signal. A runtime that serves no `spec.review`
+/// gets an empty binding. Release the binding before the runtime is destroyed, after it stopped.
+export class review_binding {
+  std::function<void()> _release;
+
+public:
+  review_binding() = default;
+  /// Takes the action that releases the binding.
+  /// @param release Called once, when the binding is released.
+  explicit review_binding(std::function<void()> release) : _release(std::move(release)) {
+  }
+  review_binding(review_binding const&)                    = delete;
+  auto operator=(review_binding const&) -> review_binding& = delete;
+  review_binding(review_binding&& other) noexcept : _release(std::exchange(other._release, {})) {
+  }
+  auto operator=(review_binding&& other) noexcept -> review_binding& {
+    if (this != &other) {
+      reset();
+      _release = std::exchange(other._release, {});
+    }
+    return *this;
+  }
+  ~review_binding() {
+    reset();
+  }
+  /// Releases the binding now.
+  auto reset() -> void {
+    if (auto release = std::exchange(_release, {})) {
+      release();
+    }
+  }
+};
+
+/// Binds the `spec.review` capability of @p host to it (see `review_binding`).
+/// @param host The runtime; must outlive the binding.
+/// @return The binding, or an error when the capability is already bound, to this runtime or another.
+export [[nodiscard]] auto bind_review(engine::runtime::runtime& host) -> std::expected<review_binding, std::string>;
+
 /// The operations Centurion serves on its daemon (engine ADR-0098), beside the engine's: the actor operations
 /// (ADR-0101) and the write operations `centurion.gate.answer`, `centurion.steer`, `centurion.spec.send` and
 /// `centurion.spec.ready` (ADR-0102). Each opens Centurion's

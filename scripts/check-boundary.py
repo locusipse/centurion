@@ -9,10 +9,11 @@ Centurion's application data lives in Centurion's own store. Three classes of fi
               read or change the engine's file.
   vocabulary  a registration the engine sees (an activity, a capability, a signal, a bundle or module name, an
               interaction's type or prompt, an activity-key template) contains plan, spec, comment, annotation,
-              model, prompt, token or tool. The registrations are the strings in the host's C++ (host.cpp and the
-              capability files), the registration constants and workflow-call literals in lua/workflow.lua, and
-              the activity-key templates (`"phase-" .. n .. ".name-" .. m`) in lua/*.lua. One signal name is
-              accepted by name (ADR-0102 section 3, `spec.ready`) until the owner rules.
+              model, prompt, token or tool. The registrations are the strings in the host's and the daemon's C++
+              (src/host and src/daemon: host.cpp and the capability files), the registration constants and workflow-call literals in lua/workflow.lua, and
+              the activity-key templates (`"phase-" .. n .. ".name-" .. m`) in lua/*.lua. One signal name
+              (ADR-0102 section 3, `spec.ready`) and one capability name (ADR-0102 section 4, `spec.review`) are
+              accepted by name until the owner rules.
   delivery    a key or a name the engine stores for the delivery chain contains one of those words: the key (first
               argument) of each activity, record, child-group, interaction, receive or signal call and each child
               group name in plugins/centurion/delivery/**/main.lua and lua/delivery.lua, their `*_ACTIVITY`, `*_BUNDLE`,
@@ -138,9 +139,10 @@ def strip_lua_comment(line: str) -> str:
     return line
 
 
-# ADR-0102 section 3 names the signal a ready verdict travels in `spec.ready`: a registration that holds a boundary word,
-# accepted by name until the owner rules, as the two bundle names below are.
-ACCEPTED_SIGNAL_NAMES = ("spec.ready",)
+# ADR-0102 section 3 names the signal a ready verdict travels in `spec.ready`, and section 4 the capability a reviewer
+# workflow acts through `spec.review`: registrations that hold a boundary word, accepted by name until the owner rules, as
+# the two bundle names below are.
+ACCEPTED_SIGNAL_NAMES = ("spec.ready", "spec.review")
 
 
 def check_vocabulary(root: Path) -> list[str]:
@@ -152,7 +154,9 @@ def check_vocabulary(root: Path) -> list[str]:
         for word in forbidden_in(value):
             findings.append(f"vocabulary\t{rel}:{number}\tthe registration \"{value}\" contains \"{word}\"")
 
-    for path in source_files(root / "src" / "host", (".cpp", ".cppm"), skip_tests=True):
+    host_files = source_files(root / "src" / "host", (".cpp", ".cppm"), skip_tests=True)
+    host_files += source_files(root / "src" / "daemon", (".cpp", ".cppm"), skip_tests=True)
+    for path in host_files:
         for number, line in enumerate(read(path).splitlines(), 1):
             for pattern in HOST_STRINGS:
                 for value in pattern.findall(line):

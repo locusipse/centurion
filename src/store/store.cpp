@@ -4098,6 +4098,20 @@ auto find_action_by_request(database& source, std::string_view principal, std::s
       {principal, record, request_key}, "find a request's action record", action_record_of));
 }
 
+auto find_action_by_actor_request(database& source, std::string_view actor_id, std::string_view record,
+                                  std::string_view request_key) -> std::expected<std::optional<action_record>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<action_record>(
+      *connection, "action_records",
+      std::format("select {} from action_records where actor_id = ?1 and record = ?2 and request_key = ?3 order by "
+                  "acted_at_ms limit 1",
+                  action_record_columns),
+      {actor_id, record, request_key}, "find an actor's request's action record", action_record_of));
+}
+
 // ---------------------------------------------------------------------------
 // Ready verdicts (ADR-0102 section 3)
 
