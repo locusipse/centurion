@@ -2,6 +2,8 @@
 /// @brief Entry point of `centuriond` (ADR-0100). Everything worth testing is in `centurion.daemon`.
 import std;
 import centurion.daemon;
+import centurion.engine.telemetry;
+import centurion.host.telemetry;
 
 /// Composes Centurion for the database the command line selects and runs `serve`, or the command @p argv selects.
 /// @param argc Argument count.
@@ -15,7 +17,13 @@ auto main(int argc, char** argv) -> int {
   }
   auto const arguments = std::span<char const* const>(pointers);
   // The runtime options are built before the command line is parsed, so the database is resolved here by the engine's rule.
-  auto composed = centurion::daemon::compose(centurion::daemon::resolve_database(arguments));
+  // Telemetry (ADR-0105 section 1): exported only when OTEL_EXPORTER_OTLP_ENDPOINT names a loopback collector, or a remote
+  // one with CENTURION_OTLP_ALLOW_REMOTE=1; a refused endpoint is reported once on stderr and nothing is sent. Installed first,
+  // so the store's open and migration are logged too, and kept until the command returns.
+  auto const telemetry = centurion::host::telemetry::install(centurion::engine::telemetry::process_environment(),
+                                                             centurion::host::telemetry::daemon_service,
+                                                             centurion::host::telemetry::stderr_logs::all);
+  auto       composed  = centurion::daemon::compose(centurion::daemon::resolve_database(arguments));
   if (!composed) {
     std::cerr << "error: " << composed.error() << '\n';
     return 1;

@@ -1,0 +1,513 @@
+// Centurion's telemetry (ADR-0105) against a fake OTLP collector on loopback: nothing is sent without an endpoint; a
+// refused endpoint installs nothing; a write operation's log record reaches the collector with its run and its trace and
+// span ids; a refused operation logs its actor, grant and code; a capability call gets its span and the agent's usage
+// metrics; and a planted prompt, gate reason and steering note appear nowhere in what was posted.
+#include <catch2/catch_test_macros.hpp>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+import std;
+import centurion.daemon;
+import centurion.engine.async;
+import centurion.engine.capability;
+import centurion.engine.json;
+import centurion.engine.log;
+import centurion.engine.telemetry;
+import centurion.engine.wire;
+import centurion.host.telemetry;
+import centurion.store;
+
+namespace {
+
+namespace daemon = centurion::daemon;
+namespace store  = centurion::store;
+namespace wire   = centurion::engine::wire;
+namespace json   = centurion::engine::json;
+namespace otel   = centurion::engine::telemetry;
+namespace cap    = centurion::engine::capability;
+namespace host   = centurion::host::telemetry;
+namespace fs     = std::filesystem;
+
+constexpr auto planted = std::string_view{"PLANTED-a8f3c1-do-not-export"};
+constexpr auto root    = std::string_view{"01980000-0000-7000-8000-0000000000ab"};
+
+/// One request the fake collector received.
+struct received {
+  std::string path_;
+  std::string body_;
+};
+
+/// A minimal HTTP/1.1 collector on 127.0.0.1 that records each request and answers 200.
+class fake_collector {
+  int                   _listener{-1};
+  std::uint16_t         _port{};
+  std::atomic<bool>     _stop{false};
+  std::atomic<int>      _connections{0};
+  std::mutex            _mutex;
+  std::vector<received> _requests;
+  std::thread           _thread;
+
+  static auto content_length(std::string_view head) -> std::size_t {
+    auto lowered = std::string{head};
+    std::ranges::transform(lowered, lowered.begin(),
+                           [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
+    auto const at = lowered.find("\r\ncontent-length:");
+    if (at == std::string::npos) {
+      return 0;
+    }
+    return static_cast<std::size_t>(std::stoul(std::string{head.substr(at + 17)}));
+  }
+
+  auto serve(int connection) -> void {
+    auto data       = std::string{};
+    auto buffer     = std::array<char, 4096>{};
+    auto header_end = std::string::npos;
+    auto length     = std::size_t{};
+    while (true) {
+      if (header_end == std::string::npos) {
+        header_end = data.find("\r\n\r\n");
+        if (header_end != std::string::npos) {
+          length = content_length(std::string_view{data}.substr(0, header_end + 2));
+        }
+      }
+      if (header_end != std::string::npos && data.size() >= header_end + 4 + length) {
+        break;
+      }
+      auto const count = ::recv(connection, buffer.data(), buffer.size(), 0);
+      if (count <= 0) {
+        return;
+      }
+      data.append(buffer.data(), static_cast<std::size_t>(count));
+    }
+    auto const first = data.substr(0, data.find("\r\n"));
+    auto const from  = first.find(' ') + 1;
+    auto item = received{.path_ = first.substr(from, first.find(' ', from) - from), .body_ = data.substr(header_end + 4, length)};
+    auto const reply = std::string{"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"};
+    ::send(connection, reply.data(), reply.size(), 0);
+    auto const lock = std::scoped_lock{_mutex};
+    _requests.push_back(std::move(item));
+  }
+
+public:
+  fake_collector() {
+    _listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(_listener >= 0);
+    auto address            = sockaddr_in{};
+    address.sin_family      = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port        = 0;
+    REQUIRE(::bind(_listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(_listener, 16) == 0);
+    auto size = socklen_t{sizeof(address)};
+    REQUIRE(::getsockname(_listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
+    _port   = ntohs(address.sin_port);
+    _thread = std::thread([this] {
+      while (!_stop.load()) {
+        auto waiting = pollfd{.fd = _listener, .events = POLLIN, .revents = 0};
+        if (::poll(&waiting, 1, 50) <= 0) {
+          continue;
+        }
+        auto const connection = ::accept(_listener, nullptr, nullptr);
+        if (connection < 0) {
+          continue;
+        }
+        _connections.fetch_add(1);
+        serve(connection);
+        ::close(connection);
+      }
+    });
+  }
+  fake_collector(fake_collector const&)                    = delete;
+  auto operator=(fake_collector const&) -> fake_collector& = delete;
+  ~fake_collector() {
+    _stop.store(true);
+    _thread.join();
+    ::close(_listener);
+  }
+
+  [[nodiscard]] auto url() const -> std::string {
+    return std::format("http://127.0.0.1:{}", _port);
+  }
+  [[nodiscard]] auto connections() const -> int {
+    return _connections.load();
+  }
+  [[nodiscard]] auto requests() -> std::vector<received> {
+    auto const lock = std::scoped_lock{_mutex};
+    return _requests;
+  }
+};
+
+auto lookup_of(std::map<std::string, std::string, std::less<>> values) -> otel::environment {
+  return [values = std::move(values)](std::string_view name) -> std::optional<std::string> {
+    if (auto const found = values.find(name); found != values.end()) {
+      return found->second;
+    }
+    return std::nullopt;
+  };
+}
+
+/// Installs Centurion's telemetry against @p collector for the scope's life; ending it flushes everything queued.
+auto exporting_to(fake_collector const& collector) -> host::host_telemetry {
+  otel::install({});
+  auto installed = host::install(lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", collector.url()}}), host::daemon_service,
+                                 host::stderr_logs::all, [](std::string_view) {});
+  REQUIRE(installed.exporting());
+  return installed;
+}
+
+/// One exported log record or span, flattened: its body or name, its string attributes, and its ids.
+struct item {
+  std::string                                     what_;
+  std::map<std::string, std::string, std::less<>> attributes_;
+  std::string                                     trace_id_;
+  std::string                                     span_id_;
+};
+
+auto string_at(json::value node, std::string_view pointer) -> std::string {
+  auto found = node.at_pointer(pointer).and_then([](json::value v) { return v.get<std::string>(); });
+  return found ? *found : std::string{};
+}
+
+/// Every log record (`/v1/logs`) or span (`/v1/traces`) the collector received.
+auto items_of(std::vector<received> const& requests, std::string_view path) -> std::vector<item> {
+  auto const logs  = path == "/v1/logs";
+  auto       found = std::vector<item>{};
+  for (auto const& request : requests) {
+    if (request.path_ != path) {
+      continue;
+    }
+    auto document = json::document::parse(request.body_);
+    REQUIRE(document.has_value());
+    auto resources =
+        document->root().at_key(logs ? "resourceLogs" : "resourceSpans").and_then([](json::value v) { return v.get_array(); });
+    REQUIRE(resources.has_value());
+    for (auto const resource : *resources) {
+      auto scopes = resource.at_key(logs ? "scopeLogs" : "scopeSpans").and_then([](json::value v) { return v.get_array(); });
+      REQUIRE(scopes.has_value());
+      for (auto const scope : *scopes) {
+        auto entries = scope.at_key(logs ? "logRecords" : "spans").and_then([](json::value v) { return v.get_array(); });
+        REQUIRE(entries.has_value());
+        for (auto const entry : *entries) {
+          auto made      = item{};
+          made.what_     = logs ? string_at(entry, "/body/stringValue") : string_at(entry, "/name");
+          made.trace_id_ = string_at(entry, "/traceId");
+          made.span_id_  = string_at(entry, "/spanId");
+          if (auto attributes = entry.at_key("attributes").and_then([](json::value v) { return v.get_array(); })) {
+            for (auto const attribute : *attributes) {
+              auto value = string_at(attribute, "/value/stringValue");
+              if (value.empty()) {
+                if (auto number =
+                        attribute.at_pointer("/value/intValue").and_then([](json::value v) { return v.get<std::string>(); })) {
+                  value = *number;
+                }
+              }
+              made.attributes_[string_at(attribute, "/key")] = value;
+            }
+          }
+          found.push_back(std::move(made));
+        }
+      }
+    }
+  }
+  return found;
+}
+
+auto find_item(std::vector<item> const& items, std::string_view what, std::string_view key, std::string_view value)
+    -> item const* {
+  auto const found = std::ranges::find_if(items, [&](item const& each) {
+    auto const attribute = each.attributes_.find(key);
+    return each.what_ == what && attribute != each.attributes_.end() && attribute->second == value;
+  });
+  return found == items.end() ? nullptr : &*found;
+}
+
+auto is_hex(std::string_view text, std::size_t length) -> bool {
+  return text.size() == length &&
+         std::ranges::all_of(text,
+                             [](char letter) { return (letter >= '0' && letter <= '9') || (letter >= 'a' && letter <= 'f'); }) &&
+         std::ranges::any_of(text, [](char letter) { return letter != '0'; });
+}
+
+/// A migrated store in a directory of its own, with the gate `review` opened by the root run.
+class bench {
+  fs::path _root;
+
+public:
+  std::optional<store::database> store_;
+
+  bench() {
+    auto pattern = (fs::temp_directory_path() / "ctl-XXXXXX").string();
+    REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+    _root      = pattern;
+    auto wrote = store::open_writer(_root / "store.db", "/engine/t.db", store::migration_mode::apply);
+    REQUIRE(wrote.has_value());
+    store_.emplace(std::move(*wrote));
+    auto put = store::put_gate(*store_, root, root, "phase-0.gate-1",
+                               store::gate{.name_ = "review", .summary_ = "look", .answers_ = {"approve", "reject", "revise"}});
+    REQUIRE(put.has_value());
+  }
+  bench(bench const&)                    = delete;
+  auto operator=(bench const&) -> bench& = delete;
+  ~bench() {
+    store_.reset();
+    auto error = std::error_code{};
+    fs::remove_all(_root, error);
+  }
+
+  /// Adds the person @p name, for principal @p name, holding no action.
+  auto add_person(std::string_view name) -> void {
+    REQUIRE(store::add_actor(*store_, store::actor_kind::person, name, name).has_value());
+  }
+};
+
+/// An engine that owns the root run, has one pending gate question, and accepts every answer and signal.
+class fake_engine final : public daemon::run_engine {
+public:
+  auto pending() -> std::expected<std::vector<daemon::pending_interaction>, wire::failure> override {
+    return std::vector<daemon::pending_interaction>{{"i-1", std::string{root}, "question", "centurion gate phase-0.gate-1"}};
+  }
+  auto parent(std::string_view run_id) -> std::expected<std::optional<std::string>, wire::failure> override {
+    return run_id == root ? std::optional<std::string>{""} : std::optional<std::string>{};
+  }
+  auto answer(std::string_view interaction_id, std::string_view, std::string_view)
+      -> std::expected<std::string, wire::failure> override {
+    return std::format(R"({{"id":"{}","run_id":"{}","outcome":"answered","replayed":false,"released":true}})", interaction_id,
+                       root);
+  }
+  auto signal(std::string_view, std::string_view, std::string_view, std::string_view)
+      -> std::expected<std::string, wire::failure> override {
+    return std::string{R"({"signal_id":"sig-1","ordinal":1,"outcome":"queued","replayed":false})"};
+  }
+};
+
+/// An `agent.run` that echoes the prompt it was given in its answer, with a receipt.
+class echo_agent final : public cap::capability {
+  cap::capability_descriptor _descriptor{.name_                 = "agent.run",
+                                         .version_              = 1,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = "fake"};
+
+public:
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, json::value input, json::value)
+      -> centurion::engine::async::task<cap::call_outcome> override {
+    auto const prompt = input.at_key("prompt").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
+    auto       out    = json::writer{};
+    out.begin_object().key("outcome").value("completed").key("vendor").value("claude").key("model").value("claude-test");
+    out.key("answer").value(std::format("you said {}", prompt));
+    out.key("usage").begin_object().key("input_tokens").value(12).key("output_tokens").value(7).end_object();
+    out.key("cost_usd").value(0.25).end_object();
+    auto value = json::document::parse(*out.finish());
+    REQUIRE(value.has_value());
+    auto copy = json::document::parse(*out.finish());
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*copy)};
+  }
+};
+
+auto call_agent(cap::capability& agent) -> cap::call_outcome {
+  auto input  = json::document::parse(std::format(R"({{"prompt":"{}","model":"claude-test"}})", planted));
+  auto limits = json::document::parse("{}");
+  REQUIRE(input.has_value());
+  REQUIRE(limits.has_value());
+  auto executor = centurion::engine::async::thread_executor{};
+  auto scope    = centurion::engine::async::task_scope{executor};
+  auto result   = std::optional<cap::call_outcome>{};
+  auto consume  = [&]() -> centurion::engine::async::task<void> {
+    auto context         = cap::capability_context{};
+    context.run_id_      = std::string{root};
+    context.root_run_id_ = std::string{root};
+    context.attempt_id_  = "attempt-1";
+    result               = co_await agent.call(std::move(context), input->root(), limits->root());
+  };
+  REQUIRE(scope.spawn(consume()));
+  REQUIRE(scope.join().failures_.empty());
+  REQUIRE(result.has_value());
+  return std::move(*result);
+}
+
+} // namespace
+
+TEST_CASE("without an endpoint a Centurion host installs nothing and nothing reaches a collector", "[daemon][telemetry]") {
+  fake_collector collector;
+  otel::install({});
+  {
+    auto const installed =
+        host::install(lookup_of({{"OTEL_SERVICE_NAME", "centuriond"}}), host::daemon_service, host::stderr_logs::all);
+    CHECK_FALSE(installed.exporting());
+    CHECK_FALSE(otel::installed());
+    bench       here;
+    fake_engine on;
+    REQUIRE(daemon::write_operation(*here.store_, "local", on, daemon::gate_answer_operation,
+                                    R"({"target":"i-1","decision":"approve","request_key":"k-1"})")
+                .has_value());
+    auto const agent = host::observe(std::make_shared<echo_agent>());
+    REQUIRE(call_agent(*agent).has_value());
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds{200});
+  CHECK(collector.connections() == 0);
+}
+
+TEST_CASE("an endpoint that is not loopback is refused once and installs nothing", "[daemon][telemetry]") {
+  otel::install({});
+  auto reports = std::vector<std::string>{};
+  {
+    auto const installed =
+        host::install(lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.example:4318"}}), host::daemon_service,
+                      host::stderr_logs::all, [&](std::string_view message) { reports.emplace_back(message); });
+    CHECK_FALSE(installed.exporting());
+    CHECK_FALSE(otel::installed());
+  }
+  CHECK(reports.size() == 1);
+}
+
+TEST_CASE("an accepted gate answer reaches the collector as a log record with its run and its trace and span ids",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const  installed = exporting_to(collector);
+    bench       here;
+    fake_engine on;
+    auto        answered = daemon::write_operation(*here.store_, "local", on, daemon::gate_answer_operation,
+                                                   R"({"target":"i-1","decision":"approve","request_key":"k-1"})");
+    INFO((answered ? *answered : answered.error().message_));
+    REQUIRE(answered.has_value());
+  }
+  auto const  requests = collector.requests();
+  auto const  logs     = items_of(requests, "/v1/logs");
+  auto const* accepted = find_item(logs, "operation accepted", "operation", daemon::gate_answer_operation);
+  REQUIRE(accepted != nullptr);
+  CHECK(accepted->attributes_.at("component") == "centurion.operation");
+  CHECK(accepted->attributes_.at("run_id") == root);
+  CHECK(accepted->attributes_.at("actor_kind") == "person");
+  CHECK_FALSE(accepted->attributes_.at("actor_id").empty());
+  CHECK(accepted->attributes_.at("grant") == "gate.answer");
+  CHECK(accepted->trace_id_ == "019800000000700080000000000000ab");
+  CHECK(is_hex(accepted->span_id_, 16));
+
+  auto const* answered = find_item(logs, "gate answered", "component", "centurion.gate");
+  REQUIRE(answered != nullptr);
+  CHECK(answered->attributes_.at("run_id") == root);
+  CHECK(answered->attributes_.at("decision") == "approve");
+  CHECK(answered->trace_id_ == accepted->trace_id_);
+
+  // The operation's span is in the run's trace, with the ids the log record carries.
+  auto const  spans = items_of(requests, "/v1/traces");
+  auto const* span  = find_item(spans, std::string{daemon::operation_span}, "operation", daemon::gate_answer_operation);
+  REQUIRE(span != nullptr);
+  CHECK(span->trace_id_ == accepted->trace_id_);
+  CHECK(span->span_id_ == accepted->span_id_);
+  CHECK(span->attributes_.at("outcome") == "accepted");
+}
+
+TEST_CASE("a refused operation logs its actor, the grant it lacked and its code", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    bench      here;
+    here.add_person("viewer");
+    fake_engine on;
+    auto        steered =
+        daemon::write_operation(*here.store_, "viewer", on, daemon::steer_operation,
+                                R"({"run_id":"01980000-0000-7000-8000-0000000000ab","note":"hi","request_key":"v-1"})");
+    REQUIRE_FALSE(steered.has_value());
+  }
+  auto const  logs    = items_of(collector.requests(), "/v1/logs");
+  auto const* refused = find_item(logs, "operation refused", "operation", daemon::steer_operation);
+  REQUIRE(refused != nullptr);
+  CHECK(refused->attributes_.at("outcome") == "invalid");
+  CHECK(refused->attributes_.at("reason") == "not_granted");
+  CHECK(refused->attributes_.at("actor_kind") == "person");
+  CHECK_FALSE(refused->attributes_.at("actor_id").empty());
+  CHECK(refused->attributes_.at("grant") == "steer");
+  CHECK(refused->attributes_.at("run_id") == root);
+}
+
+TEST_CASE("a capability call gets its span and the agent's usage, and no planted prompt, reason or note is exported",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const agent     = host::observe(std::make_shared<echo_agent>());
+    auto const outcome   = call_agent(*agent);
+    REQUIRE(outcome.has_value());
+    // The wrapper changes nothing the caller receives.
+    CHECK(json::minify(outcome->value_.root()).value_or("").contains(planted));
+
+    bench       here;
+    fake_engine on;
+    REQUIRE(daemon::write_operation(
+                *here.store_, "local", on, daemon::gate_answer_operation,
+                std::format(R"({{"target":"i-1","decision":"reject","reason":"{}","request_key":"k-2"}})", planted))
+                .has_value());
+    REQUIRE(daemon::write_operation(*here.store_, "local", on, daemon::steer_operation,
+                                    std::format(R"({{"run_id":"{}","note":"{}","request_key":"s-1"}})", root, planted))
+                .has_value());
+  }
+  auto const requests = collector.requests();
+  REQUIRE_FALSE(requests.empty());
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+
+  auto const  spans = items_of(requests, "/v1/traces");
+  auto const* span  = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("model") == "claude-test");
+  CHECK(span->attributes_.at("vendor") == "claude");
+  CHECK(span->attributes_.at("outcome") == "completed");
+  CHECK(span->trace_id_ == "019800000000700080000000000000ab");
+
+  auto const logs = items_of(requests, "/v1/logs");
+  CHECK(find_item(logs, "agent run started", "run_id", root) != nullptr);
+  CHECK(find_item(logs, "agent run exited", "outcome", "completed") != nullptr);
+  CHECK(find_item(logs, "steering sent", "component", "centurion.steer") != nullptr);
+
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("centurion.agent.tokens"));
+  CHECK(metrics.contains("centurion.agent.cost"));
+  CHECK(metrics.contains("centurion.agent.duration"));
+  CHECK(metrics.contains("centurion.operation.duration"));
+}
+
+TEST_CASE("a command's stderr keeps Centurion's info lines back and passes its warnings and the engine's lines",
+          "[daemon][telemetry]") {
+  namespace logging  = centurion::engine::log;
+  auto       written = std::vector<std::string>{};
+  auto const sink    = host::stderr_sink(host::stderr_logs::centurion_warn,
+                                         [&](logging::record const& entry) { written.emplace_back(entry.message_); });
+  auto const none    = std::array<logging::field, 0>{};
+  auto const write   = [&](logging::level level, std::string_view component, std::string_view message) {
+    sink(logging::record{
+        .level_ = level, .message_ = message, .time_ = {}, .component_ = component, .fields_ = none, .trace_ = std::nullopt});
+  };
+  write(logging::level::info, "centurion.store", "store opened");
+  write(logging::level::warn, "centurion.operation", "operation refused");
+  write(logging::level::info, "engine.runtime", "runtime opened");
+  CHECK(written == std::vector<std::string>{"operation refused", "runtime opened"});
+
+  auto all = std::vector<std::string>{};
+  host::stderr_sink(host::stderr_logs::all, [&](logging::record const& entry) { all.emplace_back(entry.message_); })(
+      logging::record{.level_     = logging::level::info,
+                      .message_   = "store opened",
+                      .time_      = {},
+                      .component_ = "centurion.store",
+                      .fields_    = none,
+                      .trace_     = std::nullopt});
+  CHECK(all == std::vector<std::string>{"store opened"});
+}

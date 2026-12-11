@@ -3,6 +3,7 @@
 module;
 
 #include <csignal>
+#include <unistd.h>
 
 module centurion.daemon;
 
@@ -13,11 +14,13 @@ import centurion.engine.client;
 import centurion.engine.commands;
 import centurion.engine.extension;
 import centurion.engine.json;
+import centurion.engine.log;
 import centurion.engine.runtime;
 import centurion.engine.transport;
 import centurion.engine.wire;
 import centurion.host;
 import centurion.host.agent_run;
+import centurion.host.telemetry;
 import centurion.process.install;
 
 namespace centurion::daemon {
@@ -25,6 +28,9 @@ namespace centurion::daemon {
 namespace {
 
 using engine::commands::exit_code;
+
+/// `centuriond`'s own log records (ADR-0105 section 5): started, recovered, retiring and why. They name no file path.
+constexpr engine::log::logger daemon_log{"centurion.daemon"};
 
 std::atomic_bool stop_requested{false};
 
@@ -137,14 +143,19 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
   }
   invocation.err_ << std::format("recovered {} run(s): {} interrupted, {} resumed, {} admitted\n", recovered->scanned_,
                                  recovered->interrupted_, recovered->resumed_, recovered->admitted_);
+  daemon_log.info("runs recovered", {{"scanned", recovered->scanned_},
+                                     {"interrupted", recovered->interrupted_},
+                                     {"resumed", recovered->resumed_},
+                                     {"admitted", recovered->admitted_}});
   stop_requested.store(false);
   std::signal(SIGINT, centurion_daemon_request_stop);
   std::signal(SIGTERM, centurion_daemon_request_stop);
   if (auto started = host->start(); !started) {
     return failed(invocation, started.error().message());
   }
-  auto const idle_exit = options.idle_exit_;
-  auto       listening = engine::transport::server::start(*host, *lock, std::move(options));
+  auto const idle_exit      = options.idle_exit_;
+  auto const options_server = options.server_;
+  auto       listening      = engine::transport::server::start(*host, *lock, std::move(options));
   if (!listening) {
     static_cast<void>(host->stop());
     return failed(invocation, listening.error().message());
@@ -153,6 +164,10 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
                                  idle_exit ? std::format("retiring after {} idle, or when interrupted", *idle_exit)
                                            : std::string{"interrupt to stop"});
   invocation.err_.flush();
+  daemon_log.info("daemon started", {{"pid", static_cast<std::int64_t>(::getpid())},
+                                     {"server", options_server},
+                                     {"mode", idle_exit ? std::string_view{"on_demand"} : std::string_view{"long_running"}},
+                                     {"idle_exit_ms", idle_exit ? idle_exit->count() : std::int64_t{0}}});
   while (!stop_requested.load() && !listening->wait_retiring(std::chrono::milliseconds{100})) {
   }
   // Engine ADR-0026, "Retiring and stopping": an interrupt goes through the same sequence as an idle retirement. Stop
@@ -160,6 +175,9 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
   invocation.err_ << (stop_requested.load()         ? "stopping\n"
                       : listening->stop_requested() ? "stopping: daemon.stop\n"
                                                     : "retiring: idle\n");
+  daemon_log.info("daemon retiring", {{"reason", stop_requested.load()         ? std::string_view{"interrupt"}
+                                                 : listening->stop_requested() ? std::string_view{"daemon.stop"}
+                                                                               : std::string_view{"idle"}}});
   invocation.err_.flush();
   listening->retire();
   static_cast<void>(listening->wait_retiring(std::chrono::seconds{1}));
@@ -175,6 +193,7 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
   if (auto stopped = drained.get(); !stopped) {
     return failed(invocation, stopped.error().message());
   }
+  daemon_log.info("daemon retired", {});
   return exit_code::ok;
 }
 
@@ -347,6 +366,8 @@ auto compose(std::filesystem::path const& database) -> std::expected<composition
   if (auto added = add_review(*composed.extensions_, composed.options_); !added) {
     return std::unexpected(std::move(added.error()));
   }
+  // ADR-0105 section 2: every capability call gets its span, and the agent, session and snapshot calls their metrics and logs.
+  host::telemetry::observe_all(composed.options_.capabilities_);
   return composed;
 }
 

@@ -15,6 +15,7 @@ module centurion.store;
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.log;
 import centurion.engine.store.sqlite;
 
 namespace centurion::store {
@@ -523,6 +524,53 @@ auto mismatch(std::string_view stored, std::string_view wanted) -> std::string {
   return std::format("the store belongs to the engine database {}, not {}", stored, wanted);
 }
 
+/// Centurion's store logs (ADR-0105 section 5): opened, migrated from and to a version, or failed to open. A record
+/// names no file path.
+constexpr engine::log::logger store_log{"centurion.store"};
+
+auto code_name(error_code code) -> std::string_view {
+  switch (code) {
+  case error_code::invalid_input:
+    return "invalid_input";
+  case error_code::record_conflict:
+    return "record_conflict";
+  case error_code::too_many_batches:
+    return "too_many_batches";
+  case error_code::ambiguous_conductor:
+    return "ambiguous_conductor";
+  case error_code::store_unavailable:
+    return "store_unavailable";
+  case error_code::version_skew:
+    return "version_skew";
+  case error_code::migration_failed:
+    return "migration_failed";
+  case error_code::storage:
+    return "storage";
+  case error_code::store_mismatch:
+    return "store_mismatch";
+  case error_code::migration_required:
+    return "migration_required";
+  case error_code::actor_not_found:
+    return "actor_not_found";
+  case error_code::not_granted:
+    return "not_granted";
+  case error_code::daemon_serves:
+    return "daemon_serves";
+  }
+  return "unknown";
+}
+
+/// The highest applied version, 0 when none is.
+auto applied_version(std::span<sqlite::migration_status const> versions) -> std::int64_t {
+  auto highest = std::int64_t{0};
+  for (auto const& each : versions) {
+    if (each.applied_) {
+      highest = std::max(highest, static_cast<std::int64_t>(each.version_));
+    }
+  }
+  return highest;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -567,9 +615,13 @@ auto migrate(database& target) -> std::expected<void, error> {
   // final and is never retried.
   constexpr auto deadline = std::chrono::seconds{30};
   auto const     give_up  = std::chrono::steady_clock::now() + deadline;
-  auto           attempts = 0;
-  auto           last     = std::string{};
-  auto const     applied  = [&]() -> std::optional<std::size_t> {
+  auto const     from     = [&]() -> std::int64_t {
+    auto status = set->status(target);
+    return status ? applied_version(*status) : 0;
+  }();
+  auto       attempts = 0;
+  auto       last     = std::string{};
+  auto const applied  = [&]() -> std::optional<std::size_t> {
     auto status = set->status(target);
     if (!status) {
       return std::nullopt;
@@ -595,6 +647,9 @@ auto migrate(database& target) -> std::expected<void, error> {
     if (status) {
       auto const missing = std::ranges::find_if(*status, [](auto const& migration) { return !migration.applied_; });
       if (missing == status->end()) {
+        if (auto const to = applied_version(*status); to != from) {
+          store_log.info("store migrated", {{"from_version", from}, {"to_version", to}, {"attempts", attempts}});
+        }
         return {};
       }
       if (ran) {
@@ -635,7 +690,9 @@ auto identity_of(std::filesystem::path const& engine_database) -> std::string {
   return (failure ? absolute_path(engine_database) : resolved).string();
 }
 
-auto open_writer(std::filesystem::path const& path, std::string_view identity, migration_mode mode)
+namespace {
+
+auto open_writer_unlogged(std::filesystem::path const& path, std::string_view identity, migration_mode mode)
     -> std::expected<database, error> {
   if (auto problem = token_problem(identity, 4096)) {
     return invalid(std::format("identity {}", *problem));
@@ -696,6 +753,20 @@ auto open_writer(std::filesystem::path const& path, std::string_view identity, m
     return std::unexpected(error(error_code::store_mismatch, mismatch(*after, identity)));
   }
   return std::move(*opened);
+}
+
+} // namespace
+
+auto open_writer(std::filesystem::path const& path, std::string_view identity, migration_mode mode)
+    -> std::expected<database, error> {
+  auto const mode_name = mode == migration_mode::apply ? std::string_view{"apply"} : std::string_view{"require"};
+  auto       opened    = open_writer_unlogged(path, identity, mode);
+  if (!opened) {
+    store_log.error("store failed to open", {{"mode", mode_name}, {"code", code_name(opened.error().code())}});
+  } else {
+    store_log.info("store opened", {{"mode", mode_name}});
+  }
+  return opened;
 }
 
 auto open_reader(std::filesystem::path const& path, std::string_view identity) -> std::expected<std::optional<reader>, error> {

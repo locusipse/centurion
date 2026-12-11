@@ -6,7 +6,9 @@ import std;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
+import centurion.engine.log;
 import centurion.engine.store;
+import centurion.engine.telemetry;
 import centurion.host.agent_run;
 import centurion.host.spec_annotations;
 import centurion.host.store_capability;
@@ -21,7 +23,9 @@ namespace json   = engine::json;
 namespace async  = engine::async;
 namespace st     = engine::store;
 namespace policy = spec_annotations;
-namespace store  = centurion::store;
+
+constexpr engine::log::logger spec_log{"centurion.spec"};
+namespace store = centurion::store;
 
 constexpr auto pool_workers  = std::size_t{2};
 constexpr auto pool_capacity = std::size_t{16};
@@ -119,6 +123,15 @@ class spec_annotations_capability final : public cap::capability {
       default:
         return result_of(policy::error_json("store_unavailable"));
       }
+    }
+    if (answered) {
+      // ADR-0105 section 5: a spec batch answered, with ids and a count only; the answers' text stays in the store.
+      spec_log.in(engine::telemetry::run_trace(root_run_id, conductor_run_id))
+          .info("spec batch answered", {{"run_id", conductor_run_id},
+                                        {"root_run_id", root_run_id},
+                                        {"batch_id", answered->batch_id_},
+                                        {"answers", answered->answers_.size()},
+                                        {"revision", input.revision_}});
     }
     if (_store.probe_) {
       auto expected = _store.probe_->fail_after_commit_.load();

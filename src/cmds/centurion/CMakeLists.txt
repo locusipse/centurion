@@ -19,6 +19,7 @@ centurion_add_executable(centurion
     centurion_engine::commands
     centurion_engine::runtime
     centurion_engine::store
+    centurion_engine::telemetry
     centurion_engine::version
     centurion_engine::wire
   TEST_DEPS

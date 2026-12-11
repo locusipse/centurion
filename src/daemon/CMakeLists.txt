@@ -5,7 +5,7 @@ centurion_add_module(daemon
   LAYER domain
   DOMAIN daemon
   INTERFACES daemon.cppm
-  SOURCES daemon.cpp actors.cpp actions.cpp review.cpp workspace.cpp
+  SOURCES daemon.cpp actors.cpp actions.cpp review.cpp telemetry.cpp workspace.cpp
   DEPS
     centurion_engine::async
     centurion_engine::cli
@@ -23,7 +23,12 @@ centurion_add_module(daemon
     centurion_engine::client
     centurion_engine::crypto
     centurion_engine::json
+    centurion_engine::log
+    centurion_engine::telemetry
   TEST_DEPS
+    centurion::host
+    centurion_engine::log
+    centurion_engine::telemetry
     centurion::store
     centurion_engine::async
     centurion_engine::capability

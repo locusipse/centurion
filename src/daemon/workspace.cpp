@@ -1065,6 +1065,7 @@ auto open_workspace_watch(workspace_reach const& reach, std::string_view args_js
   if (!root) {
     return std::unexpected(std::move(root.error()));
   }
+  note_run(args->run_id_, *root);
   auto poller = poller_of(reach, *root, interval);
   auto cursor = std::make_shared<watch_cursor>();
   return workspace_watch_poll{
@@ -1111,6 +1112,7 @@ auto workspace_operation(workspace_reach const& reach, std::string_view operatio
   if (!root) {
     return std::unexpected(std::move(root.error()));
   }
+  note_run(args->run_id_, *root);
   auto const tree = find_worktree(reach, std::move(*root));
   if (!args->at_) {
     return is_tree ? live_tree(reach, tree) : live_file(reach, tree, *args->path_);

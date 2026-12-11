@@ -52,4 +52,7 @@ centurion_add_module(store
     centurion_engine::json
     centurion_engine::store_sqlite
   PRIVATE_DEPS
-    centurion_engine::crypto)
+    centurion_engine::crypto
+    centurion_engine::log
+  TEST_DEPS
+    centurion_engine::log)

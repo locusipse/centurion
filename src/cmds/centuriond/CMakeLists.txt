@@ -6,7 +6,9 @@ centurion_add_executable(centuriond
   OUTPUT_NAME centuriond
   DEPS
     centurion::daemon
+    centurion::host
     centurion_engine::cli
+    centurion_engine::telemetry
   TEST_DEPS
     centurion::host
     centurion::store
