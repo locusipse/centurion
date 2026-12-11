@@ -371,7 +371,7 @@ auto actor_operation(store::database& target, std::string_view principal, std::s
   return refusal(wire::status::unsupported, std::format("no actor operation {:?}", operation.substr(0, 64)));
 }
 
-auto open_call_store(std::filesystem::path const& database, bool reads) -> std::expected<store::database, wire::failure> {
+auto open_call_store(std::filesystem::path const& database, bool reads) -> std::expected<store::database, engine::wire::failure> {
   auto const where = store::environment_location(database);
   if (!where) {
     return refusal(wire::status::unavailable, "no store is configured: the database is in memory and CENTURION_STORE is not set",
