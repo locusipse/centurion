@@ -1,7 +1,7 @@
 /// @file
 /// @brief Centurion's own SQLite store (ADR-0084, ADR-0093, ADR-0094, ADR-0092): the file, its migration series, the
-/// identity that ties it to one engine database, and the records of the plan, the gates, the steering notes and the spec
-/// (versions, comment batches, comments and answers).
+/// identity that ties it to one engine database, the records of the plan, the gates, the steering notes and the spec
+/// (versions, comment batches, comments and answers), and the actors and their action grants (ADR-0101).
 ///
 /// The store is a file of its own beside the engine's database. It has its own version table, `_centurion_migrations`,
 /// and its own connection. Its rows name engine objects by identifier only: nothing here reads an engine table,
@@ -32,6 +32,8 @@ export enum class error_code {
   storage,             ///< SQLite rejected an operation, or a stored record is not what its writer made.
   store_mismatch,      ///< The store belongs to another engine database than the one the caller serves (ADR-0094 section 0).
   migration_required,  ///< The store is not at this binary's version and this caller may not migrate it.
+  actor_not_found,     ///< No actor maps from the principal or bundle, or none has the name (ADR-0101 section 3).
+  not_granted,         ///< The actor does not hold the action it asked to take (ADR-0101 section 2).
 };
 
 /// The store's classified error.
@@ -1000,6 +1002,122 @@ export struct spec_record {
 /// @param run_id The root run identifier.
 /// @return The record (empty when nothing is recorded, also when the spec tables do not exist yet), or `storage`.
 export [[nodiscard]] auto spec_history(database& source, std::string_view run_id) -> std::expected<spec_record, error>;
+
+/// The actions an actor may be granted (ADR-0101 section 2), in the order readers list them: `comment` (send a batch of
+/// comments on a spec version), `ready` (mark a spec version ready), `begin` (answer the spec gate `approve` or `reject`),
+/// `gate.answer` (answer every other gate), `steer` (send a steering note) and `manage` (add actors, grant and revoke).
+export inline constexpr std::array<std::string_view, 6> actions{"comment", "ready", "begin", "gate.answer", "steer", "manage"};
+
+/// Whether @p action is one of `actions`.
+/// @param action The action's name.
+/// @return Whether it is.
+export [[nodiscard]] auto valid_action(std::string_view action) -> bool;
+
+/// What an actor is (ADR-0101 section 1).
+export enum class actor_kind : std::uint8_t {
+  person,   ///< Mapped from one principal: the scope a socket caller sent in `hello`.
+  workflow, ///< Mapped from one bundle name: the calling run's bundle, from the capability call context.
+};
+
+/// The kind's name, as stored: `person` or `workflow`.
+/// @param kind The kind.
+/// @return The name.
+export [[nodiscard]] auto to_string(actor_kind kind) -> std::string_view;
+
+/// Reads a kind's name.
+/// @param name `person` or `workflow`.
+/// @return The kind, or none for another name.
+export [[nodiscard]] auto parse_actor_kind(std::string_view name) -> std::optional<actor_kind>;
+
+/// An actor as stored, with its grants (ADR-0101 section 1). These are Centurion's action grants, about what an actor may do
+/// to a run, distinct from the engine's capability grants, which say what a run may do to the world.
+export struct actor {
+  std::string                actor_id_;        ///< A UUID.
+  actor_kind                 kind_{};          ///< Person or workflow.
+  std::string                name_;            ///< 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`; unique per kind.
+  std::optional<std::string> principal_;       ///< A person's principal; none for a workflow.
+  std::optional<std::string> bundle_;          ///< A workflow's bundle name; none for a person.
+  std::int64_t               created_at_ms_{}; ///< When it was added, in milliseconds since the epoch.
+  std::vector<std::string>   grants_;          ///< The actions it holds, in the order of `actions`.
+
+  /// Whether the actor holds @p action.
+  /// @param action The action.
+  /// @return Whether it does.
+  [[nodiscard]] auto holds(std::string_view action) const -> bool;
+};
+
+/// Checks an actor's name: 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`.
+/// @param name The name.
+/// @return Success, or `invalid_input`.
+export [[nodiscard]] auto validate_actor_name(std::string_view name) -> std::expected<void, error>;
+
+/// Adds an actor with no grants. Adding the same actor again (same kind, name and principal or bundle) changes nothing and
+/// returns the one stored, so a retried request settles once.
+/// @param target An open connection to the store.
+/// @param kind Person or workflow.
+/// @param name The actor's name.
+/// @param mapped_from A person's principal (a valid scope, 1 to 64 characters) or a workflow's bundle name (1 to 128 bytes).
+/// @return The actor and whether this call added it; `invalid_input`; or `record_conflict` when the name of that kind, the
+///         principal or the bundle already belongs to another actor.
+export [[nodiscard]] auto add_actor(database& target, actor_kind kind, std::string_view name, std::string_view mapped_from)
+    -> std::expected<std::pair<actor, bool>, error>;
+
+/// Lists every actor with its grants, by kind (persons first) and then by name.
+/// @param source An open connection to the store.
+/// @return The actors (none when the store predates migration `0009_actors_and_grants`), or `storage`.
+export [[nodiscard]] auto list_actors(database& source) -> std::expected<std::vector<actor>, error>;
+
+/// Finds an actor by kind and name.
+/// @param source An open connection to the store.
+/// @param kind Person or workflow.
+/// @param name The name.
+/// @return The actor, none when there is no such actor, or `storage`.
+export [[nodiscard]] auto find_actor(database& source, actor_kind kind, std::string_view name)
+    -> std::expected<std::optional<actor>, error>;
+
+/// Finds the person a principal maps to (ADR-0101 section 3). Never a fallback: a principal with no person row has no actor.
+/// @param source An open connection to the store.
+/// @param principal The caller's principal.
+/// @return The person, none when the principal maps to no actor, or `storage`.
+export [[nodiscard]] auto actor_for_principal(database& source, std::string_view principal)
+    -> std::expected<std::optional<actor>, error>;
+
+/// Finds the workflow a bundle name maps to (ADR-0101 section 3).
+/// @param source An open connection to the store.
+/// @param bundle The calling run's bundle name, from the capability call context.
+/// @return The workflow, none when the bundle maps to no actor, or `storage`.
+export [[nodiscard]] auto actor_for_bundle(database& source, std::string_view bundle)
+    -> std::expected<std::optional<actor>, error>;
+
+/// Resolves the person @p principal maps to and checks that it holds @p action: the check every action on a run takes
+/// before it writes anything (ADR-0101 section 3).
+/// @param source An open connection to the store.
+/// @param principal The caller's principal.
+/// @param action One of `actions`.
+/// @return The person; `actor_not_found` when the principal maps to no actor; `not_granted` when the person does not hold
+///         @p action; `invalid_input` for an unknown action; or `storage`.
+export [[nodiscard]] auto authorize_person(database& source, std::string_view principal, std::string_view action)
+    -> std::expected<actor, error>;
+
+/// Grants actions to an actor, recording who granted them. An action it already holds keeps its first record.
+/// @param target An open connection to the store.
+/// @param actor_id The actor.
+/// @param granted The actions, each one of `actions`.
+/// @param by_actor_id The person granting them.
+/// @return The actions this call added, in the order of `actions`; `invalid_input` for an unknown action or none;
+///         `actor_not_found` for an unknown actor; or `storage`.
+export [[nodiscard]] auto grant_actions(database& target, std::string_view actor_id, std::span<std::string const> granted,
+                                        std::string_view by_actor_id) -> std::expected<std::vector<std::string>, error>;
+
+/// Revokes actions from an actor. Revoking `manage` from the last person who holds it is refused, so the store always has a
+/// person who can manage actors.
+/// @param target An open connection to the store.
+/// @param actor_id The actor.
+/// @param revoked The actions, each one of `actions`.
+/// @return The actions this call removed, in the order of `actions`; `invalid_input` for an unknown action, for none, or
+///         for the last `manage`; `actor_not_found` for an unknown actor; or `storage`.
+export [[nodiscard]] auto revoke_actions(database& target, std::string_view actor_id, std::span<std::string const> revoked)
+    -> std::expected<std::vector<std::string>, error>;
 
 namespace detail {
 /// The embedded scripts, defined in a generated unit.

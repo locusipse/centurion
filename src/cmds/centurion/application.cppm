@@ -1,7 +1,7 @@
 /// @file
 /// @brief Assembles the `centurion` command tree: the engine's command families over Centurion's runtime options,
-/// plus `version`, `run watch`, `gate`, `steer`, `annotate`, `delivery start`, `plan show`, `workspace history`, `pr show` and
-/// `review show`.
+/// plus `version`, `run watch`, `gate`, `steer`, `actor`, `annotate`, `delivery start`, `plan show`, `workspace history`, `pr
+/// show` and `review show`.
 ///
 /// The engine's families (`db`, `bundle`, `script`, `definition`, `run`, `interaction`; engine ADR-0025 and its
 /// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. `serve`,
@@ -137,6 +137,31 @@ export auto set_run_access_wrapper(run_access_wrapper wrapper) -> void;
 /// @param invocation The database, principal and output streams.
 /// @return The exit code.
 auto steer(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Lists every actor, its kind, what it maps from and its grants (`actor list`, ADR-0101 section 5; `--json` is the
+/// `centurion.actor.list` result).
+/// @param args `--local`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto actor_list(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Adds a person mapped from a principal, or a workflow mapped from a bundle name, with no grants (`actor add`).
+/// @param args The kind, the name, `--for-principal` or `--bundle`, `--key` and `--local`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto actor_add(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Grants an actor actions (`actor grant`); only a person holding `manage` may.
+/// @param args The name, the actions (comma-separated), `--kind`, `--key` and `--local`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto actor_grant(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Revokes actions from an actor (`actor revoke`); only a person holding `manage` may.
+/// @param args The name, the actions (comma-separated), `--kind`, `--key` and `--local`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto actor_revoke(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// Shows the latest spec version a run recorded in Centurion's store, numbered (`annotate show`, ADR-0092 section 6).
 /// @param args The run and `--conductor`.

@@ -160,10 +160,10 @@ TEST_CASE("centurion and centuriond share defaults that start centuriond on dema
 }
 
 TEST_CASE("centuriond's server options withhold the direct actions", "[daemon]") {
-  auto const options = daemon::serve_options();
+  auto const options = daemon::serve_options("/tmp/c.db");
   CHECK_FALSE(options.direct_actions_);
   CHECK(options.server_ == daemon::server_name());
-  CHECK(options.operations_.size() == daemon::operations().size());
+  CHECK(options.operations_.size() == daemon::operations("/tmp/c.db").size());
   CHECK_FALSE(options.idle_exit_.has_value());
 }
 
@@ -265,4 +265,116 @@ TEST_CASE("serve refuses a bad cooldown before it touches the store", "[daemon][
   CHECK(refused.code_ == 2);
   CHECK(refused.err_.contains("--idle-exit"));
   CHECK_FALSE(fs::exists(here.store_file()));
+}
+
+// ---------------------------------------------------------------------------
+// Actors and action grants (ADR-0101)
+
+namespace {
+
+/// Joins the daemon serving @p database as @p scope.
+auto join_as(fs::path const& database, std::string scope) -> engine::client::connection {
+  for (auto tries = 0; tries < 500; ++tries) {
+    auto joined = engine::client::connection::open(engine::client::daemon_socket(database), {.scope_ = scope});
+    if (joined) {
+      return std::move(*joined);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+  }
+  FAIL("no daemon answered on " << engine::client::daemon_socket(database));
+  std::unreachable();
+}
+
+/// Serves @p database until the end of the scope, then stops the daemon.
+class serving {
+  fs::path     _database;
+  outcome      _out;
+  std::jthread _thread;
+
+public:
+  explicit serving(fs::path database)
+      : _database(std::move(database)), _thread([this] { _out = run_daemon(_database, {"serve"}); }) {
+    static_cast<void>(join(_database));
+  }
+  serving(serving const&)                    = delete;
+  auto operator=(serving const&) -> serving& = delete;
+  ~serving() {
+    static_cast<void>(run_daemon(_database, {"serve", "stop", "--timeout", "20"}));
+  }
+};
+
+} // namespace
+
+TEST_CASE("centuriond serves the actor operations: reads on the read pool, changes only from a manager", "[daemon][actors]") {
+  space const   here;
+  serving const daemon_up{here.database()};
+  auto          owner   = join_as(here.database(), "local");
+  auto const    welcome = owner.welcome();
+  for (auto const op : {"centurion.actor.grants", "centurion.actor.list", "centurion.actor.add", "centurion.actor.grant",
+                        "centurion.actor.revoke"}) {
+    CHECK(served(welcome, op));
+  }
+
+  SECTION("the principal local is the owner, with every grant") {
+    auto mine = owner.call("centurion.actor.grants");
+    REQUIRE(mine.has_value());
+    CHECK(mine->contains(R"("name":"owner")"));
+    CHECK(mine->contains(R"("grants":["comment","ready","begin","gate.answer","steer","manage"])"));
+    auto listed = owner.call("centurion.actor.list");
+    REQUIRE(listed.has_value());
+    CHECK(listed->contains(R"("name":"centurion-delivery-conductor")"));
+  }
+  SECTION("a principal with no actor is refused every operation") {
+    auto stranger = join_as(here.database(), "stranger");
+    for (auto const op : {"centurion.actor.grants", "centurion.actor.list"}) {
+      auto refused = stranger.call(op);
+      REQUIRE_FALSE(refused.has_value());
+      CHECK(refused.error().code() == engine::client::error_code::not_found);
+    }
+    auto added =
+        stranger.call("centurion.actor.add", R"({"kind":"person","name":"stranger","principal":"stranger","request_key":"k1"})");
+    REQUIRE_FALSE(added.has_value());
+    CHECK(added.error().code() == engine::client::error_code::not_found);
+  }
+  SECTION("a person without manage cannot grant itself begin") {
+    auto added = owner.call("centurion.actor.add", R"({"kind":"person","name":"alice","principal":"alice","request_key":"k1"})");
+    REQUIRE(added.has_value());
+    CHECK(added->contains(R"("added":true)"));
+    auto granted = owner.call("centurion.actor.grant", R"({"name":"alice","actions":["comment","ready"],"request_key":"k2"})");
+    REQUIRE(granted.has_value());
+    CHECK(granted->contains(R"("granted":["comment","ready"])"));
+
+    auto alice = join_as(here.database(), "alice");
+    auto mine  = alice.call("centurion.actor.grants");
+    REQUIRE(mine.has_value());
+    CHECK(mine->contains(R"("grants":["comment","ready"])"));
+    auto refused = alice.call("centurion.actor.grant", R"({"name":"alice","actions":["begin"],"request_key":"k3"})");
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == engine::client::error_code::invalid);
+    CHECK(std::string{refused.error().message()}.contains("not_granted"));
+    auto still = alice.call("centurion.actor.grants");
+    REQUIRE(still.has_value());
+    CHECK_FALSE(still->contains("begin"));
+  }
+  SECTION("granting a workflow begin is one change by a person") {
+    auto added =
+        owner.call("centurion.actor.add", R"({"kind":"workflow","name":"reviewer","bundle":"spec-reviewer","request_key":"k1"})");
+    REQUIRE(added.has_value());
+    auto granted = owner.call("centurion.actor.grant",
+                              R"({"name":"reviewer","kind":"workflow","actions":["comment","begin"],"request_key":"k2"})");
+    REQUIRE(granted.has_value());
+    CHECK(granted->contains(R"("kind":"workflow")"));
+    CHECK(granted->contains(R"("grants":["comment","begin"])"));
+    auto revoked = owner.call("centurion.actor.revoke", R"({"name":"reviewer","actions":["begin"],"request_key":"k3"})");
+    REQUIRE(revoked.has_value());
+    CHECK(revoked->contains(R"("revoked":["begin"])"));
+  }
+  SECTION("args are closed, and a change needs its request key") {
+    auto unknown = owner.call("centurion.actor.list", R"({"all":true})");
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(unknown.error().code() == engine::client::error_code::invalid);
+    auto keyless = owner.call("centurion.actor.add", R"({"kind":"person","name":"bob","principal":"bob"})");
+    REQUIRE_FALSE(keyless.has_value());
+    CHECK(keyless.error().code() == engine::client::error_code::invalid);
+  }
 }

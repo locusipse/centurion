@@ -1,6 +1,6 @@
 /// @file
 /// @brief Centurion's store: location, migration, identity, the plan record (ADR-0093), the gate and steering records
-/// (ADR-0094) and the spec record (ADR-0092).
+/// (ADR-0094), the spec record (ADR-0092), and the actors and their action grants (ADR-0101).
 module;
 
 #include <sqlite3.h>
@@ -3424,6 +3424,336 @@ auto spec_history(database& source, std::string_view run_id) -> std::expected<sp
     record.conductors_.push_back(std::move(entry));
   }
   return record;
+}
+
+// ---------------------------------------------------------------------------
+// Actors and action grants (ADR-0101)
+
+namespace {
+
+constexpr auto max_bundle_bytes = std::size_t{128};
+
+constexpr auto actor_columns = std::string_view{"actor_id, kind, name, principal, bundle, created_at_ms"};
+
+auto actor_of(sqlite3_stmt* row) -> std::expected<actor, error> {
+  auto kind = parse_actor_kind(column_text(row, 1));
+  if (!kind) {
+    return std::unexpected(error(error_code::storage, "a stored actor has an unknown kind"));
+  }
+  return actor{.actor_id_      = column_text(row, 0),
+               .kind_          = *kind,
+               .name_          = column_text(row, 2),
+               .principal_     = optional_text(row, 3),
+               .bundle_        = optional_text(row, 4),
+               .created_at_ms_ = sqlite3_column_int64(row, 5),
+               .grants_        = {}};
+}
+
+/// Fills each actor's grants, in the order of `actions`.
+auto with_grants(sqlite3* connection, std::vector<actor> found) -> std::expected<std::vector<actor>, error> {
+  for (auto& each : found) {
+    auto held = std::vector<std::string>{};
+    if (auto read = select(connection, "select action from action_grants where actor_id = ?1", {std::string_view{each.actor_id_}},
+                           "read an actor's grants", [&](sqlite3_stmt* row) { held.push_back(column_text(row, 0)); });
+        !read) {
+      return std::unexpected(std::move(read.error()));
+    }
+    for (auto const action : actions) {
+      if (std::ranges::contains(held, action)) {
+        each.grants_.emplace_back(action);
+      }
+    }
+  }
+  return found;
+}
+
+/// The actors @p sql selects (it names `actor_columns`), with their grants; none when the tables do not exist yet.
+auto actors_where(database& source, std::string_view sql, std::initializer_list<argument> arguments, std::string_view context)
+    -> std::expected<std::vector<actor>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto rows = query_rows_in<actor>(*connection, "actors", sql, arguments, context, actor_of);
+  if (!rows) {
+    return std::unexpected(std::move(rows.error()));
+  }
+  return with_grants(*connection, std::move(*rows));
+}
+
+auto one_actor(std::expected<std::vector<actor>, error> rows) -> std::expected<std::optional<actor>, error> {
+  return first_of(std::move(rows));
+}
+
+/// Checks a list of actions: at least one, each one of `actions`.
+auto check_actions(std::span<std::string const> named) -> std::expected<void, error> {
+  if (named.empty()) {
+    return invalid("name at least one action");
+  }
+  for (auto const& each : named) {
+    if (!valid_action(each)) {
+      return invalid(std::format("unknown action {:?}: the actions are comment, ready, begin, gate.answer, steer and manage",
+                                 each.substr(0, 64)));
+    }
+  }
+  return {};
+}
+
+auto actor_exists(sqlite3* connection, std::string_view actor_id) -> std::expected<bool, error> {
+  auto found = find_digest(connection, "select actor_id from actors where actor_id = ?1", {actor_id}, "look for the actor");
+  if (!found) {
+    return std::unexpected(std::move(found.error()));
+  }
+  return found->has_value();
+}
+
+auto uuid_source() -> engine::crypto::uuid_v7_source& {
+  static engine::crypto::uuid_v7_source source;
+  return source;
+}
+
+} // namespace
+
+auto valid_action(std::string_view action) -> bool {
+  return std::ranges::contains(actions, action);
+}
+
+auto to_string(actor_kind kind) -> std::string_view {
+  return kind == actor_kind::person ? "person" : "workflow";
+}
+
+auto parse_actor_kind(std::string_view name) -> std::optional<actor_kind> {
+  if (name == "person") {
+    return actor_kind::person;
+  }
+  if (name == "workflow") {
+    return actor_kind::workflow;
+  }
+  return std::nullopt;
+}
+
+auto actor::holds(std::string_view action) const -> bool {
+  return std::ranges::contains(grants_, action);
+}
+
+auto validate_actor_name(std::string_view name) -> std::expected<void, error> {
+  if (auto problem = name_problem(name)) {
+    return invalid(std::format("actor name {}", *problem));
+  }
+  return {};
+}
+
+auto add_actor(database& target, actor_kind kind, std::string_view name, std::string_view mapped_from)
+    -> std::expected<std::pair<actor, bool>, error> {
+  if (auto valid = validate_actor_name(name); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const person = kind == actor_kind::person;
+  if (auto problem = person ? name_problem(mapped_from) : token_problem(mapped_from, max_bundle_bytes)) {
+    return invalid(std::format("{} {}", person ? "principal" : "bundle", *problem));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "add an actor"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto const column = person ? std::string_view{"principal"} : std::string_view{"bundle"};
+  auto       taken  = query_rows<actor>(
+      *connection, std::format("select {} from actors where (kind = ?1 and name = ?2) or {} = ?3", actor_columns, column),
+      {to_string(kind), name, mapped_from}, "look for the actor", actor_of);
+  if (!taken) {
+    return std::unexpected(std::move(taken.error()));
+  }
+  if (!taken->empty()) {
+    auto const& found = taken->front();
+    auto const  same  = taken->size() == 1 && found.kind_ == kind && found.name_ == name &&
+                        (person ? found.principal_ : found.bundle_) == std::optional<std::string>{mapped_from};
+    if (!same) {
+      return std::unexpected(
+          error(error_code::record_conflict, std::format("the {} name {:?} or the {} {:?} already belongs to another actor",
+                                                         to_string(kind), name, column, mapped_from)));
+    }
+    auto loaded = with_grants(*connection, std::move(*taken));
+    if (!loaded) {
+      return std::unexpected(std::move(loaded.error()));
+    }
+    return std::pair{std::move(loaded->front()), false};
+  }
+  auto added = actor{.actor_id_      = uuid_source()(),
+                     .kind_          = kind,
+                     .name_          = std::string{name},
+                     .principal_     = person ? std::optional<std::string>{mapped_from} : std::nullopt,
+                     .bundle_        = person ? std::nullopt : std::optional<std::string>{mapped_from},
+                     .created_at_ms_ = now_ms(),
+                     .grants_        = {}};
+  if (auto inserted = execute(*connection,
+                              "insert into actors (actor_id, kind, name, principal, bundle, created_at_ms) values (?1, ?2, ?3, "
+                              "?4, ?5, ?6)",
+                              {std::string_view{added.actor_id_}, to_string(kind), name, nullable(added.principal_),
+                               nullable(added.bundle_), added.created_at_ms_},
+                              "add an actor");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "add an actor"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return std::pair{std::move(added), true};
+}
+
+auto list_actors(database& source) -> std::expected<std::vector<actor>, error> {
+  return actors_where(
+      source, std::format("select {} from actors order by case kind when 'person' then 0 else 1 end, name", actor_columns), {},
+      "list the actors");
+}
+
+auto find_actor(database& source, actor_kind kind, std::string_view name) -> std::expected<std::optional<actor>, error> {
+  return one_actor(actors_where(source, std::format("select {} from actors where kind = ?1 and name = ?2", actor_columns),
+                                {to_string(kind), name}, "find an actor"));
+}
+
+auto actor_for_principal(database& source, std::string_view principal) -> std::expected<std::optional<actor>, error> {
+  return one_actor(actors_where(source,
+                                std::format("select {} from actors where kind = 'person' and principal = ?1", actor_columns),
+                                {principal}, "find the principal's actor"));
+}
+
+auto actor_for_bundle(database& source, std::string_view bundle) -> std::expected<std::optional<actor>, error> {
+  return one_actor(actors_where(source,
+                                std::format("select {} from actors where kind = 'workflow' and bundle = ?1", actor_columns),
+                                {bundle}, "find the bundle's actor"));
+}
+
+auto authorize_person(database& source, std::string_view principal, std::string_view action) -> std::expected<actor, error> {
+  if (!valid_action(action)) {
+    return invalid(std::format("unknown action {:?}", action.substr(0, 64)));
+  }
+  auto found = actor_for_principal(source, principal);
+  if (!found) {
+    return std::unexpected(std::move(found.error()));
+  }
+  if (!*found) {
+    return std::unexpected(
+        error(error_code::actor_not_found, std::format("no actor maps from the principal {:?}", principal.substr(0, 64))));
+  }
+  if (!(*found)->holds(action)) {
+    return std::unexpected(
+        error(error_code::not_granted, std::format("the person {} does not hold the action {}", (*found)->name_, action)));
+  }
+  return std::move(**found);
+}
+
+auto grant_actions(database& target, std::string_view actor_id, std::span<std::string const> granted,
+                   std::string_view by_actor_id) -> std::expected<std::vector<std::string>, error> {
+  if (auto checked = check_actions(granted); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "grant actions"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  for (auto const id : {actor_id, by_actor_id}) {
+    auto exists = actor_exists(*connection, id);
+    if (!exists) {
+      return std::unexpected(std::move(exists.error()));
+    }
+    if (!*exists) {
+      return std::unexpected(error(error_code::actor_not_found, std::format("no actor {:?}", id.substr(0, 64))));
+    }
+  }
+  auto       added = std::vector<std::string>{};
+  auto const at    = now_ms();
+  for (auto const action : actions) {
+    if (!std::ranges::contains(granted, action)) {
+      continue;
+    }
+    auto held = find_digest(*connection, "select action from action_grants where actor_id = ?1 and action = ?2",
+                            {actor_id, action}, "look for the grant");
+    if (!held) {
+      return std::unexpected(std::move(held.error()));
+    }
+    if (*held) {
+      continue;
+    }
+    if (auto inserted =
+            execute(*connection,
+                    "insert into action_grants (actor_id, action, granted_at_ms, granted_by_actor_id) values (?1, ?2, "
+                    "?3, ?4)",
+                    {actor_id, action, at, by_actor_id}, "grant an action");
+        !inserted) {
+      return std::unexpected(storage(inserted.error()));
+    }
+    added.emplace_back(action);
+  }
+  if (auto committed = commit_write(transaction, "grant actions"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return added;
+}
+
+auto revoke_actions(database& target, std::string_view actor_id, std::span<std::string const> revoked)
+    -> std::expected<std::vector<std::string>, error> {
+  if (auto checked = check_actions(revoked); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "revoke actions"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto exists = actor_exists(*connection, actor_id);
+  if (!exists) {
+    return std::unexpected(std::move(exists.error()));
+  }
+  if (!*exists) {
+    return std::unexpected(error(error_code::actor_not_found, std::format("no actor {:?}", actor_id.substr(0, 64))));
+  }
+  auto removed = std::vector<std::string>{};
+  for (auto const action : actions) {
+    if (!std::ranges::contains(revoked, action)) {
+      continue;
+    }
+    auto held = find_digest(*connection, "select action from action_grants where actor_id = ?1 and action = ?2",
+                            {actor_id, action}, "look for the grant");
+    if (!held) {
+      return std::unexpected(std::move(held.error()));
+    }
+    if (!*held) {
+      continue;
+    }
+    if (action == "manage") {
+      auto others = find_digest(*connection,
+                                "select g.actor_id from action_grants as g join actors as a on a.actor_id = g.actor_id "
+                                "where g.action = 'manage' and a.kind = 'person' and g.actor_id <> ?1 limit 1",
+                                {actor_id}, "look for another manager");
+      if (!others) {
+        return std::unexpected(std::move(others.error()));
+      }
+      if (!*others) {
+        return invalid("the last person who holds manage keeps it: grant manage to another person first");
+      }
+    }
+    if (auto deleted = execute(*connection, "delete from action_grants where actor_id = ?1 and action = ?2", {actor_id, action},
+                               "revoke an action");
+        !deleted) {
+      return std::unexpected(storage(deleted.error()));
+    }
+    removed.emplace_back(action);
+  }
+  if (auto committed = commit_write(transaction, "revoke actions"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return removed;
 }
 
 } // namespace centurion::store

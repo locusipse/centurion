@@ -5,7 +5,7 @@ centurion_add_module(daemon
   LAYER domain
   DOMAIN daemon
   INTERFACES daemon.cppm
-  SOURCES daemon.cpp
+  SOURCES daemon.cpp actors.cpp
   DEPS
     centurion_engine::async
     centurion_engine::cli
@@ -13,12 +13,13 @@ centurion_add_module(daemon
     centurion_engine::extension
     centurion_engine::runtime
     centurion_engine::transport
+    centurion_engine::wire
+    centurion::store
   PRIVATE_DEPS
     centurion::host
     centurion::process
     centurion_engine::client
     centurion_engine::json
-    centurion_engine::wire
   TEST_DEPS
     centurion::store
     centurion_engine::client

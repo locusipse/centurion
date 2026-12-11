@@ -14,6 +14,8 @@ import centurion.engine.commands;
 import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.engine.transport;
+import centurion.engine.wire;
+import centurion.store;
 
 namespace centurion::daemon {
 
@@ -62,15 +64,54 @@ export struct composition {
 /// @return The composition, or the first registration's error.
 export [[nodiscard]] auto compose(std::filesystem::path const& database) -> std::expected<composition, std::string>;
 
-/// The operations Centurion serves on its daemon (engine ADR-0098), beside the engine's. None yet: the `centurion.*`
-/// operations arrive with ADR-0101 and ADR-0102.
+/// The read operation that answers the caller's own actor and its grants (ADR-0101 section 3): `{}` to `{"actor": ...}`.
+export inline constexpr std::string_view actor_grants_operation = "centurion.actor.grants";
+/// The read operation that lists every actor and its grants (ADR-0101 section 5): `{}` to `{"actors": [...]}`.
+export inline constexpr std::string_view actor_list_operation = "centurion.actor.list";
+/// The mutation that adds an actor (ADR-0101 section 5): `{kind, name, principal | bundle, request_key}` to
+/// `{"actor": ..., "added": bool}`.
+export inline constexpr std::string_view actor_add_operation = "centurion.actor.add";
+/// The mutation that grants actions (ADR-0101 section 5): `{name, kind?, actions, request_key}` to
+/// `{"actor": ..., "granted": [...]}`.
+export inline constexpr std::string_view actor_grant_operation = "centurion.actor.grant";
+/// The mutation that revokes actions (ADR-0101 section 5): `{name, kind?, actions, request_key}` to
+/// `{"actor": ..., "revoked": [...]}`.
+export inline constexpr std::string_view actor_revoke_operation = "centurion.actor.revoke";
+
+/// Whether @p operation reads only: `centurion.actor.grants` and `centurion.actor.list`.
+/// @param operation The operation's name.
+/// @return Whether it is a read.
+export [[nodiscard]] auto actor_operation_reads(std::string_view operation) -> bool;
+
+/// Runs one of Centurion's actor operations over an open store, as @p principal (ADR-0101 section 5): the handler
+/// `centuriond` serves, and the one the `centurion actor` commands run in this process with `--local`.
+///
+/// The caller is resolved by its principal to a person; a principal with no person is refused every operation
+/// (`not_found`). `centurion.actor.grants` and `centurion.actor.list` need no grant. Adding an actor and granting or revoking
+/// actions need `manage`; a person without it is refused `invalid` with `not_granted` in the message and
+/// `details.reason`, and nothing is written. A workflow never manages actors: a socket caller is always a person.
+/// Args are closed: an unknown key is `invalid`. `request_key` is accepted and not used, since each change is idempotent.
+/// @param target An open connection to Centurion's store (a writer for a mutation).
+/// @param principal The caller's principal.
+/// @param operation One of the `actor_*_operation` names.
+/// @param args_json The args, a JSON object.
+/// @return The result JSON, or a failure with one of the protocol's codes.
+export [[nodiscard]] auto actor_operation(store::database& target, std::string_view principal, std::string_view operation,
+                                          std::string_view args_json) -> std::expected<std::string, engine::wire::failure>;
+
+/// The operations Centurion serves on its daemon (engine ADR-0098), beside the engine's: the actor operations
+/// (ADR-0101). Each opens Centurion's store for @p database for the call: a read with a reader, which changes nothing; a
+/// mutation with a writer that never migrates, since `serve` migrated the store before it took the lock.
+/// @param database The engine database the daemon serves.
 /// @return The operations.
-export [[nodiscard]] auto operations() -> std::vector<engine::transport::consumer_operation>;
+export [[nodiscard]] auto operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation>;
 
 /// The server options a Centurion daemon serves with before the command line's own: `interaction.answer` and
-/// `run.signal` withheld from every socket caller (engine ADR-0099), Centurion's `operations`, and `server_name`.
+/// `run.signal` withheld from every socket caller (engine ADR-0099), Centurion's `operations` for @p database, and
+/// `server_name`.
+/// @param database The engine database the daemon serves.
 /// @return The options.
-export [[nodiscard]] auto serve_options() -> engine::transport::serve_options;
+export [[nodiscard]] auto serve_options(std::filesystem::path const& database) -> engine::transport::serve_options;
 
 /// Adds `serve`, `serve status` and `serve stop` over @p base. `serve` migrates Centurion's store, then takes the daemon
 /// lock, recovers, and serves `serve_options` until interrupted, stopped with `daemon.stop`, or idle for `--idle-exit`
