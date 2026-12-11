@@ -329,10 +329,53 @@ export struct workspace_reach {
 export [[nodiscard]] auto workspace_operation(workspace_reach const& reach, std::string_view operation,
                                               std::string_view args_json) -> std::expected<std::string, engine::wire::failure>;
 
+/// The stream that follows a run's workspace (ADR-0103 section 5): `{run_id}` to a `tree` event, then one `added`, `changed`
+/// or `removed` event per change.
+export inline constexpr std::string_view workspace_watch_operation = "centurion.workspace.watch";
+/// How often a watched root's file set is listed and `lstat`ed: once a second (ADR-0103 section 5).
+export inline constexpr std::chrono::milliseconds workspace_watch_interval{std::chrono::seconds{1}};
+/// The most change events kept for one watched root, shared by its watches; a watch that falls further behind is sent the
+/// whole `tree` again.
+export inline constexpr std::size_t workspace_watch_backlog = 1'024;
+/// The most change events one poll of a watch sends; past it the watch is sent the whole `tree` instead, so a poll never
+/// outruns the daemon's follow queue.
+export inline constexpr std::size_t workspace_watch_batch = 256;
+
+/// One poll of an open watch: the events to send now, in order, each a JSON object; none when nothing changed.
+export using workspace_watch_poll = std::function<std::expected<std::vector<std::string>, engine::wire::failure>()>;
+
+/// Opens `centurion.workspace.watch` (ADR-0103 section 5): the handler `centuriond` serves as a stream, polled on its read
+/// pool. It writes nothing.
+///
+/// The run is resolved to its root through @p reach, as `workspace_operation` resolves it; a run the caller cannot see is
+/// `not_found`, and args other than `run_id` are `invalid`. Every watch of one root shares one poller, which lists the file
+/// set and `lstat`s each entry when a watch polls and three quarters of @p interval have passed since its last listing
+/// ended, so a watch the daemon polls once an interval sees each listing; there is no thread of its own, and the poller is
+/// gone when the last watch of its root is. An entry is keyed by (path, size, mtime, kind, tracked); a regular
+/// file of at most 1 MiB whose size or mtime moved is hashed, and reported only when its SHA-256 differs.
+///
+/// The first poll sends `{type: "tree", state, files, truncated}` (`state` `live` or `no_worktree`, `files` as
+/// `centurion.workspace.tree` lists them). Each later poll sends the changes since the watch's last poll: `{type: "added"
+/// | "changed", path, size, kind, tracked, sha256?}` and `{type: "removed", path}`. When the worktree appears or goes, when
+/// the watch fell behind the root's backlog, or when more than `workspace_watch_batch` changes wait, it sends a `tree`
+/// again. A git listing that fails is skipped until the next poll.
+/// @param reach The caller's reach: its run resolution is used during this call only; the poller keeps its git and its
+///        worktrees root.
+/// @param args_json The args, a JSON object.
+/// @param interval How often the root's poller lists the worktree; the first watch of a root sets it.
+/// @return The watch's poll, or a failure with one of the protocol's codes.
+export [[nodiscard]] auto open_workspace_watch(workspace_reach const& reach, std::string_view args_json,
+                                               std::chrono::milliseconds interval = workspace_watch_interval)
+    -> std::expected<workspace_watch_poll, engine::wire::failure>;
+
+/// Returns how many roots a watch polls now in this process.
+/// @return The number of live pollers.
+export [[nodiscard]] auto workspace_pollers() -> std::size_t;
+
 /// The operations Centurion serves on its daemon (engine ADR-0098), beside the engine's: the actor operations
 /// (ADR-0101), the write operations `centurion.gate.answer`, `centurion.steer`, `centurion.spec.send` and
-/// `centurion.spec.ready` (ADR-0102), and the workspace reads `centurion.workspace.tree` and `centurion.workspace.file`
-/// (ADR-0103). Each opens Centurion's
+/// `centurion.spec.ready` (ADR-0102), the workspace reads `centurion.workspace.tree` and `centurion.workspace.file` and the
+/// stream `centurion.workspace.watch` (ADR-0103). Each opens Centurion's
 /// store for @p database for the call: a read with a reader, which changes nothing; a mutation with a writer that never
 /// migrates, since `serve` migrated the store before it took the lock.
 /// @param database The engine database the daemon serves.
@@ -352,7 +395,8 @@ export [[nodiscard]] auto operations(std::filesystem::path const& database) -> s
 /// @return The operations.
 [[nodiscard]] auto write_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation>;
 
-/// The workspace reads of ADR-0103 that `operations` serves, over the consumer operation's context. Module-internal.
+/// The workspace reads and the watch of ADR-0103 that `operations` serves, over the consumer operation's context.
+/// Module-internal.
 /// @param database The engine database the daemon serves.
 /// @return The operations.
 [[nodiscard]] auto workspace_operations(std::filesystem::path const& database)

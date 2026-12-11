@@ -129,7 +129,12 @@ Register every new README or spec in this table or from a linked document.
   read only when its real path stays in the worktree and in that set, at most
   1 MiB, and, at a spec version, the store's spec text, git at the joined
   snapshot's base or head, the snapshot's hunk (`diff_only`), `not_recorded`
-  or `no_snapshot`. They write nothing.
+  or `no_snapshot`. The stream `centurion.workspace.watch` sends the live
+  tree, then each file `added`, `changed` or `removed`: every watch of a root
+  shares one poller, with no thread of its own, that lists and `lstat`s the
+  worktree at most once a second when a watch polls, hashes a file of at most
+  1 MiB whose size or mtime moved, and keeps at most 1,024 change events; a
+  watch that falls behind is sent the tree again. They write nothing.
 - `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
   `serve` is implied when its command line names no command.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
