@@ -442,6 +442,8 @@ TEST_CASE("a capability call gets its span and the agent's usage, and no planted
     REQUIRE(outcome.has_value());
     // The wrapper changes nothing the caller receives.
     CHECK(json::minify(outcome->value_.root()).value_or("").contains(planted));
+    // Nor the record: the effect log keeps the agent's own record, whole.
+    CHECK(json::minify(outcome->recorded_.root()).value_or("") == json::minify(outcome->value_.root()).value_or("value"));
 
     bench       here;
     fake_engine on;
