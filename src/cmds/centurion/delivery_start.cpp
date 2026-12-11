@@ -81,8 +81,9 @@ auto delivery_start(engine::cli::arguments const& args, engine::commands::contex
   if (auto refused = handlers::refuse_local(invocation, args.flag("local"))) {
     return *refused;
   }
-  if (!args.flag("local") && handlers::daemon_pid(invocation)) {
-    // Client mode: the daemon starts the run with the profile in the request, and evaluates it.
+  if (handlers::through_daemon(invocation, args.flag("local"))) {
+    // Client mode: the daemon starts the run with the profile in the request, and evaluates it. A daemon that retires
+    // before it answers leaves the start to go ahead in-process, as the engine's `run start` does.
     auto request = engine::json::writer{};
     request.begin_object().key("bundle").value(selector->first);
     if (selector->second) {
@@ -97,8 +98,10 @@ auto delivery_start(engine::cli::arguments const& args, engine::commands::contex
     request.key("input").value(input->root());
     request.key("request_key").value(args.value("key").value_or(engine::crypto::random_hex_token()));
     request.end_object();
-    return handlers::start_through_daemon(invocation, "run.start_bundle", request.finish().value_or("{}"), args.flag("wait"),
-                                          handlers::wait_timeout(args));
+    if (auto through = handlers::start_through_daemon(invocation, "run.start_bundle", request.finish().value_or("{}"),
+                                                      args.flag("wait"), handlers::wait_timeout(args))) {
+      return *through;
+    }
   }
   auto host = handlers::open_runtime(invocation);
   if (!host) {
