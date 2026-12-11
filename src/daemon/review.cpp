@@ -18,6 +18,7 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.wire;
+import centurion.host.telemetry;
 import centurion.store;
 
 namespace centurion::daemon {
@@ -280,7 +281,8 @@ auto add_review(engine::extension::registry& registry, engine::runtime::runtime_
 }
 
 auto bind_review(engine::runtime::runtime& host) -> std::expected<review_binding, std::string> {
-  auto const found = std::dynamic_pointer_cast<review_capability>(host.capabilities().find(review_capability_name));
+  auto const found =
+      std::dynamic_pointer_cast<review_capability>(host::telemetry::unwrap(host.capabilities().find(review_capability_name)));
   if (!found) {
     return review_binding{};
   }

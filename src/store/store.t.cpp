@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 import std;
+import centurion.engine.log;
 import centurion.engine.store.sqlite;
 import centurion.store;
 
@@ -391,6 +392,87 @@ TEST_CASE("reverting every migration and applying them again restores the tables
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('plans', 'plan_steps')") == 2);
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
   REQUIRE(store::put_plan(*db, "run", "run", 1, sample_plan()).has_value());
+}
+
+namespace {
+
+/// One `centurion.store` log record: its level, message and fields as text.
+struct logged {
+  centurion::engine::log::level                   level_;
+  std::string                                     message_;
+  std::map<std::string, std::string, std::less<>> fields_;
+};
+
+/// Records what `centurion.store` logs while it lives (ADR-0105 section 5), and restores the stderr sink after.
+class store_logs {
+  std::shared_ptr<std::vector<logged>> _seen = std::make_shared<std::vector<logged>>();
+
+public:
+  store_logs() {
+    centurion::engine::log::set_sink([seen = _seen](centurion::engine::log::record const& entry) {
+      if (entry.component_ != "centurion.store") {
+        return;
+      }
+      auto made = logged{.level_ = entry.level_, .message_ = std::string{entry.message_}, .fields_ = {}};
+      for (auto const& field : entry.fields_) {
+        made.fields_[std::string{field.key_}] = std::visit(
+            [](auto const& value) -> std::string {
+              if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::string_view>) {
+                return std::string{value};
+              } else {
+                return std::format("{}", value);
+              }
+            },
+            field.value_);
+      }
+      seen->push_back(std::move(made));
+    });
+  }
+  store_logs(store_logs const&)                    = delete;
+  auto operator=(store_logs const&) -> store_logs& = delete;
+  ~store_logs() {
+    centurion::engine::log::set_sink({});
+  }
+  [[nodiscard]] auto seen() const -> std::vector<logged> const& {
+    return *_seen;
+  }
+};
+
+} // namespace
+
+TEST_CASE("the store logs its open, its migration from and to a version, and a failed open, naming no path",
+          "[store][migrate][log]") {
+  directory const dir;
+  auto const      logs = store_logs{};
+  {
+    auto db = store::open_writer(dir.path(), identity);
+    REQUIRE(db.has_value());
+  }
+  auto const& first = logs.seen();
+  REQUIRE(first.size() == 2);
+  CHECK(first[0].message_ == "store migrated");
+  CHECK(first[0].fields_.at("from_version") == "0");
+  CHECK(first[0].fields_.at("to_version") == std::format("{}", migration_count));
+  CHECK(first[1].message_ == "store opened");
+  CHECK(first[1].level_ == centurion::engine::log::level::info);
+
+  // Opened again, nothing is migrated.
+  REQUIRE(store::open_writer(dir.path(), identity).has_value());
+  REQUIRE(logs.seen().size() == 3);
+  CHECK(logs.seen()[2].message_ == "store opened");
+
+  // Another engine database's caller is refused, with its code and no path.
+  REQUIRE_FALSE(store::open_writer(dir.path(), "/elsewhere/other.db").has_value());
+  REQUIRE(logs.seen().size() == 4);
+  auto const& failed = logs.seen()[3];
+  CHECK(failed.message_ == "store failed to open");
+  CHECK(failed.level_ == centurion::engine::log::level::error);
+  CHECK(failed.fields_.at("code") == "store_mismatch");
+  for (auto const& each : logs.seen()) {
+    for (auto const& [key, value] : each.fields_) {
+      CHECK_FALSE(value.contains(dir.path().parent_path().string()));
+    }
+  }
 }
 
 TEST_CASE("a store whose applied migration changed is refused as written by a newer centurion", "[store][migrate]") {

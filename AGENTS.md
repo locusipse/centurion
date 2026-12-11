@@ -94,6 +94,16 @@ Register every new README or spec in this table or from a linked document.
   fixtures name the same file. `spec_capability` is `store.document` behind
   `centurion.store-document@1`: it writes each spec version to the store and
   reads a stored comment batch (ADR-0092), over the same store options.
+  `telemetry` is Centurion's side of
+  [ADR-0105](https://github.com/locusipse/products/blob/main/centurion/adrs/0105-centurions-telemetry.md):
+  `install`, which `centuriond` and `centurion` call first in `main` (the
+  engine's OTLP/HTTP JSON exporter only when `OTEL_EXPORTER_OTLP_ENDPOINT`
+  names a loopback collector, or a remote one with
+  `CENTURION_OTLP_ALLOW_REMOTE=1`, and its log sink beside stderr; the
+  `centurion` command keeps Centurion's info records off its stderr), and
+  `observe`, the wrapper `compose` puts around every capability: a
+  `centurion.capability` span per call, the agent's token, cost and duration
+  metrics from its receipt, and the agent, session and snapshot logs.
 - `src/daemon/`: `centurion.daemon`, `centuriond`'s composition
   ([ADR-0100](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0100-centuriond.md)): the
   activity registry and runtime options `centurion` and `centuriond` share,
@@ -135,6 +145,12 @@ Register every new README or spec in this table or from a linked document.
   worktree at most once a second when a watch polls, hashes a file of at most
   1 MiB whose size or mtime moved, and keeps at most 1,024 change events; a
   watch that falls behind is sent the tree again. They write nothing.
+  `telemetry.cpp` observes every `centurion.*` call (`observed_call`, over
+  `centuriond`'s operations and the write handlers `--local` runs): a
+  `centurion.operation` span in the run's trace, `centurion.operation.duration`
+  and an `operation accepted` or `operation refused` record with the actor,
+  grant, run and code the handler noted, plus the gate, steering, spec batch
+  and ready records; a workspace call carries a path's SHA-256, never the path.
 - `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
   `serve` is implied when its command line names no command.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
@@ -192,6 +208,15 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   in `make test` as `centurion.docs.boundary`, with a self-test that plants each
   violation. A rejected gate's reason is the person's text and stays in the
   store: `wf.fail` and `wf.log` never copy it into the engine's run record.
+- **Telemetry carries ids, never content**
+  ([ADR-0105](https://github.com/locusipse/products/blob/main/centurion/adrs/0105-centurions-telemetry.md)
+  section 4): no prompt, response, tool input or output, spec or comment
+  text, gate reason, steering note, file path or file content in a span, a
+  metric or a log record; `src/daemon/telemetry.t.cpp` plants one and
+  searches the export. Diagnostics go through the engine's log module with a
+  `centurion.<area>` component; messages for the user stay on the command's
+  output. A change that adds something worth watching adds its panel to
+  infrastructure's dashboards (`telemetry/dashboards/`, R80).
 - **ADR first** for anything that changes Centurion's own contracts: activity
   contracts (model call, tools, sandbox), capabilities and their grants, the
   content-block message format and provider adapters, the run-event stream,

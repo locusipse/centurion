@@ -157,6 +157,7 @@ auto caller_of(store::database& target, write_caller const& who) -> std::expecte
                        : std::format("no actor maps from the principal {:?}", std::string_view{who.principal_}.substr(0, 64)),
                    "actor_not_found");
   }
+  note_actor(**found);
   return std::move(**found);
 }
 
@@ -180,6 +181,7 @@ auto earlier_request(store::database& target, write_caller const& who, store::ac
 }
 
 auto not_granted(store::actor const& who, std::string_view action) -> std::unexpected<wire::failure> {
+  note_grant(action);
   return refusal(
       wire::status::invalid,
       std::format("not_granted: the {} {} does not hold the action {}", store::to_string(who.kind_), who.name_, action),
@@ -485,6 +487,8 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
   }
   auto const grant = picked->retry_ ? (earlier ? earlier->action_ : std::string{})
                                     : std::string{picked->gate_ == "spec" ? "begin" : "gate.answer"};
+  note_run(picked->run_id_, picked->root_.empty() && earlier ? earlier->run_id_ : picked->root_);
+  note_grant(grant.empty() ? std::string_view{"gate.answer"} : std::string_view{grant});
   if (grant.empty() ? !caller->holds("begin") && !caller->holds("gate.answer") : !caller->holds(grant)) {
     return not_granted(*caller, grant.empty() ? std::string_view{"gate.answer"} : std::string_view{grant});
   }
@@ -601,6 +605,8 @@ auto steer(store::database& target, write_caller const& who, run_engine& on, std
   if (!*parent) {
     return refusal(wire::status::not_found, std::format("workflow run {} not found", *run));
   }
+  note_run(*run, {});
+  note_grant("steer");
   if (!caller->holds("steer")) {
     return not_granted(*caller, "steer");
   }
@@ -608,6 +614,7 @@ auto steer(store::database& target, write_caller const& who, run_engine& on, std
   if (!root) {
     return std::unexpected(std::move(root.error()));
   }
+  note_run(*run, *root);
   auto const by      = who.principal_;
   auto       written = store::put_steering_note(
       target, *root,
@@ -951,6 +958,7 @@ auto spec_send(store::database& target, write_caller const& who, run_engine& on,
       return std::unexpected(std::move(checked.error()));
     }
   }
+  note_grant("comment");
   if (!caller->holds("comment")) {
     return not_granted(*caller, "comment");
   }
@@ -983,6 +991,7 @@ auto spec_send(store::database& target, write_caller const& who, run_engine& on,
   if (!root) {
     return std::unexpected(std::move(root.error()));
   }
+  note_run(gate.run_id_, *root);
 
   // The comments are on the conductor's latest version, which no delivered ready verdict has closed.
   auto history = store::spec_history(target, *root);
@@ -1086,6 +1095,7 @@ auto spec_ready(store::database& target, write_caller const& who, run_engine& on
       return std::unexpected(std::move(checked.error()));
     }
   }
+  note_grant("ready");
   if (!caller->holds("ready")) {
     return not_granted(*caller, "ready");
   }
@@ -1094,6 +1104,7 @@ auto spec_ready(store::database& target, write_caller const& who, run_engine& on
   if (!root) {
     return std::unexpected(std::move(root.error()));
   }
+  note_run(*run, *root);
   auto history = store::spec_history(target, *root);
   if (!history) {
     return store_refusal(history.error());
@@ -1397,19 +1408,28 @@ auto write_operation(store::database& target, std::string_view principal, run_en
 
 auto write_operation(store::database& target, write_caller const& who, run_engine& on, std::string_view operation,
                      std::string_view args_json) -> std::expected<std::string, engine::wire::failure> {
-  if (operation == gate_answer_operation) {
-    return gate_answer(target, who, on, args_json);
-  }
-  if (operation == steer_operation) {
-    return steer(target, who, on, args_json);
-  }
-  if (operation == spec_send_operation) {
-    return spec_send(target, who, on, args_json);
-  }
-  if (operation == spec_ready_operation) {
-    return spec_ready(target, who, on, args_json);
-  }
-  return refusal(wire::status::unsupported, std::format("no write operation {:?}", operation.substr(0, 64)));
+  // Observed here too, so the CLI's `--local` and a reviewer workflow's calls log as `centuriond`'s do (ADR-0105).
+  return observed_call(operation, args_json, [&]() -> std::expected<std::string, engine::wire::failure> {
+    auto result = [&]() -> std::expected<std::string, engine::wire::failure> {
+      if (operation == gate_answer_operation) {
+        return gate_answer(target, who, on, args_json);
+      }
+      if (operation == steer_operation) {
+        return steer(target, who, on, args_json);
+      }
+      if (operation == spec_send_operation) {
+        return spec_send(target, who, on, args_json);
+      }
+      if (operation == spec_ready_operation) {
+        return spec_ready(target, who, on, args_json);
+      }
+      return refusal(wire::status::unsupported, std::format("no write operation {:?}", operation.substr(0, 64)));
+    }();
+    if (result) {
+      log_write(operation, *result);
+    }
+    return result;
+  });
 }
 
 auto write_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation> {

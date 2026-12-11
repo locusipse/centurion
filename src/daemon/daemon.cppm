@@ -402,6 +402,48 @@ export [[nodiscard]] auto operations(std::filesystem::path const& database) -> s
 [[nodiscard]] auto workspace_operations(std::filesystem::path const& database)
     -> std::vector<engine::transport::consumer_operation>;
 
+/// The span every `centurion.*` operation gets on `centuriond` (ADR-0105 section 2).
+export inline constexpr std::string_view operation_span = "centurion.operation";
+
+/// Runs one `centurion.*` operation call through @p body and observes it (ADR-0105 sections 2, 3 and 5): a
+/// `centurion.operation` span with the operation, the actor's kind and id, the grant, the run and the outcome
+/// (`accepted`, or the refusal's code and reason), in the run's trace when the call names a run; the histogram
+/// `centurion.operation.duration` by operation and outcome; and a `centurion.operation` log record, info when accepted and
+/// warn when refused, carrying the same fields and the span's trace and span ids. Workspace operations carry the SHA-256
+/// of a path, never the path. Nothing of the arguments or the result is copied but ids, names and counts.
+/// @param operation The operation's name.
+/// @param args_json The call's arguments, read only for the run and a path's digest.
+/// @param body The handler.
+/// @return What @p body returned.
+export auto observed_call(std::string_view operation, std::string_view args_json,
+                          std::function<std::expected<std::string, engine::wire::failure>()> const& body)
+    -> std::expected<std::string, engine::wire::failure>;
+
+/// Wraps each of @p served with `observed_call`, a stream's opening included. Module-internal.
+/// @param served The operations.
+/// @return The same operations, observed.
+[[nodiscard]] auto observe_operations(std::vector<engine::transport::consumer_operation> served)
+    -> std::vector<engine::transport::consumer_operation>;
+
+/// Notes, for the operation call running on this thread, the actor it resolved to. Module-internal.
+/// @param who The actor.
+auto note_actor(store::actor const& who) -> void;
+
+/// Notes, for the operation call running on this thread, the grant it checked. Module-internal.
+/// @param grant The action.
+auto note_grant(std::string_view grant) -> void;
+
+/// Notes, for the operation call running on this thread, the run it acts on and that run's root. Module-internal.
+/// @param run The run.
+/// @param root Its root run.
+auto note_run(std::string_view run, std::string_view root) -> void;
+
+/// Logs what an accepted write operation did (ADR-0105 section 5): a gate answered, steering sent, a spec batch sent, a
+/// ready verdict recorded, with ids only. Module-internal.
+/// @param operation The write operation.
+/// @param result_json Its result.
+auto log_write(std::string_view operation, std::string_view result_json) -> void;
+
 /// The server options a Centurion daemon serves with before the command line's own: `interaction.answer` and
 /// `run.signal` withheld from every socket caller (engine ADR-0099), Centurion's `operations` for @p database, and
 /// `server_name`.

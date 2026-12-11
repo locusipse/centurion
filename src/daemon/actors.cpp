@@ -169,12 +169,17 @@ auto caller_of(store::database& target, std::string_view principal) -> std::expe
     return refusal(wire::status::not_found, std::format("no actor maps from the principal {:?}", principal.substr(0, 64)),
                    "actor_not_found");
   }
+  note_actor(**found);
   return std::move(**found);
 }
 
 /// The person @p principal maps to, when it holds `manage`.
 auto manager_of(store::database& target, std::string_view principal) -> std::expected<store::actor, wire::failure> {
+  note_grant("manage");
   auto authorized = store::authorize_person(target, principal, "manage");
+  if (authorized) {
+    note_actor(*authorized);
+  }
   if (!authorized) {
     return refusal_of(authorized.error());
   }
@@ -414,7 +419,7 @@ auto operations(std::filesystem::path const& database) -> std::vector<engine::tr
   for (auto& each : workspace_operations(database)) {
     served.push_back(std::move(each));
   }
-  return served;
+  return observe_operations(std::move(served));
 }
 
 } // namespace centurion::daemon
