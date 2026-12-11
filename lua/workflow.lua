@@ -77,6 +77,12 @@ wf.STEER_SIGNAL = STEER_SIGNAL
 local STEER_NOTES_PER_DRAIN = 32
 local STEER_NOTE_ID_MAX_BYTES = 128 -- the store's bound on a note's identifier
 local STEER_READ_ATTEMPTS = 2 -- attempts of the one store read of a drain (delivery.STEER_ATTEMPTS reserves them)
+-- A ready verdict on a spec version (ADR-0102 section 3): `centurion.spec.ready` records it in Centurion's store and signals the
+-- conductor with `{verdict_id, blob}`, which wf.ready() drains.
+local READY_SIGNAL = "spec.ready"
+wf.READY_SIGNAL = READY_SIGNAL
+local READY_VERDICTS_PER_DRAIN = 32
+local READY_VERDICT_ID_MAX_BYTES = 128 -- the store's bound on a verdict's identifier
 local SPEC_TIMEOUT_MS = 120000 -- the version's git read ends within a minute
 local SPEC_PATH_MAX_BYTES = 256
 local CHANGES_LABEL_MAX_BYTES = 128
@@ -588,6 +594,65 @@ function wf.steering(...)
     wf.log("steering: " .. #notes .. " note(s) read")
   end
   return notes
+end
+
+-- The verdict a ready signal carries: the payload is `{verdict_id, blob}`, the ids of a verdict in Centurion's store and of the
+-- version it names. It is nil for any other payload, which the drain skips.
+local function ready_verdict(payload)
+  local ok, document = pcall(json.decode, payload)
+  if not ok or type(document) ~= "table" then
+    return nil
+  end
+  local id, blob = document.verdict_id, document.blob
+  if type(id) ~= "string" or #id < 1 or #id > READY_VERDICT_ID_MAX_BYTES or utf8.len(id) == nil then
+    return nil
+  end
+  for index = 1, #id do
+    local byte = string.byte(id, index)
+    if byte < 32 or byte == 127 then
+      return nil
+    end
+  end
+  if type(blob) ~= "string" or (#blob ~= 40 and #blob ~= 64) or regex.find(blob, [[^[0-9a-f]+$]]) == nil then
+    return nil
+  end
+  return { verdict_id = id, blob = blob }
+end
+
+-- The ready verdicts sent to this run since the last call, oldest first: a list of {verdict_id, blob} (ADR-0102 section 3). A
+-- person or a reviewer workflow marks a spec version ready with `centurion.spec.ready`, which records the verdict in Centurion's
+-- store and, for the conductor's current version, signals the conductor `spec.ready` with the verdict's id and the version's
+-- blob. The run waits at the spec gate, an interaction, so the signal waits in the inbox: ready is a verdict, not an answer, and
+-- the gate still waits for approve or reject. The drain reads the inbox with a receive that does not wait, under the keys
+-- phase-N.ready-M, until it is empty or 32 signals were read; a payload that is not a verdict is logged and skipped. It reads no
+-- store row. The caller compares each blob with its current version: a verdict on another version is history and changes
+-- nothing. The conductor drains before it asks the spec gate, so a version marked ready is asked again without `revise`.
+-- Sequential only: refused inside a parallel thunk. Takes no argument.
+function wf.ready(...)
+  if collecting then
+    refuse("ready_in_thunk", "ready() cannot run inside a parallel thunk: read the verdicts before it")
+  end
+  if select("#", ...) ~= 0 then
+    refuse("invalid_ready", "ready takes no arguments")
+  end
+  local verdicts = {}
+  local received = 0
+  while received < READY_VERDICTS_PER_DRAIN do
+    sequence = sequence + 1
+    local key = "phase-" .. phase_index .. ".ready-" .. sequence
+    local payload = workflow.receive(key, READY_SIGNAL, { timeout_ms = 0 })
+    if payload == nil then
+      break
+    end
+    received = received + 1
+    local verdict = ready_verdict(payload)
+    if verdict == nil then
+      wf.log("ready: " .. key .. " carries no verdict and is skipped")
+    else
+      verdicts[#verdicts + 1] = verdict
+    end
+  end
+  return verdicts
 end
 
 -- True when @p label is a UTF-8 string of at most 128 bytes without control characters. The sandbox has no string

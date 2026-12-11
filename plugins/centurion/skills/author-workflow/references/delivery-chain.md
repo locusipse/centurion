@@ -106,9 +106,18 @@ centurion annotate add RUN --lines 12-14 --kind replace --text "State the limit.
 centurion annotate add RUN --lines 20 --kind remark --text "Why this order?"
 centurion annotate list RUN
 centurion annotate send RUN                                   # one batch, and the gate is answered `revise`
+centurion spec ready RUN                                      # or: the latest version is ready; the gate still waits
 ```
 
-What `send` does is the CLI's: it checks that a pending gate is one the store records as taking `revise`, and that the store holds the gate's conductor's
+`send` and `spec ready` are `centuriond`'s operations `centurion.spec.send` and `centurion.spec.ready`
+([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)), or with `--local` the same
+handler in this process: the caller's actor must hold `comment` or `ready`, and the store records who acted under which grant.
+A ready verdict on the current version is signalled to the conductor (`spec.ready`, ids only) and closes that version to
+comments at once (`send` is refused `version_ready`); the gate still waits for approve or reject. The conductor drains the
+verdicts before each spec gate and asks a version marked ready without `revise`, naming the verdict. A verdict on an older version
+is recorded and sends nothing. The versions the conductor records name its workflow actor (`revise_loop`).
+
+What `send` checks first is the CLI's: it checks that a pending gate is one the store records as taking `revise`, and that the store holds the gate's conductor's
 latest version with the drafts' blob (`no_version` when it holds none, as when `CENTURION_STORE` names another file; `stale_version`
 when the drafts are on an older one), then stores the batch, bound to the gate's row by `gate_run_id` and `gate_key`, and answers the gate with its id. A rerun after an
 interruption decides from the store what became of the send (`unsettled` while the run has not recorded the gate's outcome: nothing

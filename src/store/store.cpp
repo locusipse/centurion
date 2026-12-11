@@ -1224,10 +1224,11 @@ auto put_gate(database& target, std::string_view run_id, std::string_view gate_r
 
 namespace {
 
-/// Writes the action record of a row in the caller's transaction, in state `pending`; a record already there must name the
-/// same actor and action (ADR-0102 section 2).
+/// Writes the action record of a row in the caller's transaction, in state @p state (`pending` for an operation that will act
+/// on a run, `recorded` for a row that reaches none); a record already there must name the same actor and action (ADR-0102
+/// section 2).
 auto record_action(sqlite3* connection, std::string_view run_id, std::string_view record, std::string_view record_key,
-                   action_attempt const& acted) -> std::expected<void, error> {
+                   action_attempt const& acted, std::string_view state = "pending") -> std::expected<void, error> {
   if (auto problem = token_problem(acted.actor_id_, max_identifier_bytes)) {
     return invalid(std::format("actor id {}", *problem));
   }
@@ -1258,9 +1259,9 @@ auto record_action(sqlite3* connection, std::string_view run_id, std::string_vie
   }
   if (auto inserted = execute(connection,
                               "insert into action_records (run_id, record, record_key, actor_id, action, principal, request_key, "
-                              "state, error, acted_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', null, ?8)",
+                              "state, error, acted_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, null, ?9)",
                               {run_id, record, record_key, std::string_view{acted.actor_id_}, std::string_view{acted.action_},
-                               nullable(acted.principal_), nullable(acted.request_key_), now_ms()},
+                               nullable(acted.principal_), nullable(acted.request_key_), state, now_ms()},
                               "record who acted");
       !inserted) {
     return std::unexpected(storage(inserted.error()));
@@ -1268,8 +1269,9 @@ auto record_action(sqlite3* connection, std::string_view run_id, std::string_vie
   return {};
 }
 
-auto write_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
-                       gate_answer const& value, action_attempt const* acted) -> std::expected<put_result, error> {
+/// Checks an answer attempt and the gate it names, before any transaction.
+auto gate_answer_problem(std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                         gate_answer const& value) -> std::expected<void, error> {
   if (auto checked = check_gate_identity(run_id, gate_run_id, gate_key); !checked) {
     return std::unexpected(std::move(checked.error()));
   }
@@ -1290,18 +1292,16 @@ auto write_gate_answer(database& target, std::string_view run_id, std::string_vi
   if (auto problem = token_problem(value.by_principal_, max_identifier_bytes)) {
     return invalid(std::format("principal {}", *problem));
   }
-  auto const connection = handle_of(target);
-  if (!connection) {
-    return std::unexpected(connection.error());
-  }
-  auto sha256 = digest(value);
+  return {};
+}
 
-  sqlite::writer_transaction transaction{*connection};
-  if (auto begun = begin_write(transaction, "record a gate answer"); !begun) {
-    return std::unexpected(std::move(begun.error()));
-  }
+/// Writes an answer attempt in the caller's transaction: the gate must accept its decision, and an attempt already stored
+/// under its identifier must have the same digest (`record_conflict` otherwise).
+/// @return Whether a row was written.
+auto insert_gate_answer(sqlite3* connection, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                        gate_answer const& value, std::string_view sha256) -> std::expected<bool, error> {
   auto accepted = query_rows<std::vector<std::string>>(
-      *connection, "select answers_json from gates where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
+      connection, "select answers_json from gates where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
       {run_id, gate_run_id, gate_key}, "look for the gate", [](sqlite3_stmt* row) { return answers_of(column_text(row, 0)); });
   if (!accepted) {
     return std::unexpected(std::move(accepted.error()));
@@ -1312,41 +1312,56 @@ auto write_gate_answer(database& target, std::string_view run_id, std::string_vi
   if (!std::ranges::contains(accepted->front(), value.decision_)) {
     return invalid(std::format("decision {} is not one the gate accepts", value.decision_));
   }
-  auto stored = find_digest(*connection,
+  auto stored = find_digest(connection,
                             "select sha256 from gate_answers where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3 and "
                             "answer_id = ?4",
                             {run_id, gate_run_id, gate_key, std::string_view{value.answer_id_}}, "look for the answer");
   if (!stored) {
     return std::unexpected(std::move(stored.error()));
   }
-  auto const record_key = gate_answer_record_key(gate_run_id, gate_key, value.answer_id_);
   if (*stored) {
     if (**stored != sha256) {
       return conflict(std::format("answer {}", value.answer_id_), gate_where(run_id, gate_run_id, gate_key));
     }
-    if (acted == nullptr) {
-      return put_result{.sha256_ = std::move(sha256), .created_ = false};
-    }
-    if (auto recorded = record_action(*connection, run_id, "gate_answer", record_key, *acted); !recorded) {
-      return std::unexpected(std::move(recorded.error()));
-    }
-    if (auto committed = commit_write(transaction, "record a gate answer"); !committed) {
-      return std::unexpected(std::move(committed.error()));
-    }
-    return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    return false;
   }
-  if (auto inserted =
-          execute(*connection,
-                  "insert into gate_answers (run_id, gate_run_id, gate_key, answer_id, interaction_id, decision, "
-                  "reason, by_principal, answered_at_ms, sha256) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                  {run_id, gate_run_id, gate_key, std::string_view{value.answer_id_}, std::string_view{value.interaction_id_},
-                   std::string_view{value.decision_}, std::string_view{value.reason_}, std::string_view{value.by_principal_},
-                   now_ms(), std::string_view{sha256}},
-                  "record a gate answer");
+  if (auto inserted = execute(connection,
+                              "insert into gate_answers (run_id, gate_run_id, gate_key, answer_id, interaction_id, decision, "
+                              "reason, by_principal, answered_at_ms, sha256) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                              {run_id, gate_run_id, gate_key, std::string_view{value.answer_id_},
+                               std::string_view{value.interaction_id_}, std::string_view{value.decision_},
+                               std::string_view{value.reason_}, std::string_view{value.by_principal_}, now_ms(), sha256},
+                              "record a gate answer");
       !inserted) {
     return std::unexpected(storage(inserted.error()));
   }
+  return true;
+}
+
+auto write_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                       gate_answer const& value, action_attempt const* acted) -> std::expected<put_result, error> {
+  if (auto checked = gate_answer_problem(run_id, gate_run_id, gate_key, value); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a gate answer"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto created = insert_gate_answer(*connection, run_id, gate_run_id, gate_key, value, sha256);
+  if (!created) {
+    return std::unexpected(std::move(created.error()));
+  }
+  if (!*created && acted == nullptr) {
+    return put_result{.sha256_ = std::move(sha256), .created_ = false};
+  }
   if (acted != nullptr) {
+    auto const record_key = gate_answer_record_key(gate_run_id, gate_key, value.answer_id_);
     if (auto recorded = record_action(*connection, run_id, "gate_answer", record_key, *acted); !recorded) {
       return std::unexpected(std::move(recorded.error()));
     }
@@ -1354,7 +1369,7 @@ auto write_gate_answer(database& target, std::string_view run_id, std::string_vi
   if (auto committed = commit_write(transaction, "record a gate answer"); !committed) {
     return std::unexpected(std::move(committed.error()));
   }
-  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+  return put_result{.sha256_ = std::move(sha256), .created_ = *created};
 }
 
 } // namespace
@@ -3193,8 +3208,11 @@ auto canonical(spec_batch const& value) -> std::string {
   return batch_text(value, true);
 }
 
-auto put_spec_batch(database& target, std::string_view run_id, std::string_view conductor_run_id, spec_batch const& value)
-    -> std::expected<put_batch_result, error> {
+namespace {
+
+/// Checks a batch for @p conductor_run_id under @p run_id before any transaction.
+auto spec_batch_problem(std::string_view run_id, std::string_view conductor_run_id, spec_batch const& value)
+    -> std::expected<void, error> {
   if (auto problem = run_identifier_problem(run_id)) {
     return invalid(std::format("run id {}", *problem));
   }
@@ -3212,17 +3230,13 @@ auto put_spec_batch(database& target, std::string_view run_id, std::string_view 
   if (value.gate_run_id_ != conductor_run_id) {
     return invalid("the gate of a batch is opened by the conductor that reads it");
   }
-  auto const text = canonical(value);
+  return {};
+}
 
-  auto* const connection = target.native_handle();
-  if (connection == nullptr) {
-    return closed();
-  }
-  sqlite::writer_transaction transaction{connection};
-  if (auto begun = transaction.begin("record a comment batch"); !begun) {
-    return std::unexpected(storage(begun.error()));
-  }
-
+/// Writes a batch and its comments in the caller's transaction. @p text is its canonical form.
+/// @return Whether rows were written: `false` when the identical batch was already stored.
+auto insert_spec_batch(sqlite3* connection, std::string_view run_id, std::string_view conductor_run_id, spec_batch const& value,
+                       std::string_view text) -> std::expected<bool, error> {
   auto existing = std::optional<std::pair<std::string, std::string>>{};
   if (auto read = select(connection, "select conductor_run_id, canonical from spec_batches where run_id = ?1 and batch_id = ?2",
                          {run_id, std::string_view{value.batch_id_}}, "look for the comment batch",
@@ -3232,7 +3246,7 @@ auto put_spec_batch(database& target, std::string_view run_id, std::string_view 
   }
   if (existing) {
     if (existing->first == conductor_run_id && existing->second == text) {
-      return put_batch_result{.batch_id_ = value.batch_id_, .created_ = false};
+      return false;
     }
     return std::unexpected(error(error_code::record_conflict,
                                  std::format("comment batch {} of run {} is already recorded with different content or for "
@@ -3267,7 +3281,7 @@ auto put_spec_batch(database& target, std::string_view run_id, std::string_view 
                   {run_id, std::string_view{value.batch_id_}, conductor_run_id, std::string_view{value.gate_run_id_},
                    std::string_view{value.gate_key_}, std::string_view{value.spec_path_}, std::string_view{value.blob_},
                    std::string_view{value.actor_kind_}, std::string_view{value.by_claimed_},
-                   static_cast<std::int64_t>(value.comments_.size()), std::string_view{text}, now_ms()},
+                   static_cast<std::int64_t>(value.comments_.size()), text, now_ms()},
                   "record a comment batch");
       !inserted) {
     return std::unexpected(storage(inserted.error()));
@@ -3285,15 +3299,79 @@ auto put_spec_batch(database& target, std::string_view run_id, std::string_view 
       return std::unexpected(storage(inserted.error()));
     }
   }
+  return true;
+}
+
+} // namespace
+
+auto put_spec_batch(database& target, std::string_view run_id, std::string_view conductor_run_id, spec_batch const& value)
+    -> std::expected<put_batch_result, error> {
+  if (auto checked = spec_batch_problem(run_id, conductor_run_id, value); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  auto const text = canonical(value);
+
+  auto* const connection = target.native_handle();
+  if (connection == nullptr) {
+    return closed();
+  }
+  sqlite::writer_transaction transaction{connection};
+  if (auto begun = transaction.begin("record a comment batch"); !begun) {
+    return std::unexpected(storage(begun.error()));
+  }
+  auto created = insert_spec_batch(connection, run_id, conductor_run_id, value, text);
+  if (!created) {
+    return std::unexpected(std::move(created.error()));
+  }
+  if (!*created) {
+    return put_batch_result{.batch_id_ = value.batch_id_, .created_ = false};
+  }
   if (auto committed = transaction.commit("record a comment batch"); !committed) {
     return std::unexpected(storage(committed.error()));
   }
   return put_batch_result{.batch_id_ = value.batch_id_, .created_ = true};
 }
 
-auto put_spec_version(database& target, std::string_view run_id, std::string_view conductor_run_id, std::int64_t revision,
-                      spec_version_record const& value, std::optional<spec_answered> const& answered)
-    -> std::expected<put_version_result, error> {
+auto put_spec_send(database& target, std::string_view run_id, std::string_view conductor_run_id, spec_batch const& batch,
+                   gate_answer const& answer, action_attempt const& acted) -> std::expected<put_batch_result, error> {
+  if (auto checked = spec_batch_problem(run_id, conductor_run_id, batch); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto checked = gate_answer_problem(run_id, batch.gate_run_id_, batch.gate_key_, answer); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  auto const text   = canonical(batch);
+  auto const sha256 = digest(answer);
+
+  auto* const connection = target.native_handle();
+  if (connection == nullptr) {
+    return closed();
+  }
+  sqlite::writer_transaction transaction{connection};
+  if (auto begun = begin_write(transaction, "record a comment batch and its answer"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto created = insert_spec_batch(connection, run_id, conductor_run_id, batch, text);
+  if (!created) {
+    return std::unexpected(std::move(created.error()));
+  }
+  if (auto answered = insert_gate_answer(connection, run_id, batch.gate_run_id_, batch.gate_key_, answer, sha256); !answered) {
+    return std::unexpected(std::move(answered.error()));
+  }
+  if (auto recorded = record_action(connection, run_id, "spec_batch", batch.batch_id_, acted); !recorded) {
+    return std::unexpected(std::move(recorded.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a comment batch and its answer"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_batch_result{.batch_id_ = batch.batch_id_, .created_ = *created};
+}
+
+namespace {
+
+auto write_spec_version(database& target, std::string_view run_id, std::string_view conductor_run_id, std::int64_t revision,
+                        spec_version_record const& value, std::optional<spec_answered> const& answered,
+                        action_attempt const* acted) -> std::expected<put_version_result, error> {
   if (auto problem = run_identifier_problem(run_id)) {
     return invalid(std::format("run id {}", *problem));
   }
@@ -3333,6 +3411,18 @@ auto put_spec_version(database& target, std::string_view run_id, std::string_vie
                        have.batch_id_ == (answered ? std::optional<std::string>{answered->batch_id_} : std::nullopt) &&
                        same_answers(have.answers_, answered ? answered->answers_ : std::vector<spec_answer>{});
     if (same) {
+      if (acted == nullptr) {
+        return put_version_result{.created_ = false};
+      }
+      // A retry of a write that committed: the version is there, and so is its record unless an older binary wrote it.
+      if (auto recorded = record_action(connection, run_id, "spec_version", spec_version_record_key(conductor_run_id, revision),
+                                        *acted, "recorded");
+          !recorded) {
+        return std::unexpected(std::move(recorded.error()));
+      }
+      if (auto committed = transaction.commit("record a spec version"); !committed) {
+        return std::unexpected(storage(committed.error()));
+      }
       return put_version_result{.created_ = false};
     }
     return std::unexpected(
@@ -3408,10 +3498,35 @@ auto put_spec_version(database& target, std::string_view run_id, std::string_vie
       }
     }
   }
+  if (acted != nullptr) {
+    if (auto recorded = record_action(connection, run_id, "spec_version", spec_version_record_key(conductor_run_id, revision),
+                                      *acted, "recorded");
+        !recorded) {
+      return std::unexpected(std::move(recorded.error()));
+    }
+  }
   if (auto committed = transaction.commit("record a spec version"); !committed) {
     return std::unexpected(storage(committed.error()));
   }
   return put_version_result{.created_ = true};
+}
+
+} // namespace
+
+auto spec_version_record_key(std::string_view conductor_run_id, std::int64_t revision) -> std::string {
+  return std::format("{}/{}", conductor_run_id, revision);
+}
+
+auto put_spec_version(database& target, std::string_view run_id, std::string_view conductor_run_id, std::int64_t revision,
+                      spec_version_record const& value, std::optional<spec_answered> const& answered)
+    -> std::expected<put_version_result, error> {
+  return write_spec_version(target, run_id, conductor_run_id, revision, value, answered, nullptr);
+}
+
+auto put_spec_version(database& target, std::string_view run_id, std::string_view conductor_run_id, std::int64_t revision,
+                      spec_version_record const& value, std::optional<spec_answered> const& answered, action_attempt const& acted)
+    -> std::expected<put_version_result, error> {
+  return write_spec_version(target, run_id, conductor_run_id, revision, value, answered, &acted);
 }
 
 auto get_spec_version(database& source, std::string_view run_id, std::optional<std::string_view> conductor_run_id,
@@ -3981,6 +4096,154 @@ auto find_action_by_request(database& source, std::string_view principal, std::s
                   "acted_at_ms limit 1",
                   action_record_columns),
       {principal, record, request_key}, "find a request's action record", action_record_of));
+}
+
+// ---------------------------------------------------------------------------
+// Ready verdicts (ADR-0102 section 3)
+
+namespace {
+
+auto ready_problem(std::string_view run_id, spec_ready_verdict const& value) -> std::optional<std::string> {
+  if (auto problem = run_identifier_problem(run_id)) {
+    return std::format("run id {}", *problem);
+  }
+  if (auto problem = run_identifier_problem(value.conductor_run_id_)) {
+    return std::format("conductor run id {}", *problem);
+  }
+  if (auto problem = token_problem(value.verdict_id_, max_identifier_bytes)) {
+    return std::format("verdict id {}", *problem);
+  }
+  if (value.revision_ < 1) {
+    return "revision must be 1 or more";
+  }
+  if ((value.blob_.size() != 40 && value.blob_.size() != 64) || !lower_hex(value.blob_)) {
+    return "blob must be 40 or 64 lowercase hexadecimal digits";
+  }
+  return std::nullopt;
+}
+
+auto stored_ready_of(sqlite3_stmt* row) -> std::expected<stored_spec_ready, error> {
+  auto kind = parse_actor_kind(column_text(row, 7));
+  if (!kind) {
+    return std::unexpected(error(error_code::storage, "a ready verdict names an actor of an unknown kind"));
+  }
+  auto state = std::optional<action_state>{};
+  if (!is_null(row, 9)) {
+    state = parse_action_state(column_text(row, 9));
+    if (!state) {
+      return std::unexpected(error(error_code::storage, "a ready verdict's action record has an unknown state"));
+    }
+  }
+  return stored_spec_ready{.run_id_         = column_text(row, 0),
+                           .content_        = spec_ready_verdict{.verdict_id_       = column_text(row, 1),
+                                                                 .conductor_run_id_ = column_text(row, 2),
+                                                                 .revision_         = sqlite3_column_int64(row, 3),
+                                                                 .blob_             = column_text(row, 4)},
+                           .actor_id_       = column_text(row, 5),
+                           .actor_name_     = column_text(row, 6),
+                           .actor_kind_     = *kind,
+                           .recorded_at_ms_ = sqlite3_column_int64(row, 8),
+                           .state_          = state,
+                           .error_          = optional_text(row, 10)};
+}
+
+constexpr auto ready_select = std::string_view{
+    "select r.run_id, r.verdict_id, r.conductor_run_id, r.revision, r.blob, r.actor_id, a.name, a.kind, r.recorded_at_ms, "
+    "x.state, x.error from spec_ready r join actors a on a.actor_id = r.actor_id left join action_records x on x.run_id = "
+    "r.run_id and x.record = 'spec_ready' and x.record_key = r.verdict_id"};
+
+} // namespace
+
+auto put_spec_ready(database& target, std::string_view run_id, spec_ready_verdict const& value, action_attempt const& acted,
+                    action_state initial) -> std::expected<put_ready_result, error> {
+  if (auto problem = ready_problem(run_id, value)) {
+    return invalid(*problem);
+  }
+  if (initial != action_state::pending && initial != action_state::recorded) {
+    return invalid("a ready verdict is written pending, or recorded when it reaches no run");
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a ready verdict"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  // The verdict names a version the conductor recorded.
+  auto version =
+      find_digest(*connection, "select blob from spec_versions where run_id = ?1 and conductor_run_id = ?2 and revision = ?3",
+                  {run_id, std::string_view{value.conductor_run_id_}, value.revision_}, "look for the version");
+  if (!version) {
+    return std::unexpected(std::move(version.error()));
+  }
+  if (!*version || **version != value.blob_) {
+    return invalid(std::format("spec revision {} of conductor {} with blob {} is not recorded under run {}", value.revision_,
+                               value.conductor_run_id_, value.blob_, run_id));
+  }
+  struct found {
+    std::string  conductor_;
+    std::int64_t revision_{};
+    std::string  blob_;
+    std::string  actor_id_;
+  };
+  auto existing = query_rows<found>(
+      *connection, "select conductor_run_id, revision, blob, actor_id from spec_ready where run_id = ?1 and verdict_id = ?2",
+      {run_id, std::string_view{value.verdict_id_}}, "look for the ready verdict",
+      [](sqlite3_stmt* row) -> std::expected<found, error> {
+        return found{column_text(row, 0), sqlite3_column_int64(row, 1), column_text(row, 2), column_text(row, 3)};
+      });
+  if (!existing) {
+    return std::unexpected(std::move(existing.error()));
+  }
+  auto created = existing->empty();
+  if (!created) {
+    auto const& have = existing->front();
+    if (have.conductor_ != value.conductor_run_id_ || have.revision_ != value.revision_ || have.blob_ != value.blob_ ||
+        have.actor_id_ != acted.actor_id_) {
+      return conflict(std::format("ready verdict {}", value.verdict_id_), std::format("run {}", run_id));
+    }
+  } else if (auto inserted =
+                 execute(*connection,
+                         "insert into spec_ready (run_id, verdict_id, conductor_run_id, revision, blob, actor_id, "
+                         "recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                         {run_id, std::string_view{value.verdict_id_}, std::string_view{value.conductor_run_id_}, value.revision_,
+                          std::string_view{value.blob_}, std::string_view{acted.actor_id_}, now_ms()},
+                         "record a ready verdict");
+             !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto recorded = record_action(*connection, run_id, "spec_ready", value.verdict_id_, acted, to_string(initial)); !recorded) {
+    return std::unexpected(std::move(recorded.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a ready verdict"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_ready_result{.created_ = created};
+}
+
+auto list_spec_ready(database& source, std::string_view run_id) -> std::expected<std::vector<stored_spec_ready>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<stored_spec_ready>(
+      *connection, "spec_ready", std::format("{} where r.run_id = ?1 order by r.recorded_at_ms, r.verdict_id", ready_select),
+      {run_id}, "read the ready verdicts", stored_ready_of);
+}
+
+auto ready_for_version(database& source, std::string_view run_id, std::string_view conductor_run_id, std::string_view blob)
+    -> std::expected<std::optional<stored_spec_ready>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<stored_spec_ready>(
+      *connection, "spec_ready",
+      std::format("{} where r.run_id = ?1 and r.conductor_run_id = ?2 and r.blob = ?3 and x.state = 'delivered' order by "
+                  "r.recorded_at_ms, r.verdict_id limit 1",
+                  ready_select),
+      {run_id, conductor_run_id, blob}, "look for a delivered ready verdict", stored_ready_of));
 }
 
 } // namespace centurion::store

@@ -2436,3 +2436,38 @@ TEST_CASE("a comment's hostile text reaches the revise agent as quoted data and 
   CHECK(gate.answers_ == std::vector<std::string>{"approve", "reject", "revise"});
 #endif
 }
+
+TEST_CASE("a spec version marked ready is asked again without revise and names its verdict; the gate still waits for begin",
+          "[delivery][chain][revise][ready]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(revise_input("revise")), "/id");
+  auto const first = space.only_gate(run, "spec");
+  CHECK(first.answers_ == std::vector<std::string>{"approve", "reject", "revise"});
+  auto const first_key = space.key_of("spec");
+
+  // A person marks the version ready while the gate waits: the verdict is queued for the conductor, and the gate still waits.
+  auto const marked = space.cli({"--json", "spec", "ready", run, "--key", "r-1"});
+  INFO(marked.out_ << marked.err_);
+  REQUIRE(marked.code_ == 0);
+  auto const result = json::document::parse(marked.out_);
+  REQUIRE(result.has_value());
+  CHECK(string_at(*result, "/outcome") == "ready");
+  CHECK(string_at(*result, "/signal_outcome") == "queued");
+  auto const verdict = string_at(*result, "/verdict_id");
+  CHECK(space.key_of("spec") == first_key);
+
+  // A send on that version is refused at the write route.
+  CHECK(space.comment(run, {{"3", "remark", "One more thing."}}).code_ != 0);
+
+  // A revise that reaches the gate anyway (a raw answer naming no stored batch) is refused, and the conductor drains the verdict
+  // before it asks again: the version is ready, so the gate is asked without revise and names the verdict.
+  auto const gate_id = space.interaction_of("spec");
+  REQUIRE(status_of(space.answer_raw(run, "spec", revise_json(std::string(64, 'a'), gate_id))) == "waiting_user");
+  auto const again = space.only_gate(run, "spec");
+  CHECK(again.answers_ == std::vector<std::string>{"approve", "reject"});
+  CHECK(again.summary_.contains("was marked ready (verdict " + verdict));
+  CHECK(again.summary_.contains("no revision is offered"));
+  CHECK(space.logged("[stage:revise]") == 0);
+#endif
+}

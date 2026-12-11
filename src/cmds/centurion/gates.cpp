@@ -549,6 +549,59 @@ auto settle_gate(engine::cli::arguments const& args, engine::commands::context& 
   return exit_code::ok;
 }
 
+// The engine as `--local` reaches it for a write that answers through a run access: the runtime of this process for what the
+// operation reads and signals, and the command's run access for the answer, so that the annotate commands answer a gate as
+// they always have (and their test seam sees it).
+class access_engine final : public daemon::run_engine {
+  engine::runtime::runtime            _host;
+  std::unique_ptr<daemon::run_engine> _base;
+  run_access&                         _access;
+
+public:
+  access_engine(engine::runtime::runtime host, std::string principal, run_access& access)
+      : _host(std::move(host)), _access(access) {
+    _base = daemon::in_process_engine(_host, std::move(principal));
+  }
+  access_engine(access_engine const&)                    = delete;
+  auto operator=(access_engine const&) -> access_engine& = delete;
+
+  auto pending() -> std::expected<std::vector<daemon::pending_interaction>, engine::wire::failure> override {
+    return _base->pending();
+  }
+
+  auto parent(std::string_view run_id) -> std::expected<std::optional<std::string>, engine::wire::failure> override {
+    return _base->parent(run_id);
+  }
+
+  auto answer(std::string_view interaction_id, std::string_view answer_json, std::string_view request_key)
+      -> std::expected<std::string, engine::wire::failure> override {
+    // The operation's answer is a JSON string whose text is the answer object; the run access takes that text.
+    auto document = engine::json::document::parse(answer_json);
+    auto text     = document ? document->root().get<std::string>() : std::unexpected(document.error());
+    if (!text) {
+      return std::unexpected(engine::wire::failure{
+          .code_ = engine::wire::status::internal, .message_ = "the answer is not a JSON string", .details_json_ = "{}"});
+    }
+    auto done = _access.answer(interaction_id, *text, request_key);
+    if (!done) {
+      return std::unexpected(engine::wire::failure{.code_         = done.error().settled_ ? engine::wire::status::conflict
+                                                                                          : engine::wire::status::unavailable,
+                                                   .message_      = std::move(done.error().message_),
+                                                   .details_json_ = "{}"});
+    }
+    auto out = engine::json::writer{};
+    out.begin_object().key("id").value(interaction_id).key("run_id").value(std::string_view{done->run_id_});
+    out.key("outcome").value(done->achieved_ ? "achieved" : "answered");
+    out.key("replayed").value(done->replayed_).key("released").value(done->released_).end_object();
+    return out.finish().value_or("{}");
+  }
+
+  auto signal(std::string_view run_id, std::string_view name, std::string_view body_json, std::string_view request_key)
+      -> std::expected<std::string, engine::wire::failure> override {
+    return _base->signal(run_id, name, body_json, request_key);
+  }
+};
+
 // The test seam of `set_run_access_wrapper`.
 run_access_wrapper run_access_wrap;
 
@@ -893,6 +946,15 @@ auto open_run_access(engine::commands::context& invocation) -> std::expected<std
     access = run_access_wrap(std::move(access));
   }
   return access;
+}
+
+auto local_engine(engine::commands::context& invocation, run_access& answers)
+    -> std::expected<std::unique_ptr<daemon::run_engine>, std::string> {
+  auto host = engine::runtime::runtime::open(invocation.options_);
+  if (!host) {
+    return std::unexpected(std::string{host.error().message()});
+  }
+  return std::make_unique<access_engine>(std::move(*host), invocation.principal_, answers);
 }
 
 auto set_run_access_wrapper(run_access_wrapper wrapper) -> void {

@@ -1223,6 +1223,99 @@ export [[nodiscard]] auto find_action_by_request(database& source, std::string_v
                                                  std::string_view request_key)
     -> std::expected<std::optional<action_record>, error>;
 
+/// Records what `centurion.spec.send` writes (ADR-0102 section 1), in one transaction: the batch as `put_spec_batch` does, its
+/// `revise` answer attempt as `put_gate_answer` does (the gate is the batch's), and the batch's action record (`spec_batch`,
+/// keyed by the batch's identifier) in state `pending`. A retry that finds the same batch and answer writes no rows and adds the
+/// record if it is missing.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param conductor_run_id The run that asks the spec gate.
+/// @param batch The batch.
+/// @param answer The `revise` answer attempt to the batch's gate.
+/// @param acted Who sends it, under `comment`.
+/// @return The batch's identifier and whether the batch was written; or `invalid_input`, `record_conflict`,
+///         `too_many_batches` or `storage`, with nothing written.
+export [[nodiscard]] auto put_spec_send(database& target, std::string_view run_id, std::string_view conductor_run_id,
+                                        spec_batch const& batch, gate_answer const& answer, action_attempt const& acted)
+    -> std::expected<put_batch_result, error>;
+
+/// The key of a spec version's action record within its root run: `<conductor run>/<revision>`.
+/// @param conductor_run_id The conductor.
+/// @param revision The revision.
+/// @return The key.
+export [[nodiscard]] auto spec_version_record_key(std::string_view conductor_run_id, std::int64_t revision) -> std::string;
+
+/// Records a spec version as `put_spec_version` does and, in the same transaction, the action record that names who wrote it
+/// (ADR-0102 section 5): `spec_version`, keyed `spec_version_record_key`, in state `recorded`. The revision loop's answers are
+/// part of the version, so this record names their actor too.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param conductor_run_id The conductor.
+/// @param revision The revision.
+/// @param value The version.
+/// @param answered The answers it gives, or none.
+/// @param acted The conductor's workflow actor, under `revise_loop`.
+/// @return As `put_spec_version`.
+export [[nodiscard]] auto put_spec_version(database& target, std::string_view run_id, std::string_view conductor_run_id,
+                                           std::int64_t revision, spec_version_record const& value,
+                                           std::optional<spec_answered> const& answered, action_attempt const& acted)
+    -> std::expected<put_version_result, error>;
+
+/// A ready verdict on one spec version of a conductor (ADR-0102 section 3).
+export struct spec_ready_verdict {
+  std::string  verdict_id_;       ///< The verdict, 1 to 128 bytes.
+  std::string  conductor_run_id_; ///< The conductor whose version it is.
+  std::int64_t revision_{};       ///< The version's revision.
+  std::string  blob_;             ///< The version's blob.
+};
+
+/// A ready verdict as stored, with its actor and whether it reached the run.
+export struct stored_spec_ready {
+  std::string                 run_id_;           ///< The root run.
+  spec_ready_verdict          content_;          ///< The verdict.
+  std::string                 actor_id_;         ///< Who marked the version ready.
+  std::string                 actor_name_;       ///< That actor's name.
+  actor_kind                  actor_kind_{};     ///< That actor's kind.
+  std::int64_t                recorded_at_ms_{}; ///< When it was written.
+  std::optional<action_state> state_;            ///< Its action record's state: only `delivered` counts.
+  std::optional<std::string>  error_;            ///< The engine's code, when `failed`.
+};
+
+/// What a write of a ready verdict did.
+export struct put_ready_result {
+  bool created_; ///< `false` when the identical verdict was already stored.
+};
+
+/// Records a ready verdict and its action record (`spec_ready`, keyed by the verdict) in one transaction (ADR-0102 section 3).
+/// The verdict must name a version the conductor recorded under @p run_id. The same verdict again writes nothing and adds the
+/// record if it is missing; other content under its identifier is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param value The verdict.
+/// @param acted Who marks it ready, under `ready`.
+/// @param initial `pending` when the verdict is signalled to the run, `recorded` for a superseded version.
+/// @return Whether the verdict was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_spec_ready(database& target, std::string_view run_id, spec_ready_verdict const& value,
+                                         action_attempt const& acted, action_state initial)
+    -> std::expected<put_ready_result, error>;
+
+/// Lists the ready verdicts of a root run, oldest first.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The verdicts (none when the store predates migration `0010_action_records`), or `storage`.
+export [[nodiscard]] auto list_spec_ready(database& source, std::string_view run_id)
+    -> std::expected<std::vector<stored_spec_ready>, error>;
+
+/// The first ready verdict on a version that reached the run (its action record is `delivered`): while one stands, the version
+/// takes no more comments (ADR-0102 section 3).
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param conductor_run_id The conductor.
+/// @param blob The version's blob.
+/// @return The verdict, none when no delivered verdict names the version, or `storage`.
+export [[nodiscard]] auto ready_for_version(database& source, std::string_view run_id, std::string_view conductor_run_id,
+                                            std::string_view blob) -> std::expected<std::optional<stored_spec_ready>, error>;
+
 namespace detail {
 /// The embedded scripts, defined in a generated unit.
 /// @return The scripts.

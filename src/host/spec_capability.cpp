@@ -66,8 +66,13 @@ class spec_annotations_capability final : public cap::capability {
   // The version is written on a connection of its own: open (creating and migrating), write the version and its answers in one
   // transaction, commit, close. `store_unavailable` and `record_conflict` are results; an `answered` the store refuses (the batch
   // is not this conductor's, or the answers are not one for each comment) is an input outside the contract.
-  auto write_version(std::string_view root_run_id, std::string_view conductor_run_id, policy::call const& input,
-                     policy::spec_text const& file) -> cap::call_outcome {
+  //
+  // The writer names itself (ADR-0102 section 5): when the calling run's bundle maps to a workflow actor (the conductor's,
+  // `centurion-delivery-conductor`, is created by migration 0009), the version is written with an action record that names
+  // that actor under `revise_loop`, in state `recorded`; the loop's answers are part of the version, so the record names
+  // their actor too. A bundle no actor maps from writes the version without one.
+  auto write_version(std::string_view root_run_id, std::string_view conductor_run_id, std::string_view bundle,
+                     policy::call const& input, policy::spec_text const& file) -> cap::call_outcome {
     if (_store.identity_.empty()) {
       return result_of(policy::error_json("store_unavailable"));
     }
@@ -95,7 +100,16 @@ class spec_annotations_capability final : public cap::capability {
     if (_store.probe_) {
       _store.probe_->puts_.fetch_add(1);
     }
-    auto put = store::put_spec_version(*opened, root_run_id, conductor_run_id, input.revision_, record, answered);
+    auto writer = store::actor_for_bundle(*opened, bundle);
+    if (!writer) {
+      return result_of(policy::error_json("store_unavailable"));
+    }
+    auto put = *writer ? store::put_spec_version(*opened, root_run_id, conductor_run_id, input.revision_, record, answered,
+                                                 store::action_attempt{.actor_id_    = (**writer).actor_id_,
+                                                                       .action_      = "revise_loop",
+                                                                       .principal_   = std::nullopt,
+                                                                       .request_key_ = std::nullopt})
+                       : store::put_spec_version(*opened, root_run_id, conductor_run_id, input.revision_, record, answered);
     if (!put) {
       switch (put.error().code()) {
       case store::error_code::record_conflict:
@@ -208,7 +222,7 @@ public:
     if (!_store.file_) {
       co_return result_of(policy::error_json("store_unavailable"));
     }
-    co_return write_version(context.root_run_id_, context.run_id_, *checked, *file);
+    co_return write_version(context.root_run_id_, context.run_id_, context.caller_.name_, *checked, *file);
   }
 };
 

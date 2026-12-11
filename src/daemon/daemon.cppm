@@ -103,6 +103,15 @@ export [[nodiscard]] auto actor_operation(store::database& target, std::string_v
 export inline constexpr std::string_view gate_answer_operation = "centurion.gate.answer";
 /// The mutation that steers a run (ADR-0102 section 1): `{run_id, note, request_key}` to the note and the signal.
 export inline constexpr std::string_view steer_operation = "centurion.steer";
+/// The mutation that sends one batch of comments on a spec version and answers the spec gate `revise` with it (ADR-0102
+/// section 1): `{run_id, conductor_run_id?, blob, comments, request_key}` to the batch and the answer.
+export inline constexpr std::string_view spec_send_operation = "centurion.spec.send";
+/// The mutation that marks a spec version ready (ADR-0102 section 3): `{run_id, conductor_run_id?, blob, request_key}` to the
+/// verdict and, for the current version, the signal.
+export inline constexpr std::string_view spec_ready_operation = "centurion.spec.ready";
+/// The signal a ready verdict travels in to the conductor, `{verdict_id, blob}`, which `wf.ready()` drains (ADR-0102 section
+/// 3); `lua/workflow.lua` exports the same name as `wf.READY_SIGNAL`.
+export inline constexpr std::string_view ready_signal = "spec.ready";
 /// The signal a steering note's id travels in, which `wf.steering()` drains (ADR-0089 section 4); `lua/workflow.lua`
 /// exports the same name as `wf.STEER_SIGNAL`.
 export inline constexpr std::string_view steer_signal = "centurion.steer";
@@ -171,7 +180,13 @@ export [[nodiscard]] auto in_process_engine(engine::runtime::runtime& host, std:
 /// @param target An open writer of Centurion's store.
 /// @param principal The caller's principal.
 /// @param on The engine, as the caller.
-/// @param operation `gate_answer_operation` or `steer_operation`.
+/// `centurion.spec.send` takes `comment`, applies `annotate send`'s refusals (`no_revise_gate`, `ambiguous_gate`,
+/// `too_many_comments`, `batch_too_large`, `no_version`, `stale_version`) and refuses a version a delivered ready verdict
+/// closed (`conflict`, `version_ready`); it writes the batch, its `revise` attempt and its action record in one
+/// transaction and answers the gate with the decision and the ids. `centurion.spec.ready` takes `ready`, records the
+/// verdict and, for the conductor's current version only, signals the conductor `ready_signal` with `{verdict_id, blob}`;
+/// a superseded version's verdict is recorded and sends nothing. Neither answers the spec gate with a ready.
+/// @param operation `gate_answer_operation`, `steer_operation`, `spec_send_operation` or `spec_ready_operation`.
 /// @param args_json The args, a JSON object with `request_key`.
 /// @return The result JSON, or a failure with one of the protocol's codes.
 export [[nodiscard]] auto write_operation(store::database& target, std::string_view principal, run_engine& on,
@@ -179,7 +194,8 @@ export [[nodiscard]] auto write_operation(store::database& target, std::string_v
     -> std::expected<std::string, engine::wire::failure>;
 
 /// The operations Centurion serves on its daemon (engine ADR-0098), beside the engine's: the actor operations
-/// (ADR-0101) and the write operations `centurion.gate.answer` and `centurion.steer` (ADR-0102). Each opens Centurion's
+/// (ADR-0101) and the write operations `centurion.gate.answer`, `centurion.steer`, `centurion.spec.send` and
+/// `centurion.spec.ready` (ADR-0102). Each opens Centurion's
 /// store for @p database for the call: a read with a reader, which changes nothing; a mutation with a writer that never
 /// migrates, since `serve` migrated the store before it took the lock.
 /// @param database The engine database the daemon serves.

@@ -63,6 +63,19 @@ public:
     }
   }
 
+  /// Records revision @p revision of the root conductor's spec, with blob @p blob.
+  auto add_version(std::int64_t revision, std::string_view blob) -> void {
+    auto const text = std::string{"Line one.\nLine two.\n"};
+    auto       put  = store::put_spec_version(*store_, root, root, revision,
+                                              store::spec_version_record{.path_       = "docs/spec.md",
+                                                                         .blob_       = std::string{blob},
+                                                                         .bytes_      = static_cast<std::int64_t>(text.size()),
+                                                                         .line_count_ = store::count_lines(text),
+                                                                         .text_       = text},
+                                              std::nullopt);
+    REQUIRE(put.has_value());
+  }
+
   auto call(std::string_view principal, daemon::run_engine& on, std::string_view operation, std::string_view args)
       -> std::expected<std::string, wire::failure> {
     return daemon::write_operation(*store_, principal, on, operation, args);
@@ -159,6 +172,36 @@ auto actor_id(bench& here, std::string_view name) -> std::string {
 
 auto gate_answer_args(std::string_view target, std::string_view decision, std::string_view key) -> std::string {
   return std::format(R"({{"target":"{}","decision":"{}","request_key":"{}"}})", target, decision, key);
+}
+
+// Two spec versions' blobs.
+auto const blob_v1 = std::string(40, 'a');
+auto const blob_v2 = std::string(40, 'b');
+
+auto send_args(std::string_view blob, std::string_view key) -> std::string {
+  return std::format(R"({{"run_id":"{}","blob":"{}","comments":[{{"id":"c1","kind":"remark","lines":{{"start":1,"end":1}},)"
+                     R"("quote":"Line one.","text":"Why this line?"}}],"request_key":"{}"}})",
+                     root, blob, key);
+}
+
+auto ready_args(std::string_view blob, std::string_view key) -> std::string {
+  return std::format(R"({{"run_id":"{}","blob":"{}","request_key":"{}"}})", root, blob, key);
+}
+
+auto batches_of(bench& here) -> std::vector<store::stored_spec_batch> {
+  auto record = store::spec_history(*here.store_, root);
+  REQUIRE(record.has_value());
+  auto found = std::vector<store::stored_spec_batch>{};
+  for (auto const& conductor : record->conductors_) {
+    found.insert(found.end(), conductor.batches_.begin(), conductor.batches_.end());
+  }
+  return found;
+}
+
+auto verdicts_of(bench& here) -> std::vector<store::stored_spec_ready> {
+  auto listed = store::list_spec_ready(*here.store_, root);
+  REQUIRE(listed.has_value());
+  return std::move(*listed);
 }
 
 } // namespace
@@ -413,4 +456,212 @@ TEST_CASE("steer records the note and who sent it, and signals the note's id onl
     CHECK(reason_of(refused.error()) == "not_granted");
     CHECK(hers.signals_.empty());
   }
+}
+
+TEST_CASE("spec.send stores one batch with its revise attempt and who sent it, and answers the spec gate with ids only",
+          "[daemon][actions][spec]") {
+  bench here;
+  here.open_gate("spec", "phase-0.gate-1");
+  here.add_version(1, blob_v1);
+  fake_engine on;
+  on.pending_ = {{"i-1", std::string{root}, "question", "centurion gate phase-0.gate-1"}};
+
+  auto sent = here.call("local", on, daemon::spec_send_operation, send_args(blob_v1, "s-1"));
+  INFO((sent ? *sent : sent.error().message_));
+  REQUIRE(sent.has_value());
+  CHECK(sent->contains(R"("outcome":"answered")"));
+  CHECK(sent->contains(R"("created":true)"));
+  CHECK(sent->contains(R"("actor":{"kind":"person","name":"owner"})"));
+  CHECK(sent->contains(R"("grant":"comment")"));
+
+  auto const batches = batches_of(here);
+  REQUIRE(batches.size() == 1);
+  auto const& batch = batches.front().content_;
+  CHECK(batch.blob_ == blob_v1);
+  CHECK(batch.gate_key_ == "phase-0.gate-1");
+  CHECK(batch.actor_kind_ == "person");
+  CHECK(batch.by_claimed_ == "local");
+  REQUIRE(batch.comments_.size() == 1);
+  CHECK(batch.comments_.front().text_ == "Why this line?");
+
+  auto const rows = answers_of(here, "phase-0.gate-1");
+  REQUIRE(rows.size() == 1);
+  CHECK(rows.front().content_.decision_ == "revise");
+  auto const record = record_of(here, "spec_batch", batch.batch_id_);
+  REQUIRE(record.has_value());
+  CHECK(record->actor_id_ == actor_id(here, "owner"));
+  CHECK(record->action_ == "comment");
+  CHECK(record->request_key_ == std::optional<std::string>{"s-1"});
+  CHECK(record->state_ == store::action_state::delivered);
+
+  // The engine receives the decision and the ids; the comments stay in the store.
+  REQUIRE(on.answers_.size() == 1);
+  CHECK(on.answers_.front().interaction_ == "i-1");
+  CHECK(on.answers_.front().answer_json_ ==
+        std::format(R"("{{\"decision\":\"revise\",\"batch\":\"{}\",\"interaction_id\":\"i-1\",\"answer_id\":\"{}\"}}")",
+                    batch.batch_id_, rows.front().content_.answer_id_));
+  CHECK_FALSE(on.answers_.front().answer_json_.contains("Why this line"));
+
+  SECTION("a retry under the same key writes nothing new and the engine replays") {
+    auto again = here.call("local", on, daemon::spec_send_operation, send_args(blob_v1, "s-1"));
+    REQUIRE(again.has_value());
+    CHECK(again->contains(R"("outcome":"replayed")"));
+    CHECK(again->contains(R"("created":false)"));
+    CHECK(batches_of(here).size() == 1);
+    CHECK(answers_of(here, "phase-0.gate-1").size() == 1);
+  }
+  SECTION("a retry after the gate was answered finds its batch by the request and the engine replays") {
+    on.pending_.clear();
+    auto again = here.call("local", on, daemon::spec_send_operation, send_args(blob_v1, "s-1"));
+    INFO((again ? *again : again.error().message_));
+    REQUIRE(again.has_value());
+    CHECK(again->contains(R"("outcome":"replayed")"));
+    CHECK(batches_of(here).size() == 1);
+  }
+}
+
+TEST_CASE("spec.send refuses without comment, on an older version, and with no spec gate that takes comments; nothing is "
+          "written",
+          "[daemon][actions][spec]") {
+  bench here;
+  here.open_gate("spec", "phase-0.gate-1");
+  here.open_gate("review", "phase-0.gate-2");
+  here.add_version(1, blob_v1);
+  here.add_person("alice", {"ready", "begin"});
+  fake_engine on;
+  on.pending_ = {{"i-1", std::string{root}, "question", "centurion gate phase-0.gate-1"}};
+
+  auto ungranted = here.call("alice", on, daemon::spec_send_operation, send_args(blob_v1, "a-1"));
+  REQUIRE_FALSE(ungranted.has_value());
+  CHECK(reason_of(ungranted.error()) == "not_granted");
+
+  here.add_version(2, blob_v2);
+  auto stale = here.call("local", on, daemon::spec_send_operation, send_args(blob_v1, "s-1"));
+  REQUIRE_FALSE(stale.has_value());
+  CHECK(stale.error().code_ == wire::status::conflict);
+  CHECK(reason_of(stale.error()) == "stale_version");
+
+  auto unknown = here.call("local", on, daemon::spec_send_operation, send_args(std::string(40, 'c'), "s-2"));
+  REQUIRE_FALSE(unknown.has_value());
+  CHECK(reason_of(unknown.error()) == "no_version");
+
+  on.pending_  = {{"i-2", std::string{root}, "question", "centurion gate phase-0.gate-2"}};
+  auto no_gate = here.call("local", on, daemon::spec_send_operation, send_args(blob_v2, "s-3"));
+  REQUIRE_FALSE(no_gate.has_value());
+  CHECK(reason_of(no_gate.error()) == "no_revise_gate");
+
+  CHECK(batches_of(here).empty());
+  CHECK(answers_of(here, "phase-0.gate-1").empty());
+  CHECK(on.answers_.empty());
+}
+
+TEST_CASE("spec.ready on the current version records the verdict and signals the conductor with ids only; it never answers "
+          "the spec gate, and the version takes no more comments",
+          "[daemon][actions][spec]") {
+  bench here;
+  here.open_gate("spec", "phase-0.gate-1");
+  here.add_version(1, blob_v1);
+  here.add_person("reviewer", {"ready"});
+  fake_engine on;
+  on.pending_ = {{"i-1", std::string{root}, "question", "centurion gate phase-0.gate-1"}};
+
+  auto ready = here.call("reviewer", on, daemon::spec_ready_operation, ready_args(blob_v1, "r-1"));
+  INFO((ready ? *ready : ready.error().message_));
+  REQUIRE(ready.has_value());
+  CHECK(ready->contains(R"("outcome":"ready")"));
+  CHECK(ready->contains(R"("signal_outcome":"queued")"));
+  CHECK(ready->contains(R"("revision":1)"));
+  CHECK(ready->contains(R"("actor":{"kind":"person","name":"reviewer"})"));
+  CHECK(ready->contains(R"("grant":"ready")"));
+
+  // Ready is a verdict, not an answer: the gate still waits for begin.
+  CHECK(on.answers_.empty());
+  REQUIRE(on.signals_.size() == 1);
+  CHECK(on.signals_.front().run_ == root);
+  CHECK(on.signals_.front().name_ == daemon::ready_signal);
+  CHECK(on.signals_.front().name_ == "spec.ready");
+  auto const verdicts = verdicts_of(here);
+  REQUIRE(verdicts.size() == 1);
+  auto const& verdict = verdicts.front();
+  CHECK(on.signals_.front().payload_json_ ==
+        std::format(R"({{"verdict_id":"{}","blob":"{}"}})", verdict.content_.verdict_id_, blob_v1));
+  CHECK(verdict.content_.revision_ == 1);
+  CHECK(verdict.actor_name_ == "reviewer");
+  CHECK(verdict.state_ == std::optional{store::action_state::delivered});
+
+  auto closed = here.call("local", on, daemon::spec_send_operation, send_args(blob_v1, "s-1"));
+  REQUIRE_FALSE(closed.has_value());
+  CHECK(closed.error().code_ == wire::status::conflict);
+  CHECK(reason_of(closed.error()) == "version_ready");
+  CHECK(closed.error().message_.contains("reviewer"));
+  CHECK(batches_of(here).empty());
+  CHECK(on.answers_.empty());
+
+  // The person who may begin still answers the gate.
+  auto begun = here.call("local", on, daemon::gate_answer_operation, gate_answer_args("i-1", "approve", "g-1"));
+  REQUIRE(begun.has_value());
+  CHECK(begun->contains(R"("grant":"begin")"));
+
+  SECTION("a retry under the same key records nothing new and the engine replays") {
+    auto again = here.call("reviewer", on, daemon::spec_ready_operation, ready_args(blob_v1, "r-1"));
+    REQUIRE(again.has_value());
+    CHECK(again->contains(R"("replayed":true)"));
+    CHECK(again->contains(R"("created":false)"));
+    CHECK(verdicts_of(here).size() == 1);
+  }
+}
+
+TEST_CASE("spec.ready on a superseded version is recorded and reaches no run; without the grant it writes nothing",
+          "[daemon][actions][spec]") {
+  bench here;
+  here.open_gate("spec", "phase-0.gate-1");
+  here.add_version(1, blob_v1);
+  here.add_version(2, blob_v2);
+  here.add_person("bob", {"comment"});
+  fake_engine on;
+  on.pending_ = {{"i-1", std::string{root}, "question", "centurion gate phase-0.gate-1"}};
+
+  auto refused = here.call("bob", on, daemon::spec_ready_operation, ready_args(blob_v2, "b-1"));
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(reason_of(refused.error()) == "not_granted");
+  CHECK(verdicts_of(here).empty());
+
+  auto old = here.call("local", on, daemon::spec_ready_operation, ready_args(blob_v1, "r-1"));
+  INFO((old ? *old : old.error().message_));
+  REQUIRE(old.has_value());
+  CHECK(old->contains(R"("outcome":"superseded")"));
+  CHECK(on.signals_.empty());
+  auto const verdicts = verdicts_of(here);
+  REQUIRE(verdicts.size() == 1);
+  CHECK(verdicts.front().state_ == std::optional{store::action_state::recorded});
+  auto none = store::ready_for_version(*here.store_, root, root, blob_v1);
+  REQUIRE(none.has_value());
+  CHECK_FALSE(none->has_value());
+
+  // The current version still takes comments.
+  auto sent = here.call("local", on, daemon::spec_send_operation, send_args(blob_v2, "s-1"));
+  INFO((sent ? *sent : sent.error().message_));
+  CHECK(sent.has_value());
+}
+
+TEST_CASE("a ready verdict whose signal failed is recorded failed and closes nothing", "[daemon][actions][spec]") {
+  bench here;
+  here.open_gate("spec", "phase-0.gate-1");
+  here.add_version(1, blob_v1);
+  fake_engine on;
+  on.pending_     = {{"i-1", std::string{root}, "question", "centurion gate phase-0.gate-1"}};
+  on.refuse_next_ = wire::failure{
+      .code_ = wire::status::conflict, .message_ = "invalid_state: the run has ended", .details_json_ = R"({"reason":"ended"})"};
+
+  auto ready = here.call("local", on, daemon::spec_ready_operation, ready_args(blob_v1, "r-1"));
+  REQUIRE_FALSE(ready.has_value());
+  CHECK(ready.error().code_ == wire::status::conflict);
+  auto const verdicts = verdicts_of(here);
+  REQUIRE(verdicts.size() == 1);
+  CHECK(verdicts.front().state_ == std::optional{store::action_state::failed});
+  CHECK(verdicts.front().error_ == std::optional<std::string>{"conflict"});
+
+  auto sent = here.call("local", on, daemon::spec_send_operation, send_args(blob_v1, "s-1"));
+  INFO((sent ? *sent : sent.error().message_));
+  CHECK(sent.has_value());
 }

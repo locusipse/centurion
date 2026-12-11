@@ -124,6 +124,14 @@ public:
 /// @return The access, or a message.
 auto open_run_access(engine::commands::context& invocation) -> std::expected<std::unique_ptr<run_access>, std::string>;
 
+/// The engine a write operation (ADR-0102) reaches with `--local`, for a command that answers through @p answers: the runtime
+/// of this process as the invocation's principal for what the operation reads and signals, and @p answers for the answer.
+/// @param invocation The database, options and principal.
+/// @param answers The command's run access; must outlive the result.
+/// @return The engine, or a message.
+auto local_engine(engine::commands::context& invocation, run_access& answers)
+    -> std::expected<std::unique_ptr<daemon::run_engine>, std::string>;
+
 /// What wraps the access `open_run_access` opens. A seam for tests, which use it to settle a gate between two calls of a command.
 export using run_access_wrapper = std::function<std::unique_ptr<run_access>(std::unique_ptr<run_access>)>;
 
@@ -201,6 +209,14 @@ auto annotate_send(engine::cli::arguments const& args, engine::commands::context
 /// @param invocation The database, principal and output streams.
 /// @return The exit code: 0 also when nothing is recorded, 1 when no store is configured, 2 for a store it cannot read.
 auto annotate_history(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Marks the latest spec version of a run's conductor ready through `centuriond`'s `centurion.spec.ready` (ADR-0102 section
+/// 3), or with `--local` the same handler in this process: the verdict is recorded in the store and, for the current version,
+/// the conductor is signalled `spec.ready`. The spec gate keeps waiting for approve or reject.
+/// @param args `run`, optional `--conductor`, `--key` and `--local`.
+/// @param invocation The database, principal and output streams.
+/// @return The exit code.
+auto spec_ready(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// The run budget of a delivery run (ADR-0091 section 2): a 24-hour deadline, 4096 attempts, 16 MiB of input, result and
 /// evidence, a 256 MiB effect log and 4 live attempts. Only `delivery start` applies it; no runtime default changes.
