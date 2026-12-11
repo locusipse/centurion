@@ -197,6 +197,12 @@ TEST_CASE("serve migrates the store, withholds the direct actions, answers statu
     // Centurion's write operations are how an answer or a signal reaches a run (ADR-0102).
     CHECK(served(welcome, daemon::gate_answer_operation));
     CHECK(served(welcome, daemon::steer_operation));
+    // The workspace reads (ADR-0103), owner-checked: a run the caller cannot see is not found.
+    CHECK(served(welcome, daemon::workspace_tree_operation));
+    CHECK(served(welcome, daemon::workspace_file_operation));
+    auto tree = connection.call(daemon::workspace_tree_operation, R"({"run_id":"0b6c1c62-4f8e-4f43-9d8e-2d1a8b3f0a11"})");
+    REQUIRE_FALSE(tree.has_value());
+    CHECK(tree.error().code() == engine::client::error_code::not_found);
     // Withheld from the owner's scope too: it answers unsupported (engine ADR-0099).
     auto answered = connection.call("interaction.answer", R"({"interaction_id":"x","answer":true,"request_key":"k"})");
     REQUIRE_FALSE(answered.has_value());

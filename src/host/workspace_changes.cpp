@@ -737,6 +737,32 @@ auto snapshot(request const& where) -> std::string {
 }
 /// @endcond
 
+auto read_git(request const& where, std::vector<std::string> arguments, std::size_t limit) -> std::optional<git_output> {
+  try {
+    if (!where.git_.empty() && !where.git_.is_absolute()) {
+      return std::nullopt;
+    }
+    auto const scratch = scratch_directory{};
+    if (scratch.path().empty()) {
+      return std::nullopt;
+    }
+    auto       error = std::error_code{};
+    auto const home  = scratch.path() / "home";
+    std::filesystem::create_directories(home, error);
+    if (error) {
+      return std::nullopt;
+    }
+    auto const tool = make_tool(where, home, where.worktree_);
+    auto       ran  = tool.run(std::move(arguments), tool.plain_, limit);
+    if (!ran) {
+      return std::nullopt;
+    }
+    return git_output{.code_ = ran->code_, .out_ = std::move(ran->out_), .cut_ = ran->cut_};
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
 auto branch_exists(request const& where, std::string_view branch) -> std::string {
   try {
     if (!plain_branch(branch) || (!where.git_.empty() && !where.git_.is_absolute())) {
