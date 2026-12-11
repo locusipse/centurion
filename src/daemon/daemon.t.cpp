@@ -194,10 +194,28 @@ TEST_CASE("serve migrates the store, withholds the direct actions, answers statu
     CHECK(served(welcome, "daemon.status"));
     CHECK_FALSE(served(welcome, "interaction.answer"));
     CHECK_FALSE(served(welcome, "run.signal"));
+    // Centurion's write operations are how an answer or a signal reaches a run (ADR-0102).
+    CHECK(served(welcome, daemon::gate_answer_operation));
+    CHECK(served(welcome, daemon::steer_operation));
     // Withheld from the owner's scope too: it answers unsupported (engine ADR-0099).
     auto answered = connection.call("interaction.answer", R"({"interaction_id":"x","answer":true,"request_key":"k"})");
     REQUIRE_FALSE(answered.has_value());
     CHECK(answered.error().code() == engine::client::error_code::unsupported);
+    // And from every other scope, with no privileged name: `default`, and `centuriond` itself (acceptance check A5).
+    for (auto const* scope : {"default", "centuriond"}) {
+      auto raw = engine::client::connection::open(engine::client::daemon_socket(here.database()), {.scope_ = scope});
+      REQUIRE(raw.has_value());
+      auto direct = raw->call("interaction.answer", R"({"interaction_id":"x","answer":true,"request_key":"k"})");
+      REQUIRE_FALSE(direct.has_value());
+      CHECK(direct.error().code() == engine::client::error_code::unsupported);
+      auto signalled = raw->call("run.signal", R"({"run_id":"r","name":"centurion.steer","request_key":"k"})");
+      REQUIRE_FALSE(signalled.has_value());
+      CHECK(signalled.error().code() == engine::client::error_code::unsupported);
+      // Centurion's operation refuses a principal that maps to no actor before it reads anything.
+      auto steered = raw->call(daemon::steer_operation, R"({"run_id":"r","note":"hi","request_key":"k"})");
+      REQUIRE_FALSE(steered.has_value());
+      CHECK(steered.error().code() == engine::client::error_code::not_found);
+    }
   }
   // The store was migrated before the daemon served.
   CHECK(versions_applied(here.store_file()) == all_migrations());

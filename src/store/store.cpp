@@ -1222,8 +1222,54 @@ auto put_gate(database& target, std::string_view run_id, std::string_view gate_r
   return put_result{.sha256_ = std::move(sha256), .created_ = true};
 }
 
-auto put_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
-                     gate_answer const& value) -> std::expected<put_result, error> {
+namespace {
+
+/// Writes the action record of a row in the caller's transaction, in state `pending`; a record already there must name the
+/// same actor and action (ADR-0102 section 2).
+auto record_action(sqlite3* connection, std::string_view run_id, std::string_view record, std::string_view record_key,
+                   action_attempt const& acted) -> std::expected<void, error> {
+  if (auto problem = token_problem(acted.actor_id_, max_identifier_bytes)) {
+    return invalid(std::format("actor id {}", *problem));
+  }
+  if (acted.action_ != "revise_loop" && (!valid_action(acted.action_) || acted.action_ == "manage")) {
+    return invalid(std::format("action {:?} is not one a record names", std::string_view{acted.action_}.substr(0, 64)));
+  }
+  if (acted.request_key_) {
+    if (auto problem = token_problem(*acted.request_key_, max_identifier_bytes)) {
+      return invalid(std::format("request key {}", *problem));
+    }
+  }
+  struct found {
+    std::string actor_id_;
+    std::string action_;
+  };
+  auto existing = query_rows<found>(
+      connection, "select actor_id, action from action_records where run_id = ?1 and record = ?2 and record_key = ?3",
+      {run_id, record, record_key}, "look for the action record",
+      [](sqlite3_stmt* row) -> std::expected<found, error> { return found{column_text(row, 0), column_text(row, 1)}; });
+  if (!existing) {
+    return std::unexpected(std::move(existing.error()));
+  }
+  if (!existing->empty()) {
+    if (existing->front().actor_id_ == acted.actor_id_ && existing->front().action_ == acted.action_) {
+      return {};
+    }
+    return conflict(std::format("the action record of {} {}", record, record_key), std::format("run {}", run_id));
+  }
+  if (auto inserted = execute(connection,
+                              "insert into action_records (run_id, record, record_key, actor_id, action, principal, request_key, "
+                              "state, error, acted_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', null, ?8)",
+                              {run_id, record, record_key, std::string_view{acted.actor_id_}, std::string_view{acted.action_},
+                               nullable(acted.principal_), nullable(acted.request_key_), now_ms()},
+                              "record who acted");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  return {};
+}
+
+auto write_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                       gate_answer const& value, action_attempt const* acted) -> std::expected<put_result, error> {
   if (auto checked = check_gate_identity(run_id, gate_run_id, gate_key); !checked) {
     return std::unexpected(std::move(checked.error()));
   }
@@ -1273,11 +1319,21 @@ auto put_gate_answer(database& target, std::string_view run_id, std::string_view
   if (!stored) {
     return std::unexpected(std::move(stored.error()));
   }
+  auto const record_key = gate_answer_record_key(gate_run_id, gate_key, value.answer_id_);
   if (*stored) {
-    if (**stored == sha256) {
+    if (**stored != sha256) {
+      return conflict(std::format("answer {}", value.answer_id_), gate_where(run_id, gate_run_id, gate_key));
+    }
+    if (acted == nullptr) {
       return put_result{.sha256_ = std::move(sha256), .created_ = false};
     }
-    return conflict(std::format("answer {}", value.answer_id_), gate_where(run_id, gate_run_id, gate_key));
+    if (auto recorded = record_action(*connection, run_id, "gate_answer", record_key, *acted); !recorded) {
+      return std::unexpected(std::move(recorded.error()));
+    }
+    if (auto committed = commit_write(transaction, "record a gate answer"); !committed) {
+      return std::unexpected(std::move(committed.error()));
+    }
+    return put_result{.sha256_ = std::move(sha256), .created_ = false};
   }
   if (auto inserted =
           execute(*connection,
@@ -1290,10 +1346,27 @@ auto put_gate_answer(database& target, std::string_view run_id, std::string_view
       !inserted) {
     return std::unexpected(storage(inserted.error()));
   }
+  if (acted != nullptr) {
+    if (auto recorded = record_action(*connection, run_id, "gate_answer", record_key, *acted); !recorded) {
+      return std::unexpected(std::move(recorded.error()));
+    }
+  }
   if (auto committed = commit_write(transaction, "record a gate answer"); !committed) {
     return std::unexpected(std::move(committed.error()));
   }
   return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+} // namespace
+
+auto put_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                     gate_answer const& value) -> std::expected<put_result, error> {
+  return write_gate_answer(target, run_id, gate_run_id, gate_key, value, nullptr);
+}
+
+auto put_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                     gate_answer const& value, action_attempt const& acted) -> std::expected<put_result, error> {
+  return write_gate_answer(target, run_id, gate_run_id, gate_key, value, &acted);
 }
 
 auto put_gate_settlement(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
@@ -1360,7 +1433,9 @@ auto put_gate_settlement(database& target, std::string_view run_id, std::string_
   return put_result{.sha256_ = std::move(sha256), .created_ = true};
 }
 
-auto put_steering_note(database& target, std::string_view run_id, steering_note const& value)
+namespace {
+
+auto write_steering_note(database& target, std::string_view run_id, steering_note const& value, action_attempt const* acted)
     -> std::expected<note_result, error> {
   if (auto problem = token_problem(run_id, max_identifier_bytes)) {
     return invalid(std::format("run id {}", *problem));
@@ -1403,10 +1478,18 @@ auto put_steering_note(database& target, std::string_view run_id, steering_note 
   }
   if (!existing->empty()) {
     auto& row = existing->front();
-    if (row.sha256_ == sha256) {
-      return note_result{.note_id_ = std::move(row.note_id_), .sha256_ = std::move(sha256), .created_ = false};
+    if (row.sha256_ != sha256) {
+      return conflict(std::format("request {}", value.request_key_), std::format("run {}", run_id));
     }
-    return conflict(std::format("request {}", value.request_key_), std::format("run {}", run_id));
+    if (acted != nullptr) {
+      if (auto recorded = record_action(*connection, run_id, "steering_note", row.note_id_, *acted); !recorded) {
+        return std::unexpected(std::move(recorded.error()));
+      }
+      if (auto committed = commit_write(transaction, "record a steering note"); !committed) {
+        return std::unexpected(std::move(committed.error()));
+      }
+    }
+    return note_result{.note_id_ = std::move(row.note_id_), .sha256_ = std::move(sha256), .created_ = false};
   }
   if (auto inserted = execute(*connection,
                               "insert into steering_notes (run_id, note_id, target_run_id, request_key, by_principal, note, "
@@ -1418,10 +1501,27 @@ auto put_steering_note(database& target, std::string_view run_id, steering_note 
       !inserted) {
     return std::unexpected(storage(inserted.error()));
   }
+  if (acted != nullptr) {
+    if (auto recorded = record_action(*connection, run_id, "steering_note", value.note_id_, *acted); !recorded) {
+      return std::unexpected(std::move(recorded.error()));
+    }
+  }
   if (auto committed = commit_write(transaction, "record a steering note"); !committed) {
     return std::unexpected(std::move(committed.error()));
   }
   return note_result{.note_id_ = value.note_id_, .sha256_ = std::move(sha256), .created_ = true};
+}
+
+} // namespace
+
+auto put_steering_note(database& target, std::string_view run_id, steering_note const& value)
+    -> std::expected<note_result, error> {
+  return write_steering_note(target, run_id, value, nullptr);
+}
+
+auto put_steering_note(database& target, std::string_view run_id, steering_note const& value, action_attempt const& acted)
+    -> std::expected<note_result, error> {
+  return write_steering_note(target, run_id, value, &acted);
 }
 
 auto get_gate(database& source, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key)
@@ -3754,6 +3854,133 @@ auto revoke_actions(database& target, std::string_view actor_id, std::span<std::
     return std::unexpected(std::move(committed.error()));
   }
   return removed;
+}
+
+// ---------------------------------------------------------------------------
+// Action records (ADR-0102 section 2)
+
+namespace {
+
+constexpr auto action_record_columns =
+    std::string_view{"run_id, record, record_key, actor_id, action, principal, request_key, state, error, acted_at_ms"};
+
+auto parse_action_state(std::string_view name) -> std::optional<action_state> {
+  for (auto const state : {action_state::pending, action_state::delivered, action_state::failed, action_state::recorded}) {
+    if (to_string(state) == name) {
+      return state;
+    }
+  }
+  return std::nullopt;
+}
+
+auto action_record_of(sqlite3_stmt* row) -> std::expected<action_record, error> {
+  auto state = parse_action_state(column_text(row, 7));
+  if (!state) {
+    return std::unexpected(error(error_code::storage, "a stored action record has an unknown state"));
+  }
+  return action_record{.run_id_      = column_text(row, 0),
+                       .record_      = column_text(row, 1),
+                       .record_key_  = column_text(row, 2),
+                       .actor_id_    = column_text(row, 3),
+                       .action_      = column_text(row, 4),
+                       .principal_   = optional_text(row, 5),
+                       .request_key_ = optional_text(row, 6),
+                       .state_       = *state,
+                       .error_       = optional_text(row, 8),
+                       .acted_at_ms_ = sqlite3_column_int64(row, 9)};
+}
+
+auto valid_record(std::string_view record) -> bool {
+  return std::ranges::contains(action_records, record);
+}
+
+} // namespace
+
+auto to_string(action_state state) -> std::string_view {
+  switch (state) {
+  case action_state::pending:
+    return "pending";
+  case action_state::delivered:
+    return "delivered";
+  case action_state::failed:
+    return "failed";
+  case action_state::recorded:
+    return "recorded";
+  }
+  return "pending";
+}
+
+auto gate_answer_record_key(std::string_view gate_run_id, std::string_view gate_key, std::string_view answer_id) -> std::string {
+  return std::format("{}/{}/{}", gate_run_id, gate_key, answer_id);
+}
+
+auto set_action_state(database& target, std::string_view run_id, std::string_view record, std::string_view record_key,
+                      action_state state, std::optional<std::string_view> failure) -> std::expected<void, error> {
+  if (!valid_record(record)) {
+    return invalid(std::format("unknown record {:?}", record.substr(0, 64)));
+  }
+  if ((state == action_state::failed) != failure.has_value()) {
+    return invalid("a failed action record names the engine's code, and only a failed one");
+  }
+  if (failure) {
+    if (auto problem = token_problem(*failure, 64)) {
+      return invalid(std::format("error {}", *problem));
+    }
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "set an action record's state"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto found = find_digest(*connection, "select state from action_records where run_id = ?1 and record = ?2 and record_key = ?3",
+                           {run_id, record, record_key}, "look for the action record");
+  if (!found) {
+    return std::unexpected(std::move(found.error()));
+  }
+  if (!*found) {
+    return invalid(std::format("no action record of {} {} in run {}", record, record_key, run_id));
+  }
+  auto const failure_argument = failure ? argument{*failure} : argument{std::monostate{}};
+  if (auto updated = execute(*connection,
+                             "update action_records set state = ?4, error = ?5 where run_id = ?1 and record = ?2 and "
+                             "record_key = ?3",
+                             {run_id, record, record_key, to_string(state), failure_argument}, "set an action record's state");
+      !updated) {
+    return std::unexpected(storage(updated.error()));
+  }
+  if (auto committed = commit_write(transaction, "set an action record's state"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return {};
+}
+
+auto get_action_record(database& source, std::string_view run_id, std::string_view record, std::string_view record_key)
+    -> std::expected<std::optional<action_record>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<action_record>(
+      *connection, "action_records",
+      std::format("select {} from action_records where run_id = ?1 and record = ?2 and record_key = ?3", action_record_columns),
+      {run_id, record, record_key}, "read an action record", action_record_of));
+}
+
+auto find_action_by_request(database& source, std::string_view principal, std::string_view record, std::string_view request_key)
+    -> std::expected<std::optional<action_record>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<action_record>(
+      *connection, "action_records",
+      std::format("select {} from action_records where principal = ?1 and record = ?2 and request_key = ?3 order by "
+                  "acted_at_ms limit 1",
+                  action_record_columns),
+      {principal, record, request_key}, "find a request's action record", action_record_of));
 }
 
 } // namespace centurion::store

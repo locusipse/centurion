@@ -59,16 +59,17 @@ auto gate_reference(std::string_view key) -> std::string;
 /// @return The exit code.
 auto gate_list(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
-/// Approves one gate by interaction id, or by run when exactly one gate is pending in its tree (ADR-0089 section 2). It
-/// records the answer attempt in Centurion's store, then answers the engine with the decision and the ids of the record
-/// (ADR-0094 section 4).
-/// @param args The target, `--gate`, `--note` and `--key`.
+/// Approves one gate by interaction id, or by run when exactly one gate is pending in its tree (ADR-0089 section 2), through
+/// `centuriond`'s `centurion.gate.answer` (ADR-0102), or with `--local` the same handler in this process: the actor's grant,
+/// the answer attempt and its action record in Centurion's store, then the engine's answer with the decision and the ids of
+/// the record (ADR-0094 section 4).
+/// @param args The target, `--gate`, `--note`, `--key` and `--local`.
 /// @param invocation The database, principal and output streams.
 /// @return The exit code.
 auto gate_approve(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// Rejects one gate with a reason, addressed as `gate_approve` is.
-/// @param args The target, `--gate`, `--reason` and `--key`.
+/// @param args The target, `--gate`, `--reason`, `--key` and `--local`.
 /// @param invocation The database, principal and output streams.
 /// @return The exit code.
 auto gate_reject(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
@@ -131,9 +132,10 @@ export using run_access_wrapper = std::function<std::unique_ptr<run_access>(std:
 export auto set_run_access_wrapper(run_access_wrapper wrapper) -> void;
 /// @endcond
 
-/// Records a steering note in Centurion's store and sends the run the `centurion.steer` signal with the note's id, in-process
-/// (ADR-0094 section 6).
-/// @param args The run, the note and `--key`.
+/// Steers a run through `centuriond`'s `centurion.steer` (ADR-0102), or with `--local` the same handler in this process:
+/// the actor's `steer` grant, the note and its action record in Centurion's store, then the `centurion.steer` signal with
+/// the note's id only (ADR-0094 section 6).
+/// @param args The run, the note, `--key` and `--local`.
 /// @param invocation The database, principal and output streams.
 /// @return The exit code.
 auto steer(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;

@@ -19,8 +19,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0009_actors_and_grants).
-constexpr auto migration_count = 9;
+/// How many migrations the store has (0001_plan to 0010_action_records).
+constexpr auto migration_count = 10;
 
 /// A directory that exists for one test.
 class directory {
@@ -422,8 +422,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0010_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0010_later.down.sql", "drop table later;");
+    scripts.emplace_back("0011_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0011_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -873,8 +873,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0010_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0010_later.down.sql", "drop table later;");
+      scripts.emplace_back("0011_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0011_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2895,7 +2895,8 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0009"); });
+    std::erase_if(scripts,
+                  [](auto const& script) { return script.first.starts_with("0009") || script.first.starts_with("0010"); });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());

@@ -99,12 +99,105 @@ export [[nodiscard]] auto actor_operation_reads(std::string_view operation) -> b
 export [[nodiscard]] auto actor_operation(store::database& target, std::string_view principal, std::string_view operation,
                                           std::string_view args_json) -> std::expected<std::string, engine::wire::failure>;
 
+/// The mutation that answers a gate (ADR-0102 section 1): `{target, gate?, decision, reason?, request_key}` to the answer.
+export inline constexpr std::string_view gate_answer_operation = "centurion.gate.answer";
+/// The mutation that steers a run (ADR-0102 section 1): `{run_id, note, request_key}` to the note and the signal.
+export inline constexpr std::string_view steer_operation = "centurion.steer";
+/// The signal a steering note's id travels in, which `wf.steering()` drains (ADR-0089 section 4); `lua/workflow.lua`
+/// exports the same name as `wf.STEER_SIGNAL`.
+export inline constexpr std::string_view steer_signal = "centurion.steer";
+
+/// One interaction pending for the caller, as a write operation reads it to find a gate.
+export struct pending_interaction {
+  std::string id_;     ///< The interaction.
+  std::string run_id_; ///< The run that asked it.
+  std::string type_;   ///< `question`, `approval` or `choice`.
+  std::string prompt_; ///< The prompt, compared whole with a gate's reference and never parsed.
+};
+
+/// The engine as a write operation's caller reaches it (ADR-0102 section 1): what the caller may read of its runs, and
+/// the answer and the signal it sends as itself. `centuriond` implements it over the consumer operation's context
+/// (engine ADR-0098); the CLI's `--local` over the runtime in its own process. Every failure carries the protocol's codes.
+export class run_engine {
+public:
+  virtual ~run_engine() = default;
+
+  /// The interactions pending in the runs the caller owns.
+  /// @return The interactions, or a failure.
+  [[nodiscard]] virtual auto pending() -> std::expected<std::vector<pending_interaction>, engine::wire::failure> = 0;
+
+  /// The parent of a run the caller owns.
+  /// @param run_id The run.
+  /// @return The parent's id, empty for a root; none when the run does not exist or the caller does not own it.
+  [[nodiscard]] virtual auto parent(std::string_view run_id)
+      -> std::expected<std::optional<std::string>, engine::wire::failure> = 0;
+
+  /// Answers an interaction as the caller: `interaction.answer`, with the engine's ownership check and request ledger.
+  /// @param interaction_id The interaction.
+  /// @param answer_json The answer, a JSON value.
+  /// @param request_key The request key, under the caller's principal.
+  /// @return `interaction.answer`'s result JSON, or its failure.
+  [[nodiscard]] virtual auto answer(std::string_view interaction_id, std::string_view answer_json, std::string_view request_key)
+      -> std::expected<std::string, engine::wire::failure> = 0;
+
+  /// Signals a run as the caller: `run.signal` (engine ADR-0097).
+  /// @param run_id The run.
+  /// @param name The signal's name.
+  /// @param payload_json The payload, a JSON value.
+  /// @param request_key The request key, under the caller's principal.
+  /// @return `run.signal`'s result JSON, or its failure.
+  [[nodiscard]] virtual auto signal(std::string_view run_id, std::string_view name, std::string_view payload_json,
+                                    std::string_view request_key) -> std::expected<std::string, engine::wire::failure> = 0;
+};
+
+/// The engine of this process as @p principal reaches it: the runtime's own repositories, answer and signal, with the
+/// results and failures `centuriond` gives. The route `--local` takes, and R75's named gap (ADR-0102 section 6).
+/// @param host The runtime; must outlive the result.
+/// @param principal The caller's principal.
+/// @return The engine.
+export [[nodiscard]] auto in_process_engine(engine::runtime::runtime& host, std::string principal) -> std::unique_ptr<run_engine>;
+
+/// Runs one of Centurion's write operations (ADR-0102 section 1) as @p principal: the handler `centuriond` serves, and
+/// the one the CLI runs in this process with `--local`.
+///
+/// Each resolves the principal to a person (none: `not_found`), checks the run through @p on (a run the caller does not
+/// own: `not_found`), checks the grant (`begin` for the `spec` gate, `gate.answer` for the others, `steer`; missing:
+/// `invalid` with `details.reason = "not_granted"`), writes the store row and its action record in state `pending` in one
+/// transaction keyed by the request key, acts on the run through @p on with a decision and ids only, and sets the record
+/// `delivered`, or `failed` with the engine's code. A refusal before the write writes nothing. A retry under the same
+/// request key and content finds its rows and acts again, which the engine replays; other content under the key is
+/// `conflict`. `centurion.gate.answer` accepts only `approve` and `reject` (another decision: `invalid` with
+/// `details.reason = "decision"`). Args are closed.
+/// @param target An open writer of Centurion's store.
+/// @param principal The caller's principal.
+/// @param on The engine, as the caller.
+/// @param operation `gate_answer_operation` or `steer_operation`.
+/// @param args_json The args, a JSON object with `request_key`.
+/// @return The result JSON, or a failure with one of the protocol's codes.
+export [[nodiscard]] auto write_operation(store::database& target, std::string_view principal, run_engine& on,
+                                          std::string_view operation, std::string_view args_json)
+    -> std::expected<std::string, engine::wire::failure>;
+
 /// The operations Centurion serves on its daemon (engine ADR-0098), beside the engine's: the actor operations
-/// (ADR-0101). Each opens Centurion's store for @p database for the call: a read with a reader, which changes nothing; a
-/// mutation with a writer that never migrates, since `serve` migrated the store before it took the lock.
+/// (ADR-0101) and the write operations `centurion.gate.answer` and `centurion.steer` (ADR-0102). Each opens Centurion's
+/// store for @p database for the call: a read with a reader, which changes nothing; a mutation with a writer that never
+/// migrates, since `serve` migrated the store before it took the lock.
 /// @param database The engine database the daemon serves.
 /// @return The operations.
 export [[nodiscard]] auto operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation>;
+
+/// Opens the store of @p database for one operation call: a reader for a read, a writer that never migrates for a
+/// mutation. Module-internal.
+/// @param database The engine database the daemon serves.
+/// @param reads Whether the call only reads.
+/// @return The connection, or `unavailable`.
+[[nodiscard]] auto open_call_store(std::filesystem::path const& database, bool reads)
+    -> std::expected<store::database, engine::wire::failure>;
+
+/// The write operations of ADR-0102 that `operations` serves, over the consumer operation's context. Module-internal.
+/// @param database The engine database the daemon serves.
+/// @return The operations.
+[[nodiscard]] auto write_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation>;
 
 /// The server options a Centurion daemon serves with before the command line's own: `interaction.answer` and
 /// `run.signal` withheld from every socket caller (engine ADR-0099), Centurion's `operations` for @p database, and
