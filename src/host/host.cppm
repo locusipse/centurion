@@ -3,9 +3,9 @@
 /// options a Centurion process opens the engine with.
 ///
 /// Model calls and tools are activities registered on the engine's extension registry, native or Lua over native
-/// capabilities; agent loops are Lua workflows that call them (Centurion's architecture, in products). `make_extensions` builds the
-/// registry empty, and `add_agent_activity` adds the agent activity `centurion.agent@1` (ADR-0085), so the Colours runtime, which
-/// builds its own registry from `make_extensions`, never serves it. The registry is passed to the runtime even when empty,
+/// capabilities; agent loops are Lua workflows that call them (Centurion's architecture, in products). `make_extensions` builds
+/// the registry empty, and `add_agent_activity` adds the agent activity `centurion.agent@1` (ADR-0085), so the Colours runtime,
+/// which builds its own registry from `make_extensions`, never serves it. The registry is passed to the runtime even when empty,
 /// because a registry turns on the engine's contract-resolving host surfaces.
 export module centurion.host;
 

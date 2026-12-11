@@ -254,8 +254,13 @@ public:
   }
   review_binding(review_binding const&)                    = delete;
   auto operator=(review_binding const&) -> review_binding& = delete;
+  /// Moves the binding.
+  /// @param other The binding to move from; it then releases nothing.
   review_binding(review_binding&& other) noexcept : _release(std::exchange(other._release, {})) {
   }
+  /// Releases this binding, then takes over @p other's.
+  /// @param other The binding to move from; it then releases nothing.
+  /// @return This binding.
   auto operator=(review_binding&& other) noexcept -> review_binding& {
     if (this != &other) {
       reset();
@@ -382,11 +387,15 @@ export [[nodiscard]] auto workspace_pollers() -> std::size_t;
 /// @return The operations.
 export [[nodiscard]] auto operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation>;
 
-/// Opens the store of @p database for one operation call: a reader for a read, a writer that never migrates for a
-/// mutation. Module-internal.
+/// Opens Centurion's store for one `centurion.*` operation call: the file `store::environment_location` names for
+/// @p database (`CENTURION_STORE`, or the engine file's stem plus `-store.db`). The store is Centurion's own file, not
+/// the engine database the daemon serves, so each call opens it for itself, as little as the call needs. A read opens a
+/// reader, which changes nothing and does not create the file; a mutation opens a writer that never migrates
+/// (`migration_mode::require`), since `serve` migrated the store before it took the lock. Module-internal.
 /// @param database The engine database the daemon serves.
 /// @param reads Whether the call only reads.
-/// @return The connection, or `unavailable`.
+/// @return The connection; `unavailable` with reason `store_unavailable` when no store is configured or, for a read, the
+///         file does not exist yet; or the store's failure as the protocol's code for it.
 [[nodiscard]] auto open_call_store(std::filesystem::path const& database, bool reads)
     -> std::expected<store::database, engine::wire::failure>;
 
