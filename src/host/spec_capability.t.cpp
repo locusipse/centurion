@@ -212,7 +212,8 @@ auto answered_input(std::string_view batch_id, std::vector<std::string> const& i
 /// One direct call of the capability as the conductor run of an installed bundle would make it.
 auto invoke(cap::capability& implementation, std::string_view source, std::string_view grant,
             std::string_view run_id = conductor_id, std::string_view root_run = root_id,
-            engine::store::workflow_origin origin = engine::store::workflow_origin::file) -> cap::call_outcome {
+            engine::store::workflow_origin origin = engine::store::workflow_origin::file, std::string_view bundle = "")
+    -> cap::call_outcome {
   auto data   = json::document::parse(source);
   auto limits = json::document::parse(grant);
   REQUIRE(data.has_value());
@@ -225,6 +226,7 @@ auto invoke(cap::capability& implementation, std::string_view source, std::strin
     context.run_id_             = std::string{run_id};
     context.root_run_id_        = std::string{root_run};
     context.caller_.origin_     = origin;
+    context.caller_.name_       = std::string{bundle};
     context.granted_by_.origin_ = origin;
     result                      = co_await implementation.call(std::move(context), data->root(), limits->root());
   };
@@ -484,4 +486,38 @@ TEST_CASE("a call is refused for its origin, its grant and its input", "[host][s
   CHECK(code(invoke(*spec, R"({"op":"version","path":"../x.md","revision":1})", tree.grant())) == "spec_input_refused");
   CHECK(code(invoke(*spec, R"({"op":"batch","batch_id":"short"})", tree.grant())) == "spec_input_refused");
   CHECK_FALSE(fs::exists(tree.store_file));
+}
+
+TEST_CASE("the conductor's versions and the answers they give name the conductor's workflow actor (ADR-0102 section 5)",
+          "[host][spec][store]") {
+  auto const tree             = bench{};
+  auto const spec             = tree.make();
+  auto const conductor_bundle = std::string_view{"centurion-delivery-conductor"};
+  auto const first            = result_of(invoke(*spec, version_input(), tree.grant(), conductor_id, root_id,
+                                                 engine::store::workflow_origin::file, conductor_bundle));
+  CHECK(flag_at(first, "/created"));
+
+  auto opened = store::open_writer(tree.store_file, tree.identity());
+  REQUIRE(opened.has_value());
+  auto const record = store::get_action_record(*opened, root_id, "spec_version", store::spec_version_record_key(conductor_id, 1));
+  REQUIRE(record.has_value());
+  REQUIRE(record->has_value());
+  auto const conductor = store::actor_for_bundle(*opened, conductor_bundle);
+  REQUIRE(conductor.has_value());
+  REQUIRE(conductor->has_value());
+  CHECK((*record)->actor_id_ == (**conductor).actor_id_);
+  CHECK((*record)->action_ == "revise_loop");
+  CHECK((*record)->state_ == store::action_state::recorded);
+  CHECK_FALSE((*record)->principal_.has_value());
+
+  SECTION("a bundle no actor maps from writes the version without a record") {
+    auto const other = tree.make();
+    auto const done  = result_of(invoke(*other, version_input(), tree.grant(), "another-conductor", root_id,
+                                        engine::store::workflow_origin::file, "some-other-bundle"));
+    CHECK(flag_at(done, "/created"));
+    auto none =
+        store::get_action_record(*opened, root_id, "spec_version", store::spec_version_record_key("another-conductor", 1));
+    REQUIRE(none.has_value());
+    CHECK_FALSE(none->has_value());
+  }
 }

@@ -345,12 +345,29 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                              .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
                              .handler_     = engine::commands::bind(base, defaults, annotate_history)},
         engine::cli::command{.path_        = {"annotate", "send"},
-                             .help_        = "send the drafts as one batch and answer the pending spec gate with revise",
+                             .help_        = "send the drafts as one batch and answer the pending spec gate with revise "
+                                             "(centurion.spec.send)",
                              .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
+                             .options_     = {{.name_ = "local",
+                                               .help_ = "act in this process; refused while a daemon serves the database",
+                                               .flag_ = true}},
                              .handler_     = engine::commands::bind(base, defaults, annotate_send)}}) {
     if (auto added = application.add(std::move(command)); !added) {
       return std::unexpected(std::move(added.error()));
     }
+  }
+  application.describe({"spec"}, "act on a run's spec versions (ADR-0102)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"spec", "ready"},
+          .help_        = "mark the latest spec version ready (centurion.spec.ready); the spec gate still waits for begin",
+          .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+          .options_ =
+              {{.name_ = "conductor", .help_ = "the conductor run, when more than one recorded versions"},
+               {.name_ = "key", .help_ = "the request key: a repeat with the same key replays"},
+               {.name_ = "local", .help_ = "act in this process; refused while a daemon serves the database", .flag_ = true}},
+          .handler_ = engine::commands::bind(base, defaults, spec_ready)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
   }
   application.describe({"delivery"}, "start runs of the delivery chain (ADR-0091)");
   if (auto added = application.add(engine::cli::command{

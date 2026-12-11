@@ -107,10 +107,14 @@ Register every new README or spec in this table or from a linked document.
   resolves the caller's principal to a person, and an unmapped principal is
   `not_found`. `actions.cpp` holds the write operations of
   [ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md),
-  `centurion.gate.answer` and `centurion.steer`: actor and grant check, the
-  store row and its action record in one transaction, then the answer or the
-  signal as the caller with ids only, over a `run_engine` that is the
-  operation's context in `centuriond` and the runtime with `--local`.
+  `centurion.gate.answer`, `centurion.steer`, `centurion.spec.send` (one
+  batch and its `revise`, refused `version_ready` on a version marked ready)
+  and `centurion.spec.ready` (a ready verdict, and the signal `spec.ready` to
+  the conductor for its current version; it never answers the spec gate):
+  actor and grant check, the store row and its action record in one
+  transaction, then the answer or the signal as the caller with ids only, over
+  a `run_engine` that is the operation's context in `centuriond` and the
+  runtime with `--local`.
 - `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
   `serve` is implied when its command line names no command.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
@@ -119,9 +123,11 @@ Register every new README or spec in this table or from a linked document.
   approve|reject` and `steer` call `centurion.gate.answer` and
   `centurion.steer`; `--local` runs the same handler in-process), `actor`
   (`list`, `add`, `grant`, `revoke` over the actor operations; `--local` runs
-  the same handler in-process),
+  the same handler in-process), `spec ready` (`centurion.spec.ready` on the
+  latest version),
   `annotate` (spec comments, ADR-0092; every reader reads the store without
-  migrating, `history --json` is `centurion.spec.v1`), `delivery start` (the
+  migrating, `history --json` is `centurion.spec.v1`; `send` calls
+  `centurion.spec.send`, and with `--local` the same handler in-process), `delivery start` (the
   delivery budget, ADR-0091), `plan show` (reads the store alone, ADR-0093),
   `pr show`, `review show` and `request show` (the delivery records,
   ADR-0096), `workspace history` (the recorded snapshots, ADR-0095),
@@ -153,7 +159,9 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   `host.cpp`, the capability files or `lua/workflow.lua`, or an activity-key
   template in `lua/*.lua`) or a key or child group name in the delivery bundles
   (`plugins/centurion/delivery`, `lua/delivery.lua`) contains one of those
-  words, or when `src/cmds` parses `[gate ` or reads a signal payload. It runs
+  words, or when `src/cmds` parses `[gate ` or reads a signal payload. Two
+  bundle names (ADR-0094 open point 10) and one signal name, `spec.ready`
+  (ADR-0102 section 3), are accepted by name until the owner rules. It runs
   in `make test` as `centurion.docs.boundary`, with a self-test that plants each
   violation. A rejected gate's reason is the person's text and stays in the
   store: `wf.fail` and `wf.log` never copy it into the engine's run record.

@@ -1,5 +1,6 @@
 /// @file
-/// @brief Centurion's write operations on `centuriond` (ADR-0102 section 1): `centurion.gate.answer` and `centurion.steer`.
+/// @brief Centurion's write operations on `centuriond` (ADR-0102 section 1): `centurion.gate.answer`, `centurion.steer`,
+/// `centurion.spec.send` and `centurion.spec.ready`.
 ///
 /// Each resolves the caller's principal to an actor, checks the run as the caller, checks the actor's grant, writes the
 /// store row with its action record (who acted, under which grant) in one transaction, then acts on the run as the caller
@@ -623,6 +624,543 @@ auto steer(store::database& target, std::string_view principal, run_engine& on, 
   return finished(out);
 }
 
+// ---------------------------------------------------------------------------
+// Spec comments and ready verdicts (ADR-0102 sections 1 and 3).
+
+constexpr std::string_view spec_gate_name  = "spec";
+constexpr std::string_view revise_decision = "revise";
+
+auto blob_ok(std::string_view blob) -> bool {
+  return (blob.size() == 40 || blob.size() == 64) &&
+         std::ranges::all_of(blob, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+auto integer_of(json::value object, std::string_view key) -> std::optional<std::int64_t> {
+  auto found = object.at_key(key).and_then([](json::value item) { return item.get<std::int64_t>(); });
+  if (!found) {
+    return std::nullopt;
+  }
+  return *found;
+}
+
+auto optional_text_of(json::value object, std::string_view key) -> std::expected<std::optional<std::string>, std::string> {
+  auto found = object.at_key(key);
+  if (!found) {
+    return std::optional<std::string>{};
+  }
+  auto text = found->get<std::string>();
+  if (!text) {
+    return std::unexpected(std::format("{} is not a string", key));
+  }
+  return std::optional{std::move(*text)};
+}
+
+/// One comment of the args, in the batch's own shape: `{id, kind, lines: {start, end}, quote, text, replacement?,
+/// requirement_id?}`, with no other key. The store checks the bounds.
+auto comment_of(json::value node) -> std::expected<store::spec_comment, std::string> {
+  static constexpr auto allowed =
+      std::array<std::string_view, 7>{"id", "kind", "lines", "quote", "text", "replacement", "requirement_id"};
+  auto members = node.get_object();
+  if (!members) {
+    return std::unexpected("a comment is not an object");
+  }
+  for (auto const member : *members) {
+    if (!std::ranges::contains(allowed, member.key_)) {
+      return std::unexpected(std::format("a comment has an unknown key {:?}", member.key_.substr(0, 64)));
+    }
+  }
+  auto const lines = node.at_key("lines");
+  auto const start = lines ? integer_of(*lines, "start") : std::nullopt;
+  auto const end   = lines ? integer_of(*lines, "end") : std::nullopt;
+  if (!start || !end) {
+    return std::unexpected("a comment's lines are not {start, end}");
+  }
+  auto replacement = optional_text_of(node, "replacement");
+  if (!replacement) {
+    return std::unexpected(replacement.error());
+  }
+  auto requirement = optional_text_of(node, "requirement_id");
+  if (!requirement) {
+    return std::unexpected(requirement.error());
+  }
+  for (auto const key : {"id", "kind", "quote", "text"}) {
+    if (!node.at_key(key).and_then([](json::value item) { return item.get<std::string>(); })) {
+      return std::unexpected(std::format("a comment's {} is not a string", key));
+    }
+  }
+  return store::spec_comment{.id_             = field(node, "id"),
+                             .kind_           = field(node, "kind"),
+                             .first_line_     = *start,
+                             .last_line_      = *end,
+                             .quote_          = field(node, "quote"),
+                             .requirement_id_ = std::move(*requirement),
+                             .text_           = field(node, "text"),
+                             .replacement_    = std::move(*replacement)};
+}
+
+/// The batch a caller sends on a gate's version: its author is the resolved actor, so `centurion.spec.v1` keeps its shape.
+auto send_batch(store::actor const& who, std::string_view principal, std::string_view gate_run, std::string_view gate_key,
+                std::string_view path, std::string_view blob, std::vector<store::spec_comment> const& comments)
+    -> std::expected<store::spec_batch, wire::failure> {
+  auto made      = store::spec_batch{.batch_id_    = {},
+                                     .gate_run_id_ = std::string{gate_run},
+                                     .gate_key_    = std::string{gate_key},
+                                     .spec_path_   = std::string{path},
+                                     .blob_        = std::string{blob},
+                                     .actor_kind_  = std::string{store::to_string(who.kind_)},
+                                     .by_claimed_  = who.kind_ == store::actor_kind::person ? std::string{principal}
+                                                                                            : who.bundle_.value_or(who.name_),
+                                     .comments_    = comments};
+  made.batch_id_ = store::batch_id(made);
+  if (auto const size = store::canonical(made).size(); size > store::max_batch_bytes) {
+    return refusal(wire::status::invalid,
+                   std::format("the batch is {} bytes and a batch holds at most {}", size, store::max_batch_bytes),
+                   "batch_too_large");
+  }
+  if (auto const valid = store::validate(made); !valid) {
+    return refusal(wire::status::invalid, std::string{valid.error().message()}, "invalid_batch");
+  }
+  return made;
+}
+
+/// The answer a batch gives its gate: the decision `revise` and the ids of the batch and of the stored attempt.
+auto revise_json(std::string_view batch, std::string_view interaction_id, std::string_view answer_id) -> std::string {
+  auto inner = json::writer{};
+  inner.begin_object()
+      .key("decision")
+      .value(revise_decision)
+      .key("batch")
+      .value(batch)
+      .key("interaction_id")
+      .value(interaction_id)
+      .key("answer_id")
+      .value(answer_id)
+      .end_object();
+  return inner.finish().value_or("{}");
+}
+
+/// A spec gate that takes comments, pending in the tree of a run.
+struct revise_gate {
+  std::string interaction_; ///< The interaction.
+  std::string run_id_;      ///< The run that opened it: the conductor.
+  std::string key_;         ///< Its key.
+};
+
+/// The pending spec gates that take comments in @p run's tree (opened by @p conductor when given).
+auto revise_gates(run_engine& on, gate_book& book, std::string_view run, std::optional<std::string> const& conductor)
+    -> std::expected<std::vector<revise_gate>, wire::failure> {
+  auto all = on.pending();
+  if (!all) {
+    return std::unexpected(std::move(all.error()));
+  }
+  auto found = std::vector<revise_gate>{};
+  for (auto const& item : *all) {
+    if (conductor && item.run_id_ != *conductor) {
+      continue;
+    }
+    auto inside = book.tree().contains(run, item.run_id_);
+    if (!inside) {
+      return std::unexpected(std::move(inside.error()));
+    }
+    if (!*inside) {
+      continue;
+    }
+    auto gate = book.find(item);
+    if (!gate) {
+      return std::unexpected(std::move(gate.error()));
+    }
+    if (*gate && (*gate)->content_.name_ == spec_gate_name &&
+        std::ranges::contains((*gate)->content_.answers_, revise_decision)) {
+      found.push_back({.interaction_ = item.id_, .run_id_ = item.run_id_, .key_ = (*gate)->gate_key_});
+    }
+  }
+  return found;
+}
+
+/// Checks that a run (and the conductor, when named) is the caller's: a run it does not own is absent.
+auto owned(run_engine& on, std::string_view run) -> std::expected<void, wire::failure> {
+  auto parent = on.parent(run);
+  if (!parent) {
+    return std::unexpected(std::move(parent.error()));
+  }
+  if (!*parent) {
+    return refusal(wire::status::not_found, std::format("workflow run {} not found", run));
+  }
+  return {};
+}
+
+auto send_result(store::spec_batch const& batch, std::string_view interaction, bool created, json::value engine_result,
+                 store::actor const& who) -> std::expected<std::string, wire::failure> {
+  auto const replayed = flag(engine_result, "replayed");
+  auto       out      = json::writer{};
+  out.begin_object().key("batch_id").value(std::string_view{batch.batch_id_});
+  out.key("comments").value(batch.comments_.size());
+  out.key("conductor_run_id").value(std::string_view{batch.gate_run_id_});
+  out.key("gate_key").value(std::string_view{batch.gate_key_});
+  out.key("interaction_id").value(interaction);
+  out.key("run_id").value(field(engine_result, "run_id"));
+  out.key("created").value(created);
+  out.key("outcome").value(replayed ? "replayed" : "answered");
+  out.key("achieved").value(field(engine_result, "outcome") == "achieved" && !replayed);
+  out.key("released").value(flag(engine_result, "released"));
+  write_actor(out, who, "comment");
+  out.end_object();
+  return finished(out);
+}
+
+/// Answers the gate with the batch's revise as the caller, and records whether it reached the run.
+auto deliver_batch(store::database& target, std::string_view root, run_engine& on, store::spec_batch const& batch,
+                   std::string_view interaction, std::string_view answer_id, std::string_view key, bool created,
+                   store::actor const& who) -> std::expected<std::string, wire::failure> {
+  auto done = on.answer(
+      interaction,
+      json::writer{}.value(std::string_view{revise_json(batch.batch_id_, interaction, answer_id)}).finish().value_or("\"\""),
+      key);
+  if (!done) {
+    if (auto settled = settle(target, root, "spec_batch", batch.batch_id_, done.error()); !settled) {
+      return std::unexpected(std::move(settled.error()));
+    }
+    return std::unexpected(std::move(done.error()));
+  }
+  auto result = json::document::parse(*done);
+  if (!result) {
+    return refusal(wire::status::internal, "the engine's answer is not JSON");
+  }
+  // An answer already committed with the same text is this request's own: its answer id derives from the principal and the
+  // request key, so the revise took effect.
+  if (auto settled = settle(target, root, "spec_batch", batch.batch_id_, std::nullopt); !settled) {
+    return std::unexpected(std::move(settled.error()));
+  }
+  return send_result(batch, interaction, created, result->root(), who);
+}
+
+/// A retry whose gate is no longer pending: the batch the request stored names its gate and attempt, and the engine replays
+/// the answer under the same key, or refuses it.
+auto resend(store::database& target, std::string_view principal, run_engine& on, store::actor const& who,
+            store::action_record const& earlier, std::string_view blob, std::vector<store::spec_comment> const& comments,
+            std::string_view key) -> std::expected<std::string, wire::failure> {
+  auto history = store::spec_history(target, earlier.run_id_);
+  if (!history) {
+    return store_refusal(history.error());
+  }
+  for (auto const& conductor : history->conductors_) {
+    for (auto const& stored : conductor.batches_) {
+      if (stored.content_.batch_id_ != earlier.record_key_) {
+        continue;
+      }
+      auto const& was  = stored.content_;
+      auto        same = send_batch(who, principal, was.gate_run_id_, was.gate_key_, was.spec_path_, blob, comments);
+      if (!same || same->batch_id_ != was.batch_id_) {
+        return refusal(wire::status::conflict, std::format("request key {} was already used with another batch", key),
+                       "record_conflict");
+      }
+      auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", principal, key));
+      auto       attempt   = store::get_gate_answer(target, earlier.run_id_, was.gate_run_id_, was.gate_key_, answer_id);
+      if (!attempt) {
+        return store_refusal(attempt.error());
+      }
+      if (!*attempt) {
+        break;
+      }
+      return deliver_batch(target, earlier.run_id_, on, was, (*attempt)->content_.interaction_id_, answer_id, key, false, who);
+    }
+  }
+  return refusal(wire::status::internal, std::format("request key {} has an action record and no batch", key));
+}
+
+auto spec_send(store::database& target, std::string_view principal, run_engine& on, std::string_view args_json)
+    -> std::expected<std::string, wire::failure> {
+  static constexpr auto allowed = std::array<std::string_view, 4>{"run_id", "conductor_run_id", "blob", "comments"};
+  auto                  args    = args_of(args_json, allowed);
+  if (!args) {
+    return std::unexpected(std::move(args.error()));
+  }
+  auto const key = request_key_of(*args);
+  if (!key) {
+    return std::unexpected(key.error());
+  }
+  auto const run = required_text(*args, "run_id");
+  if (!run) {
+    return std::unexpected(run.error());
+  }
+  auto const conductor = text_arg(*args, "conductor_run_id");
+  if (!conductor) {
+    return std::unexpected(conductor.error());
+  }
+  auto const blob = required_text(*args, "blob");
+  if (!blob) {
+    return std::unexpected(blob.error());
+  }
+  if (!blob_ok(*blob)) {
+    return refusal(wire::status::invalid, "blob must be 40 or 64 lowercase hexadecimal digits");
+  }
+  auto const listed = args->root().at_key("comments").and_then([](json::value item) { return item.get_array(); });
+  if (!listed) {
+    return refusal(wire::status::invalid, "comments is required: an array of comments");
+  }
+  auto comments = std::vector<store::spec_comment>{};
+  for (auto const item : *listed) {
+    if (comments.size() == store::max_batch_comments) {
+      return refusal(wire::status::invalid, std::format("a batch holds at most {} comments", store::max_batch_comments),
+                     "too_many_comments");
+    }
+    auto comment = comment_of(item);
+    if (!comment) {
+      return refusal(wire::status::invalid, std::move(comment.error()), "invalid_batch");
+    }
+    comments.push_back(std::move(*comment));
+  }
+  if (comments.empty()) {
+    return refusal(wire::status::invalid, "a batch holds at least one comment", "invalid_batch");
+  }
+
+  auto caller = caller_of(target, principal);
+  if (!caller) {
+    return std::unexpected(std::move(caller.error()));
+  }
+  if (auto checked = owned(on, *run); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (*conductor) {
+    if (auto checked = owned(on, **conductor); !checked) {
+      return std::unexpected(std::move(checked.error()));
+    }
+  }
+  if (!caller->holds("comment")) {
+    return not_granted(*caller, "comment");
+  }
+  auto book  = gate_book{on, target};
+  auto gates = revise_gates(on, book, *run, *conductor);
+  if (!gates) {
+    return std::unexpected(std::move(gates.error()));
+  }
+  if (gates->empty()) {
+    // A retry of a send whose answer went through: the gate is no longer pending, and the request's record names the batch.
+    auto earlier = store::find_action_by_request(target, principal, "spec_batch", *key);
+    if (!earlier) {
+      return store_refusal(earlier.error());
+    }
+    if (*earlier) {
+      return resend(target, principal, on, *caller, **earlier, *blob, comments, *key);
+    }
+    return refusal(wire::status::invalid,
+                   std::format("run {} has no pending spec gate that takes comments; nothing was sent", *run), "no_revise_gate");
+  }
+  if (gates->size() > 1) {
+    auto message = std::format("run {} has {} pending spec gates that take comments; name the conductor:", *run, gates->size());
+    for (auto const& item : *gates) {
+      message += std::format("\n  {}  run {}", item.interaction_, item.run_id_);
+    }
+    return refusal(wire::status::invalid, std::move(message), "ambiguous_gate");
+  }
+  auto const& gate = gates->front();
+  auto        root = book.tree().root_of(gate.run_id_);
+  if (!root) {
+    return std::unexpected(std::move(root.error()));
+  }
+
+  // The comments are on the conductor's latest version, which no delivered ready verdict has closed.
+  auto history = store::spec_history(target, *root);
+  if (!history) {
+    return store_refusal(history.error());
+  }
+  auto const record = std::ranges::find(history->conductors_, gate.run_id_, &store::spec_conductor_record::conductor_run_id_);
+  if (record == history->conductors_.end() || record->versions_.empty()) {
+    return refusal(wire::status::invalid, std::format("the spec gate's conductor {} has recorded no spec version", gate.run_id_),
+                   "no_version");
+  }
+  auto const& latest = record->versions_.back();
+  if (latest.content_.blob_ != *blob) {
+    auto const older =
+        std::ranges::any_of(record->versions_, [&](auto const& version) { return version.content_.blob_ == *blob; });
+    if (older) {
+      return refusal(wire::status::conflict,
+                     std::format("the comments are on spec version {}, and the latest is {}", *blob, latest.content_.blob_),
+                     "stale_version");
+    }
+    return refusal(wire::status::invalid, std::format("conductor {} recorded no spec version {}", gate.run_id_, *blob),
+                   "no_version");
+  }
+  auto ready = store::ready_for_version(target, *root, gate.run_id_, *blob);
+  if (!ready) {
+    return store_refusal(ready.error());
+  }
+  if (*ready) {
+    return refusal(wire::status::conflict,
+                   std::format("spec version {} was marked ready by the {} {} (verdict {}): it takes no more comments", *blob,
+                               store::to_string((*ready)->actor_kind_), (*ready)->actor_name_, (*ready)->content_.verdict_id_),
+                   "version_ready");
+  }
+  auto batch = send_batch(*caller, principal, gate.run_id_, gate.key_, latest.content_.path_, *blob, comments);
+  if (!batch) {
+    return std::unexpected(std::move(batch.error()));
+  }
+
+  // The batch, its revise attempt and the action record in one transaction, then the answer as the caller with ids only.
+  auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", principal, *key));
+  auto const by        = std::string{principal};
+  auto       written   = store::put_spec_send(
+      target, *root, gate.run_id_, *batch,
+      store::gate_answer{.answer_id_      = answer_id,
+                         .interaction_id_ = gate.interaction_,
+                         .decision_       = std::string{revise_decision},
+                         .reason_         = {},
+                         .by_principal_   = by},
+      store::action_attempt{.actor_id_ = caller->actor_id_, .action_ = "comment", .principal_ = by, .request_key_ = *key});
+  if (!written) {
+    switch (written.error().code()) {
+    case store::error_code::record_conflict:
+      return refusal(wire::status::conflict, std::format("request key {} was already used with another batch", *key),
+                     "record_conflict");
+    case store::error_code::too_many_batches:
+      return refusal(wire::status::invalid, std::string{written.error().message()}, "too_many_batches");
+    default:
+      return store_refusal(written.error());
+    }
+  }
+  return deliver_batch(target, *root, on, *batch, gate.interaction_, answer_id, *key, written->created_, *caller);
+}
+
+auto spec_ready(store::database& target, std::string_view principal, run_engine& on, std::string_view args_json)
+    -> std::expected<std::string, wire::failure> {
+  static constexpr auto allowed = std::array<std::string_view, 3>{"run_id", "conductor_run_id", "blob"};
+  auto                  args    = args_of(args_json, allowed);
+  if (!args) {
+    return std::unexpected(std::move(args.error()));
+  }
+  auto const key = request_key_of(*args);
+  if (!key) {
+    return std::unexpected(key.error());
+  }
+  auto const run = required_text(*args, "run_id");
+  if (!run) {
+    return std::unexpected(run.error());
+  }
+  auto const conductor = text_arg(*args, "conductor_run_id");
+  if (!conductor) {
+    return std::unexpected(conductor.error());
+  }
+  auto const blob = required_text(*args, "blob");
+  if (!blob) {
+    return std::unexpected(blob.error());
+  }
+  if (!blob_ok(*blob)) {
+    return refusal(wire::status::invalid, "blob must be 40 or 64 lowercase hexadecimal digits");
+  }
+
+  auto caller = caller_of(target, principal);
+  if (!caller) {
+    return std::unexpected(std::move(caller.error()));
+  }
+  if (auto checked = owned(on, *run); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (*conductor) {
+    if (auto checked = owned(on, **conductor); !checked) {
+      return std::unexpected(std::move(checked.error()));
+    }
+  }
+  if (!caller->holds("ready")) {
+    return not_granted(*caller, "ready");
+  }
+  auto tree = lineage{on};
+  auto root = tree.root_of(*run);
+  if (!root) {
+    return std::unexpected(std::move(root.error()));
+  }
+  auto history = store::spec_history(target, *root);
+  if (!history) {
+    return store_refusal(history.error());
+  }
+  // The conductor: the one named, else the only one of the root that recorded a version.
+  auto candidates = std::vector<store::spec_conductor_record const*>{};
+  for (auto const& each : history->conductors_) {
+    if (!each.versions_.empty() && (!*conductor || each.conductor_run_id_ == **conductor)) {
+      candidates.push_back(&each);
+    }
+  }
+  if (candidates.empty()) {
+    return refusal(wire::status::invalid, std::format("run {} has recorded no spec version", *run), "no_version");
+  }
+  if (candidates.size() > 1) {
+    auto message = std::format("run {} has {} conductors with spec versions; name one:", *run, candidates.size());
+    for (auto const* each : candidates) {
+      message += std::format("\n  {}", each->conductor_run_id_);
+    }
+    return refusal(wire::status::invalid, std::move(message), "ambiguous_conductor");
+  }
+  auto const& record  = *candidates.front();
+  auto const  version = std::ranges::find_if(record.versions_ | std::views::reverse,
+                                             [&](auto const& each) { return each.content_.blob_ == *blob; });
+  if (version == (record.versions_ | std::views::reverse).end()) {
+    return refusal(wire::status::invalid,
+                   std::format("conductor {} recorded no spec version {}", record.conductor_run_id_, *blob), "no_version");
+  }
+  auto const current    = record.versions_.back().content_.blob_ == *blob;
+  auto const verdict_id = engine::crypto::sha256_hex(std::format("{}\n{}", principal, *key));
+  auto const verdict    = store::spec_ready_verdict{
+      .verdict_id_ = verdict_id, .conductor_run_id_ = record.conductor_run_id_, .revision_ = version->revision_, .blob_ = *blob};
+  // A retry keeps the route its first attempt took: a verdict that was signalled is signalled again, which the engine replays.
+  auto earlier = store::get_action_record(target, *root, "spec_ready", verdict_id);
+  if (!earlier) {
+    return store_refusal(earlier.error());
+  }
+  auto const signalled = *earlier ? (*earlier)->state_ != store::action_state::recorded : current;
+  auto const by        = std::string{principal};
+  auto       written   = store::put_spec_ready(
+      target, *root, verdict,
+      store::action_attempt{.actor_id_ = caller->actor_id_, .action_ = "ready", .principal_ = by, .request_key_ = *key},
+      signalled ? store::action_state::pending : store::action_state::recorded);
+  if (!written) {
+    if (written.error().code() == store::error_code::record_conflict) {
+      return refusal(wire::status::conflict, std::format("request key {} was already used with another verdict", *key),
+                     "record_conflict");
+    }
+    return store_refusal(written.error());
+  }
+  auto out = json::writer{};
+  out.begin_object().key("verdict_id").value(std::string_view{verdict_id});
+  out.key("conductor_run_id").value(std::string_view{record.conductor_run_id_});
+  out.key("revision").value(version->revision_).key("blob").value(std::string_view{*blob});
+  out.key("created").value(written->created_);
+  if (!signalled) {
+    // A superseded version: the verdict is history, and nothing reaches the run.
+    out.key("outcome").value("superseded");
+    write_actor(out, *caller, "ready");
+    out.end_object();
+    return finished(out);
+  }
+  auto payload = json::writer{};
+  payload.begin_object()
+      .key("verdict_id")
+      .value(std::string_view{verdict_id})
+      .key("blob")
+      .value(std::string_view{*blob})
+      .end_object();
+  auto const payload_json = payload.finish().value_or("{}");
+  auto       sent         = on.signal(record.conductor_run_id_, ready_signal, payload_json, *key);
+  if (auto settled =
+          settle(target, *root, "spec_ready", verdict_id, sent ? std::nullopt : std::optional<wire::failure>{sent.error()});
+      !settled) {
+    return std::unexpected(std::move(settled.error()));
+  }
+  if (!sent) {
+    return std::unexpected(std::move(sent.error()));
+  }
+  auto result = json::document::parse(*sent);
+  if (!result) {
+    return refusal(wire::status::internal, "the engine's signal result is not JSON");
+  }
+  out.key("outcome").value("ready");
+  out.key("signal_id").value(field(result->root(), "signal_id"));
+  out.key("ordinal").value(
+      result->root().at_key("ordinal").and_then([](json::value v) { return v.get<std::uint64_t>(); }).value_or(0));
+  out.key("signal_outcome").value(field(result->root(), "outcome")).key("replayed").value(flag(result->root(), "replayed"));
+  write_actor(out, *caller, "ready");
+  out.end_object();
+  return finished(out);
+}
+
 auto type_name(engine::store::interaction_type type) -> std::string {
   switch (type) {
   case engine::store::interaction_type::question:
@@ -833,12 +1371,18 @@ auto write_operation(store::database& target, std::string_view principal, run_en
   if (operation == steer_operation) {
     return steer(target, principal, on, args_json);
   }
+  if (operation == spec_send_operation) {
+    return spec_send(target, principal, on, args_json);
+  }
+  if (operation == spec_ready_operation) {
+    return spec_ready(target, principal, on, args_json);
+  }
   return refusal(wire::status::unsupported, std::format("no write operation {:?}", operation.substr(0, 64)));
 }
 
 auto write_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation> {
   auto served = std::vector<engine::transport::consumer_operation>{};
-  for (auto const name : {gate_answer_operation, steer_operation}) {
+  for (auto const name : {gate_answer_operation, steer_operation, spec_send_operation, spec_ready_operation}) {
     served.push_back(engine::transport::consumer_operation{
         .name_    = std::string{name},
         .kind_    = engine::transport::operation_kind::mutation,

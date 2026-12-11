@@ -15,7 +15,17 @@ centurion annotate list RUN                       # drafts, batches sent, answer
 centurion annotate history RUN --json             # everything the store holds (centurion.spec.v1)
 centurion annotate drop RUN c2                    # remove a draft
 centurion annotate send RUN                       # one batch; records and answers the gate revise
+centurion spec ready RUN                          # mark the latest version ready; the gate still waits
 ```
+
+`send` and `spec ready` are `centuriond`'s write operations `centurion.spec.send`
+and `centurion.spec.ready`
+([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)):
+through the daemon when one serves the database, and with `--local` the same
+handler in this process. Your actor needs `comment` to send and `ready` to mark
+a version ready (`centurion actor list`). Ready is a verdict, not an answer: the
+gate keeps waiting for approve or reject, and the version takes no more comments
+(`send` is refused `version_ready`).
 
 Drafts stay on this machine (`$CENTURION_ANNOTATIONS`, else
 `$HOME/.local/state/centurion/annotations`) until `send`. Spec versions,

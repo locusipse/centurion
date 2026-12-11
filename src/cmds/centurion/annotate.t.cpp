@@ -11,6 +11,7 @@
 
 import std;
 import centurion.cmd.centurion.application;
+import centurion.daemon;
 import centurion.engine.async;
 import centurion.engine.crypto;
 import centurion.engine.extension;
@@ -108,6 +109,12 @@ local function take(named)
   return batch, nil, valid ~= nil, code, message
 end
 
+if input.mode == "ready" then
+  -- The run waits at the spec gate; a ready verdict waits in its inbox and is drained after the gate returns.
+  local _, answered = wf.gate("spec", "Review the spec", { revise = true })
+  local verdicts = wf.ready()
+  return wf.finish({ decision = answered.decision, verdicts = verdicts, blob = version.blob })
+end
 if input.mode == "twice" then
   -- The run revises, then asks the same question again: a second revise gate.
   local _, first = wf.gate("spec", "Review the spec", { revise = true })
@@ -1210,7 +1217,7 @@ TEST_CASE("terminal output escapes the hostile text of a spec and of drafts", "[
 #endif
 }
 
-TEST_CASE("through a daemon the commands read the store and answer the gate by its id", "[annotate][daemon]") {
+TEST_CASE("through a daemon the commands read the store and send the batch through centurion.spec.send", "[annotate][daemon]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto       space = bench{"Line one of the spec.\nLine two of the spec.\nLine three.\n", true};
   auto const db    = space.options().database_.path_;
@@ -1219,7 +1226,8 @@ TEST_CASE("through a daemon the commands read the store and answer the gate by i
   auto host = engine::runtime::runtime::open(space.options());
   REQUIRE(host.has_value());
   REQUIRE(host->recover().has_value());
-  auto serving = engine::transport::server::start(*host, *lock, {});
+  // Served as centuriond serves it: the direct answer withheld, Centurion's write operations offered.
+  auto serving = engine::transport::server::start(*host, *lock, centurion::daemon::serve_options(db));
   REQUIRE(serving.has_value());
   REQUIRE(host->start().has_value());
   REQUIRE(engine::transport::served_by(db).has_value());
@@ -1254,5 +1262,54 @@ TEST_CASE("through a daemon the commands read the store and answer the gate by i
   CHECK(string_at(done.out_, "/status") == "completed");
   CHECK(bool_at(done.out_, "/result/result/valid"));
   static_cast<void>(host->stop());
+#endif
+}
+
+TEST_CASE("a run marked ready still waits for begin, refuses a batch on that version, and drains the verdict after the gate",
+          "[annotate][ready]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space    = bench{};
+  auto const run      = space.start("ready");
+  auto const question = space.questions().front();
+
+  auto const marked = space.cli({"--json", "spec", "ready", run, "--key", "r-1"});
+  INFO(marked.out_ << marked.err_);
+  REQUIRE(marked.code_ == 0);
+  CHECK(string_at(marked.out_, "/outcome") == "ready");
+  // The run waits at an interaction, so the signal waits in its inbox.
+  CHECK(string_at(marked.out_, "/signal_outcome") == "queued");
+  CHECK(string_at(marked.out_, "/blob") == space.blob());
+  CHECK(string_at(marked.out_, "/actor/name") == "owner");
+  auto const verdict = string_at(marked.out_, "/verdict_id");
+
+  // Ready is not an answer: the gate is still pending, waiting for begin.
+  auto const waiting = space.questions();
+  REQUIRE(waiting.size() == 1);
+  CHECK(waiting.front().id_ == question.id_);
+
+  // The version takes no more comments: the send is refused before anything is written, and the drafts stay.
+  REQUIRE(space.cli({"annotate", "add", run, "--lines", "2", "--kind", "remark", "--text", "Too late?"}).code_ == 0);
+  auto const refused = space.cli({"annotate", "send", run});
+  INFO(refused.out_ << refused.err_);
+  CHECK(refused.code_ == 1);
+  CHECK(refused.err_.contains("version_ready"));
+  CHECK(space.batches(run).empty());
+  CHECK(space.cli({"annotate", "list", run}).out_.starts_with("drafts: 1\n"));
+  CHECK(space.questions().size() == 1);
+
+  // A repeat of the same request replays.
+  auto const again = space.cli({"--json", "spec", "ready", run, "--key", "r-1"});
+  INFO(again.out_ << again.err_);
+  REQUIRE(again.code_ == 0);
+  CHECK(bool_at(again.out_, "/replayed"));
+
+  // The person who may begin approves; the run drains one verdict on its version.
+  REQUIRE(space.cli({"gate", "approve", question.id_, "--key", "g-1"}).code_ == 0);
+  auto const finished = space.settle(run);
+  INFO(finished.out_);
+  REQUIRE(string_at(finished.out_, "/status") == "completed");
+  CHECK(string_at(finished.out_, "/result/result/decision") == "approve");
+  CHECK(string_at(finished.out_, "/result/result/verdicts/0/verdict_id") == verdict);
+  CHECK(string_at(finished.out_, "/result/result/verdicts/0/blob") == space.blob());
 #endif
 }

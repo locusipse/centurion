@@ -2911,3 +2911,128 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
   REQUIRE(local.has_value());
   CHECK_FALSE(local->has_value());
 }
+
+namespace {
+
+auto owner_attempt(store::database& db, std::string_view action, std::string_view key) -> store::action_attempt {
+  auto owner = store::actor_for_principal(db, "local");
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->has_value());
+  return store::action_attempt{
+      .actor_id_ = (**owner).actor_id_, .action_ = std::string{action}, .principal_ = "local", .request_key_ = std::string{key}};
+}
+
+auto revise_attempt(store::spec_batch const& /*batch*/, std::string_view answer_id = "answer-1") -> store::gate_answer {
+  return store::gate_answer{.answer_id_      = std::string{answer_id},
+                            .interaction_id_ = "i-1",
+                            .decision_       = "revise",
+                            .reason_         = {},
+                            .by_principal_   = "local"};
+}
+
+} // namespace
+
+TEST_CASE("a send writes the batch, its revise attempt and its action record in one transaction", "[store][spec][actions]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      batch = sample_batch("1", 'a', "c");
+  REQUIRE(
+      store::put_gate(db, "root", "c", batch.gate_key_,
+                      store::gate{.name_ = "spec", .summary_ = "Review the spec", .answers_ = {"approve", "reject", "revise"}})
+          .has_value());
+  auto const acted = owner_attempt(db, "comment", "s-1");
+
+  auto sent = store::put_spec_send(db, "root", "c", batch, revise_attempt(batch), acted);
+  REQUIRE(sent.has_value());
+  CHECK(sent->created_);
+  CHECK(scalar(db, "select count(*) from spec_batches") == 1);
+  CHECK(scalar(db, "select count(*) from gate_answers where decision = 'revise'") == 1);
+  auto record = store::get_action_record(db, "root", "spec_batch", batch.batch_id_);
+  REQUIRE(record.has_value());
+  REQUIRE(record->has_value());
+  CHECK((*record)->action_ == "comment");
+  CHECK((*record)->state_ == store::action_state::pending);
+
+  // The same send again writes nothing.
+  auto again = store::put_spec_send(db, "root", "c", batch, revise_attempt(batch), acted);
+  REQUIRE(again.has_value());
+  CHECK_FALSE(again->created_);
+  CHECK(scalar(db, "select count(*) from gate_answers") == 1);
+
+  // An attempt under the same id with other content is refused, and the transaction leaves no second batch behind.
+  auto other         = sample_batch("1", 'a', "c");
+  other.by_claimed_  = "someone";
+  other              = with_id(other);
+  auto changed       = revise_attempt(other);
+  changed.reason_    = "other";
+  auto const refused = store::put_spec_send(db, "root", "c", other, changed, acted);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == store::error_code::record_conflict);
+  CHECK(scalar(db, "select count(*) from spec_batches") == 1);
+  CHECK(scalar(db, "select count(*) from spec_comments") == 3);
+}
+
+TEST_CASE("a ready verdict names a recorded version, and counts for it only once delivered", "[store][spec][actions]") {
+  directory const dir;
+  auto            db = opened(dir);
+  REQUIRE(store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt).has_value());
+  auto const acted = owner_attempt(db, "ready", "r-1");
+  auto const verdict =
+      store::spec_ready_verdict{.verdict_id_ = "v-1", .conductor_run_id_ = "c", .revision_ = 1, .blob_ = blob_of('a')};
+
+  auto unknown       = verdict;
+  unknown.blob_      = blob_of('b');
+  auto const refused = store::put_spec_ready(db, "root", unknown, acted, store::action_state::pending);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == store::error_code::invalid_input);
+  CHECK(scalar(db, "select count(*) from spec_ready") == 0);
+
+  auto put = store::put_spec_ready(db, "root", verdict, acted, store::action_state::pending);
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+  auto pending = store::ready_for_version(db, "root", "c", blob_of('a'));
+  REQUIRE(pending.has_value());
+  CHECK_FALSE(pending->has_value());
+
+  REQUIRE(store::set_action_state(db, "root", "spec_ready", "v-1", store::action_state::delivered).has_value());
+  auto ready = store::ready_for_version(db, "root", "c", blob_of('a'));
+  REQUIRE(ready.has_value());
+  REQUIRE(ready->has_value());
+  CHECK((*ready)->actor_name_ == "owner");
+  CHECK((*ready)->actor_kind_ == store::actor_kind::person);
+  CHECK((*ready)->content_.revision_ == 1);
+
+  auto again = store::put_spec_ready(db, "root", verdict, acted, store::action_state::pending);
+  REQUIRE(again.has_value());
+  CHECK_FALSE(again->created_);
+  auto listed = store::list_spec_ready(db, "root");
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 1);
+  CHECK(listed->front().state_ == std::optional{store::action_state::delivered});
+
+  auto other      = verdict;
+  other.revision_ = 2;
+  auto conflict   = store::put_spec_ready(db, "root", other, acted, store::action_state::pending);
+  REQUIRE_FALSE(conflict.has_value());
+}
+
+TEST_CASE("a version written by the loop carries its action record, recorded", "[store][spec][actions]") {
+  directory const dir;
+  auto            db        = opened(dir);
+  auto            conductor = store::actor_for_bundle(db, "centurion-delivery-conductor");
+  REQUIRE(conductor.has_value());
+  REQUIRE(conductor->has_value());
+  auto const acted = store::action_attempt{
+      .actor_id_ = (**conductor).actor_id_, .action_ = "revise_loop", .principal_ = std::nullopt, .request_key_ = std::nullopt};
+  REQUIRE(store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt, acted).has_value());
+  // A retry of the committed write is a no-op that keeps the one record.
+  auto again = store::put_spec_version(db, "root", "c", 1, sample_version(), std::nullopt, acted);
+  REQUIRE(again.has_value());
+  CHECK_FALSE(again->created_);
+  auto record = store::get_action_record(db, "root", "spec_version", store::spec_version_record_key("c", 1));
+  REQUIRE(record.has_value());
+  REQUIRE(record->has_value());
+  CHECK((*record)->actor_id_ == (**conductor).actor_id_);
+  CHECK((*record)->state_ == store::action_state::recorded);
+  CHECK(scalar(db, "select count(*) from action_records") == 1);
+}

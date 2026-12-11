@@ -11,7 +11,8 @@ Centurion's application data lives in Centurion's own store. Three classes of fi
               interaction's type or prompt, an activity-key template) contains plan, spec, comment, annotation,
               model, prompt, token or tool. The registrations are the strings in the host's C++ (host.cpp and the
               capability files), the registration constants and workflow-call literals in lua/workflow.lua, and
-              the activity-key templates (`"phase-" .. n .. ".name-" .. m`) in lua/*.lua.
+              the activity-key templates (`"phase-" .. n .. ".name-" .. m`) in lua/*.lua. One signal name is
+              accepted by name (ADR-0102 section 3, `spec.ready`) until the owner rules.
   delivery    a key or a name the engine stores for the delivery chain contains one of those words: the key (first
               argument) of each activity, record, child-group, interaction, receive or signal call and each child
               group name in plugins/centurion/delivery/**/main.lua and lua/delivery.lua, their `*_ACTIVITY`, `*_BUNDLE`,
@@ -137,10 +138,17 @@ def strip_lua_comment(line: str) -> str:
     return line
 
 
+# ADR-0102 section 3 names the signal a ready verdict travels in `spec.ready`: a registration that holds a boundary word,
+# accepted by name until the owner rules, as the two bundle names below are.
+ACCEPTED_SIGNAL_NAMES = ("spec.ready",)
+
+
 def check_vocabulary(root: Path) -> list[str]:
     findings = []
 
     def flag(rel: Path, number: int, value: str) -> None:
+        if value in ACCEPTED_SIGNAL_NAMES:
+            return
         for word in forbidden_in(value):
             findings.append(f"vocabulary\t{rel}:{number}\tthe registration \"{value}\" contains \"{word}\"")
 

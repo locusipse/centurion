@@ -58,6 +58,8 @@
 -- `workspace_unavailable`: "No worktree yet" is shown only while nothing was committed.
 -- When the worktree holds more, or a longer path, the run ends with `too_many_paths` or `path_not_listable` instead of asking
 -- a gate that hides some, and the branch stays as it is.
+-- Before each spec gate it drains ready verdicts (wf.ready, ADR-0102 section 3): a verdict on the current version asks the gate
+-- without `revise` and names the verdict; a verdict on another version is logged and ignored. Ready never answers the gate.
 -- The spec gate's loop (ADR-0092 section 7): `revise` wakes the conductor, which reads the batch the answer names from Centurion's
 -- store (wf.spec_batch), validates it against the current version and this gate (delivery.validate_batch), and asks the gate
 -- again, at most delivery.MAX_REASKS times in a row, when the batch is not there or does not fit (`batch_missing`,
@@ -690,11 +692,24 @@ local function spec_gate(spec)
   local revisions = 0
   local failures = 0
   local note = nil
+  local ready = nil -- the last ready verdict on the current version (ADR-0102 section 3)
   while true do
+    -- Ready verdicts sent since the gate was last asked: one on the current version closes it to revisions; one on another
+    -- version is history. The verdict's actor is in Centurion's store, which this drain does not read.
+    for _, verdict in ipairs(wf.ready()) do
+      if version ~= nil and verdict.blob == version.blob then
+        ready = verdict
+      else
+        wf.log("ready: verdict " .. verdict.verdict_id .. " names version " .. verdict.blob .. ", not the current one; ignored")
+      end
+    end
     -- The option is offered while revisions are left and the snapshot is whole: a revision is checked against the snapshots
     -- either side of it, and a cut snapshot cannot show that only the spec changed.
     local why_not = nil
-    if version ~= nil and revisions < input.max_revisions and (snapshot == nil or snapshot.truncated) then
+    if ready ~= nil and version ~= nil and ready.blob == version.blob then
+      why_not = "Version " .. version.revision .. " was marked ready (verdict " .. ready.verdict_id .. "; who marked it: " ..
+        "centurion annotate history " .. version.run_id .. "): no revision is offered; approve or reject."
+    elseif version ~= nil and revisions < input.max_revisions and (snapshot == nil or snapshot.truncated) then
       why_not = "No revision is offered: the worktree snapshot is cut at its limits, so a revision could not be checked."
     end
     local offer = version ~= nil and revisions < input.max_revisions and why_not == nil

@@ -31,12 +31,14 @@ module;
 module centurion.cmd.centurion.application;
 
 import std;
+import centurion.daemon;
 import centurion.engine.cli;
 import centurion.engine.commands;
+import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.engine.wire;
 import centurion.store;
 
 namespace centurion::cmd::centurion {
@@ -919,6 +921,122 @@ auto open_access(engine::commands::context& invocation) -> result<std::unique_pt
   return std::move(*from);
 }
 
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// The send, through `centurion.spec.send`.
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// What `centurion.spec.send` did.
+struct sent_batch {
+  bool        created_{};  // The batch was written by this send.
+  bool        replayed_{}; // The engine replayed the answer under the request key.
+  bool        achieved_{}; // The same answer was already committed: an earlier attempt of this send.
+  bool        released_{}; // The run is runnable.
+  std::string run_id_;     // The run that asked the gate.
+};
+
+// Why a send did not go through.
+struct send_failure {
+  std::string code_;    // The refusal's reason, when the operation gave one.
+  std::string message_; // For people.
+  exit_code   exit_{exit_code::failure};
+  bool        settled_{};  // The engine refused the answer because the gate was settled otherwise.
+  bool        reported_{}; // Already printed (the daemon route prints its own refusal).
+};
+
+// The reason a refusal names in its details, or empty.
+auto reason_of(engine::wire::failure const& failure) -> std::string {
+  auto details = json::document::parse(failure.details_json_);
+  if (!details) {
+    return {};
+  }
+  return details->root().at_key("reason").and_then([](json::value item) { return item.get<std::string>(); }).value_or("");
+}
+
+auto sent_from(std::string_view result_json) -> std::expected<sent_batch, send_failure> {
+  auto document = json::document::parse(result_json);
+  if (!document) {
+    return std::unexpected(send_failure{.code_ = "failure", .message_ = "the send's result is not JSON"});
+  }
+  auto const root = document->root();
+  auto const flag = [&](std::string_view key) {
+    return root.at_key(key).and_then([](json::value item) { return item.get<bool>(); }).value_or(false);
+  };
+  return sent_batch{.created_ = flag("created"),
+                    .replayed_ =
+                        root.at_key("outcome").and_then([](json::value item) { return item.get<std::string>(); }).value_or("") ==
+                        "replayed",
+                    .achieved_ = flag("achieved"),
+                    .released_ = flag("released"),
+                    .run_id_   = string_of(root, "run_id").value_or("")};
+}
+
+// Sends @p batch through `centurion.spec.send` as the invocation's principal: the daemon's operation when one serves the
+// database, else the same handler in this process.
+auto send_through_operation(engine::cli::arguments const& args, engine::commands::context& invocation, run_access& access,
+                            std::string_view run, spec_gate_found const& gate, store::spec_batch const& batch,
+                            std::string_view request_key) -> std::expected<sent_batch, send_failure> {
+  auto request = json::writer{};
+  request.begin_object().key("run_id").value(run).key("conductor_run_id").value(std::string_view{gate.run_id_});
+  request.key("blob").value(std::string_view{batch.blob_}).key("comments").begin_array();
+  for (auto const& item : batch.comments_) {
+    request.begin_object().key("id").value(std::string_view{item.id_}).key("kind").value(std::string_view{item.kind_});
+    request.key("lines").begin_object().key("start").value(item.first_line_).key("end").value(item.last_line_).end_object();
+    request.key("quote").value(std::string_view{item.quote_}).key("text").value(std::string_view{item.text_});
+    if (item.replacement_) {
+      request.key("replacement").value(std::string_view{*item.replacement_});
+    }
+    if (item.requirement_id_) {
+      request.key("requirement_id").value(std::string_view{*item.requirement_id_});
+    }
+    request.end_object();
+  }
+  request.end_array().key("request_key").value(request_key).end_object();
+  auto const args_json = request.finish();
+  if (!args_json) {
+    return std::unexpected(send_failure{.code_ = "invalid_batch", .message_ = "the batch cannot be encoded"});
+  }
+
+  auto const local = args.flag("local");
+  if (auto refused = engine::commands::handlers::refuse_local(invocation, local)) {
+    return std::unexpected(send_failure{.code_ = {}, .message_ = {}, .exit_ = *refused, .settled_ = false, .reported_ = true});
+  }
+  if (engine::commands::handlers::through_daemon(invocation, local)) {
+    auto through = engine::commands::handlers::mutate_through_daemon(invocation, daemon::spec_send_operation, *args_json);
+    if (!through) {
+      return std::unexpected(
+          send_failure{.code_ = {}, .message_ = {}, .exit_ = through.error(), .settled_ = false, .reported_ = true});
+    }
+    if (*through) {
+      return sent_from(**through);
+    }
+    // Under `join` the daemon went away: go ahead in this process, as the engine's commands do.
+  }
+  // The store first: its identity check refuses a store that belongs to another engine database before anything is answered.
+  auto writer = open_store_writer(invocation.options_.database_.path_);
+  if (!writer) {
+    auto const cause = store_refusal(writer.error());
+    return std::unexpected(send_failure{.code_ = cause.code_, .message_ = cause.message_, .exit_ = cause.exit_});
+  }
+  auto on = local_engine(invocation, access);
+  if (!on) {
+    return std::unexpected(send_failure{.code_ = "failure", .message_ = std::move(on.error())});
+  }
+  auto done = daemon::write_operation(*writer, invocation.principal_, **on, daemon::spec_send_operation, *args_json);
+  if (!done) {
+    auto const reason = reason_of(done.error());
+    // A conflict the engine raised settles nothing of this send's own: the gate was answered otherwise. The operation's own
+    // conflicts (a request key used before, a version closed or superseded) carry their reason.
+    auto const settled = done.error().code_ == engine::wire::status::conflict && reason.empty();
+    return std::unexpected(
+        send_failure{.code_     = reason,
+                     .message_  = std::move(done.error().message_),
+                     .exit_     = done.error().code_ == engine::wire::status::invalid ? exit_code::usage : exit_code::failure,
+                     .settled_  = settled,
+                     .reported_ = false});
+  }
+  return sent_from(*done);
+}
+
 } // namespace
 
 /// @cond implementation
@@ -1338,44 +1456,12 @@ auto annotate_send(engine::cli::arguments const& args, engine::commands::context
     return fail(invocation, saved.error());
   }
 
-  // The batch first, in the store, committed before the gate is answered: the answer carries only its id. A rerun writes the same
-  // batch again, which the store takes as a no-op.
-  auto writer = open_store_writer(invocation.options_.database_.path_);
-  if (!writer) {
-    return fail(invocation, store_refusal(writer.error()));
-  }
-  auto stored = store::put_spec_batch(*writer, run, gate->run_id_, *made);
-  if (!stored) {
-    return fail(invocation, store_refusal(stored.error()));
-  }
-  // Then the answer attempt, in the store as `gate approve|reject` records one (ADR-0094 section 4): the decision `revise` by
-  // the principal, under the identifier the record of the send holds.
-  auto const attempt = store::put_gate_answer(*writer, run, gate->run_id_, gate->key_,
-                                              store::gate_answer{.answer_id_      = answer_id,
-                                                                 .interaction_id_ = gate->id_,
-                                                                 .decision_       = std::string{revise_decision},
-                                                                 .reason_         = {},
-                                                                 .by_principal_   = invocation.principal_});
-  if (!attempt) {
-    return fail(invocation, store_refusal(attempt.error()));
-  }
-
-  // Then the gate, by interaction id, under a key of the batch: a rerun replays it. The engine's answer is control data only:
-  // the decision and the ids of the batch and of the stored attempt.
-  auto answer = json::writer{};
-  answer.begin_object()
-      .key("decision")
-      .value(revise_decision)
-      .key("batch")
-      .value(std::string_view{made->batch_id_})
-      .key("interaction_id")
-      .value(std::string_view{gate->id_})
-      .key("answer_id")
-      .value(std::string_view{answer_id})
-      .end_object();
-  auto settled = (*from)->answer(gate->id_, answer.finish().value_or("{}"), request_key);
-  if (!settled) {
-    if (settled.error().settled_) {
+  // The batch, its revise attempt and the answer are `centurion.spec.send` (ADR-0102 section 1): through the daemon when one
+  // serves the database, else, or with --local, the same handler in this process, which answers through this command's run
+  // access. The operation finds the gate and checks the version again, under the request key of the batch, so a rerun replays.
+  auto sent = send_through_operation(args, invocation, **from, run, *gate, *made, request_key);
+  if (!sent) {
+    if (sent.error().settled_) {
       // Another answer settled the gate after the batch was stored (the engine refuses ours as a conflict, or as an illegal state
       // when the gate expired or was cancelled), so the revise took no effect: the batch is a row the run never reads. The drafts
       // stay for a later gate, and the record of the send goes, so a rerun does not report the batch as acted on.
@@ -1388,11 +1474,25 @@ auto annotate_send(engine::cli::arguments const& args, engine::commands::context
                           std::format("gate {} was settled, expired or cancelled, or its run cannot take an answer now, so "
                                       "batch {} was stored but its revise answer took no effect; the drafts are "
                                       "kept: {}",
-                                      gate->id_, made->batch_id_, settled.error().message_)));
+                                      gate->id_, made->batch_id_, sent.error().message_)));
+    }
+    if (sent.error().reported_) {
+      return sent.error().exit_;
+    }
+    if (!sent.error().code_.empty()) {
+      // The operation refused the send before it wrote anything (the version is closed or superseded, the grant is missing, the
+      // request key was used for another batch): the drafts stay, and so does nothing of a send.
+      file->sending_.reset();
+      if (auto saved = save_drafts(*path, *file); !saved) {
+        return fail(invocation, saved.error());
+      }
+      return fail(invocation,
+                  refusal(sent.error().code_, std::format("{}; nothing was sent, the drafts are kept", sent.error().message_),
+                          sent.error().exit_));
     }
     return fail(invocation,
-                refusal("failure", std::format("the batch was stored but the gate was not answered (rerun the command): {}",
-                                               settled.error().message_)));
+                refusal("failure", std::format("the gate was not answered (rerun the command): {}", sent.error().message_),
+                        sent.error().exit_));
   }
   // An answer the engine reports as achieved and not replayed was already committed identically: it is this command's own
   // revise answer, from an earlier attempt, so the revise took effect and the send is done.
@@ -1418,23 +1518,101 @@ auto annotate_send(engine::cli::arguments const& args, engine::commands::context
         .key("store")
         .value(where->string())
         .key("created")
-        .value(stored->created_)
+        .value(sent->created_)
         .key("answer_replayed")
-        .value(settled->replayed_)
+        .value(sent->replayed_)
         .key("answer_achieved")
-        .value(settled->achieved_ && !settled->replayed_)
+        .value(sent->achieved_ && !sent->replayed_)
         .key("released")
-        .value(settled->released_)
+        .value(sent->released_)
         .end_object();
     invocation.out_ << out.finish().value_or("{}") << '\n';
     return exit_code::ok;
   }
   invocation.out_ << std::format("batch {}  {} comments  stored in {}{}  gate {} answered{}{}\n", made->batch_id_, count,
-                                 display(where->string()), stored->created_ ? "" : " (already stored)", gate->key_,
-                                 settled->replayed_   ? " (replayed)"
-                                 : settled->achieved_ ? " (already answered)"
-                                                      : "",
-                                 settled->released_ ? std::format("  run {} is runnable", settled->run_id_) : std::string{});
+                                 display(where->string()), sent->created_ ? "" : " (already stored)", gate->key_,
+                                 sent->replayed_   ? " (replayed)"
+                                 : sent->achieved_ ? " (already answered)"
+                                                   : "",
+                                 sent->released_ ? std::format("  run {} is runnable", sent->run_id_) : std::string{});
+  return exit_code::ok;
+}
+
+auto spec_ready(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
+  auto const run       = *args.value("run");
+  auto const conductor = args.value("conductor");
+  // The version marked ready is the latest the store holds for the conductor: the one a person has read.
+  auto latest = latest_version(invocation, run, conductor ? std::optional<std::string_view>{*conductor} : std::nullopt);
+  if (!latest) {
+    return fail(invocation, latest.error());
+  }
+  auto request = json::writer{};
+  request.begin_object().key("run_id").value(run).key("conductor_run_id").value(std::string_view{latest->conductor_run_id_});
+  request.key("blob").value(std::string_view{latest->content_.blob_});
+  auto const key = args.value("key");
+  request.key("request_key").value(key ? *key : std::format("ready-{}", engine::crypto::uuid_v7_source{}())).end_object();
+  auto const args_json = request.finish();
+  if (!args_json) {
+    return fail(invocation, usage_refusal("the request cannot be encoded"));
+  }
+  auto       result = std::string{};
+  auto const local  = args.flag("local");
+  if (auto refused = engine::commands::handlers::refuse_local(invocation, local)) {
+    return *refused;
+  }
+  auto through = std::optional<std::string>{};
+  if (engine::commands::handlers::through_daemon(invocation, local)) {
+    auto sent = engine::commands::handlers::mutate_through_daemon(invocation, daemon::spec_ready_operation, *args_json);
+    if (!sent) {
+      return sent.error();
+    }
+    through = std::move(*sent);
+  }
+  if (through) {
+    result = std::move(*through);
+  } else {
+    auto writer = open_store_writer(invocation.options_.database_.path_);
+    if (!writer) {
+      return fail(invocation, store_refusal(writer.error()));
+    }
+    auto from = open_access(invocation);
+    if (!from) {
+      return fail(invocation, from.error());
+    }
+    auto on = local_engine(invocation, **from);
+    if (!on) {
+      return fail(invocation, refusal("failure", std::move(on.error())));
+    }
+    auto done = daemon::write_operation(*writer, invocation.principal_, **on, daemon::spec_ready_operation, *args_json);
+    if (!done) {
+      auto reason = reason_of(done.error());
+      return fail(invocation,
+                  refusal(reason.empty() ? std::string{engine::wire::to_string(done.error().code_)} : reason,
+                          std::move(done.error().message_),
+                          done.error().code_ == engine::wire::status::invalid ? exit_code::usage : exit_code::failure));
+    }
+    result = std::move(*done);
+  }
+  if (invocation.json_) {
+    invocation.out_ << result << '\n';
+    return exit_code::ok;
+  }
+  auto document = json::document::parse(result);
+  if (!document) {
+    return fail(invocation, refusal("failure", "the result is not JSON"));
+  }
+  auto const root     = document->root();
+  auto const text     = [&](std::string_view name) { return string_of(root, name).value_or(""); };
+  auto const revision = integer_of(root, "revision").value_or(0);
+  if (text("outcome") == "superseded") {
+    invocation.out_ << std::format("verdict {}  version {} ({})  superseded: recorded, nothing sent\n", text("verdict_id"),
+                                   revision, text("blob").substr(0, 12));
+    return exit_code::ok;
+  }
+  invocation.out_ << std::format("verdict {}  version {} ({})  ready: conductor {} signalled ({}); the spec gate still waits "
+                                 "for approve or reject\n",
+                                 text("verdict_id"), revision, text("blob").substr(0, 12), display(text("conductor_run_id")),
+                                 text("signal_outcome"));
   return exit_code::ok;
 }
 

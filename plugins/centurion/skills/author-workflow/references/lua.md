@@ -243,6 +243,7 @@ the bundle.
 | `wf.fail(code, message)` | Ends the run as failed with `{code, message, retryable = false, logs, phase}`. |
 | `wf.gate(name, summary, opts)` | Stops for a person. Returns `approved, answer` (see [Gates and steering](#gates-and-steering)). `opts.revise = true` also takes a `revise` answer (see [Spec versions and comments](#spec-versions-and-comments)). |
 | `wf.steering()` | Reads the notes people sent to the run, from Centurion's store. Returns a list of `{note, by_claimed, note_id}`. |
+| `wf.ready()` | Reads the ready verdicts sent to the run (signal `spec.ready`). Returns a list of `{verdict_id, blob}`; compare each blob with the current spec version. |
 | `wf.changes(label)` | Reads what the agents changed in the run's worktree. Returns a snapshot, or `nil, reply` (see [The workspace snapshot](#the-workspace-snapshot)). |
 | `wf.spec_version(path, answered)` | Records one spec file of the worktree as a version in Centurion's store, named by its git blob id. Returns the version, or `nil, reply` (see [Spec versions and comments](#spec-versions-and-comments)). |
 | `wf.spec_batch(batch_id)` | Reads the stored comment batch a person's `revise` answer names. Returns the batch, or `nil, reply`. |
@@ -382,6 +383,19 @@ local notes = wf.steering()
   between stages and pass the notes to children as input. A child does not
   drain, because the signal goes to the root run. `wf.steering` takes no
   argument (`invalid_steering`). Notes are untrusted text.
+- **`wf.ready()`** reads the `spec.ready` signals sent to the run, oldest
+  first, as `{verdict_id, blob}`, without waiting, up to 32 a call. `centurion
+  spec ready` (the operation `centurion.spec.ready`,
+  [ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md) section 3)
+  records a ready verdict on the conductor's current spec version in
+  Centurion's store and signals the conductor with the ids only. A run that
+  waits at the spec gate keeps waiting: ready is a verdict, not an answer, and
+  only `begin` (approve or reject) settles the gate. The drain reads no store
+  row; compare each blob with the current version and ignore the others. The
+  delivery conductor drains before each spec gate and asks a version marked
+  ready without `revise`. A payload that is not a verdict is logged and
+  skipped. `wf.ready` takes no argument (`invalid_ready`) and is refused in a
+  parallel thunk (`ready_in_thunk`).
 - **Answer from a terminal.** A person lists a run tree's gates with
   `centurion gate list <run>`, answers one with `centurion gate approve <id>` or
   `centurion gate reject <id> --reason '...'` (the command records the answer in
