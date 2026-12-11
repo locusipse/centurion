@@ -109,8 +109,12 @@ Register every new README or spec in this table or from a linked document.
   activity registry and runtime options `centurion` and `centuriond` share,
   their global defaults (the daemon `--daemon auto` starts is `centuriond`,
   with a five-minute cooldown), and `serve`, `serve status` and `serve stop`.
-  `serve` migrates the store before it takes the daemon lock, and withholds
-  `interaction.answer` and `run.signal` from socket callers (engine ADR-0099).
+  `serve` takes the start lock (`<database>.centuriond.lock`, held until it
+  exits) first, so a second `centuriond` for the database, starting or
+  serving, exits at once with `conflict` (engine ADR-0026's losers of a start
+  race); it then migrates the store before it takes the daemon lock, and
+  withholds `interaction.answer` and `run.signal` from socket callers (engine
+  ADR-0099).
   `actors.cpp` holds Centurion's first operations: `centurion.actor.grants`
   and `centurion.actor.list` (reads) and `centurion.actor.add`, `.grant` and
   `.revoke` (mutations, which only a person holding `manage` may make); each

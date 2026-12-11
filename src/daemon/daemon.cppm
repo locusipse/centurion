@@ -460,10 +460,12 @@ auto log_write(std::string_view operation, std::string_view result_json) -> void
 /// @return The options.
 export [[nodiscard]] auto serve_options(std::filesystem::path const& database) -> engine::transport::serve_options;
 
-/// Adds `serve`, `serve status` and `serve stop` over @p base. `serve` migrates Centurion's store, then takes the daemon
-/// lock, recovers, and serves `serve_options` until interrupted, stopped with `daemon.stop`, or idle for `--idle-exit`
-/// (engine ADR-0026). A store it cannot migrate (written by a newer Centurion, or of another engine database) exits 2
-/// before the lock is taken. `serve status` and `serve stop` reach the daemon that serves the database, as the engine's do.
+/// Adds `serve`, `serve status` and `serve stop` over @p base. `serve` takes the start lock (`<database>.centuriond.lock`,
+/// held until it exits; another `centuriond` starting or serving the database makes it exit 1 with `conflict` at once),
+/// migrates Centurion's store, then takes the daemon lock, recovers, and serves `serve_options` until interrupted, stopped
+/// with `daemon.stop`, or idle for `--idle-exit` (engine ADR-0026). A store it cannot migrate (written by a newer Centurion,
+/// or of another engine database) exits 2 before the daemon lock is taken. `serve status` and `serve stop` reach the daemon that
+/// serves the database, as the engine's do.
 /// @param application The application; declare the global options first, with @p defaults.
 /// @param base The composition every invocation starts from.
 /// @param defaults The binary's defaults (`global_defaults`).

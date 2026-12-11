@@ -105,7 +105,8 @@ public:
   }
   /// Stops every daemon that serves the database with `serve stop`, until none has served it for a second. Under load the
   /// client may launch a second `centuriond` while the first is still starting (it retries after 500 ms, and `centuriond`
-  /// migrates the store before it takes the lock); that one can take the lock only after the first stops.
+  /// migrates the store before it takes the daemon lock); the start lock makes that one exit at once, so one round is
+  /// expected, and the rounds only bound a regression.
   /// @return Whether every `serve stop` exited 0 and no daemon serves the database.
   [[nodiscard]] auto stop_all() const -> bool {
     auto stopped = true;
@@ -302,8 +303,10 @@ TEST_CASE("concurrent actor commands with no daemon start exactly one centuriond
   auto       log    = std::ifstream{engine::client::daemon_log(here.database())};
   auto const logged = std::string{std::istreambuf_iterator<char>{log}, std::istreambuf_iterator<char>{}};
   INFO(logged);
-  auto serving = 0;
-  for (auto at = logged.find("serving "); at != std::string::npos; at = logged.find("serving ", at + 1)) {
+  // Each daemon that served wrote `serving <db> on <socket>`; one that exited at once names no socket.
+  auto const announcement = std::format("serving {} on ", here.database().string());
+  auto       serving      = 0;
+  for (auto at = logged.find(announcement); at != std::string::npos; at = logged.find(announcement, at + 1)) {
     ++serving;
   }
   CHECK(serving == 1);

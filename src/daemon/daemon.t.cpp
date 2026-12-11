@@ -1,11 +1,14 @@
-// `centuriond`'s composition (ADR-0100): its defaults, its command line, and `serve` in this process: it migrates the store
-// before it takes the lock, refuses a store it may not use before it serves, withholds the direct answer and signal, retires
-// when idle, and `serve status` and `serve stop` reach it. And the workspace watch over the socket (ADR-0103 section 5).
+// `centuriond`'s composition (ADR-0100): its defaults, its command line, and `serve` in this process: it takes the start lock
+// first, migrates the store before it takes the daemon lock, refuses a store it may not use before it serves, withholds the
+// direct answer and signal, retires when idle, and `serve status` and `serve stop` reach it. And the workspace watch over
+// the socket (ADR-0103 section 5).
 #include <catch2/catch_test_macros.hpp>
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sqlite3.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -271,6 +274,28 @@ TEST_CASE("serve migrates the store before it takes the lock", "[daemon][store]"
   CHECK(refused.err_.contains("conflict"));
   // Another process holds the lock, yet the store is current: the migration came first.
   CHECK(versions_applied(here.store_file()) == all_migrations());
+}
+
+TEST_CASE("serve exits at once while another centuriond holds the start lock, before it touches the store", "[daemon][store]") {
+  space const here;
+  // What a centuriond that is still starting holds: the start lock, before the store migration and the daemon lock.
+  auto const lock_file  = fs::path{here.database().string() + ".centuriond.lock"};
+  auto const descriptor = ::open(lock_file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  REQUIRE(descriptor >= 0);
+  REQUIRE(::flock(descriptor, LOCK_EX | LOCK_NB) == 0);
+  auto const refused = run_daemon(here.database(), {"serve", "--idle-exit", "0"});
+  ::close(descriptor);
+  INFO(refused.err_);
+  CHECK(refused.code_ == 1);
+  CHECK(refused.err_.contains("conflict: another centuriond is starting or serving"));
+  CHECK_FALSE(fs::exists(here.store_file()));
+  CHECK_FALSE(engine::transport::served_by(here.database()).has_value());
+
+  // Released, as it is when that centuriond exits, the next start serves.
+  auto const served = run_daemon(here.database(), {"serve", "--idle-exit", "0"});
+  INFO(served.err_);
+  CHECK(served.code_ == 0);
+  CHECK(served.err_.contains("retiring: idle"));
 }
 
 TEST_CASE("serve refuses a store of another engine database before it serves", "[daemon][store]") {
