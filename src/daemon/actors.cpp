@@ -411,6 +411,9 @@ auto operations(std::filesystem::path const& database) -> std::vector<engine::tr
   for (auto& each : write_operations(database)) {
     served.push_back(std::move(each));
   }
+  for (auto& each : workspace_operations(database)) {
+    served.push_back(std::move(each));
+  }
   return served;
 }
 

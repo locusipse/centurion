@@ -121,7 +121,15 @@ Register every new README or spec in this table or from a linked document.
   input or a scope) and under that actor's action grants, reaching the engine
   as the principal that owns its root. `compose` registers it and `serve`
   binds it to its runtime (`bind_review`); a process that bound none refuses
-  every call `review_unavailable`.
+  every call `review_unavailable`. `workspace.cpp` holds the workspace reads
+  of [ADR-0103](https://github.com/locusipse/products/blob/a6b962373dd388c2e8965ef057411792cf7c7eae/centurion/adrs/0103-the-live-workspace-on-centuriond.md),
+  `centurion.workspace.tree` and `centurion.workspace.file`: the run resolved
+  to its root as the caller, git's file set of the root's worktree (tracked,
+  and untracked but not ignored) through `workspace_changes::read_git`, a file
+  read only when its real path stays in the worktree and in that set, at most
+  1 MiB, and, at a spec version, the store's spec text, git at the joined
+  snapshot's base or head, the snapshot's hunk (`diff_only`), `not_recorded`
+  or `no_snapshot`. They write nothing.
 - `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
   `serve` is implied when its command line names no command.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command

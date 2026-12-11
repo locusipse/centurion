@@ -279,9 +279,60 @@ public:
 /// @return The binding, or an error when the capability is already bound, to this runtime or another.
 export [[nodiscard]] auto bind_review(engine::runtime::runtime& host) -> std::expected<review_binding, std::string>;
 
+/// The read that lists a run's workspace (ADR-0103 section 1): `{run_id, at?}` to its file set, live or at a spec version.
+export inline constexpr std::string_view workspace_tree_operation = "centurion.workspace.tree";
+/// The read that answers one file of a run's workspace (ADR-0103 section 1): `{run_id, path, at?}` to its contents and
+/// state.
+export inline constexpr std::string_view workspace_file_operation = "centurion.workspace.file";
+/// The largest file `centurion.workspace.file` answers: 1 MiB; a larger one is refused `too_large` (ADR-0103 section 3).
+export inline constexpr std::uint64_t workspace_max_file_bytes = 1'048'576;
+/// The most entries `centurion.workspace.tree` lists, in byte order, before it says `truncated` (ADR-0103 section 3).
+export inline constexpr std::size_t workspace_max_entries = 10'000;
+/// The most bytes of a path a workspace operation takes or lists; a longer listed one is cut (ADR-0103 section 3).
+export inline constexpr std::size_t workspace_max_path_bytes = 1'024;
+
+/// What a workspace read reaches, as the caller: the run tree it may see, Centurion's store and the worktrees.
+export struct workspace_reach {
+  /// The root run of a run the caller owns: `owned_run(run_id)`, then `owned_run` of its root (ADR-0103 section 2). A run
+  /// the caller does not own, or whose root it does not own, is `not_found`.
+  std::function<std::expected<std::string, engine::wire::failure>(std::string_view run_id)> root_of_;
+  /// Opens Centurion's store to read, only for a read at a spec version; none when the store does not exist yet.
+  std::function<std::expected<std::optional<store::database>, engine::wire::failure>()> open_store_;
+  /// The worktrees' root; empty: `CENTURION_WORKTREES`, else `$HOME/.local/state/centurion/worktrees` (ADR-0085 section 6).
+  std::filesystem::path worktrees_root_{};
+  /// Absolute `git`; empty: `/usr/bin/git`.
+  std::filesystem::path git_{};
+};
+
+/// Runs `centurion.workspace.tree` or `centurion.workspace.file` (ADR-0103 sections 1 to 4): the handler `centuriond`
+/// serves, on its read pool and on a read-only socket too. It writes nothing: no store row, no history event, no effect.
+///
+/// The run is resolved to its root through @p reach, whose worktree is `<worktrees root>/<root_run_id>`. Live, the file set
+/// is `git ls-files --cached --others --exclude-standard` in the worktree with the snapshot's hardened git: tracked files
+/// and untracked files that are not ignored, never `.git`. `tree` answers `{root_run_id, state, files, truncated}`, `state`
+/// `live` or `no_worktree`, each entry `{path, size, kind, tracked}` (`kind` `file`, `symlink` or `missing`; a path over
+/// 1,024 bytes cut and marked `path_truncated`). `file` refuses a path `invalid` (`path_refused`) when it is empty,
+/// absolute, over 1,024 bytes, holds a NUL or a `.` or `..` segment; answers `not_found` for a path outside the file set;
+/// refuses `outside_worktree` when its real path leaves the worktree, `target_refused` when that real path is under `.git`
+/// or not itself in the file set, `not_a_file` unless it opens with `O_NOFOLLOW` as a regular file, and `too_large` over
+/// 1 MiB; else answers `{path, state: "live", bytes, sha256, encoding, text?}`.
+///
+/// With `at = {revision, conductor_run_id?}` both answer as at that spec version (ADR-0103 section 4): the spec file from
+/// `spec_versions.text` (`exact`, source `spec_version`); other files from the latest snapshot under the root recorded at or
+/// before the version and git (`exact`, source `git`), else `diff_only` with the snapshot's hunk, `not_recorded` or
+/// `no_snapshot`. A version that is not recorded is `not_found`; `at` without a conductor where several recorded versions is
+/// `invalid` (`conductor_required`). Args are closed.
+/// @param reach The caller's reach.
+/// @param operation `workspace_tree_operation` or `workspace_file_operation`.
+/// @param args_json The args, a JSON object.
+/// @return The result JSON, or a failure with one of the protocol's codes.
+export [[nodiscard]] auto workspace_operation(workspace_reach const& reach, std::string_view operation,
+                                              std::string_view args_json) -> std::expected<std::string, engine::wire::failure>;
+
 /// The operations Centurion serves on its daemon (engine ADR-0098), beside the engine's: the actor operations
-/// (ADR-0101) and the write operations `centurion.gate.answer`, `centurion.steer`, `centurion.spec.send` and
-/// `centurion.spec.ready` (ADR-0102). Each opens Centurion's
+/// (ADR-0101), the write operations `centurion.gate.answer`, `centurion.steer`, `centurion.spec.send` and
+/// `centurion.spec.ready` (ADR-0102), and the workspace reads `centurion.workspace.tree` and `centurion.workspace.file`
+/// (ADR-0103). Each opens Centurion's
 /// store for @p database for the call: a read with a reader, which changes nothing; a mutation with a writer that never
 /// migrates, since `serve` migrated the store before it took the lock.
 /// @param database The engine database the daemon serves.
@@ -300,6 +351,12 @@ export [[nodiscard]] auto operations(std::filesystem::path const& database) -> s
 /// @param database The engine database the daemon serves.
 /// @return The operations.
 [[nodiscard]] auto write_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation>;
+
+/// The workspace reads of ADR-0103 that `operations` serves, over the consumer operation's context. Module-internal.
+/// @param database The engine database the daemon serves.
+/// @return The operations.
+[[nodiscard]] auto workspace_operations(std::filesystem::path const& database)
+    -> std::vector<engine::transport::consumer_operation>;
 
 /// The server options a Centurion daemon serves with before the command line's own: `interaction.answer` and
 /// `run.signal` withheld from every socket caller (engine ADR-0099), Centurion's `operations` for @p database, and

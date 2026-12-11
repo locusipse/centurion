@@ -164,4 +164,24 @@ export [[nodiscard]] auto branch_exists(request const& where, std::string_view b
 /// @return The blob id, or nothing when the worktree is not a work tree of the repository or git fails.
 export [[nodiscard]] auto blob_id(request const& where, std::string_view bytes) -> std::optional<std::string>;
 
+/// What one read-only git command printed.
+export struct git_output {
+  int         code_{};     ///< Its exit status.
+  std::string out_;        ///< Its standard output, at most the limit asked for.
+  bool        cut_{false}; ///< It wrote more than the limit; the rest was dropped and git was stopped.
+};
+
+/// Runs one read-only git command in @p where's worktree, with the explicit environment and settings of the snapshot: a
+/// private empty HOME, no global or system configuration or attributes, the user's excludes off, hooks, the file-system
+/// monitor, the untracked cache and external diff off, and no optional locks. The worktree's own ignore rules apply. The
+/// caller passes the command and its arguments (such as `ls-files`, `ls-tree`, `cat-file` or a `diff` with
+/// `--no-ext-diff --no-textconv`); nothing here checks out, adds or diffs against the worktree, so no filter driver runs
+/// (ADR-0103 section 3). It blocks until git ends, at @p where's token or deadline, or after 60 s. It never throws.
+/// @param where The worktree (its real path), the git and the bounds; the repository is not used.
+/// @param arguments The command and its arguments, after git's global options.
+/// @param limit The most bytes of standard output kept.
+/// @return What git printed and its status, or nothing when it could not run or was stopped.
+export [[nodiscard]] auto read_git(request const& where, std::vector<std::string> arguments, std::size_t limit)
+    -> std::optional<git_output>;
+
 } // namespace centurion::host::workspace_changes
