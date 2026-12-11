@@ -6,6 +6,7 @@ centurion_add_executable(centurion
   INTERFACES application.cppm
   SOURCES annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp delivery_show.cpp delivery_start.cpp gates.cpp plan.cpp store_access.cpp terminal.cpp watch.cpp workspace.cpp
   DEPS
+    centurion::daemon
     centurion::host
     centurion::process
     centurion::store

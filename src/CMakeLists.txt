@@ -9,4 +9,8 @@ add_subdirectory(process)
 
 add_subdirectory(store)
 
+add_subdirectory(daemon)
+
 add_subdirectory(cmds/centurion)
+
+add_subdirectory(cmds/centuriond)

@@ -1,0 +1,31 @@
+# `centuriond`'s composition (ADR-0100): the engine's daemon over Centurion's activities, with Centurion's store migrated
+# before the daemon lock and `interaction.answer` and `run.signal` withheld from socket callers (engine ADR-0099). The
+# `centuriond` binary and the `centurion` binary's `serve` alias both serve through it.
+centurion_add_module(daemon
+  LAYER domain
+  DOMAIN daemon
+  INTERFACES daemon.cppm
+  SOURCES daemon.cpp
+  DEPS
+    centurion_engine::async
+    centurion_engine::cli
+    centurion_engine::commands
+    centurion_engine::extension
+    centurion_engine::runtime
+    centurion_engine::transport
+  PRIVATE_DEPS
+    centurion::host
+    centurion::process
+    centurion_engine::client
+    centurion_engine::json
+    centurion_engine::wire
+  TEST_DEPS
+    centurion::store
+    centurion_engine::client
+    centurion_engine::store_sqlite
+    centurion_engine::wire)
+
+target_compile_definitions(centurion_daemon PRIVATE CENTURION_VERSION="${PROJECT_VERSION}")
+if(TARGET centurion_daemon_tests)
+  target_compile_definitions(centurion_daemon_tests PRIVATE CENTURION_VERSION="${PROJECT_VERSION}")
+endif()

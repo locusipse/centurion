@@ -349,6 +349,10 @@ TEST_CASE("Colours does not schedule blue when red fails", "[centurion][commands
 TEST_CASE("the database defaults to centurion.db", "[centurion]") {
   CHECK(app::defaults.database_variable_ == "CENTURION_DATABASE");
   CHECK(app::defaults.database_file_ == "centurion.db");
+  // A daemon started on demand is centuriond, with the composition and server name `centurion serve` has (ADR-0100).
+  CHECK(app::defaults.daemon_command_.size() == 1);
+  CHECK(app::defaults.daemon_idle_exit_ == std::chrono::minutes{5});
+  CHECK(app::defaults.server_ == std::format("centurion {}", app::version()));
 }
 
 TEST_CASE("the terminal CLI lists and attaches to the local socket read-only", "[centurion][terminal]") {

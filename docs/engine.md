@@ -9,7 +9,7 @@ does. That is ADR-0058's recorded exception to the dependency convention, for
 the first-party engine only: the engine has no releases, and features Centurion
 needs land there first.
 
-**Pinned:** `908b180` (the engine's `main` after the daemon and telemetry work of P-80 and P-82). On top of the previous pin (`4b9669b`, calling run provenance in the capability context, ADR-0036), it brings `run.signal` on the daemon ([ADR-0097](https://github.com/locusipse/products/blob/acee410ca6a84dad98ed0fe72ada41f3044e9600/centurion/adrs/0097-run-signal-on-the-daemon.md)), consumer operations that run inside the daemon as the caller ([ADR-0098](https://github.com/locusipse/products/blob/acee410ca6a84dad98ed0fe72ada41f3044e9600/centurion/adrs/0098-consumer-operations-on-the-daemon.md)), `serve_options::direct_actions`, which withholds `interaction.answer` and `run.signal` from socket callers ([ADR-0099](https://github.com/locusipse/products/blob/acee410ca6a84dad98ed0fe72ada41f3044e9600/centurion/adrs/0099-a-daemon-may-withhold-direct-actions.md)), idle retirement, the `daemon.status`, `stop`, `hold` and `release` operations, a client that starts or joins a daemon on demand, and the `--daemon never|join|auto`, `--daemon-wait` and `serve status|stop` options of the command families ([docs/cli.md](https://github.com/locusipse/centurion-engine/blob/908b180e937a1233b47af77467ca4080db4bae3e/docs/cli.md)); and the engine's telemetry: a first-party OTLP/HTTP JSON exporter, run-lifecycle spans and metrics, and structured log records bridged to OTLP logs ([ADR-0104](https://github.com/locusipse/products/blob/30a4e96652b3aa9b704b5d0610332149b2bbfbb8/centurion/adrs/0104-telemetry-through-a-first-party-otlp-exporter.md)). `--daemon never` keeps the earlier in-process behaviour. Centurion does not use any of it yet: `centuriond` and its operations come next.
+**Pinned:** `908b180` (the engine's `main` after the daemon and telemetry work of P-80 and P-82). On top of the previous pin (`4b9669b`, calling run provenance in the capability context, ADR-0036), it brings `run.signal` on the daemon ([ADR-0097](https://github.com/locusipse/products/blob/acee410ca6a84dad98ed0fe72ada41f3044e9600/centurion/adrs/0097-run-signal-on-the-daemon.md)), consumer operations that run inside the daemon as the caller ([ADR-0098](https://github.com/locusipse/products/blob/acee410ca6a84dad98ed0fe72ada41f3044e9600/centurion/adrs/0098-consumer-operations-on-the-daemon.md)), `serve_options::direct_actions`, which withholds `interaction.answer` and `run.signal` from socket callers ([ADR-0099](https://github.com/locusipse/products/blob/acee410ca6a84dad98ed0fe72ada41f3044e9600/centurion/adrs/0099-a-daemon-may-withhold-direct-actions.md)), idle retirement, the `daemon.status`, `stop`, `hold` and `release` operations, a client that starts or joins a daemon on demand, and the `--daemon never|join|auto`, `--daemon-wait` and `serve status|stop` options of the command families ([docs/cli.md](https://github.com/locusipse/centurion-engine/blob/908b180e937a1233b47af77467ca4080db4bae3e/docs/cli.md)); and the engine's telemetry: a first-party OTLP/HTTP JSON exporter, run-lifecycle spans and metrics, and structured log records bridged to OTLP logs ([ADR-0104](https://github.com/locusipse/products/blob/30a4e96652b3aa9b704b5d0610332149b2bbfbb8/centurion/adrs/0104-telemetry-through-a-first-party-otlp-exporter.md)). `--daemon never` keeps the earlier in-process behaviour. `centuriond` ([ADR-0100](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0100-centuriond.md)) uses the transport's `serve_options::direct_actions` and `operations`, the idle retirement and the daemon operations; Centurion's own operations come next.
 Bump the pin in its own change, and say in the pull request what the bump
 brings.
 
@@ -69,8 +69,21 @@ party.
   runs a Lua bundle through an activity on that registry.
 - The `centurion` binary adds the engine's command families
   (`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
-  `run`, `interaction`, `serve`) over Centurion's runtime options, so they run
-  Centurion's activities, plus its own `version`. The database is
+  `definition`, `run`, `interaction`) over Centurion's runtime options, so they
+  run Centurion's activities, plus its own `version`. Its global defaults name
+  `centuriond` (or `$CENTURIOND`) as the daemon `--daemon auto` starts, with a
+  five-minute cooldown, and `centurion <version>` as the server it requires.
+- `centurion.daemon` is `centuriond`'s composition
+  ([ADR-0100](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0100-centuriond.md)): the
+  registry and runtime options both binaries open, and `serve`, `serve status`
+  and `serve stop`. `serve` migrates Centurion's store, then takes the engine's
+  `daemon_lock`, recovers and calls `transport::server::start` with
+  `direct_actions_ = false` and Centurion's consumer operations (none yet), so
+  `interaction.answer` and `run.signal` are not served to any socket caller.
+  The `centuriond` binary runs it, with `serve` implied when its command line
+  names no command (`centuriond --database X --idle-exit 5m`), and `centurion
+  serve` is the same composition in the foreground. The engine's own `serve`
+  family is not added: it has no way to pass those options. The database is
   `--database`, else `$CENTURION_DATABASE`, else `centurion.db`. The commands
   are documented once, in the engine's
   [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md).
