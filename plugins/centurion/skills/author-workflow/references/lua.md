@@ -625,6 +625,51 @@ end
   again with `delivery.render_answers` and `delivery.render_spec_change`. Put the comments in the child's prompt with
   `delivery.render_comments`, which quotes every line of them as data.
 
+### A reviewer workflow: `centurion.review@1`
+
+A workflow may comment on a spec, mark a version ready or answer a gate, as a
+reviewer, through the activity `centurion.review@1` over the capability
+`spec.review`
+([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)
+section 4, proposed). The manifest needs the grant `{"capability":
+"spec.review"}` with no limits; a grant with limits is refused when the run
+starts.
+
+```lua
+local body = workflow.activity("review-1", "centurion.review@1", json.encode({
+  op = "send", run_id = target, blob = version_blob,
+  comments = { { id = "c1", kind = "remark", lines = { start = 2, ["end"] = 2 }, quote = "Line two.", text = "Why?" } },
+}))
+local reply = json.decode(body)   -- the operation's result, or {error, reason, message}
+```
+
+- **Ops**, each with closed inputs: `send` (`run_id`, `conductor_run_id?`,
+  `blob`, `comments`: one batch, as `centurion annotate send`), `ready`
+  (`run_id`, `conductor_run_id?`, `blob`: a ready verdict, as `centurion spec
+  ready`) and `answer` (`target`, `gate?`, `decision` `approve` or `reject`,
+  `reason?`: a gate answer, as `centurion gate approve|reject`). Any other key,
+  `request_key` included, fails the call `review_input_refused`.
+- **The actor is the workflow**: the bundle of the calling run, which a person
+  must have added with `centurion actor add workflow NAME --bundle B`. What it
+  may do is that actor's action grants (`comment`, `ready`, `begin` for the
+  spec gate, `gate.answer` for the others), given with `centurion actor
+  grant`, never anything in a run's input. Without an actor the reply is
+  `{"error": "not_found", "reason": "actor_not_found"}`; without the grant,
+  `{"error": "invalid", "reason": "not_granted"}`. The store records the
+  workflow as the actor, and `centurion annotate history --json` shows its
+  batch as it shows a person's, with `actor_kind` `workflow` and `by_claimed`
+  the bundle.
+- **The run acted on** must be owned by the principal that owns the calling
+  run's root; another is `not_found`. Every other refusal is the operation's
+  (`no_revise_gate`, `stale_version`, `version_ready`, ...), in `reason`.
+- **Only an installed bundle** is a reviewer: a run whose code or grants a
+  script fixed fails `review_admission_refused`. The capability acts only in
+  a process that serves the database, such as `centuriond`; elsewhere the call
+  fails `review_unavailable`.
+- **A retry replays.** The request key derives from the activity and the call,
+  so a retried activity sends the same request, and the engine and the store
+  replay it.
+
 ## The delivery chain's module and stage bundles
 
 [`require("centurion.delivery")`](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)

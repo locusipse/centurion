@@ -119,6 +119,13 @@ class BoundaryTest(unittest.TestCase):
         found = self.check(lambda r: write(r, "src/host/extra_capability.cppm", text))
         self.assertIn('"tool"', found[0])
 
+    def test_the_daemons_capability_files_are_scanned(self):
+        text = 'export inline constexpr std::string_view review_capability_name = "comment.review";\n'
+        found = self.check(lambda r: write(r, "src/daemon/daemon.cppm", text))
+        self.assertIn('"comment"', found[0])
+        accepted = 'export inline constexpr std::string_view review_capability_name = "spec.review";\n'
+        self.assertEqual(self.check(lambda r: write(r, "src/daemon/daemon.cppm", accepted)), [])
+
     def test_signal_and_interaction_literals(self):
         workflow = WORKFLOW + 'local s = workflow.receive(key, "centurion.comment", { timeout_ms = 0 })\n'
         found = self.check(lambda r: write(r, "lua/workflow.lua", workflow))

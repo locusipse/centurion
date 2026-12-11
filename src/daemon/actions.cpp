@@ -143,17 +143,40 @@ auto flag(json::value object, std::string_view key) -> bool {
   return object.at_key(key).and_then([](json::value item) { return item.get<bool>(); }).value_or(false);
 }
 
-/// The person @p principal maps to; `not_found` when none does.
-auto caller_of(store::database& target, std::string_view principal) -> std::expected<store::actor, wire::failure> {
-  auto found = store::actor_for_principal(target, principal);
+/// The actor @p who is: the workflow its bundle maps to, else the person its principal maps to; `not_found` when none does.
+/// A workflow is never taken from a principal, and a person never from a bundle (ADR-0101 section 3).
+auto caller_of(store::database& target, write_caller const& who) -> std::expected<store::actor, wire::failure> {
+  auto found = who.bundle_ ? store::actor_for_bundle(target, *who.bundle_) : store::actor_for_principal(target, who.principal_);
   if (!found) {
     return store_refusal(found.error());
   }
   if (!*found) {
-    return refusal(wire::status::not_found, std::format("no actor maps from the principal {:?}", principal.substr(0, 64)),
+    return refusal(wire::status::not_found,
+                   who.bundle_
+                       ? std::format("no actor maps from the bundle {:?}", std::string_view{*who.bundle_}.substr(0, 64))
+                       : std::format("no actor maps from the principal {:?}", std::string_view{who.principal_}.substr(0, 64)),
                    "actor_not_found");
   }
   return std::move(**found);
+}
+
+/// What an operation's derived ids (an answer attempt's, a verdict's) are keyed by with the request key: a person's
+/// principal, as before workflows acted; a workflow's bundle, so a workflow's request never names a person's row.
+auto seed_of(write_caller const& who) -> std::string {
+  return who.bundle_ ? std::format("workflow {}", *who.bundle_) : who.principal_;
+}
+
+/// The principal an action record names: a person's; none for a workflow (ADR-0102 section 2).
+auto recorded_principal(write_caller const& who) -> std::optional<std::string> {
+  return who.bundle_ ? std::nullopt : std::optional{who.principal_};
+}
+
+/// The action record an earlier request of @p who wrote for one kind of row: by principal for a person, by actor for a
+/// workflow, whose records carry no principal.
+auto earlier_request(store::database& target, write_caller const& who, store::actor const& actor, std::string_view record,
+                     std::string_view key) -> std::expected<std::optional<store::action_record>, store::error> {
+  return who.bundle_ ? store::find_action_by_actor_request(target, actor.actor_id_, record, key)
+                     : store::find_action_by_request(target, who.principal_, record, key);
 }
 
 auto not_granted(store::actor const& who, std::string_view action) -> std::unexpected<wire::failure> {
@@ -401,7 +424,7 @@ auto answer_json(std::string_view decision, std::string_view interaction_id, std
   return json::writer{}.value(std::string_view{text}).finish().value_or("\"\"");
 }
 
-auto gate_answer(store::database& target, std::string_view principal, run_engine& on, std::string_view args_json)
+auto gate_answer(store::database& target, write_caller const& who, run_engine& on, std::string_view args_json)
     -> std::expected<std::string, wire::failure> {
   static constexpr auto allowed = std::array<std::string_view, 4>{"target", "gate", "decision", "reason"};
   auto                  args    = args_of(args_json, allowed);
@@ -440,7 +463,7 @@ auto gate_answer(store::database& target, std::string_view principal, run_engine
     return refusal(wire::status::invalid, std::format("reason is longer than {} bytes", store::max_reason_bytes));
   }
 
-  auto caller = caller_of(target, principal);
+  auto caller = caller_of(target, who);
   if (!caller) {
     return std::unexpected(std::move(caller.error()));
   }
@@ -449,12 +472,12 @@ auto gate_answer(store::database& target, std::string_view principal, run_engine
   if (!picked) {
     return std::unexpected(std::move(picked.error()));
   }
-  auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", principal, *key));
+  auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", seed_of(who), *key));
 
   // A retry addresses no pending gate: the record its first attempt wrote names the gate's root and the grant it took.
   auto earlier = std::optional<store::action_record>{};
   if (picked->retry_) {
-    auto found = store::find_action_by_request(target, principal, "gate_answer", *key);
+    auto found = earlier_request(target, who, *caller, "gate_answer", *key);
     if (!found) {
       return store_refusal(found.error());
     }
@@ -471,7 +494,7 @@ auto gate_answer(store::database& target, std::string_view principal, run_engine
   if (!picked->retry_) {
     root               = picked->root_;
     record_key         = store::gate_answer_record_key(picked->run_id_, picked->key_, answer_id);
-    auto const by      = std::string{principal};
+    auto const by      = who.principal_;
     auto       written = store::put_gate_answer(
         target, picked->root_, picked->run_id_, picked->key_,
         store::gate_answer{.answer_id_      = answer_id,
@@ -479,7 +502,8 @@ auto gate_answer(store::database& target, std::string_view principal, run_engine
                            .decision_       = *decision,
                            .reason_         = reason->value_or(""),
                            .by_principal_   = by},
-        store::action_attempt{.actor_id_ = caller->actor_id_, .action_ = grant, .principal_ = by, .request_key_ = *key});
+        store::action_attempt{
+            .actor_id_ = caller->actor_id_, .action_ = grant, .principal_ = recorded_principal(who), .request_key_ = *key});
     if (!written) {
       if (written.error().code() == store::error_code::record_conflict) {
         return refusal(wire::status::conflict, std::format("request key {} was already used with another answer", *key),
@@ -541,7 +565,7 @@ auto gate_answer(store::database& target, std::string_view principal, run_engine
   return finished(out);
 }
 
-auto steer(store::database& target, std::string_view principal, run_engine& on, std::string_view args_json)
+auto steer(store::database& target, write_caller const& who, run_engine& on, std::string_view args_json)
     -> std::expected<std::string, wire::failure> {
   static constexpr auto allowed = std::array<std::string_view, 2>{"run_id", "note"};
   auto                  args    = args_of(args_json, allowed);
@@ -564,7 +588,7 @@ auto steer(store::database& target, std::string_view principal, run_engine& on, 
     return refusal(wire::status::invalid, std::format("the note is longer than {} bytes", store::max_note_bytes));
   }
 
-  auto caller = caller_of(target, principal);
+  auto caller = caller_of(target, who);
   if (!caller) {
     return std::unexpected(std::move(caller.error()));
   }
@@ -584,12 +608,13 @@ auto steer(store::database& target, std::string_view principal, run_engine& on, 
   if (!root) {
     return std::unexpected(std::move(root.error()));
   }
-  auto const by      = std::string{principal};
+  auto const by      = who.principal_;
   auto       written = store::put_steering_note(
       target, *root,
       store::steering_note{
           .note_id_ = new_note_id(), .target_run_id_ = *run, .by_principal_ = by, .request_key_ = *key, .note_ = *note},
-      store::action_attempt{.actor_id_ = caller->actor_id_, .action_ = "steer", .principal_ = by, .request_key_ = *key});
+      store::action_attempt{
+          .actor_id_ = caller->actor_id_, .action_ = "steer", .principal_ = recorded_principal(who), .request_key_ = *key});
   if (!written) {
     if (written.error().code() == store::error_code::record_conflict) {
       return refusal(wire::status::conflict, std::format("request key {} was already used with another note", *key),
@@ -836,7 +861,7 @@ auto deliver_batch(store::database& target, std::string_view root, run_engine& o
 
 /// A retry whose gate is no longer pending: the batch the request stored names its gate and attempt, and the engine replays
 /// the answer under the same key, or refuses it.
-auto resend(store::database& target, std::string_view principal, run_engine& on, store::actor const& who,
+auto resend(store::database& target, write_caller const& caller, run_engine& on, store::actor const& who,
             store::action_record const& earlier, std::string_view blob, std::vector<store::spec_comment> const& comments,
             std::string_view key) -> std::expected<std::string, wire::failure> {
   auto history = store::spec_history(target, earlier.run_id_);
@@ -849,12 +874,12 @@ auto resend(store::database& target, std::string_view principal, run_engine& on,
         continue;
       }
       auto const& was  = stored.content_;
-      auto        same = send_batch(who, principal, was.gate_run_id_, was.gate_key_, was.spec_path_, blob, comments);
+      auto        same = send_batch(who, caller.principal_, was.gate_run_id_, was.gate_key_, was.spec_path_, blob, comments);
       if (!same || same->batch_id_ != was.batch_id_) {
         return refusal(wire::status::conflict, std::format("request key {} was already used with another batch", key),
                        "record_conflict");
       }
-      auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", principal, key));
+      auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", seed_of(caller), key));
       auto       attempt   = store::get_gate_answer(target, earlier.run_id_, was.gate_run_id_, was.gate_key_, answer_id);
       if (!attempt) {
         return store_refusal(attempt.error());
@@ -868,7 +893,7 @@ auto resend(store::database& target, std::string_view principal, run_engine& on,
   return refusal(wire::status::internal, std::format("request key {} has an action record and no batch", key));
 }
 
-auto spec_send(store::database& target, std::string_view principal, run_engine& on, std::string_view args_json)
+auto spec_send(store::database& target, write_caller const& who, run_engine& on, std::string_view args_json)
     -> std::expected<std::string, wire::failure> {
   static constexpr auto allowed = std::array<std::string_view, 4>{"run_id", "conductor_run_id", "blob", "comments"};
   auto                  args    = args_of(args_json, allowed);
@@ -914,7 +939,7 @@ auto spec_send(store::database& target, std::string_view principal, run_engine& 
     return refusal(wire::status::invalid, "a batch holds at least one comment", "invalid_batch");
   }
 
-  auto caller = caller_of(target, principal);
+  auto caller = caller_of(target, who);
   if (!caller) {
     return std::unexpected(std::move(caller.error()));
   }
@@ -936,12 +961,12 @@ auto spec_send(store::database& target, std::string_view principal, run_engine& 
   }
   if (gates->empty()) {
     // A retry of a send whose answer went through: the gate is no longer pending, and the request's record names the batch.
-    auto earlier = store::find_action_by_request(target, principal, "spec_batch", *key);
+    auto earlier = earlier_request(target, who, *caller, "spec_batch", *key);
     if (!earlier) {
       return store_refusal(earlier.error());
     }
     if (*earlier) {
-      return resend(target, principal, on, *caller, **earlier, *blob, comments, *key);
+      return resend(target, who, on, *caller, **earlier, *blob, comments, *key);
     }
     return refusal(wire::status::invalid,
                    std::format("run {} has no pending spec gate that takes comments; nothing was sent", *run), "no_revise_gate");
@@ -991,14 +1016,14 @@ auto spec_send(store::database& target, std::string_view principal, run_engine& 
                                store::to_string((*ready)->actor_kind_), (*ready)->actor_name_, (*ready)->content_.verdict_id_),
                    "version_ready");
   }
-  auto batch = send_batch(*caller, principal, gate.run_id_, gate.key_, latest.content_.path_, *blob, comments);
+  auto batch = send_batch(*caller, who.principal_, gate.run_id_, gate.key_, latest.content_.path_, *blob, comments);
   if (!batch) {
     return std::unexpected(std::move(batch.error()));
   }
 
   // The batch, its revise attempt and the action record in one transaction, then the answer as the caller with ids only.
-  auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", principal, *key));
-  auto const by        = std::string{principal};
+  auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", seed_of(who), *key));
+  auto const by        = who.principal_;
   auto       written   = store::put_spec_send(
       target, *root, gate.run_id_, *batch,
       store::gate_answer{.answer_id_      = answer_id,
@@ -1006,7 +1031,8 @@ auto spec_send(store::database& target, std::string_view principal, run_engine& 
                          .decision_       = std::string{revise_decision},
                          .reason_         = {},
                          .by_principal_   = by},
-      store::action_attempt{.actor_id_ = caller->actor_id_, .action_ = "comment", .principal_ = by, .request_key_ = *key});
+      store::action_attempt{
+          .actor_id_ = caller->actor_id_, .action_ = "comment", .principal_ = recorded_principal(who), .request_key_ = *key});
   if (!written) {
     switch (written.error().code()) {
     case store::error_code::record_conflict:
@@ -1021,7 +1047,7 @@ auto spec_send(store::database& target, std::string_view principal, run_engine& 
   return deliver_batch(target, *root, on, *batch, gate.interaction_, answer_id, *key, written->created_, *caller);
 }
 
-auto spec_ready(store::database& target, std::string_view principal, run_engine& on, std::string_view args_json)
+auto spec_ready(store::database& target, write_caller const& who, run_engine& on, std::string_view args_json)
     -> std::expected<std::string, wire::failure> {
   static constexpr auto allowed = std::array<std::string_view, 3>{"run_id", "conductor_run_id", "blob"};
   auto                  args    = args_of(args_json, allowed);
@@ -1048,7 +1074,7 @@ auto spec_ready(store::database& target, std::string_view principal, run_engine&
     return refusal(wire::status::invalid, "blob must be 40 or 64 lowercase hexadecimal digits");
   }
 
-  auto caller = caller_of(target, principal);
+  auto caller = caller_of(target, who);
   if (!caller) {
     return std::unexpected(std::move(caller.error()));
   }
@@ -1097,7 +1123,7 @@ auto spec_ready(store::database& target, std::string_view principal, run_engine&
                    std::format("conductor {} recorded no spec version {}", record.conductor_run_id_, *blob), "no_version");
   }
   auto const current    = record.versions_.back().content_.blob_ == *blob;
-  auto const verdict_id = engine::crypto::sha256_hex(std::format("{}\n{}", principal, *key));
+  auto const verdict_id = engine::crypto::sha256_hex(std::format("{}\n{}", seed_of(who), *key));
   auto const verdict    = store::spec_ready_verdict{
       .verdict_id_ = verdict_id, .conductor_run_id_ = record.conductor_run_id_, .revision_ = version->revision_, .blob_ = *blob};
   // A retry keeps the route its first attempt took: a verdict that was signalled is signalled again, which the engine replays.
@@ -1106,10 +1132,10 @@ auto spec_ready(store::database& target, std::string_view principal, run_engine&
     return store_refusal(earlier.error());
   }
   auto const signalled = *earlier ? (*earlier)->state_ != store::action_state::recorded : current;
-  auto const by        = std::string{principal};
   auto       written   = store::put_spec_ready(
       target, *root, verdict,
-      store::action_attempt{.actor_id_ = caller->actor_id_, .action_ = "ready", .principal_ = by, .request_key_ = *key},
+      store::action_attempt{
+          .actor_id_ = caller->actor_id_, .action_ = "ready", .principal_ = recorded_principal(who), .request_key_ = *key},
       signalled ? store::action_state::pending : store::action_state::recorded);
   if (!written) {
     if (written.error().code() == store::error_code::record_conflict) {
@@ -1365,17 +1391,23 @@ auto in_process_engine(engine::runtime::runtime& host, std::string principal) ->
 
 auto write_operation(store::database& target, std::string_view principal, run_engine& on, std::string_view operation,
                      std::string_view args_json) -> std::expected<std::string, engine::wire::failure> {
+  return write_operation(target, write_caller{.principal_ = std::string{principal}, .bundle_ = std::nullopt}, on, operation,
+                         args_json);
+}
+
+auto write_operation(store::database& target, write_caller const& who, run_engine& on, std::string_view operation,
+                     std::string_view args_json) -> std::expected<std::string, engine::wire::failure> {
   if (operation == gate_answer_operation) {
-    return gate_answer(target, principal, on, args_json);
+    return gate_answer(target, who, on, args_json);
   }
   if (operation == steer_operation) {
-    return steer(target, principal, on, args_json);
+    return steer(target, who, on, args_json);
   }
   if (operation == spec_send_operation) {
-    return spec_send(target, principal, on, args_json);
+    return spec_send(target, who, on, args_json);
   }
   if (operation == spec_ready_operation) {
-    return spec_ready(target, principal, on, args_json);
+    return spec_ready(target, who, on, args_json);
   }
   return refusal(wire::status::unsupported, std::format("no write operation {:?}", operation.substr(0, 64)));
 }

@@ -114,7 +114,14 @@ Register every new README or spec in this table or from a linked document.
   actor and grant check, the store row and its action record in one
   transaction, then the answer or the signal as the caller with ids only, over
   a `run_engine` that is the operation's context in `centuriond` and the
-  runtime with `--local`.
+  runtime with `--local`. `review.cpp` is the capability `spec.review` behind
+  the activity `centurion.review@1` (ADR-0102 section 4): a reviewer workflow
+  installed from a file runs `send`, `ready` and `answer` through the same
+  handlers, as the workflow actor its calling run's bundle maps to (never an
+  input or a scope) and under that actor's action grants, reaching the engine
+  as the principal that owns its root. `compose` registers it and `serve`
+  binds it to its runtime (`bind_review`); a process that bound none refuses
+  every call `review_unavailable`.
 - `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
   `serve` is implied when its command line names no command.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
@@ -156,12 +163,13 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   `scripts/check-boundary.py` fails when the store or its migrations name
   `ATTACH`, the engine's migrator or an engine table, when a registration the
   engine sees (an activity, capability, signal or interaction prompt in
-  `host.cpp`, the capability files or `lua/workflow.lua`, or an activity-key
+  `host.cpp`, the capability files of `src/host` and `src/daemon` or `lua/workflow.lua`, or an activity-key
   template in `lua/*.lua`) or a key or child group name in the delivery bundles
   (`plugins/centurion/delivery`, `lua/delivery.lua`) contains one of those
   words, or when `src/cmds` parses `[gate ` or reads a signal payload. Two
-  bundle names (ADR-0094 open point 10) and one signal name, `spec.ready`
-  (ADR-0102 section 3), are accepted by name until the owner rules. It runs
+  bundle names (ADR-0094 open point 10), one signal name, `spec.ready`
+  (ADR-0102 section 3), and one capability name, `spec.review` (ADR-0102
+  section 4), are accepted by name until the owner rules. It runs
   in `make test` as `centurion.docs.boundary`, with a self-test that plants each
   violation. A rejected gate's reason is the person's text and stays in the
   store: `wf.fail` and `wf.log` never copy it into the engine's run record.

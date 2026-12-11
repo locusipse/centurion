@@ -80,6 +80,25 @@ public:
       -> std::expected<std::string, wire::failure> {
     return daemon::write_operation(*store_, principal, on, operation, args);
   }
+
+  /// Adds the workflow actor @p name for bundle @p name with @p grants, given by `owner`.
+  auto add_workflow(std::string_view name, std::vector<std::string> const& grants) -> void {
+    auto added = store::add_actor(*store_, store::actor_kind::workflow, name, name);
+    REQUIRE(added.has_value());
+    auto owner = store::find_actor(*store_, store::actor_kind::person, "owner");
+    REQUIRE(owner.has_value());
+    REQUIRE(owner->has_value());
+    if (!grants.empty()) {
+      REQUIRE(store::grant_actions(*store_, added->first.actor_id_, grants, (**owner).actor_id_).has_value());
+    }
+  }
+
+  /// Runs @p operation as the workflow of bundle @p bundle, reaching the engine as `local`.
+  auto call_as_workflow(std::string_view bundle, daemon::run_engine& on, std::string_view operation, std::string_view args)
+      -> std::expected<std::string, wire::failure> {
+    return daemon::write_operation(*store_, daemon::write_caller{.principal_ = "local", .bundle_ = std::string{bundle}}, on,
+                                   operation, args);
+  }
 };
 
 struct answer_call {
@@ -664,4 +683,129 @@ TEST_CASE("a ready verdict whose signal failed is recorded failed and closes not
   auto sent = here.call("local", on, daemon::spec_send_operation, send_args(blob_v1, "s-1"));
   INFO((sent ? *sent : sent.error().message_));
   CHECK(sent.has_value());
+}
+
+// ---------------------------------------------------------------------------
+// Workflow actors (ADR-0102 section 4): the same handlers, with the actor the calling run's bundle maps to.
+
+namespace {
+
+auto workflow_id(bench& here, std::string_view name) -> std::string {
+  auto found = store::find_actor(*here.store_, store::actor_kind::workflow, name);
+  REQUIRE(found.has_value());
+  REQUIRE(found->has_value());
+  return (**found).actor_id_;
+}
+
+} // namespace
+
+TEST_CASE("a workflow sends a batch and marks ready under its own grants; the store names its kind and bundle",
+          "[daemon][actions][review]") {
+  bench here;
+  here.open_gate("spec", "phase-0.gate-1");
+  here.add_version(1, blob_v1);
+  here.add_workflow("reviewer", {"comment", "ready"});
+  fake_engine on;
+  on.pending_ = {{"i-1", std::string{root}, "question", "centurion gate phase-0.gate-1"}};
+
+  auto sent = here.call_as_workflow("reviewer", on, daemon::spec_send_operation, send_args(blob_v1, "review-1"));
+  INFO((sent ? *sent : sent.error().message_));
+  REQUIRE(sent.has_value());
+  CHECK(sent->contains(R"("actor":{"kind":"workflow","name":"reviewer"})"));
+  auto const batches = batches_of(here);
+  REQUIRE(batches.size() == 1);
+  auto const& batch = batches.front().content_;
+  CHECK(batch.actor_kind_ == "workflow");
+  CHECK(batch.by_claimed_ == "reviewer");
+  auto const record = record_of(here, "spec_batch", batch.batch_id_);
+  REQUIRE(record.has_value());
+  CHECK(record->actor_id_ == workflow_id(here, "reviewer"));
+  CHECK(record->action_ == "comment");
+  // A workflow's record names no principal.
+  CHECK_FALSE(record->principal_.has_value());
+  CHECK(record->state_ == store::action_state::delivered);
+  REQUIRE(on.answers_.size() == 1);
+  CHECK(on.answers_.front().key_ == "review-1");
+
+  SECTION("a retry after the gate was answered finds the workflow's batch by its actor and the engine replays") {
+    on.pending_.clear();
+    auto again = here.call_as_workflow("reviewer", on, daemon::spec_send_operation, send_args(blob_v1, "review-1"));
+    INFO((again ? *again : again.error().message_));
+    REQUIRE(again.has_value());
+    CHECK(again->contains(R"("outcome":"replayed")"));
+    CHECK(batches_of(here).size() == 1);
+  }
+  SECTION("the same request key from a person is the person's own request, not the workflow's") {
+    on.pending_.clear();
+    auto person = here.call("local", on, daemon::spec_send_operation, send_args(blob_v1, "review-1"));
+    REQUIRE_FALSE(person.has_value());
+    CHECK(reason_of(person.error()) == "no_revise_gate");
+  }
+  SECTION("a ready verdict on the next version names the workflow and signals the conductor") {
+    here.add_version(2, blob_v2);
+    auto ready = here.call_as_workflow("reviewer", on, daemon::spec_ready_operation, ready_args(blob_v2, "review-2"));
+    INFO((ready ? *ready : ready.error().message_));
+    REQUIRE(ready.has_value());
+    CHECK(ready->contains(R"("outcome":"ready")"));
+    CHECK(ready->contains(R"("actor":{"kind":"workflow","name":"reviewer"})"));
+    auto const verdicts = verdicts_of(here);
+    REQUIRE(verdicts.size() == 1);
+    CHECK(verdicts.front().actor_kind_ == store::actor_kind::workflow);
+    CHECK(verdicts.front().actor_name_ == "reviewer");
+    auto const verdict = record_of(here, "spec_ready", verdicts.front().content_.verdict_id_);
+    REQUIRE(verdict.has_value());
+    CHECK_FALSE(verdict->principal_.has_value());
+    REQUIRE(on.signals_.size() == 1);
+    CHECK(on.signals_.front().name_ == "spec.ready");
+  }
+}
+
+TEST_CASE("a workflow is refused begin until a person grants it, and a bundle no actor maps from is not_found",
+          "[daemon][actions][review]") {
+  bench here;
+  here.open_gate("spec", "phase-0.gate-1");
+  here.add_version(1, blob_v1);
+  here.add_workflow("reviewer", {"comment", "ready"});
+  fake_engine on;
+  on.pending_ = {{"i-1", std::string{root}, "question", "centurion gate phase-0.gate-1"}};
+
+  auto refused = here.call_as_workflow("reviewer", on, daemon::gate_answer_operation, gate_answer_args(root, "approve", "r-1"));
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code_ == wire::status::invalid);
+  CHECK(reason_of(refused.error()) == "not_granted");
+  CHECK(answers_of(here, "phase-0.gate-1").empty());
+  CHECK(on.answers_.empty());
+
+  // A person whose principal equals the bundle's name is no workflow: the workflow is never taken from a principal.
+  auto unmapped =
+      here.call_as_workflow("someone-else", on, daemon::gate_answer_operation, gate_answer_args(root, "approve", "r-2"));
+  REQUIRE_FALSE(unmapped.has_value());
+  CHECK(unmapped.error().code_ == wire::status::not_found);
+  CHECK(reason_of(unmapped.error()) == "actor_not_found");
+
+  // The conductor's own actor holds nothing, so the conductor cannot begin either.
+  auto conductor = here.call_as_workflow("centurion-delivery-conductor", on, daemon::gate_answer_operation,
+                                         gate_answer_args(root, "approve", "r-3"));
+  REQUIRE_FALSE(conductor.has_value());
+  CHECK(reason_of(conductor.error()) == "not_granted");
+
+  // The configuration change: a person grants the bundle begin, and the same answer goes through as the workflow.
+  auto owner = store::find_actor(*here.store_, store::actor_kind::person, "owner");
+  REQUIRE(owner.has_value());
+  REQUIRE(
+      store::grant_actions(*here.store_, workflow_id(here, "reviewer"), std::vector<std::string>{"begin"}, (**owner).actor_id_)
+          .has_value());
+  auto begun = here.call_as_workflow("reviewer", on, daemon::gate_answer_operation, gate_answer_args(root, "approve", "r-4"));
+  INFO((begun ? *begun : begun.error().message_));
+  REQUIRE(begun.has_value());
+  CHECK(begun->contains(R"("actor":{"kind":"workflow","name":"reviewer"})"));
+  CHECK(begun->contains(R"("grant":"begin")"));
+  auto const rows = answers_of(here, "phase-0.gate-1");
+  REQUIRE(rows.size() == 1);
+  auto const record =
+      record_of(here, "gate_answer", store::gate_answer_record_key(root, "phase-0.gate-1", rows.front().content_.answer_id_));
+  REQUIRE(record.has_value());
+  CHECK(record->actor_id_ == workflow_id(here, "reviewer"));
+  CHECK(record->action_ == "begin");
+  CHECK_FALSE(record->principal_.has_value());
 }

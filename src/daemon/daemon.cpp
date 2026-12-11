@@ -125,6 +125,12 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
   if (!host) {
     return failed(invocation, host.error().message());
   }
+  // A reviewer workflow's `spec.review` calls act through this runtime (ADR-0102 section 4), until the binding is released
+  // before the runtime is destroyed.
+  auto review = bind_review(*host);
+  if (!review) {
+    return failed(invocation, review.error());
+  }
   auto recovered = host->recover();
   if (!recovered) {
     return failed(invocation, recovered.error().message());
@@ -336,6 +342,10 @@ auto compose(std::filesystem::path const& database) -> std::expected<composition
           process::install(*composed.extensions_, composed.options_, {.worktree_for_root_run_ = host::worktree_resolver(agent)});
       !installed) {
     return std::unexpected(std::string{installed.error().message()});
+  }
+  // ADR-0102 section 4: `centurion.review@1` over `spec.review`, which acts through the runtime `serve` binds.
+  if (auto added = add_review(*composed.extensions_, composed.options_); !added) {
+    return std::unexpected(std::move(added.error()));
   }
   return composed;
 }
