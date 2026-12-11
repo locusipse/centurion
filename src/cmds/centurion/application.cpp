@@ -218,6 +218,44 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
       return std::unexpected(std::move(added.error()));
     }
   }
+  application.describe({"actor"}, "manage the actors who act on runs and their action grants (ADR-0101)");
+  {
+    auto const local = engine::cli::option_spec{
+        .name_ = "local", .help_ = "act in this process; refused while a daemon serves the database", .flag_ = true};
+    auto const kind_option =
+        engine::cli::option_spec{.name_ = "kind", .help_ = "person or workflow, when a person and a workflow share the name"};
+    auto const actions = engine::cli::positional_spec{
+        .name_ = "actions", .help_ = "comma-separated: comment, ready, begin, gate.answer, steer, manage"};
+    for (auto& command : std::to_array<engine::cli::command>(
+             {engine::cli::command{.path_    = {"actor", "list"},
+                                   .help_    = "list every actor, what it maps from and its grants (--json for JSON)",
+                                   .options_ = {local},
+                                   .handler_ = engine::commands::bind(base, defaults, actor_list)},
+              engine::cli::command{.path_        = {"actor", "add"},
+                                   .help_        = "add a person mapped from a principal, or a workflow mapped from a bundle",
+                                   .positionals_ = {{.name_ = "kind", .help_ = "person or workflow"},
+                                                    {.name_ = "name", .help_ = "the actor's name: a-z, 0-9, '.', '_', '-'"}},
+                                   .options_     = {{.name_ = "for-principal",
+                                                     .help_ = "the principal a person maps from (--principal is the caller's)"},
+                                                    {.name_ = "bundle", .help_ = "the bundle name a workflow maps from"},
+                                                    key,
+                                                    local},
+                                   .handler_     = engine::commands::bind(base, defaults, actor_add)},
+              engine::cli::command{.path_        = {"actor", "grant"},
+                                   .help_        = "grant an actor actions (needs manage)",
+                                   .positionals_ = {{.name_ = "name", .help_ = "the actor's name"}, actions},
+                                   .options_     = {kind_option, key, local},
+                                   .handler_     = engine::commands::bind(base, defaults, actor_grant)},
+              engine::cli::command{.path_        = {"actor", "revoke"},
+                                   .help_        = "revoke actions from an actor (needs manage)",
+                                   .positionals_ = {{.name_ = "name", .help_ = "the actor's name"}, actions},
+                                   .options_     = {kind_option, key, local},
+                                   .handler_     = engine::commands::bind(base, defaults, actor_revoke)}})) {
+      if (auto added = application.add(std::move(command)); !added) {
+        return std::unexpected(std::move(added.error()));
+      }
+    }
+  }
   application.describe({"plan"}, "read the plans Centurion has recorded (ADR-0093)");
   if (auto added = application.add(
           engine::cli::command{.path_ = {"plan", "show"},

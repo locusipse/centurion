@@ -19,8 +19,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0008_spec).
-constexpr auto migration_count = 8;
+/// How many migrations the store has (0001_plan to 0009_actors_and_grants).
+constexpr auto migration_count = 9;
 
 /// A directory that exists for one test.
 class directory {
@@ -256,6 +256,7 @@ TEST_CASE("a fresh store is migrated under its own version table", "[store][migr
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('pull_requests', 'reviews', 'review_findings', "
                     "'decisions')") == 4);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'delivery_requests'") == 1);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('actors', 'action_grants')") == 2);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name like '%engine%' or name like '_sqlx%'") == 0);
   CHECK(scalar(*db, "select count(*) from pragma_database_list") == 1);
   CHECK(scalar(*db, "pragma foreign_keys") == 1);
@@ -381,9 +382,9 @@ TEST_CASE("reverting every migration and applying them again restores the tables
     CHECK(reverted->value_or(0) == version);
   }
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('plans', 'plan_steps', 'gates', 'gate_answers')") == 0);
-  CHECK(scalar(*db,
-               "select count(*) from sqlite_master where name in ('gate_settlements', 'steering_notes', 'store_identity', "
-               "'workspace_snapshots', 'pull_requests', 'reviews', 'review_findings', 'decisions', 'delivery_requests')") == 0);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('gate_settlements', 'steering_notes', 'store_identity', "
+                    "'workspace_snapshots', 'pull_requests', 'reviews', 'review_findings', 'decisions', 'delivery_requests', "
+                    "'actors', 'action_grants')") == 0);
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == 0);
 
   REQUIRE(store::migrate(*db).has_value());
@@ -421,8 +422,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0009_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0009_later.down.sql", "drop table later;");
+    scripts.emplace_back("0010_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0010_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -872,8 +873,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0009_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0009_later.down.sql", "drop table later;");
+      scripts.emplace_back("0010_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0010_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2690,4 +2691,222 @@ TEST_CASE("the store's sources and migrations name no engine table, no ATTACH an
     }
   }
   CHECK(inspected >= 5);
+}
+
+// ---------------------------------------------------------------------------
+// Actors and action grants (ADR-0101)
+
+namespace {
+
+auto grants_of(store::actor const& value) -> std::vector<std::string> {
+  return value.grants_;
+}
+
+auto every_action() -> std::vector<std::string> {
+  return {store::actions.begin(), store::actions.end()};
+}
+
+} // namespace
+
+TEST_CASE("migration 0009 creates owner for local with every grant and the conductor with none, once", "[store][actors]") {
+  directory const dir;
+  {
+    auto db = store::open_writer(dir.path(), identity);
+    REQUIRE(db.has_value());
+    REQUIRE(store::migrate(*db).has_value());
+  }
+  auto db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  CHECK(scalar(*db, "select count(*) from actors") == 2);
+
+  auto owner = store::actor_for_principal(*db, "local");
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->has_value());
+  CHECK((*owner)->name_ == "owner");
+  CHECK((*owner)->kind_ == store::actor_kind::person);
+  CHECK((*owner)->actor_id_.size() == 36);
+  CHECK(grants_of(**owner) == every_action());
+  // The owner's first grants are recorded as its own.
+  CHECK(scalar(*db, "select count(*) from action_grants where granted_by_actor_id = actor_id") == 6);
+
+  auto conductor = store::actor_for_bundle(*db, "centurion-delivery-conductor");
+  REQUIRE(conductor.has_value());
+  REQUIRE(conductor->has_value());
+  CHECK((*conductor)->kind_ == store::actor_kind::workflow);
+  CHECK((*conductor)->name_ == "centurion-delivery-conductor");
+  CHECK((*conductor)->grants_.empty());
+  CHECK_FALSE((*conductor)->principal_.has_value());
+
+  auto listed = store::list_actors(*db);
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 2);
+  CHECK(listed->front().name_ == "owner");
+  CHECK(listed->back().name_ == "centurion-delivery-conductor");
+}
+
+TEST_CASE("the actor tables hold their rules in the schema", "[store][actors]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto const     fails = [&](std::string_view sql) { return !sqlite::execute_sql(db->native_handle(), sql, "test").has_value(); };
+  constexpr auto id    = std::string_view{"00000000-0000-4000-8000-000000000001"};
+  // A person needs a principal and no bundle; a workflow a bundle and no principal.
+  CHECK(fails(std::format("insert into actors values ('{}', 'person', 'p', null, null, 1)", id)));
+  CHECK(fails(std::format("insert into actors values ('{}', 'person', 'p', 'p', 'b', 1)", id)));
+  CHECK(fails(std::format("insert into actors values ('{}', 'workflow', 'w', 'p', null, 1)", id)));
+  CHECK(fails(std::format("insert into actors values ('{}', 'robot', 'r', 'r', null, 1)", id)));
+  CHECK(fails(std::format("insert into actors values ('{}', 'person', 'Bad Name', 'x', null, 1)", id)));
+  // One actor per principal, per bundle, and per name of a kind.
+  CHECK(fails(std::format("insert into actors values ('{}', 'person', 'other', 'local', null, 1)", id)));
+  CHECK(fails(std::format("insert into actors values ('{}', 'person', 'owner', 'x', null, 1)", id)));
+  CHECK(fails(std::format("insert into actors values ('{}', 'workflow', 'w', null, 'centurion-delivery-conductor', 1)", id)));
+  // A grant names a known action of a known actor.
+  CHECK(fails(std::format("insert into action_grants values ('{}', 'comment', 1, '{}')", id, id)));
+  CHECK(fails("update action_grants set action = 'fly'"));
+  // Removing an actor removes its grants.
+  run(*db, "delete from actors where name = 'owner'");
+  CHECK(scalar(*db, "select count(*) from action_grants") == 0);
+}
+
+TEST_CASE("an actor is added once, and its name, principal and bundle are its own", "[store][actors]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto alice = store::add_actor(*db, store::actor_kind::person, "alice", "alice");
+  REQUIRE(alice.has_value());
+  CHECK(alice->second);
+  CHECK(alice->first.grants_.empty());
+  CHECK(alice->first.principal_ == std::optional<std::string>{"alice"});
+
+  SECTION("adding the same actor again changes nothing") {
+    auto again = store::add_actor(*db, store::actor_kind::person, "alice", "alice");
+    REQUIRE(again.has_value());
+    CHECK_FALSE(again->second);
+    CHECK(again->first.actor_id_ == alice->first.actor_id_);
+  }
+  SECTION("a name or a principal that belongs to another actor is a conflict") {
+    auto taken = store::add_actor(*db, store::actor_kind::person, "alice", "other");
+    REQUIRE_FALSE(taken.has_value());
+    CHECK(taken.error().code() == store::error_code::record_conflict);
+    auto mapped = store::add_actor(*db, store::actor_kind::person, "bob", "alice");
+    REQUIRE_FALSE(mapped.has_value());
+    CHECK(mapped.error().code() == store::error_code::record_conflict);
+  }
+  SECTION("a workflow may share a person's name") {
+    auto reviewer = store::add_actor(*db, store::actor_kind::workflow, "alice", "alice-reviewer");
+    REQUIRE(reviewer.has_value());
+    CHECK(reviewer->first.bundle_ == std::optional<std::string>{"alice-reviewer"});
+  }
+  SECTION("bad names and principals are refused") {
+    for (auto const name : {"", "Alice", "a b", "x/y"}) {
+      auto refused = store::add_actor(*db, store::actor_kind::person, name, "p");
+      REQUIRE_FALSE(refused.has_value());
+      CHECK(refused.error().code() == store::error_code::invalid_input);
+    }
+    auto principal = store::add_actor(*db, store::actor_kind::person, "carol", "Not A Scope");
+    REQUIRE_FALSE(principal.has_value());
+    CHECK(principal.error().code() == store::error_code::invalid_input);
+  }
+}
+
+TEST_CASE("authorizing a person checks its mapping, then its grant", "[store][actors]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto owner = store::actor_for_principal(*db, "local");
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->has_value());
+  auto alice = store::add_actor(*db, store::actor_kind::person, "alice", "alice");
+  REQUIRE(alice.has_value());
+  auto const comment = std::vector<std::string>{"comment", "ready"};
+  auto       granted = store::grant_actions(*db, alice->first.actor_id_, comment, (*owner)->actor_id_);
+  REQUIRE(granted.has_value());
+  CHECK(*granted == comment);
+
+  CHECK(store::authorize_person(*db, "alice", "comment").has_value());
+  CHECK(store::authorize_person(*db, "alice", "ready").has_value());
+  auto begin = store::authorize_person(*db, "alice", "begin");
+  REQUIRE_FALSE(begin.has_value());
+  CHECK(begin.error().code() == store::error_code::not_granted);
+  auto stranger = store::authorize_person(*db, "stranger", "comment");
+  REQUIRE_FALSE(stranger.has_value());
+  CHECK(stranger.error().code() == store::error_code::actor_not_found);
+  // A workflow's bundle name is no principal.
+  auto bundle = store::authorize_person(*db, "centurion-delivery-conductor", "comment");
+  REQUIRE_FALSE(bundle.has_value());
+  CHECK(bundle.error().code() == store::error_code::actor_not_found);
+  auto unknown = store::authorize_person(*db, "alice", "fly");
+  REQUIRE_FALSE(unknown.has_value());
+  CHECK(unknown.error().code() == store::error_code::invalid_input);
+}
+
+TEST_CASE("grants and revokes report what they changed, and the last manager keeps manage", "[store][actors]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto owner = store::actor_for_principal(*db, "local");
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->has_value());
+  auto const owner_id = (*owner)->actor_id_;
+  auto       alice    = store::add_actor(*db, store::actor_kind::person, "alice", "alice");
+  REQUIRE(alice.has_value());
+  auto const alice_id = alice->first.actor_id_;
+
+  auto const steer_comment = std::vector<std::string>{"steer", "comment"};
+  auto       first         = store::grant_actions(*db, alice_id, steer_comment, owner_id);
+  REQUIRE(first.has_value());
+  CHECK(*first == std::vector<std::string>{"comment", "steer"});
+  auto again = store::grant_actions(*db, alice_id, steer_comment, owner_id);
+  REQUIRE(again.has_value());
+  CHECK(again->empty());
+  CHECK(scalar(*db, "select count(*) from action_grants where granted_by_actor_id <> actor_id") == 2);
+
+  auto const steer   = std::vector<std::string>{"steer", "begin"};
+  auto       revoked = store::revoke_actions(*db, alice_id, steer);
+  REQUIRE(revoked.has_value());
+  CHECK(*revoked == std::vector<std::string>{"steer"});
+  auto now = store::find_actor(*db, store::actor_kind::person, "alice");
+  REQUIRE(now.has_value());
+  REQUIRE(now->has_value());
+  CHECK(grants_of(**now) == std::vector<std::string>{"comment"});
+
+  SECTION("unknown actions, no actions and unknown actors are refused") {
+    auto const fly = std::vector<std::string>{"fly"};
+    CHECK(store::grant_actions(*db, alice_id, fly, owner_id).error().code() == store::error_code::invalid_input);
+    CHECK(store::grant_actions(*db, alice_id, {}, owner_id).error().code() == store::error_code::invalid_input);
+    auto const comment = std::vector<std::string>{"comment"};
+    CHECK(store::grant_actions(*db, "no-such-actor", comment, owner_id).error().code() == store::error_code::actor_not_found);
+    CHECK(store::revoke_actions(*db, "no-such-actor", comment).error().code() == store::error_code::actor_not_found);
+  }
+  SECTION("the last person holding manage keeps it, until another person holds it") {
+    auto const manage = std::vector<std::string>{"manage"};
+    auto       last   = store::revoke_actions(*db, owner_id, manage);
+    REQUIRE_FALSE(last.has_value());
+    CHECK(last.error().code() == store::error_code::invalid_input);
+    REQUIRE(store::grant_actions(*db, alice_id, manage, owner_id).has_value());
+    auto handed = store::revoke_actions(*db, owner_id, manage);
+    REQUIRE(handed.has_value());
+    CHECK(*handed == manage);
+  }
+}
+
+TEST_CASE("a store that predates the actor tables lists no actors", "[store][actors]") {
+  directory const dir;
+  {
+    auto scripts = owned_scripts();
+    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0009"); });
+    auto set = migrator_for(scripts);
+    auto db  = raw_open(dir.path());
+    REQUIRE(set.run(db).has_value());
+  }
+  auto opened = store::open_reader(dir.path(), identity);
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->has_value());
+  auto listed = store::list_actors((*opened)->connection_);
+  REQUIRE(listed.has_value());
+  CHECK(listed->empty());
+  auto local = store::actor_for_principal((*opened)->connection_, "local");
+  REQUIRE(local.has_value());
+  CHECK_FALSE(local->has_value());
 }

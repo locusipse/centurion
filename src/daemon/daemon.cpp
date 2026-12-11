@@ -86,7 +86,8 @@ auto not_served(engine::commands::context& invocation, std::string_view json_tex
 
 // `serve` (ADR-0100 section 2, engine ADR-0026): migrate the store, take the lock, recover, serve until stopped or idle.
 auto serve(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto options = serve_options();
+  auto const database = invocation.options_.database_.path_;
+  auto       options  = serve_options(database);
   if (!invocation.daemon_.server_.empty()) {
     options.server_ = invocation.daemon_.server_;
   }
@@ -109,7 +110,6 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
     }
     options.idle_exit_ = *parsed;
   }
-  auto const database = invocation.options_.database_.path_;
   // The store first (ADR-0100 section 2, ADR-0094 section 0): a served database always has a current store, so a CLI writer,
   // which may not migrate under a daemon, finds one. A store this binary may not use stops the daemon before it serves.
   if (auto prepared = host::migrate_store(database); !prepared) {
@@ -340,13 +340,9 @@ auto compose(std::filesystem::path const& database) -> std::expected<composition
   return composed;
 }
 
-auto operations() -> std::vector<engine::transport::consumer_operation> {
-  return {};
-}
-
-auto serve_options() -> engine::transport::serve_options {
+auto serve_options(std::filesystem::path const& database) -> engine::transport::serve_options {
   auto options            = engine::transport::serve_options{};
-  options.operations_     = operations();
+  options.operations_     = operations(database);
   options.direct_actions_ = false;
   options.server_         = server_name();
   return options;

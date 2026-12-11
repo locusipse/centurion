@@ -71,10 +71,14 @@ Register every new README or spec in this table or from a linked document.
 - `src/store/`: `centurion.store`, Centurion's own SQLite file (ADR-0084,
   ADR-0093, ADR-0094, ADR-0092): its location, its migration series under
   `_centurion_migrations`, its identity (the engine database it belongs to), the
-  plan, gate, steering, workspace-snapshot and delivery records and the spec
+  plan, gate, steering, workspace-snapshot and delivery records, the spec
   record (versions, comment batches, comments and answers, keyed by root run
-  and conductor run), and the writer and reader open rules (a reader never
-  migrates). It never names an engine table or calls the engine's migrator.
+  and conductor run), the actors and their action grants
+  ([ADR-0101](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0101-actors-and-action-grants.md): migration
+  `0009_actors_and_grants` creates the person `owner` for principal `local`
+  with every grant and the delivery conductor's workflow actor with none),
+  and the writer and reader open rules (a reader never migrates). It never
+  names an engine table or calls the engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
   embedded in `centurion.store` at build time. A shipped script is immutable:
   a change is the next pair.
@@ -93,11 +97,18 @@ Register every new README or spec in this table or from a linked document.
   with a five-minute cooldown), and `serve`, `serve status` and `serve stop`.
   `serve` migrates the store before it takes the daemon lock, and withholds
   `interaction.answer` and `run.signal` from socket callers (engine ADR-0099).
+  `actors.cpp` holds Centurion's first operations: `centurion.actor.grants`
+  and `centurion.actor.list` (reads) and `centurion.actor.add`, `.grant` and
+  `.revoke` (mutations, which only a person holding `manage` may make); each
+  resolves the caller's principal to a person, and an unmapped principal is
+  `not_found`.
 - `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
   `serve` is implied when its command line names no command.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
   families over Centurion's runtime options (`serve` is `centurion.daemon`'s,
-  an alias of `centuriond`), plus `run watch`, `gate`, `steer`,
+  an alias of `centuriond`), plus `run watch`, `gate`, `steer`, `actor`
+  (`list`, `add`, `grant`, `revoke` over the actor operations; `--local` runs
+  the same handler in-process),
   `annotate` (spec comments, ADR-0092; every reader reads the store without
   migrating, `history --json` is `centurion.spec.v1`), `delivery start` (the
   delivery budget, ADR-0091), `plan show` (reads the store alone, ADR-0093),

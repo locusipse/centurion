@@ -345,8 +345,8 @@ TEST_CASE("a read changes nothing and never creates or migrates the store", "[ho
       for (auto const& entry : store::migration_files()) {
         scripts.emplace_back(std::string{entry.name_}, std::string{entry.sql_});
       }
-      scripts.emplace_back("0009_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0009_later.down.sql", "drop table later;");
+      scripts.emplace_back("0010_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0010_later.down.sql", "drop table later;");
       auto files = std::vector<sqlite::migration_file>{};
       for (auto const& [name, sql] : scripts) {
         files.push_back({.name_ = name, .sql_ = sql});
