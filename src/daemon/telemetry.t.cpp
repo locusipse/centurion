@@ -307,10 +307,16 @@ public:
     out.key("answer").value(std::format("you said {}", prompt));
     out.key("usage").begin_object().key("input_tokens").value(12).key("output_tokens").value(7).end_object();
     out.key("cost_usd").value(0.25).end_object();
-    auto value = json::document::parse(*out.finish());
-    REQUIRE(value.has_value());
-    auto copy = json::document::parse(*out.finish());
-    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*copy)};
+    // A writer finishes once: the answer's text is parsed twice, for the value and for the record. Nothing is asserted
+    // here, off the test's thread; a malformed answer comes back as a failure the caller checks.
+    auto const text   = out.finish();
+    auto       value  = text ? json::document::parse(*text) : std::unexpected(text.error());
+    auto       record = text ? json::document::parse(*text) : std::unexpected(text.error());
+    if (!value || !record) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "echo_failed", .message_ = "the echo answer did not parse", .retryable_ = false});
+    }
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*record)};
   }
 };
 
@@ -442,6 +448,8 @@ TEST_CASE("a capability call gets its span and the agent's usage, and no planted
     REQUIRE(outcome.has_value());
     // The wrapper changes nothing the caller receives.
     CHECK(json::minify(outcome->value_.root()).value_or("").contains(planted));
+    // Nor the record: the effect log keeps the agent's own record, whole.
+    CHECK(json::minify(outcome->recorded_.root()).value_or("") == json::minify(outcome->value_.root()).value_or("value"));
 
     bench       here;
     fake_engine on;
