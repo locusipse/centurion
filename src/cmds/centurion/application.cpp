@@ -184,7 +184,9 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
     return std::unexpected(std::move(added.error()));
   }
   application.describe({"gate"}, "list and answer the gates a run waits at (ADR-0089)");
-  auto const key = engine::cli::option_spec{.name_ = "key", .help_ = "idempotency key (default: a new one)"};
+  auto const key         = engine::cli::option_spec{.name_ = "key", .help_ = "idempotency key (default: a new one)"};
+  auto const act_locally = engine::cli::option_spec{
+      .name_ = "local", .help_ = "act in this process; refused while a daemon serves the database", .flag_ = true};
   auto const gate_option =
       engine::cli::option_spec{.name_ = "gate", .help_ = "with a run: the gate's name, to pick one of several"};
   for (auto command :
@@ -198,21 +200,23 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                                        "settled, with no interaction ids",
                               .flag_ = true}},
             .handler_     = engine::commands::bind(base, defaults, gate_list)},
-        engine::cli::command{.path_        = {"gate", "approve"},
-                             .help_        = "approve a gate by interaction id, or by run when exactly one gate is pending",
-                             .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
-                             .options_ = {gate_option, {.name_ = "note", .help_ = "an optional note, sent as the reason"}, key},
-                             .handler_ = engine::commands::bind(base, defaults, gate_approve)},
-        engine::cli::command{.path_        = {"gate", "reject"},
-                             .help_        = "reject a gate with a reason, addressed as approve is",
-                             .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
-                             .options_ = {gate_option, {.name_ = "reason", .help_ = "why the gate is rejected (required)"}, key},
-                             .handler_ = engine::commands::bind(base, defaults, gate_reject)},
+        engine::cli::command{
+            .path_        = {"gate", "approve"},
+            .help_        = "approve a gate by interaction id, or by run when exactly one gate is pending",
+            .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
+            .options_     = {gate_option, {.name_ = "note", .help_ = "an optional note, sent as the reason"}, key, act_locally},
+            .handler_     = engine::commands::bind(base, defaults, gate_approve)},
+        engine::cli::command{
+            .path_        = {"gate", "reject"},
+            .help_        = "reject a gate with a reason, addressed as approve is",
+            .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
+            .options_     = {gate_option, {.name_ = "reason", .help_ = "why the gate is rejected (required)"}, key, act_locally},
+            .handler_     = engine::commands::bind(base, defaults, gate_reject)},
         engine::cli::command{
             .path_        = {"steer"},
-            .help_        = "record a steering note for a run in the store and signal the run with its id",
+            .help_        = "record a steering note for a run in the store and signal the run with its id (centurion.steer)",
             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}, {.name_ = "note", .help_ = "the note"}},
-            .options_     = {key},
+            .options_     = {key, act_locally},
             .handler_     = engine::commands::bind(base, defaults, steer)}}) {
     if (auto added = application.add(std::move(command)); !added) {
       return std::unexpected(std::move(added.error()));

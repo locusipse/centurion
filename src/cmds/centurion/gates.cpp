@@ -1,44 +1,45 @@
 /// @file
-/// @brief The gate and steering commands (ADR-0089, ADR-0094): `gate list`, `gate approve`, `gate reject` and `steer`.
+/// @brief The gate and steering commands (ADR-0089, ADR-0094, ADR-0102): `gate list`, `gate approve`, `gate reject` and
+/// `steer`.
 ///
 /// A gate is recorded in Centurion's store by the workflow that opens it (its name, summary and the decisions it accepts)
 /// and asked as one engine `question` interaction whose prompt is the fixed reference `centurion gate <key>`. A command
 /// finds a gate by the run that opened it and by exact equality of the interaction's prompt with that reference; it never
-/// parses a prompt. `gate approve|reject` records the answer attempt (the decision, the reason and the principal) in the
-/// store and then answers the engine with only the decision and the ids that point at the record. `gate list` reads the
-/// store, and asks the engine only which gates are pending and which runs the principal owns. The commands list and answer
-/// through the daemon when one serves the database (`engine::client`) and in-process otherwise. `steer` checks the run the
-/// same way, records the note in the store under the run's root, addressed to the run, and then signals the run with only the
-/// note's id, always in-process through `runtime::signal`, as `run signal` does: the engine has no `run.signal` operation on
-/// the wire.
+/// parses a prompt. `gate list` reads the store, and asks the engine only which gates are pending and which runs the
+/// principal owns, through the daemon when one serves the database (`engine::client`) and in-process otherwise.
 ///
-/// `by` in an answer or a note is the acting principal and nothing else: there is no `--by` flag. It is a copy that the
-/// workflow reads as `by_claimed`, and not an authority, until the daemon stamps actors.
+/// `gate approve|reject` and `steer` are `centuriond`'s write operations `centurion.gate.answer` and `centurion.steer`
+/// (ADR-0102): through the daemon when one serves the database (the actor and grant check, the store row with its action
+/// record, then the answer or the signal as the caller, with a decision and ids only), and with `--local`, or when no
+/// daemon serves, the same handler in this process over the runtime. The CLI writes the store itself only on that
+/// in-process route, which is R75's named gap.
 module centurion.cmd.centurion.application;
 
 import std;
+import centurion.daemon;
 import centurion.engine.cli;
 import centurion.engine.client;
 import centurion.engine.commands;
+import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.transport;
+import centurion.engine.wire;
+import centurion.store;
 
 namespace centurion::cmd::centurion {
 namespace {
 
 using engine::commands::exit_code;
+namespace handlers = engine::commands::handlers;
 using engine::json::value;
-
-// The signal `wf.steering()` reads (ADR-0089 section 4); lua/workflow.lua exports the same name as `wf.STEER_SIGNAL`.
-constexpr std::string_view steer_signal = "centurion.steer";
 
 constexpr std::string_view gate_reference_prefix = "centurion gate ";
 constexpr std::size_t      gate_name_max         = 64;
 // The longest steering note: well inside the engine's 64 KiB payload bound, even with every character escaped.
-constexpr std::size_t note_max = 8 * 1024;
+constexpr std::size_t note_max = store::max_note_bytes;
 // The most levels walked from a run to a named ancestor: a corrupt parent chain ends the walk.
 constexpr std::size_t tree_depth_max = 256;
 
@@ -79,10 +80,6 @@ public:
   virtual auto pending() -> result<std::vector<row>>                                                        = 0;
   virtual auto run(std::string_view id) -> result<std::optional<run_info>>                                  = 0;
   virtual auto answer(std::string_view id, std::string_view text, std::string_view key) -> result<answered> = 0;
-  // The runtime in this process when the source is one, and null for a daemon.
-  virtual auto local_runtime() -> engine::runtime::runtime* {
-    return nullptr;
-  }
 };
 
 auto failed(std::string message, exit_code code = exit_code::failure) -> failure {
@@ -112,10 +109,6 @@ class local_source final : public source {
 
 public:
   local_source(engine::runtime::runtime host, std::string principal) : _host(std::move(host)), _principal(std::move(principal)) {
-  }
-
-  auto local_runtime() -> engine::runtime::runtime* override {
-    return &_host;
   }
 
   auto pending() -> result<std::vector<row>> override {
@@ -371,16 +364,6 @@ auto valid_gate_name(std::string_view name) -> bool {
   return !name.empty() && name.size() <= gate_name_max && std::ranges::all_of(name, valid);
 }
 
-// A random identifier in the shape of a version 4 UUID, for an answer attempt that was given no request key.
-auto new_uuid() -> std::string {
-  auto device = std::random_device{};
-  auto bytes  = std::array<std::uint32_t, 4>{device(), device(), device(), device()};
-  bytes[1]    = (bytes[1] & 0xffff0fffU) | 0x00004000U;
-  bytes[2]    = (bytes[2] & 0x3fffffffU) | 0x80000000U;
-  return std::format("{:08x}-{:04x}-{:04x}-{:04x}-{:04x}{:08x}", bytes[0], bytes[1] >> 16, bytes[1] & 0xffffU, bytes[2] >> 16,
-                     bytes[2] & 0xffffU, bytes[3]);
-}
-
 // The runs a gate lookup has walked: a run's parent, and its root, through the runs the principal owns.
 class lineage {
   source&                                         _from;
@@ -471,122 +454,43 @@ public:
   }
 };
 
-// What `gate approve|reject` was asked to settle.
-struct chosen {
-  std::string id_;         ///< The interaction.
-  std::string gate_;       ///< The gate's name.
-  std::string run_id_;     ///< The run that opened the gate.
-  std::string root_;       ///< The root run the gate is recorded under.
-  std::string key_;        ///< The gate's key.
-  bool        resolved_{}; ///< The target was a run and the command resolved it to this id.
-  bool        retry_{};    ///< The id is no longer pending: only a repeat of an earlier answer can succeed.
-};
-
-auto describe(row const& item, store::stored_gate const& gate) -> std::string {
-  return std::format("{}  run {}  gate {}", item.id_, item.run_id_, gate.content_.name_);
-}
-
-auto chosen_from(row const& item, store::stored_gate const& gate, bool resolved) -> chosen {
-  return chosen{.id_       = item.id_,
-                .gate_     = gate.content_.name_,
-                .run_id_   = item.run_id_,
-                .root_     = gate.run_id_,
-                .key_      = gate.gate_key_,
-                .resolved_ = resolved,
-                .retry_    = false};
-}
-
-// Resolves a target: a pending gate's interaction id, or a run with exactly one pending gate in its tree (matching @p name
-// when given).
-// An id that is no longer pending can still be a retry of an answer that went through: a request key that was given makes the
-// engine replay its first answer. Without a key nothing can replay, and the id is refused.
-auto resolve(source& from, gate_book& book, std::string_view target, std::optional<std::string> const& name, std::string_view key)
-    -> result<chosen> {
-  auto all = from.pending();
-  if (!all) {
-    return std::unexpected(all.error());
+// Runs one of `centuriond`'s write operations (ADR-0102): through the daemon when one serves the database, else, or with
+// `--local`, the same handler in this process over the runtime, after the store's identity check.
+auto run_write(engine::cli::arguments const& args, engine::commands::context& invocation, std::string_view operation,
+               std::string const& args_json) -> std::expected<std::string, exit_code> {
+  auto const local = args.flag("local");
+  if (auto refused = handlers::refuse_local(invocation, local)) {
+    return std::unexpected(*refused);
   }
-  if (auto const hit = std::ranges::find(*all, target, &row::id_); hit != all->end()) {
-    auto gate = book.find(*hit);
-    if (!gate) {
-      return std::unexpected(gate.error());
+  if (handlers::through_daemon(invocation, local)) {
+    auto sent = handlers::mutate_through_daemon(invocation, operation, args_json);
+    if (!sent) {
+      return std::unexpected(sent.error());
     }
-    if (*gate == nullptr) {
-      return std::unexpected(
-          failed(std::format("interaction {} is not a gate: answer it with `interaction answer`", target), exit_code::usage));
+    if (*sent) {
+      return std::move(**sent);
     }
-    if (name && *name != (*gate)->content_.name_) {
-      return std::unexpected(
-          failed(std::format("interaction {} is gate {}, not {}", target, (*gate)->content_.name_, *name), exit_code::usage));
-    }
-    return chosen_from(*hit, **gate, false);
+    // Under `join` the daemon went away: go ahead in this process, as the engine's commands do.
   }
-  auto info = from.run(target);
-  if (!info) {
-    return std::unexpected(info.error());
+  // The store first: its identity check refuses a store that belongs to another engine database before anything is answered.
+  auto recorded = open_store_writer(invocation.options_.database_.path_);
+  if (!recorded) {
+    invocation.err_ << "error: " << display(recorded.error().message()) << '\n';
+    return std::unexpected(store_exit_code(recorded.error()));
   }
-  if (!*info) {
-    if (name) {
-      return std::unexpected(failed(std::format("run {} not found", target)));
-    }
-    // Neither a pending interaction nor a run: a stale id. Nothing is recorded for it, and the engine answers it only as a replay
-    // of the request key's first answer, never as an answer to another gate.
-    if (!key.empty() && !name) {
-      return chosen{
-          .id_ = std::string{target}, .gate_ = {}, .run_id_ = {}, .root_ = {}, .key_ = {}, .resolved_ = false, .retry_ = true};
-    }
-    return std::unexpected(failed(std::format("no pending gate or run {}: it does not exist, or is not yours", target)));
+  auto host = engine::runtime::runtime::open(invocation.options_);
+  if (!host) {
+    invocation.err_ << "error: " << display(host.error().message()) << '\n';
+    return std::unexpected(exit_code::failure);
   }
-  auto tree = in_tree(from, target);
-  if (!tree) {
-    return std::unexpected(tree.error());
+  auto on     = daemon::in_process_engine(*host, invocation.principal_);
+  auto result = daemon::write_operation(*recorded, invocation.principal_, *on, operation, args_json);
+  if (!result) {
+    invocation.err_ << std::format("error: {}: {}\n", engine::wire::to_string(result.error().code_),
+                                   display(result.error().message_));
+    return std::unexpected(result.error().code_ == engine::wire::status::invalid ? exit_code::usage : exit_code::failure);
   }
-  auto matches = std::vector<std::pair<row const*, store::stored_gate const*>>{};
-  for (auto const& item : *tree) {
-    auto gate = book.find(item);
-    if (!gate) {
-      return std::unexpected(gate.error());
-    }
-    if (*gate != nullptr && (!name || *name == (*gate)->content_.name_)) {
-      matches.emplace_back(&item, *gate);
-    }
-  }
-  if (matches.size() == 1) {
-    return chosen_from(*matches.front().first, *matches.front().second, true);
-  }
-  auto message = std::string{};
-  if (matches.empty()) {
-    message = std::format("run {} has no pending gate{}", target, name ? std::format(" named {}", *name) : std::string{});
-  } else {
-    message = std::format("run {} has {} pending gates; name one by its interaction id:", target, matches.size());
-    for (auto const& [item, gate] : matches) {
-      message += "\n  " + describe(*item, *gate);
-    }
-  }
-  return std::unexpected(failed(std::move(message), exit_code::usage));
-}
-
-// The answer text the engine holds: control data only, the decision and the ids that point at the record in the store.
-auto answer_text(std::string_view decision, std::string_view interaction_id, std::string_view answer_id) -> std::string {
-  auto out = engine::json::writer{};
-  out.begin_object()
-      .key("decision")
-      .value(decision)
-      .key("interaction_id")
-      .value(interaction_id)
-      .key("answer_id")
-      .value(answer_id)
-      .end_object();
-  return out.finish().value_or("{}");
-}
-
-// The identifier of an answer attempt: derived from the principal and the request key when there is one, so a retry with
-// the same key is the same attempt; otherwise a fresh identifier.
-auto answer_id_for(std::string_view principal, std::string_view key) -> std::string {
-  if (key.empty()) {
-    return new_uuid();
-  }
-  return engine::crypto::sha256_hex(std::format("{}\n{}", principal, key));
+  return std::move(*result);
 }
 
 auto settle_gate(engine::cli::arguments const& args, engine::commands::context& invocation, bool approve) -> exit_code {
@@ -605,80 +509,43 @@ auto settle_gate(engine::cli::arguments const& args, engine::commands::context& 
   if (!approve && !reason) {
     return usage(invocation, "a reject needs its reason: --reason TEXT");
   }
-  // The store first: its identity check refuses a store that belongs to another engine database before anything is answered.
-  auto recorded = open_store_writer(invocation.options_.database_.path_);
-  if (!recorded) {
-    invocation.err_ << "error: " << display(recorded.error().message()) << '\n';
-    return store_exit_code(recorded.error());
+  auto const decision = approve ? "approve" : "reject";
+  auto       request  = engine::json::writer{};
+  request.begin_object().key("target").value(target);
+  if (name) {
+    request.key("gate").value(*name);
   }
-  auto from = open_source(invocation);
-  if (!from) {
-    return fail(invocation, from.error());
+  request.key("decision").value(decision);
+  if (reason) {
+    request.key("reason").value(*reason);
   }
-  auto       book   = gate_book{**from, &*recorded};
-  auto const key    = args.value("key").value_or("");
-  auto       picked = resolve(**from, book, target, name, key);
-  if (!picked) {
-    return fail(invocation, picked.error());
+  request.key("request_key").value(args.value("key").value_or(new_key())).end_object();
+  auto const args_json = request.finish();
+  if (!args_json) {
+    return usage(invocation, std::format("the answer cannot be encoded: {}", args_json.error().message()));
   }
-  if (picked->resolved_) {
-    // The id the target resolved to, before anything is answered.
-    if (!invocation.json_) {
-      invocation.out_ << std::format("resolved gate {} to interaction {} (run {})\n", display(picked->gate_), picked->id_,
-                                     picked->run_id_);
-    }
-  }
-  auto const decision  = approve ? "approve" : "reject";
-  auto const answer_id = answer_id_for(invocation.principal_, key);
-  if (!picked->retry_) {
-    // The record before the engine: a failed engine answer leaves an attempt in the store and no more, and the next answer is
-    // a new attempt.
-    auto const written = store::put_gate_answer(*recorded, picked->root_, picked->run_id_, picked->key_,
-                                                store::gate_answer{.answer_id_      = answer_id,
-                                                                   .interaction_id_ = picked->id_,
-                                                                   .decision_       = decision,
-                                                                   .reason_         = reason.value_or(""),
-                                                                   .by_principal_   = invocation.principal_});
-    if (!written) {
-      auto const& cause = written.error();
-      if (cause.code() == store::error_code::record_conflict) {
-        return fail(invocation, failed(std::format("request key {} was already used with another answer", display(key))));
-      }
-      return fail(invocation, failed(std::string{cause.message()},
-                                     cause.code() == store::error_code::invalid_input ? exit_code::usage : exit_code::failure));
-    }
-  }
-  auto const text = answer_text(decision, picked->id_, answer_id);
-  auto const done = (*from)->answer(picked->id_, text, key.empty() ? new_key() : key);
+  auto done = run_write(args, invocation, daemon::gate_answer_operation, *args_json);
   if (!done) {
-    if (picked->retry_) {
-      return fail(invocation,
-                  failed(std::format("interaction {} was already answered or is not pending, and request key {} has no "
-                                     "earlier answer to it: {}",
-                                     picked->id_, display(key), done.error().message_)));
-    }
-    return fail(invocation, done.error());
-  }
-  // Settling a gate that was already settled the same way changes nothing: say so, and refuse.
-  if (done->achieved_ && !done->replayed_) {
-    return fail(invocation, failed(std::format("interaction {} was already answered", picked->id_)));
+    return done.error();
   }
   if (invocation.json_) {
-    auto out = engine::json::writer{};
-    out.begin_object().key("id").value(done->id_).key("run_id").value(done->run_id_).key("gate");
-    if (picked->gate_.empty()) {
-      out.null();
-    } else {
-      out.value(std::string_view{picked->gate_});
-    }
-    out.key("answer_id").value(std::string_view{answer_id});
-    out.key("decision").value(decision).key("outcome").value(done->replayed_ ? "replayed" : "answered");
-    out.key("resolved").value(picked->resolved_).key("released").value(done->released_).end_object();
-    invocation.out_ << out.finish().value_or("{}") << '\n';
+    invocation.out_ << *done << '\n';
     return exit_code::ok;
   }
-  invocation.out_ << std::format("{}  {}  {}{}\n", done->id_, decision, done->replayed_ ? "replayed" : "answered",
-                                 done->released_ ? std::format("  run {} is runnable", done->run_id_) : std::string{});
+  auto doc = engine::json::document::parse(*done);
+  if (!doc) {
+    return fail(invocation, failed("the answer's result is malformed"));
+  }
+  auto const root = doc->root();
+  auto const flag = [&](std::string_view key) {
+    return root.at_key(key).and_then([](value v) { return v.get<bool>(); }).value_or(false);
+  };
+  if (flag("resolved")) {
+    invocation.out_ << std::format("resolved gate {} to interaction {} (run {})\n", display(field(root, "gate")),
+                                   field(root, "id"), field(root, "run_id"));
+  }
+  invocation.out_ << std::format("{}  {}  {}{}\n", field(root, "id"), decision, field(root, "outcome"),
+                                 flag("released") ? std::format("  run {} is runnable", field(root, "run_id")) : std::string{});
   return exit_code::ok;
 }
 
@@ -1040,88 +907,30 @@ auto steer(engine::cli::arguments const& args, engine::commands::context& invoca
   if (note.size() > note_max) {
     return usage(invocation, std::format("the note is longer than {} bytes", note_max));
   }
-  auto const target = *args.value("run");
-  auto       from   = open_source(invocation);
-  if (!from) {
-    return fail(invocation, from.error());
+  auto request = engine::json::writer{};
+  request.begin_object().key("run_id").value(*args.value("run")).key("note").value(note);
+  request.key("request_key").value(args.value("key").value_or(new_key())).end_object();
+  auto const args_json = request.finish();
+  if (!args_json) {
+    return usage(invocation, std::format("the note cannot be encoded: {}", args_json.error().message()));
   }
-  // The run must exist and be the principal's before anything is written: a run the principal does not own is absent.
-  auto info = (*from)->run(target);
-  if (!info) {
-    return fail(invocation, info.error());
+  auto done = run_write(args, invocation, daemon::steer_operation, *args_json);
+  if (!done) {
+    return done.error();
   }
-  if (!*info) {
-    return fail(invocation, failed(std::format("workflow run {} not found", target)));
-  }
-  auto root = lineage{**from}.root_of(target);
-  if (!root) {
-    return fail(invocation, root.error());
-  }
-  // The note is recorded in Centurion's store, under the root run, before the signal: the signal carries only its id. The
-  // store's identity check refuses a store that belongs to another engine database before anything is sent.
-  auto recorded = open_store_writer(invocation.options_.database_.path_);
-  if (!recorded) {
-    invocation.err_ << "error: " << display(recorded.error().message()) << '\n';
-    return store_exit_code(recorded.error());
-  }
-  auto const key     = args.value("key").value_or(new_key());
-  auto const written = store::put_steering_note(*recorded, *root,
-                                                store::steering_note{.note_id_       = new_uuid(),
-                                                                     .target_run_id_ = target,
-                                                                     .by_principal_  = invocation.principal_,
-                                                                     .request_key_   = key,
-                                                                     .note_          = note});
-  if (!written) {
-    auto const& cause = written.error();
-    if (cause.code() == store::error_code::record_conflict) {
-      return fail(invocation, failed(std::format("request key {} was already used with another note", display(key))));
-    }
-    return fail(invocation, failed(std::string{cause.message()},
-                                   cause.code() == store::error_code::invalid_input ? exit_code::usage : exit_code::failure));
-  }
-  auto payload =
-      engine::json::writer{}.begin_object().key("note_id").value(std::string_view{written->note_id_}).end_object().finish();
-  if (!payload) {
-    return usage(invocation, std::format("the note cannot be encoded: {}", payload.error().message()));
-  }
-  // Always in-process: the engine has no run.signal operation on the wire (ADR-0089 section 6). A daemon source has no runtime
-  // of its own, so the command opens one.
-  auto* host = (*from)->local_runtime();
-  auto  own  = std::optional<engine::runtime::runtime>{};
-  if (host == nullptr) {
-    auto opened = engine::runtime::runtime::open(invocation.options_);
-    if (!opened) {
-      invocation.err_ << "error: " << display(opened.error().message()) << '\n';
-      return exit_code::failure;
-    }
-    host = &own.emplace(std::move(*opened));
-  }
-  auto sent = host->signal(engine::runtime::signal_send{.run_id_       = target,
-                                                        .name_         = std::string{steer_signal},
-                                                        .payload_json_ = *payload,
-                                                        .principal_    = invocation.principal_,
-                                                        .lineage_ref_  = std::nullopt,
-                                                        .request_key_  = key});
-  if (!sent) {
-    auto message = std::string{sent.error().message()};
-    // A durable refusal's message is "<code>\n<message>"; print it on one line.
-    if (auto const split = message.find('\n'); split != std::string::npos) {
-      message.replace(split, 1, ": ");
-    }
-    invocation.err_ << "error: " << display(message) << '\n';
-    return sent.error().code() == engine::runtime::error_code::invalid ? exit_code::usage : exit_code::failure;
-  }
-  auto const outcome = sent->delivered_ ? "delivered" : "queued";
   if (invocation.json_) {
-    auto out = engine::json::writer{};
-    out.begin_object().key("note_id").value(std::string_view{written->note_id_});
-    out.key("signal_id").value(sent->signal_id_).key("ordinal").value(sent->ordinal_);
-    out.key("outcome").value(outcome).key("replayed").value(sent->replayed_).end_object();
-    invocation.out_ << out.finish().value_or("{}") << '\n';
+    invocation.out_ << *done << '\n';
     return exit_code::ok;
   }
-  invocation.out_ << std::format("{}  note {}  ordinal {}  {}{}\n", sent->signal_id_, written->note_id_, sent->ordinal_, outcome,
-                                 sent->replayed_ ? "  (replayed)" : "");
+  auto doc = engine::json::document::parse(*done);
+  if (!doc) {
+    return fail(invocation, failed("the steering result is malformed"));
+  }
+  auto const root     = doc->root();
+  auto const ordinal  = root.at_key("ordinal").and_then([](value v) { return v.get<std::uint64_t>(); }).value_or(0);
+  auto const replayed = root.at_key("replayed").and_then([](value v) { return v.get<bool>(); }).value_or(false);
+  invocation.out_ << std::format("{}  note {}  ordinal {}  {}{}\n", field(root, "signal_id"), field(root, "note_id"), ordinal,
+                                 field(root, "outcome"), replayed ? "  (replayed)" : "");
   return exit_code::ok;
 }
 /// @endcond

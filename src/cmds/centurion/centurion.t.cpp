@@ -8,6 +8,7 @@
 
 import std;
 import centurion.cmd.centurion.application;
+import centurion.daemon;
 import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.capability;
@@ -2030,7 +2031,8 @@ TEST_CASE("another principal sees no gate and answers none", "[centurion][agent]
   auto const by_id = bench.cli({"--principal", "mallory", "gate", "approve", gate.id_});
   INFO(by_id.out_ << by_id.err_);
   CHECK(by_id.code_ == 1);
-  CHECK(by_id.err_.contains("no pending gate or run"));
+  // A principal that maps to no actor is refused before anything is resolved (ADR-0101 section 3).
+  CHECK(by_id.err_.contains("not_found"));
   CHECK(only_gate(bench).id_ == gate.id_);
   CHECK(bench.cli({"--principal", "mallory", "steer", run, "hello"}).code_ == 1);
   CHECK(bench.cli({"gate", "list", "no-such-run"}).code_ == 1);
@@ -2256,6 +2258,8 @@ auto wait_completed(std::function<outcome(std::vector<std::string>)> const& cli,
 } // namespace
 
 // The same list and approve through a daemon that serves the database, as colours_session.t.cpp serves one in-process.
+// centuriond's composition serves the database (ADR-0100): the engine's operations, Centurion's write operations, and
+// interaction.answer and run.signal withheld from every socket caller (engine ADR-0099, ADR-0102; acceptance check A5).
 TEST_CASE("gate list, approve and watch go through a daemon that serves the database", "[centurion][agent][gate-cli][daemon]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
@@ -2264,12 +2268,19 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
   install_gate_test(bench);
 
-  auto lock = engine::transport::daemon_lock::acquire(bench.base_.database_.path_);
+  auto const& database = bench.base_.database_.path_;
+  {
+    // `serve` migrates the store before it takes the lock.
+    auto const where = store::environment_location(database);
+    REQUIRE(where.has_value());
+    REQUIRE(store::open_writer(*where, store::identity_of(database), store::migration_mode::apply).has_value());
+  }
+  auto lock = engine::transport::daemon_lock::acquire(database);
   REQUIRE(lock.has_value());
   auto host = engine::runtime::runtime::open(bench.base_);
   REQUIRE(host.has_value());
   REQUIRE(host->recover().has_value());
-  auto serving = engine::transport::server::start(*host, *lock, {});
+  auto serving = engine::transport::server::start(*host, *lock, centurion::daemon::serve_options(database));
   REQUIRE(serving.has_value());
   REQUIRE(host->start().has_value());
   REQUIRE(engine::transport::served_by(bench.base_.database_.path_).has_value());
@@ -2312,12 +2323,56 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   CHECK(text_field(rows, "/gates/0/name") == "review");
   CHECK(text_field(rows, "/gates/0/status") == "pending");
 
-  // A note sent in-process while the daemon serves is read by the run's drain after the approval.
-  REQUIRE(cli({"steer", run, "from the cli"}).code_ == 0);
+  // The engine's direct answer and signal are withheld from the CLI's principal while centuriond serves: only Centurion's
+  // operations reach the run.
+  auto const direct = cli({"interaction", "answer", gate.id_, "approve", "--key", "direct-1"});
+  INFO(direct.out_ << direct.err_);
+  CHECK(direct.code_ != 0);
+  CHECK(direct.err_.contains("unsupported"));
+  auto const signalled = cli({"run", "signal", run, "centurion.steer", "--payload", R"({"note_id":"x"})", "--key", "direct-2"});
+  INFO(signalled.out_ << signalled.err_);
+  CHECK(signalled.code_ != 0);
+  CHECK(signalled.err_.contains("unsupported"));
+  // `--local` is refused while a daemon serves the database.
+  CHECK(cli({"steer", run, "from this process", "--local"}).code_ != 0);
+  CHECK(cli({"gate", "approve", run, "--local"}).code_ != 0);
+  // A person who maps to an actor and holds every grant, but does not own the run, finds no run.
+  REQUIRE(cli({"actor", "add", "person", "bob", "--for-principal", "bob"}).code_ == 0);
+  REQUIRE(cli({"actor", "grant", "bob", "begin,gate.answer,steer"}).code_ == 0);
+  auto const foreign = cli({"--principal", "bob", "gate", "approve", run});
+  INFO(foreign.out_ << foreign.err_);
+  CHECK(foreign.code_ == 1);
+  CHECK(foreign.err_.contains("not_found"));
+  CHECK(cli({"--principal", "bob", "steer", run, "not mine"}).code_ == 1);
+
+  // A note sent through centurion.steer while the daemon serves is read by the run's drain after the approval.
+  auto const steered = cli({"--json", "steer", run, "from the cli", "--key", "s-1"});
+  INFO(steered.out_ << steered.err_);
+  REQUIRE(steered.code_ == 0);
+  CHECK(text_field(parsed(steered), "/actor/name") == "owner");
+  CHECK(text_field(parsed(steered), "/grant") == "steer");
+  auto const note_id  = text_field(parsed(steered), "/note_id");
   auto const approved = cli({"gate", "approve", run, "--key", "d-1"});
   INFO(approved.out_ << approved.err_);
   REQUIRE(approved.code_ == 0);
   CHECK(approved.out_.contains("resolved gate review to interaction " + gate.id_));
+  // The engine holds the decision and the ids of the record, and nothing else.
+  {
+    auto asked = host->interactions().get(gate.id_);
+    REQUIRE(asked.has_value());
+    REQUIRE(asked->has_value());
+    REQUIRE((**asked).response_json_.has_value());
+    auto outer = engine::json::document::parse(*(**asked).response_json_);
+    REQUIRE(outer.has_value());
+    auto inner = engine::json::document::parse(outer->root().get<std::string>().value_or(""));
+    REQUIRE(inner.has_value());
+    auto keys = std::vector<std::string>{};
+    for (auto const member : inner->root().get_object().value()) {
+      keys.emplace_back(member.key_);
+    }
+    std::ranges::sort(keys);
+    CHECK(keys == std::vector<std::string>{"answer_id", "decision", "interaction_id"});
+  }
   auto const replayed = cli({"gate", "approve", gate.id_, "--key", "d-1"});
   INFO(replayed.out_ << replayed.err_);
   CHECK(replayed.code_ == 0);
@@ -2346,6 +2401,26 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
     auto const settled = settlement_of(bench, run, "phase-2.gate-2");
     REQUIRE(settled.has_value());
     CHECK(settled->content_.answer_id_ == answers->front().content_.answer_id_);
+    // Each row's action record names the actor and the grant it was given under, and that it reached the run.
+    auto owner = store::find_actor(reader.connection_, store::actor_kind::person, "owner");
+    REQUIRE(owner.has_value());
+    REQUIRE(owner->has_value());
+    auto const answered =
+        store::get_action_record(reader.connection_, run, "gate_answer",
+                                 store::gate_answer_record_key(run, "phase-2.gate-2", answers->front().content_.answer_id_));
+    REQUIRE(answered.has_value());
+    REQUIRE(answered->has_value());
+    CHECK((**answered).actor_id_ == (**owner).actor_id_);
+    CHECK((**answered).action_ == "gate.answer");
+    CHECK((**answered).principal_ == std::optional<std::string>{"local"});
+    CHECK((**answered).request_key_ == std::optional<std::string>{"d-1"});
+    CHECK((**answered).state_ == store::action_state::delivered);
+    auto const noted = store::get_action_record(reader.connection_, run, "steering_note", note_id);
+    REQUIRE(noted.has_value());
+    REQUIRE(noted->has_value());
+    CHECK((**noted).actor_id_ == (**owner).actor_id_);
+    CHECK((**noted).action_ == "steer");
+    CHECK((**noted).state_ == store::action_state::delivered);
   }
   watcher.join();
   INFO(watched.out_ << watched.err_);
@@ -2353,6 +2428,66 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
 
   // A principal that does not own the run is refused through the daemon too.
   CHECK(cli({"--principal", "mallory", "gate", "list", run}).code_ == 1);
+  serving->stop();
+#endif
+}
+
+// R75 is partial (ADR-0099, ADR-0102 section 7): every route through centuriond checks the actor's grant, but a process of
+// the same uid that opens the database in-process is not stopped. This test pins that known gap: `--daemon never
+// interaction answer` answers while centuriond serves the database and withholds the direct answer from every socket caller.
+TEST_CASE("R75 known gap: --daemon never interaction answer still answers in-process while centuriond serves",
+          "[centurion][agent][gate-cli][daemon]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench  = agent_bench{};
+  auto space  = short_scratch{};
+  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
+  install_gate_test(bench);
+  auto const& database = bench.base_.database_.path_;
+  {
+    auto const where = store::environment_location(database);
+    REQUIRE(where.has_value());
+    REQUIRE(store::open_writer(*where, store::identity_of(database), store::migration_mode::apply).has_value());
+  }
+  auto lock = engine::transport::daemon_lock::acquire(database);
+  REQUIRE(lock.has_value());
+  auto host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  auto serving = engine::transport::server::start(*host, *lock, centurion::daemon::serve_options(database));
+  REQUIRE(serving.has_value());
+  REQUIRE(host->start().has_value());
+
+  auto clients = engine::async::thread_executor{};
+  auto made    = centurion::host::make_extensions(clients);
+  REQUIRE(made.has_value());
+  REQUIRE(centurion::host::add_agent_activity(**made).has_value());
+  REQUIRE(centurion::host::add_workspace_activity(**made).has_value());
+  REQUIRE(centurion::host::add_store_activity(**made).has_value());
+  REQUIRE(centurion::host::add_store_read_activity(**made).has_value());
+  REQUIRE(centurion::host::add_store_document_activity(**made).has_value());
+  auto const client_base = centurion::host::runtime_options(database, *made, bench.settings());
+  auto const cli         = [&](std::vector<std::string> words) {
+    words.insert(words.begin(), {"--database", database});
+    return run_app(client_base, std::move(words));
+  };
+
+  auto const started =
+      cli({"--json", "run", "start", "workflow-gate", "--input", R"({"mode":"plain"})", "--wait", "--timeout", "60"});
+  INFO(started.out_ << started.err_);
+  REQUIRE_FALSE(text_field(parsed(started), "/id").empty());
+  auto const pending = parsed(cli({"--json", "interaction", "list"}));
+  auto const id      = text_field(pending, "/0/id");
+  REQUIRE_FALSE(id.empty());
+
+  // Through the daemon the answer is withheld.
+  auto const withheld = cli({"interaction", "answer", id, "yes", "--key", "gap-1"});
+  INFO(withheld.out_ << withheld.err_);
+  CHECK(withheld.err_.contains("unsupported"));
+  // In-process it answers: the known gap, same uid, no grant check.
+  auto const bypass = cli({"--daemon", "never", "interaction", "answer", id, "yes", "--key", "gap-2"});
+  INFO(bypass.out_ << bypass.err_);
+  CHECK(bypass.code_ == 0);
+  CHECK(parsed(cli({"--json", "interaction", "list"})).root().at_pointer("/0/id").has_value() == false);
   serving->stop();
 #endif
 }

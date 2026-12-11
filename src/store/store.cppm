@@ -1,7 +1,8 @@
 /// @file
 /// @brief Centurion's own SQLite store (ADR-0084, ADR-0093, ADR-0094, ADR-0092): the file, its migration series, the
 /// identity that ties it to one engine database, the records of the plan, the gates, the steering notes and the spec
-/// (versions, comment batches, comments and answers), and the actors and their action grants (ADR-0101).
+/// (versions, comment batches, comments and answers), the actors and their action grants (ADR-0101), and the action
+/// records that name who acted on a run under which grant, and the ready verdicts (ADR-0102).
 ///
 /// The store is a file of its own beside the engine's database. It has its own version table, `_centurion_migrations`,
 /// and its own connection. Its rows name engine objects by identifier only: nothing here reads an engine table,
@@ -1118,6 +1119,109 @@ export [[nodiscard]] auto grant_actions(database& target, std::string_view actor
 ///         for the last `manage`; `actor_not_found` for an unknown actor; or `storage`.
 export [[nodiscard]] auto revoke_actions(database& target, std::string_view actor_id, std::span<std::string const> revoked)
     -> std::expected<std::vector<std::string>, error>;
+
+/// The state of an action record (ADR-0102 section 2).
+export enum class action_state : std::uint8_t {
+  pending,   ///< Written; the engine call that carries the row's ids has not returned.
+  delivered, ///< The engine call went through (or replayed one that did).
+  failed,    ///< The engine refused the call; `error` holds its code.
+  recorded,  ///< A row that reaches no run: a loop write, or a verdict on a superseded version.
+};
+
+/// The state's name, as stored.
+/// @param state The state.
+/// @return `pending`, `delivered`, `failed` or `recorded`.
+export [[nodiscard]] auto to_string(action_state state) -> std::string_view;
+
+/// The kinds of row an action record describes (ADR-0102 section 2).
+export inline constexpr std::array<std::string_view, 5> action_records{"gate_answer", "steering_note", "spec_batch", "spec_ready",
+                                                                       "spec_version"};
+
+/// Who acts and under which grant, as a write operation records it beside the row it writes (ADR-0102 sections 1 and 2).
+export struct action_attempt {
+  std::string                actor_id_;    ///< The resolved actor.
+  std::string                action_;      ///< The grant the operation checked, or `revise_loop` for the conductor's writes.
+  std::optional<std::string> principal_;   ///< The caller's principal, for a person; none for a workflow.
+  std::optional<std::string> request_key_; ///< The operation's request key, 1 to 128 bytes, when it has one.
+};
+
+/// An action record as stored (ADR-0102 section 2).
+export struct action_record {
+  std::string                run_id_;      ///< The root run.
+  std::string                record_;      ///< One of `action_records`.
+  std::string                record_key_;  ///< The row's key within the root run.
+  std::string                actor_id_;    ///< Who acted.
+  std::string                action_;      ///< Under which grant.
+  std::optional<std::string> principal_;   ///< The caller's principal, for a person.
+  std::optional<std::string> request_key_; ///< The operation's request key.
+  action_state               state_{};     ///< Whether the action reached the run.
+  std::optional<std::string> error_;       ///< The engine's code, when `failed`.
+  std::int64_t               acted_at_ms_; ///< When the record was first written.
+};
+
+/// The key of a gate answer's action record within its root run: `<gate run>/<gate key>/<answer id>`.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param answer_id The answer attempt.
+/// @return The key.
+export [[nodiscard]] auto gate_answer_record_key(std::string_view gate_run_id, std::string_view gate_key,
+                                                 std::string_view answer_id) -> std::string;
+
+/// Records an answer attempt as `put_gate_answer` does and, in the same transaction, its action record in state `pending`
+/// (ADR-0102 section 2), keyed `gate_answer_record_key`. A retry that finds the same answer writes no answer and adds the
+/// record if it is missing; a record that names another actor or action is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param value The answer.
+/// @param acted Who answers, under which grant.
+/// @return The digest and whether an answer row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_gate_answer(database& target, std::string_view run_id, std::string_view gate_run_id,
+                                          std::string_view gate_key, gate_answer const& value, action_attempt const& acted)
+    -> std::expected<put_result, error>;
+
+/// Records a steering note as `put_steering_note` does and, in the same transaction, its action record in state `pending`,
+/// keyed by the note's identifier. A retry that finds the request's note adds the record if it is missing.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param value The note, with a candidate identifier.
+/// @param acted Who steers, under which grant.
+/// @return The identifier, digest and whether a note was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_steering_note(database& target, std::string_view run_id, steering_note const& value,
+                                            action_attempt const& acted) -> std::expected<note_result, error>;
+
+/// Sets an action record's state once the engine call returned: `delivered`, or `failed` with the engine's code.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param record The kind of row, one of `action_records`.
+/// @param record_key The row's key.
+/// @param state The new state.
+/// @param failure The engine's code for `failed`, 1 to 64 bytes; none otherwise.
+/// @return Success; `invalid_input` when no such record exists or the arguments break their bounds; or `storage`.
+export [[nodiscard]] auto set_action_state(database& target, std::string_view run_id, std::string_view record,
+                                           std::string_view record_key, action_state state,
+                                           std::optional<std::string_view> failure = std::nullopt) -> std::expected<void, error>;
+
+/// Reads one action record.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param record The kind of row.
+/// @param record_key The row's key.
+/// @return The record, none when there is none (or the store predates migration `0010_action_records`), or `storage`.
+export [[nodiscard]] auto get_action_record(database& source, std::string_view run_id, std::string_view record,
+                                            std::string_view record_key) -> std::expected<std::optional<action_record>, error>;
+
+/// Finds the action record a principal's request wrote for one kind of row: how a retry whose row can no longer be
+/// addressed (its gate is no longer pending) finds the record to settle.
+/// @param source An open connection.
+/// @param principal The caller's principal.
+/// @param record The kind of row.
+/// @param request_key The request key.
+/// @return The record, none when the request wrote none, or `storage`.
+export [[nodiscard]] auto find_action_by_request(database& source, std::string_view principal, std::string_view record,
+                                                 std::string_view request_key)
+    -> std::expected<std::optional<action_record>, error>;
 
 namespace detail {
 /// The embedded scripts, defined in a generated unit.

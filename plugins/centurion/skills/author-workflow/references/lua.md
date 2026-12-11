@@ -390,11 +390,17 @@ local notes = wf.steering()
   run id works only when exactly one gate is pending in its tree (`--gate NAME`
   picks by name), and the command prints the id it took. `by_claimed` is the
   acting principal, set by the command and never by a flag. `centurion gate list
-  <run> --json` is `centurion.gates.v1`, from the store. The engine's own
-  `interaction answer` and `run signal` accept any text for any interaction and
-  stay a way around these commands; none of them is a rule about who may
-  approve (ADR-0089 section 5). A workflow author, a skill or a sub-agent never
-  runs these commands to answer or steer.
+  <run> --json` is `centurion.gates.v1`, from the store. When `centuriond`
+  serves the database, both commands are its operations `centurion.gate.answer`
+  and `centurion.steer`
+  ([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)):
+  the caller's actor must hold `begin` (the `spec` gate), `gate.answer` (any
+  other gate) or `steer`, the store records who acted under which grant, and
+  `gate approve|reject` take only those two decisions. The daemon withholds
+  the engine's own `interaction answer` and `run signal`; in-process
+  (`--local`, or `--daemon never`), a process of the same user can still use
+  them, which is not a rule about who may approve. A workflow author, a skill
+  or a sub-agent never runs these commands to answer or steer.
 
 ### The workspace snapshot
 

@@ -1,0 +1,859 @@
+/// @file
+/// @brief Centurion's write operations on `centuriond` (ADR-0102 section 1): `centurion.gate.answer` and `centurion.steer`.
+///
+/// Each resolves the caller's principal to an actor, checks the run as the caller, checks the actor's grant, writes the
+/// store row with its action record (who acted, under which grant) in one transaction, then acts on the run as the caller
+/// with a decision and ids only, and records whether that reached the run. The same handler serves `centuriond`, over the
+/// consumer operation's context (engine ADR-0098), and the CLI's `--local`, over the runtime in its process.
+///
+/// A gate is found as ADR-0094 section 4 says: by a pending question of the run that opened it whose prompt is exactly the
+/// gate's reference, `centurion gate <key>`; nothing is parsed. A target is a pending gate's interaction id, or a run with
+/// exactly one pending gate in its tree (matching `gate` when given).
+module centurion.daemon;
+
+import std;
+import centurion.engine.crypto;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.engine.transport;
+import centurion.engine.wire;
+import centurion.store;
+
+namespace centurion::daemon {
+
+namespace {
+
+namespace json = engine::json;
+namespace wire = engine::wire;
+
+constexpr std::string_view gate_reference_prefix = "centurion gate ";
+constexpr std::size_t      gate_name_max         = 64;
+constexpr std::size_t      request_key_max       = 128;
+// The most levels walked from a run to its root: a corrupt parent chain ends the walk.
+constexpr std::size_t tree_depth_max = 256;
+// The interactions read per page.
+constexpr std::size_t page_size = 100;
+
+/// A fresh identifier for a steering note.
+auto new_note_id() -> std::string {
+  static engine::crypto::uuid_v7_source source;
+  return source();
+}
+
+auto refusal(wire::status code, std::string message, std::string_view reason = {}) -> std::unexpected<wire::failure> {
+  auto details = std::string{"{}"};
+  if (!reason.empty()) {
+    auto out = json::writer{};
+    out.begin_object().key("reason").value(reason).end_object();
+    details = out.finish().value_or("{}");
+  }
+  return std::unexpected(wire::failure{.code_ = code, .message_ = std::move(message), .details_json_ = std::move(details)});
+}
+
+/// The protocol's answer to a store failure.
+auto store_refusal(store::error const& failure) -> std::unexpected<wire::failure> {
+  auto message = std::string{failure.message()};
+  switch (failure.code()) {
+  case store::error_code::actor_not_found:
+    return refusal(wire::status::not_found, std::move(message), "actor_not_found");
+  case store::error_code::not_granted:
+    return refusal(wire::status::invalid, std::format("not_granted: {}", message), "not_granted");
+  case store::error_code::invalid_input:
+    return refusal(wire::status::invalid, std::move(message), "invalid_input");
+  case store::error_code::record_conflict:
+    return refusal(wire::status::conflict, std::move(message), "record_conflict");
+  case store::error_code::store_unavailable:
+  case store::error_code::version_skew:
+  case store::error_code::store_mismatch:
+  case store::error_code::migration_required:
+    return refusal(wire::status::unavailable, std::move(message), "store_unavailable");
+  default:
+    return refusal(wire::status::internal, std::move(message));
+  }
+}
+
+auto finished(json::writer& out) -> std::expected<std::string, wire::failure> {
+  auto text = out.finish();
+  if (!text) {
+    return refusal(wire::status::internal, "the result could not be written");
+  }
+  return std::move(*text);
+}
+
+/// The args, an object whose keys are all in @p allowed (plus `request_key`).
+auto args_of(std::string_view args_json, std::span<std::string_view const> allowed)
+    -> std::expected<json::document, wire::failure> {
+  auto document = json::document::parse(args_json);
+  if (!document) {
+    return refusal(wire::status::invalid, "args are not JSON");
+  }
+  auto members = document->root().get_object();
+  if (!members) {
+    return refusal(wire::status::invalid, "args are not an object");
+  }
+  for (auto const member : *members) {
+    if (member.key_ != "request_key" && !std::ranges::contains(allowed, member.key_)) {
+      return refusal(wire::status::invalid, std::format("unknown arg {:?}", member.key_.substr(0, 64)));
+    }
+  }
+  return std::move(*document);
+}
+
+auto text_arg(json::document const& args, std::string_view key) -> std::expected<std::optional<std::string>, wire::failure> {
+  auto found = args.root().at_key(key);
+  if (!found) {
+    return std::optional<std::string>{};
+  }
+  auto text = found->get<std::string>();
+  if (!text) {
+    return refusal(wire::status::invalid, std::format("{} is not a string", key));
+  }
+  return std::optional{std::move(*text)};
+}
+
+auto required_text(json::document const& args, std::string_view key) -> std::expected<std::string, wire::failure> {
+  auto text = text_arg(args, key);
+  if (!text) {
+    return std::unexpected(std::move(text.error()));
+  }
+  if (!*text || (*text)->empty()) {
+    return refusal(wire::status::invalid, std::format("{} is required", key));
+  }
+  return std::move(**text);
+}
+
+auto request_key_of(json::document const& args) -> std::expected<std::string, wire::failure> {
+  auto key = required_text(args, "request_key");
+  if (!key) {
+    return std::unexpected(std::move(key.error()));
+  }
+  if (key->size() > request_key_max) {
+    return refusal(wire::status::invalid, std::format("a request key must be 1 to {} bytes", request_key_max));
+  }
+  return key;
+}
+
+auto field(json::value object, std::string_view key) -> std::string {
+  return object.at_key(key).and_then([](json::value item) { return item.get<std::string>(); }).value_or("");
+}
+
+auto flag(json::value object, std::string_view key) -> bool {
+  return object.at_key(key).and_then([](json::value item) { return item.get<bool>(); }).value_or(false);
+}
+
+/// The person @p principal maps to; `not_found` when none does.
+auto caller_of(store::database& target, std::string_view principal) -> std::expected<store::actor, wire::failure> {
+  auto found = store::actor_for_principal(target, principal);
+  if (!found) {
+    return store_refusal(found.error());
+  }
+  if (!*found) {
+    return refusal(wire::status::not_found, std::format("no actor maps from the principal {:?}", principal.substr(0, 64)),
+                   "actor_not_found");
+  }
+  return std::move(**found);
+}
+
+auto not_granted(store::actor const& who, std::string_view action) -> std::unexpected<wire::failure> {
+  return refusal(
+      wire::status::invalid,
+      std::format("not_granted: the {} {} does not hold the action {}", store::to_string(who.kind_), who.name_, action),
+      "not_granted");
+}
+
+auto write_actor(json::writer& out, store::actor const& who, std::string_view grant) -> void {
+  out.key("actor").begin_object().key("kind").value(store::to_string(who.kind_)).key("name").value(who.name_).end_object();
+  out.key("grant").value(grant);
+}
+
+/// Records whether the engine call reached the run. A record already `delivered` stays so: a failed repeat of a delivered
+/// action does not undo it.
+auto settle(store::database& target, std::string_view root, std::string_view record, std::string_view record_key,
+            std::optional<wire::failure> const& failure) -> std::expected<void, wire::failure> {
+  if (failure) {
+    auto current = store::get_action_record(target, root, record, record_key);
+    if (!current) {
+      return store_refusal(current.error());
+    }
+    if (*current && (*current)->state_ == store::action_state::delivered) {
+      return {};
+    }
+  }
+  auto set = failure ? store::set_action_state(target, root, record, record_key, store::action_state::failed,
+                                               wire::to_string(failure->code_))
+                     : store::set_action_state(target, root, record, record_key, store::action_state::delivered);
+  if (!set) {
+    return store_refusal(set.error());
+  }
+  return {};
+}
+
+/// The runs a lookup has walked, through the runs the caller owns.
+class lineage {
+  run_engine&                                     _on;
+  std::map<std::string, std::string, std::less<>> _parents; // a run to its parent; empty for a root or a run not owned
+
+public:
+  explicit lineage(run_engine& on) : _on(on) {
+  }
+
+  auto parent_of(std::string_view run) -> std::expected<std::string, wire::failure> {
+    if (auto const known = _parents.find(run); known != _parents.end()) {
+      return known->second;
+    }
+    auto found = _on.parent(run);
+    if (!found) {
+      return std::unexpected(std::move(found.error()));
+    }
+    return _parents.emplace(std::string{run}, found->value_or("")).first->second;
+  }
+
+  /// Whether @p run is @p ancestor or lies below it.
+  auto contains(std::string_view ancestor, std::string_view run) -> std::expected<bool, wire::failure> {
+    auto current = std::string{run};
+    for (std::size_t depth = 0; depth < tree_depth_max; ++depth) {
+      if (current == ancestor) {
+        return true;
+      }
+      auto parent = parent_of(current);
+      if (!parent) {
+        return std::unexpected(std::move(parent.error()));
+      }
+      if (parent->empty()) {
+        return false;
+      }
+      current = std::move(*parent);
+    }
+    return false;
+  }
+
+  /// The root of @p run's tree: the first run on the way up with no parent. A run the caller does not own ends the walk.
+  auto root_of(std::string_view run) -> std::expected<std::string, wire::failure> {
+    auto current = std::string{run};
+    for (std::size_t depth = 0; depth < tree_depth_max; ++depth) {
+      auto parent = parent_of(current);
+      if (!parent) {
+        return std::unexpected(std::move(parent.error()));
+      }
+      if (parent->empty()) {
+        return current;
+      }
+      current = std::move(*parent);
+    }
+    return current;
+  }
+};
+
+/// The gates Centurion's store records, found for the interactions the engine says are pending.
+class gate_book {
+  lineage                                                             _lineage;
+  store::database&                                                    _store;
+  std::map<std::string, std::vector<store::stored_gate>, std::less<>> _rows;
+
+public:
+  gate_book(run_engine& on, store::database& connection) : _lineage(on), _store(connection) {
+  }
+
+  auto tree() -> lineage& {
+    return _lineage;
+  }
+
+  /// The gate a pending interaction is, or none: a question of the run that opened the gate whose prompt is exactly the
+  /// gate's reference.
+  auto find(pending_interaction const& item) -> std::expected<std::optional<store::stored_gate>, wire::failure> {
+    if (item.type_ != "question") {
+      return std::optional<store::stored_gate>{};
+    }
+    auto root = _lineage.root_of(item.run_id_);
+    if (!root) {
+      return std::unexpected(std::move(root.error()));
+    }
+    auto known = _rows.find(*root);
+    if (known == _rows.end()) {
+      auto listed = store::list_gates(_store, *root);
+      if (!listed) {
+        return store_refusal(listed.error());
+      }
+      known = _rows.emplace(*root, std::move(*listed)).first;
+    }
+    for (auto const& gate : known->second) {
+      if (gate.gate_run_id_ == item.run_id_ && std::format("{}{}", gate_reference_prefix, gate.gate_key_) == item.prompt_) {
+        return std::optional{gate};
+      }
+    }
+    return std::optional<store::stored_gate>{};
+  }
+};
+
+/// What a gate answer settles.
+struct chosen {
+  std::string interaction_; ///< The interaction.
+  std::string gate_;        ///< The gate's name; empty for a retry.
+  std::string run_id_;      ///< The run that opened the gate.
+  std::string root_;        ///< The root run the gate is recorded under.
+  std::string key_;         ///< The gate's key.
+  bool        resolved_{};  ///< The target was a run and resolved to this interaction.
+  bool        retry_{};     ///< The target is neither pending nor a run: only a replay of the request key can succeed.
+};
+
+auto chosen_from(pending_interaction const& item, store::stored_gate const& gate, bool resolved) -> chosen {
+  return chosen{.interaction_ = item.id_,
+                .gate_        = gate.content_.name_,
+                .run_id_      = item.run_id_,
+                .root_        = gate.run_id_,
+                .key_         = gate.gate_key_,
+                .resolved_    = resolved,
+                .retry_       = false};
+}
+
+auto valid_gate_name(std::string_view name) -> bool {
+  auto const valid = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'; };
+  return !name.empty() && name.size() <= gate_name_max && std::ranges::all_of(name, valid);
+}
+
+/// Resolves a target: a pending gate's interaction id, or a run with exactly one pending gate in its tree (matching
+/// @p name when given). An id that is neither pending nor a run the caller owns can still be a retry of an answer that went
+/// through under the same request key.
+auto resolve(run_engine& on, gate_book& book, std::string_view target, std::optional<std::string> const& name)
+    -> std::expected<chosen, wire::failure> {
+  auto all = on.pending();
+  if (!all) {
+    return std::unexpected(std::move(all.error()));
+  }
+  if (auto const hit = std::ranges::find(*all, target, &pending_interaction::id_); hit != all->end()) {
+    auto gate = book.find(*hit);
+    if (!gate) {
+      return std::unexpected(std::move(gate.error()));
+    }
+    if (!*gate) {
+      return refusal(wire::status::invalid,
+                     std::format("interaction {} is not a gate: answer it with `interaction answer`", target), "not_a_gate");
+    }
+    if (name && *name != (*gate)->content_.name_) {
+      return refusal(wire::status::invalid,
+                     std::format("interaction {} is gate {}, not {}", target, (*gate)->content_.name_, *name), "gate_name");
+    }
+    return chosen_from(*hit, **gate, false);
+  }
+  auto parent = on.parent(target);
+  if (!parent) {
+    return std::unexpected(std::move(parent.error()));
+  }
+  if (!*parent) {
+    if (name) {
+      return refusal(wire::status::not_found, std::format("run {} not found", target));
+    }
+    return chosen{.interaction_ = std::string{target},
+                  .gate_        = {},
+                  .run_id_      = {},
+                  .root_        = {},
+                  .key_         = {},
+                  .resolved_    = false,
+                  .retry_       = true};
+  }
+  auto matches = std::vector<std::pair<pending_interaction const*, store::stored_gate>>{};
+  for (auto const& item : *all) {
+    auto inside = book.tree().contains(target, item.run_id_);
+    if (!inside) {
+      return std::unexpected(std::move(inside.error()));
+    }
+    if (!*inside) {
+      continue;
+    }
+    auto gate = book.find(item);
+    if (!gate) {
+      return std::unexpected(std::move(gate.error()));
+    }
+    if (*gate && (!name || *name == (*gate)->content_.name_)) {
+      matches.emplace_back(&item, std::move(**gate));
+    }
+  }
+  if (matches.size() == 1) {
+    return chosen_from(*matches.front().first, matches.front().second, true);
+  }
+  if (matches.empty()) {
+    return refusal(wire::status::invalid,
+                   std::format("run {} has no pending gate{}", target, name ? std::format(" named {}", *name) : std::string{}),
+                   "no_pending_gate");
+  }
+  auto message = std::format("run {} has {} pending gates; name one by its interaction id:", target, matches.size());
+  for (auto const& [item, gate] : matches) {
+    message += std::format("\n  {}  run {}  gate {}", item->id_, item->run_id_, gate.content_.name_);
+  }
+  return refusal(wire::status::invalid, std::move(message), "ambiguous_gate");
+}
+
+/// The answer the engine holds: control data only, the decision and the ids that point at the record in the store. It is
+/// a JSON string whose text is the object, as every gate answer has been.
+auto answer_json(std::string_view decision, std::string_view interaction_id, std::string_view answer_id) -> std::string {
+  auto inner = json::writer{};
+  inner.begin_object()
+      .key("decision")
+      .value(decision)
+      .key("interaction_id")
+      .value(interaction_id)
+      .key("answer_id")
+      .value(answer_id)
+      .end_object();
+  auto text = inner.finish().value_or("{}");
+  return json::writer{}.value(std::string_view{text}).finish().value_or("\"\"");
+}
+
+auto gate_answer(store::database& target, std::string_view principal, run_engine& on, std::string_view args_json)
+    -> std::expected<std::string, wire::failure> {
+  static constexpr auto allowed = std::array<std::string_view, 4>{"target", "gate", "decision", "reason"};
+  auto                  args    = args_of(args_json, allowed);
+  if (!args) {
+    return std::unexpected(std::move(args.error()));
+  }
+  auto const key = request_key_of(*args);
+  if (!key) {
+    return std::unexpected(key.error());
+  }
+  auto const target_run = required_text(*args, "target");
+  if (!target_run) {
+    return std::unexpected(target_run.error());
+  }
+  auto const decision = required_text(*args, "decision");
+  if (!decision) {
+    return std::unexpected(decision.error());
+  }
+  // Revise is a batch's answer, reached only through centurion.spec.send under comment (ADR-0102 section 1).
+  if (*decision != "approve" && *decision != "reject") {
+    return refusal(wire::status::invalid,
+                   std::format("decision {:?} is not approve or reject", std::string_view{*decision}.substr(0, 32)), "decision");
+  }
+  auto const name = text_arg(*args, "gate");
+  if (!name) {
+    return std::unexpected(name.error());
+  }
+  if (*name && !valid_gate_name(**name)) {
+    return refusal(wire::status::invalid, "gate takes 1 to 64 of a-z, 0-9, '.', '_' and '-'");
+  }
+  auto const reason = text_arg(*args, "reason");
+  if (!reason) {
+    return std::unexpected(reason.error());
+  }
+  if (*reason && (*reason)->size() > store::max_reason_bytes) {
+    return refusal(wire::status::invalid, std::format("reason is longer than {} bytes", store::max_reason_bytes));
+  }
+
+  auto caller = caller_of(target, principal);
+  if (!caller) {
+    return std::unexpected(std::move(caller.error()));
+  }
+  auto book   = gate_book{on, target};
+  auto picked = resolve(on, book, *target_run, *name);
+  if (!picked) {
+    return std::unexpected(std::move(picked.error()));
+  }
+  auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", principal, *key));
+
+  // A retry addresses no pending gate: the record its first attempt wrote names the gate's root and the grant it took.
+  auto earlier = std::optional<store::action_record>{};
+  if (picked->retry_) {
+    auto found = store::find_action_by_request(target, principal, "gate_answer", *key);
+    if (!found) {
+      return store_refusal(found.error());
+    }
+    earlier = std::move(*found);
+  }
+  auto const grant = picked->retry_ ? (earlier ? earlier->action_ : std::string{})
+                                    : std::string{picked->gate_ == "spec" ? "begin" : "gate.answer"};
+  if (grant.empty() ? !caller->holds("begin") && !caller->holds("gate.answer") : !caller->holds(grant)) {
+    return not_granted(*caller, grant.empty() ? std::string_view{"gate.answer"} : std::string_view{grant});
+  }
+
+  auto root       = std::string{};
+  auto record_key = std::string{};
+  if (!picked->retry_) {
+    root               = picked->root_;
+    record_key         = store::gate_answer_record_key(picked->run_id_, picked->key_, answer_id);
+    auto const by      = std::string{principal};
+    auto       written = store::put_gate_answer(
+        target, picked->root_, picked->run_id_, picked->key_,
+        store::gate_answer{.answer_id_      = answer_id,
+                           .interaction_id_ = picked->interaction_,
+                           .decision_       = *decision,
+                           .reason_         = reason->value_or(""),
+                           .by_principal_   = by},
+        store::action_attempt{.actor_id_ = caller->actor_id_, .action_ = grant, .principal_ = by, .request_key_ = *key});
+    if (!written) {
+      if (written.error().code() == store::error_code::record_conflict) {
+        return refusal(wire::status::conflict, std::format("request key {} was already used with another answer", *key),
+                       "record_conflict");
+      }
+      return store_refusal(written.error());
+    }
+  } else if (earlier) {
+    root       = earlier->run_id_;
+    record_key = earlier->record_key_;
+  }
+
+  auto done = on.answer(picked->interaction_, answer_json(*decision, picked->interaction_, answer_id), *key);
+  if (!done) {
+    auto failure = std::move(done.error());
+    if (!root.empty()) {
+      if (auto settled = settle(target, root, "gate_answer", record_key, failure); !settled) {
+        return std::unexpected(std::move(settled.error()));
+      }
+    }
+    if (picked->retry_) {
+      failure.message_ = std::format("interaction {} was already answered or is not pending, and request key {} has no earlier "
+                                     "answer to it: {}",
+                                     picked->interaction_, *key, failure.message_);
+    }
+    return std::unexpected(std::move(failure));
+  }
+  auto result = json::document::parse(*done);
+  if (!result) {
+    return refusal(wire::status::internal, "the engine's answer is not JSON");
+  }
+  auto const replayed = flag(result->root(), "replayed");
+  // The same answer was already there and this request settled nothing.
+  if (field(result->root(), "outcome") == "achieved" && !replayed) {
+    auto const failure = wire::failure{.code_         = wire::status::conflict,
+                                       .message_      = std::format("interaction {} was already answered", picked->interaction_),
+                                       .details_json_ = R"({"reason":"already_answered"})"};
+    if (!root.empty()) {
+      if (auto settled = settle(target, root, "gate_answer", record_key, failure); !settled) {
+        return std::unexpected(std::move(settled.error()));
+      }
+    }
+    return std::unexpected(failure);
+  }
+  if (!root.empty()) {
+    if (auto settled = settle(target, root, "gate_answer", record_key, std::nullopt); !settled) {
+      return std::unexpected(std::move(settled.error()));
+    }
+  }
+  auto out = json::writer{};
+  out.begin_object().key("id").value(field(result->root(), "id")).key("run_id").value(field(result->root(), "run_id"));
+  out.key("gate");
+  picked->gate_.empty() ? out.null() : out.value(std::string_view{picked->gate_});
+  out.key("answer_id").value(std::string_view{answer_id}).key("decision").value(std::string_view{*decision});
+  out.key("outcome").value(replayed ? "replayed" : "answered").key("resolved").value(picked->resolved_);
+  out.key("released").value(flag(result->root(), "released"));
+  write_actor(out, *caller, grant.empty() ? std::string_view{"gate.answer"} : std::string_view{grant});
+  out.end_object();
+  return finished(out);
+}
+
+auto steer(store::database& target, std::string_view principal, run_engine& on, std::string_view args_json)
+    -> std::expected<std::string, wire::failure> {
+  static constexpr auto allowed = std::array<std::string_view, 2>{"run_id", "note"};
+  auto                  args    = args_of(args_json, allowed);
+  if (!args) {
+    return std::unexpected(std::move(args.error()));
+  }
+  auto const key = request_key_of(*args);
+  if (!key) {
+    return std::unexpected(key.error());
+  }
+  auto const run = required_text(*args, "run_id");
+  if (!run) {
+    return std::unexpected(run.error());
+  }
+  auto const note = required_text(*args, "note");
+  if (!note) {
+    return std::unexpected(note.error());
+  }
+  if (note->size() > store::max_note_bytes) {
+    return refusal(wire::status::invalid, std::format("the note is longer than {} bytes", store::max_note_bytes));
+  }
+
+  auto caller = caller_of(target, principal);
+  if (!caller) {
+    return std::unexpected(std::move(caller.error()));
+  }
+  // The run must exist and be the caller's before anything is written: a run the caller does not own is absent.
+  auto tree   = lineage{on};
+  auto parent = on.parent(*run);
+  if (!parent) {
+    return std::unexpected(std::move(parent.error()));
+  }
+  if (!*parent) {
+    return refusal(wire::status::not_found, std::format("workflow run {} not found", *run));
+  }
+  if (!caller->holds("steer")) {
+    return not_granted(*caller, "steer");
+  }
+  auto root = tree.root_of(*run);
+  if (!root) {
+    return std::unexpected(std::move(root.error()));
+  }
+  auto const by      = std::string{principal};
+  auto       written = store::put_steering_note(
+      target, *root,
+      store::steering_note{
+          .note_id_ = new_note_id(), .target_run_id_ = *run, .by_principal_ = by, .request_key_ = *key, .note_ = *note},
+      store::action_attempt{.actor_id_ = caller->actor_id_, .action_ = "steer", .principal_ = by, .request_key_ = *key});
+  if (!written) {
+    if (written.error().code() == store::error_code::record_conflict) {
+      return refusal(wire::status::conflict, std::format("request key {} was already used with another note", *key),
+                     "record_conflict");
+    }
+    return store_refusal(written.error());
+  }
+  auto payload = json::writer{};
+  payload.begin_object().key("note_id").value(std::string_view{written->note_id_}).end_object();
+  auto const payload_json = payload.finish().value_or("{}");
+  auto       sent         = on.signal(*run, steer_signal, payload_json, *key);
+  if (auto settled = settle(target, *root, "steering_note", written->note_id_,
+                            sent ? std::nullopt : std::optional<wire::failure>{sent.error()});
+      !settled) {
+    return std::unexpected(std::move(settled.error()));
+  }
+  if (!sent) {
+    return std::unexpected(std::move(sent.error()));
+  }
+  auto result = json::document::parse(*sent);
+  if (!result) {
+    return refusal(wire::status::internal, "the engine's signal result is not JSON");
+  }
+  auto out = json::writer{};
+  out.begin_object().key("note_id").value(std::string_view{written->note_id_});
+  out.key("signal_id").value(field(result->root(), "signal_id"));
+  out.key("ordinal").value(
+      result->root().at_key("ordinal").and_then([](json::value v) { return v.get<std::uint64_t>(); }).value_or(0));
+  out.key("outcome").value(field(result->root(), "outcome")).key("replayed").value(flag(result->root(), "replayed"));
+  write_actor(out, *caller, "steer");
+  out.end_object();
+  return finished(out);
+}
+
+auto type_name(engine::store::interaction_type type) -> std::string {
+  switch (type) {
+  case engine::store::interaction_type::question:
+    return "question";
+  case engine::store::interaction_type::approval:
+    return "approval";
+  case engine::store::interaction_type::choice:
+    return "choice";
+  }
+  return "unknown";
+}
+
+/// The interactions pending for @p principal, page by page.
+auto pending_in(engine::store::interaction_repository const& interactions, std::string_view principal)
+    -> std::expected<std::vector<pending_interaction>, wire::failure> {
+  auto found = std::vector<pending_interaction>{};
+  auto after = std::optional<engine::store::interaction_cursor>{};
+  while (true) {
+    auto page = interactions.page(engine::store::interaction_page_request{.principal_   = std::string{principal},
+                                                                          .lineage_ref_ = std::nullopt,
+                                                                          .status_ = engine::store::interaction_status::pending,
+                                                                          .after_  = after,
+                                                                          .limit_  = page_size});
+    if (!page) {
+      return refusal(wire::status::internal, std::string{page.error().message()});
+    }
+    auto const full = page->size() == page_size;
+    if (!page->empty()) {
+      after = engine::store::interaction_cursor{.requested_at_ = page->back().requested_at_, .id_ = page->back().id_};
+    }
+    for (auto& item : *page) {
+      found.push_back({std::move(item.id_), std::move(item.run_id_), type_name(item.type_), std::move(item.prompt_)});
+    }
+    if (!full) {
+      return found;
+    }
+  }
+}
+
+/// The engine as a consumer operation's caller reaches it (engine ADR-0098): the context's ownership check, answer and
+/// signal, and the caller's pending interactions read on a connection of the call's own.
+class context_engine final : public run_engine {
+  engine::transport::operation_context const& _context;
+  std::filesystem::path                       _database;
+
+public:
+  context_engine(engine::transport::operation_context const& context, std::filesystem::path database)
+      : _context(context), _database(std::move(database)) {
+  }
+
+  auto pending() -> std::expected<std::vector<pending_interaction>, wire::failure> override {
+    auto opened = engine::store::database::open(engine::store::options{.path_ = _database, .create_ = false});
+    if (!opened) {
+      return refusal(wire::status::unavailable, std::string{opened.error().message()});
+    }
+    auto const interactions = engine::store::interaction_repository{*opened};
+    return pending_in(interactions, _context.principal());
+  }
+
+  auto parent(std::string_view run_id) -> std::expected<std::optional<std::string>, wire::failure> override {
+    auto run = _context.owned_run(run_id);
+    if (!run) {
+      if (run.error().code_ == wire::status::not_found) {
+        return std::optional<std::string>{};
+      }
+      return std::unexpected(std::move(run.error()));
+    }
+    return std::optional{run->parent_run_id_.value_or("")};
+  }
+
+  auto answer(std::string_view interaction_id, std::string_view answer_json, std::string_view request_key)
+      -> std::expected<std::string, wire::failure> override {
+    return _context.answer_interaction(interaction_id, answer_json, request_key);
+  }
+
+  auto signal(std::string_view run_id, std::string_view name, std::string_view payload_json, std::string_view request_key)
+      -> std::expected<std::string, wire::failure> override {
+    return _context.send_signal(run_id, name, payload_json, request_key);
+  }
+};
+
+/// The engine of this process: the runtime's repositories, answer and signal, with `centuriond`'s results and codes.
+class runtime_engine final : public run_engine {
+  engine::runtime::runtime& _host;
+  std::string               _principal;
+
+public:
+  runtime_engine(engine::runtime::runtime& host, std::string principal) : _host(host), _principal(std::move(principal)) {
+  }
+
+  auto pending() -> std::expected<std::vector<pending_interaction>, wire::failure> override {
+    return pending_in(_host.interactions(), _principal);
+  }
+
+  auto parent(std::string_view run_id) -> std::expected<std::optional<std::string>, wire::failure> override {
+    auto read = _host.workflows().run(run_id);
+    if (!read) {
+      return refusal(wire::status::internal, std::string{read.error().message()});
+    }
+    if (!*read) {
+      return std::optional<std::string>{};
+    }
+    auto owners = _host.workflows().run_principals(run_id);
+    if (!owners) {
+      return refusal(wire::status::internal, std::string{owners.error().message()});
+    }
+    // A run the caller does not own is absent, as the engine treats it everywhere.
+    if (!std::ranges::contains(*owners, _principal)) {
+      return std::optional<std::string>{};
+    }
+    return std::optional{(**read).parent_run_id_.value_or("")};
+  }
+
+  auto answer(std::string_view interaction_id, std::string_view answer_json, std::string_view request_key)
+      -> std::expected<std::string, wire::failure> override {
+    auto const id     = std::string{interaction_id};
+    auto const digest = engine::crypto::sha256_hex(answer_json);
+    auto       reply  = _host.interactions().answer(engine::store::interaction_answer_request{
+        .lineage_ref_           = std::nullopt,
+        .interaction_id_        = id,
+        .response_json_         = std::string{answer_json},
+        .response_sha256_       = digest,
+        .expected_run_sequence_ = std::nullopt,
+        .event_id_              = _host.new_identifier(),
+        .correlation_id_        = id,
+        .answered_at_           = engine::runtime::utc_now(),
+        .request_ = engine::store::request_identity{.scope_ = _principal,
+                                                    .key_   = std::string{request_key},
+                                                    .operation_digest_ =
+                                                        engine::crypto::sha256_hex(std::format("answer\n{}\n\n{}", id, digest))},
+    });
+    if (!reply) {
+      auto const& cause   = reply.error();
+      auto        message = std::string{cause.message()};
+      switch (cause.code()) {
+      case engine::store::error_code::not_found:
+        return refusal(wire::status::not_found, std::move(message));
+      case engine::store::error_code::conflict:
+      case engine::store::error_code::invalid_state:
+      case engine::store::error_code::already_exists:
+        return refusal(wire::status::conflict, std::move(message));
+      case engine::store::error_code::invalid_data:
+        return refusal(wire::status::invalid, std::move(message));
+      default:
+        return refusal(wire::status::internal, std::move(message));
+      }
+    }
+    auto out = json::writer{};
+    out.begin_object().key("id").value(reply->value_.id_).key("run_id").value(reply->value_.run_id_);
+    out.key("outcome").value(reply->achieved_state_ ? "achieved" : "answered");
+    out.key("replayed").value(reply->replayed_).key("released").value(reply->released_).end_object();
+    return finished(out);
+  }
+
+  auto signal(std::string_view run_id, std::string_view name, std::string_view payload_json, std::string_view request_key)
+      -> std::expected<std::string, wire::failure> override {
+    auto sent = _host.signal(engine::runtime::signal_send{.run_id_       = std::string{run_id},
+                                                          .name_         = std::string{name},
+                                                          .payload_json_ = std::string{payload_json},
+                                                          .principal_    = _principal,
+                                                          .lineage_ref_  = std::nullopt,
+                                                          .request_key_  = std::string{request_key}});
+    if (!sent) {
+      auto const& cause   = sent.error();
+      auto        message = std::string{cause.message()};
+      switch (cause.code()) {
+      case engine::runtime::error_code::not_found:
+        return refusal(wire::status::not_found, std::move(message));
+      case engine::runtime::error_code::invalid:
+        return refusal(wire::status::invalid, std::move(message));
+      case engine::runtime::error_code::conflict:
+        return refusal(wire::status::conflict, std::move(message));
+      case engine::runtime::error_code::refused: {
+        // A durable refusal's message is "<code>\n<message>": a full inbox, or an ended run.
+        auto const split  = message.find('\n');
+        auto const code   = message.substr(0, split);
+        auto       reason = split == std::string::npos ? message : message.substr(split + 1);
+        if (code == "not_found") {
+          return refusal(wire::status::not_found, std::move(reason));
+        }
+        if (code == "resource_exhausted") {
+          return refusal(wire::status::resource_exhausted, std::move(reason));
+        }
+        return refusal(wire::status::conflict, std::format("{}: {}", code, reason), "ended");
+      }
+      default:
+        return refusal(wire::status::internal, std::move(message));
+      }
+    }
+    auto out = json::writer{};
+    out.begin_object().key("signal_id").value(sent->signal_id_).key("ordinal").value(sent->ordinal_);
+    out.key("outcome").value(sent->delivered_ ? "delivered" : "queued").key("replayed").value(sent->replayed_).end_object();
+    return finished(out);
+  }
+};
+
+} // namespace
+
+auto in_process_engine(engine::runtime::runtime& host, std::string principal) -> std::unique_ptr<run_engine> {
+  return std::make_unique<runtime_engine>(host, std::move(principal));
+}
+
+auto write_operation(store::database& target, std::string_view principal, run_engine& on, std::string_view operation,
+                     std::string_view args_json) -> std::expected<std::string, engine::wire::failure> {
+  if (operation == gate_answer_operation) {
+    return gate_answer(target, principal, on, args_json);
+  }
+  if (operation == steer_operation) {
+    return steer(target, principal, on, args_json);
+  }
+  return refusal(wire::status::unsupported, std::format("no write operation {:?}", operation.substr(0, 64)));
+}
+
+auto write_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation> {
+  auto served = std::vector<engine::transport::consumer_operation>{};
+  for (auto const name : {gate_answer_operation, steer_operation}) {
+    served.push_back(engine::transport::consumer_operation{
+        .name_    = std::string{name},
+        .kind_    = engine::transport::operation_kind::mutation,
+        .handler_ = [database, name](engine::transport::operation_context const& context,
+                                     std::string_view args_json) -> std::expected<std::string, wire::failure> {
+          auto opened = open_call_store(database, false);
+          if (!opened) {
+            return std::unexpected(std::move(opened.error()));
+          }
+          auto on = context_engine{context, database};
+          return write_operation(*opened, context.principal(), on, name, args_json);
+        },
+        .stream_ = {}});
+  }
+  return served;
+}
+
+} // namespace centurion::daemon

@@ -77,8 +77,12 @@ Register every new README or spec in this table or from a linked document.
   ([ADR-0101](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0101-actors-and-action-grants.md): migration
   `0009_actors_and_grants` creates the person `owner` for principal `local`
   with every grant and the delivery conductor's workflow actor with none),
-  and the writer and reader open rules (a reader never migrates). It never
-  names an engine table or calls the engine's migrator.
+  the action records that name who acted on a run under which grant and
+  whether it reached the run, and the ready verdicts
+  ([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md):
+  migration `0010_action_records`), and the writer and reader open rules (a
+  reader never migrates). It never names an engine table or calls the
+  engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
   embedded in `centurion.store` at build time. A shipped script is immutable:
   a change is the next pair.
@@ -101,12 +105,19 @@ Register every new README or spec in this table or from a linked document.
   and `centurion.actor.list` (reads) and `centurion.actor.add`, `.grant` and
   `.revoke` (mutations, which only a person holding `manage` may make); each
   resolves the caller's principal to a person, and an unmapped principal is
-  `not_found`.
+  `not_found`. `actions.cpp` holds the write operations of
+  [ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md),
+  `centurion.gate.answer` and `centurion.steer`: actor and grant check, the
+  store row and its action record in one transaction, then the answer or the
+  signal as the caller with ids only, over a `run_engine` that is the
+  operation's context in `centuriond` and the runtime with `--local`.
 - `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
   `serve` is implied when its command line names no command.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
   families over Centurion's runtime options (`serve` is `centurion.daemon`'s,
-  an alias of `centuriond`), plus `run watch`, `gate`, `steer`, `actor`
+  an alias of `centuriond`), plus `run watch`, `gate` and `steer` (`gate
+  approve|reject` and `steer` call `centurion.gate.answer` and
+  `centurion.steer`; `--local` runs the same handler in-process), `actor`
   (`list`, `add`, `grant`, `revoke` over the actor operations; `--local` runs
   the same handler in-process),
   `annotate` (spec comments, ADR-0092; every reader reads the store without

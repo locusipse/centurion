@@ -343,31 +343,6 @@ auto change(store::database& target, std::string_view principal, std::string_vie
   return finished(out);
 }
 
-/// Opens the store of @p database for one call: a reader for a read, a writer that never migrates for a mutation.
-auto call_store(std::filesystem::path const& database, bool reads) -> std::expected<store::database, wire::failure> {
-  auto const where = store::environment_location(database);
-  if (!where) {
-    return refusal(wire::status::unavailable, "no store is configured: the database is in memory and CENTURION_STORE is not set",
-                   "store_unavailable");
-  }
-  auto const identity = store::identity_of(database);
-  if (reads) {
-    auto opened = store::open_reader(*where, identity);
-    if (!opened) {
-      return refusal_of(opened.error());
-    }
-    if (!*opened) {
-      return refusal(wire::status::unavailable, "the store does not exist yet", "store_unavailable");
-    }
-    return std::move((*opened)->connection_);
-  }
-  auto opened = store::open_writer(*where, identity, store::migration_mode::require);
-  if (!opened) {
-    return refusal_of(opened.error());
-  }
-  return std::move(*opened);
-}
-
 } // namespace
 
 auto actor_operation_reads(std::string_view operation) -> bool {
@@ -391,6 +366,30 @@ auto actor_operation(store::database& target, std::string_view principal, std::s
   return refusal(wire::status::unsupported, std::format("no actor operation {:?}", operation.substr(0, 64)));
 }
 
+auto open_call_store(std::filesystem::path const& database, bool reads) -> std::expected<store::database, wire::failure> {
+  auto const where = store::environment_location(database);
+  if (!where) {
+    return refusal(wire::status::unavailable, "no store is configured: the database is in memory and CENTURION_STORE is not set",
+                   "store_unavailable");
+  }
+  auto const identity = store::identity_of(database);
+  if (reads) {
+    auto opened = store::open_reader(*where, identity);
+    if (!opened) {
+      return refusal_of(opened.error());
+    }
+    if (!*opened) {
+      return refusal(wire::status::unavailable, "the store does not exist yet", "store_unavailable");
+    }
+    return std::move((*opened)->connection_);
+  }
+  auto opened = store::open_writer(*where, identity, store::migration_mode::require);
+  if (!opened) {
+    return refusal_of(opened.error());
+  }
+  return std::move(*opened);
+}
+
 auto operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation> {
   auto served = std::vector<engine::transport::consumer_operation>{};
   for (auto const name :
@@ -401,13 +400,16 @@ auto operations(std::filesystem::path const& database) -> std::vector<engine::tr
         .kind_    = reads ? engine::transport::operation_kind::read : engine::transport::operation_kind::mutation,
         .handler_ = [database, name, reads](engine::transport::operation_context const& context,
                                             std::string_view args_json) -> std::expected<std::string, wire::failure> {
-          auto opened = call_store(database, reads);
+          auto opened = open_call_store(database, reads);
           if (!opened) {
             return std::unexpected(std::move(opened.error()));
           }
           return actor_operation(*opened, context.principal(), name, args_json);
         },
         .stream_ = {}});
+  }
+  for (auto& each : write_operations(database)) {
+    served.push_back(std::move(each));
   }
   return served;
 }
