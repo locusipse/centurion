@@ -8,6 +8,7 @@
 
 import std;
 import centurion.cmd.centurion.application;
+import centurion.engine.commands;
 import centurion.engine.async;
 import centurion.engine.extension;
 import centurion.engine.json;
@@ -98,7 +99,7 @@ public:
     for (auto const& word : words) {
       pointers.push_back(word.c_str());
     }
-    auto application = app::make_application(_options);
+    auto application = app::make_application(_options, centurion::engine::commands::daemon_mode::join);
     REQUIRE(application.has_value());
     auto out  = std::ostringstream{};
     auto err  = std::ostringstream{};
@@ -398,7 +399,8 @@ return workflow.complete(json.encode({ check = check("after-agent") }))
     for (auto const& word : words) {
       pointers.push_back(word.c_str());
     }
-    auto application = app::make_application(as_client ? _client.options_ : _main.options_);
+    auto application =
+        app::make_application(as_client ? _client.options_ : _main.options_, centurion::engine::commands::daemon_mode::join);
     REQUIRE(application.has_value());
     auto out  = std::ostringstream{};
     auto err  = std::ostringstream{};

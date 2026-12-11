@@ -9,6 +9,7 @@
 
 import std;
 import centurion.cmd.centurion.application;
+import centurion.engine.commands;
 import centurion.engine.async;
 import centurion.engine.extension;
 import centurion.engine.json;
@@ -228,7 +229,7 @@ return workflow.complete(json.encode({ results = results }))
     for (auto const& word : words) {
       pointers.push_back(word.c_str());
     }
-    auto application = app::make_application(_options);
+    auto application = app::make_application(_options, centurion::engine::commands::daemon_mode::join);
     REQUIRE(application.has_value());
     auto out  = std::ostringstream{};
     auto err  = std::ostringstream{};

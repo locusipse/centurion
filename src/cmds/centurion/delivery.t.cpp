@@ -9,6 +9,7 @@
 
 import std;
 import centurion.cmd.centurion.application;
+import centurion.engine.commands;
 import centurion.engine.async;
 import centurion.engine.crypto;
 import centurion.engine.extension;
@@ -339,7 +340,8 @@ public:
     for (auto const& word : words) {
       pointers.push_back(word.c_str());
     }
-    auto application = app::make_application(as_client ? _client_options : _options);
+    auto application =
+        app::make_application(as_client ? _client_options : _options, centurion::engine::commands::daemon_mode::join);
     REQUIRE(application.has_value());
     auto out  = std::ostringstream{};
     auto err  = std::ostringstream{};

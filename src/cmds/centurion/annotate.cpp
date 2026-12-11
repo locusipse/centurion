@@ -506,6 +506,8 @@ auto store_refusal(store::error const& cause) -> failure {
     return refusal("store_mismatch", std::string{cause.message()}, exit_code::usage);
   case store::error_code::migration_required:
     return refusal("migration_required", std::string{cause.message()}, exit_code::usage);
+  case store::error_code::daemon_serves:
+    return refusal("daemon_serves", std::string{cause.message()});
   case store::error_code::invalid_input:
     return refusal("invalid_input", std::string{cause.message()});
   default:
@@ -1012,7 +1014,7 @@ auto send_through_operation(engine::cli::arguments const& args, engine::commands
     // Under `join` the daemon went away: go ahead in this process, as the engine's commands do.
   }
   // The store first: its identity check refuses a store that belongs to another engine database before anything is answered.
-  auto writer = open_store_writer(invocation.options_.database_.path_);
+  auto writer = open_store_writer(invocation.options_.database_.path_, store_write::action);
   if (!writer) {
     auto const cause = store_refusal(writer.error());
     return std::unexpected(send_failure{.code_ = cause.code_, .message_ = cause.message_, .exit_ = cause.exit_});
@@ -1571,7 +1573,7 @@ auto spec_ready(engine::cli::arguments const& args, engine::commands::context& i
   if (through) {
     result = std::move(*through);
   } else {
-    auto writer = open_store_writer(invocation.options_.database_.path_);
+    auto writer = open_store_writer(invocation.options_.database_.path_, store_write::action);
     if (!writer) {
       return fail(invocation, store_refusal(writer.error()));
     }

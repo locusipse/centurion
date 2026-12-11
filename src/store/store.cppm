@@ -35,6 +35,7 @@ export enum class error_code {
   migration_required,  ///< The store is not at this binary's version and this caller may not migrate it.
   actor_not_found,     ///< No actor maps from the principal or bundle, or none has the name (ADR-0101 section 3).
   not_granted,         ///< The actor does not hold the action it asked to take (ADR-0101 section 2).
+  daemon_serves,       ///< A daemon serves the engine database, and only its operations write this record (ADR-0102 section 6).
 };
 
 /// The store's classified error.

@@ -21,8 +21,9 @@ centurion spec ready RUN                          # mark the latest version read
 `send` and `spec ready` are `centuriond`'s write operations `centurion.spec.send`
 and `centurion.spec.ready`
 ([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)):
-through the daemon when one serves the database, and with `--local` the same
-handler in this process. Your actor needs `comment` to send and `ready` to mark
+through the `centuriond` that serves the database, or one the command starts on
+demand (`--daemon auto`, the default), and with `--local` (or `--daemon never`)
+the same handler in this process, which is refused while a daemon serves. Your actor needs `comment` to send and `ready` to mark
 a version ready (`centurion actor list`). Ready is a verdict, not an answer: the
 gate keeps waiting for approve or reject, and the version takes no more comments
 (`send` is refused `version_ready`).
