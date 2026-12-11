@@ -1,6 +1,8 @@
 // The live workspace reads of `centuriond` (ADR-0103), `centurion.workspace.tree` and `centurion.workspace.file`, over a real
 // git worktree and a store on disk: the file set, confinement and its refusals, the size cap, the run's root, and a file at
-// a spec version from the store's text, from git, as a diff only, not recorded, or with no snapshot.
+// a spec version from the store's text, from git, as a diff only, not recorded, or with no snapshot. And the watch,
+// `centurion.workspace.watch`, polled by hand: its tree, its changes, a touch that sends nothing, the worktree appearing
+// and going, the shared poller and its interval, and its refusals.
 #include <catch2/catch_test_macros.hpp>
 
 #include <stdlib.h>
@@ -416,4 +418,179 @@ TEST_CASE("a truncated snapshot records no file but the spec, and a version befo
     CHECK(text_at(parse(here.file("notes.txt", R"({"revision":2})")), "/state") == "not_recorded");
     CHECK(text_at(parse(here.file("docs/spec.md", R"({"revision":2})")), "/text") == "Second.\n");
   }
+}
+
+// ---------------------------------------------------------------------------
+// the watch (ADR-0103 section 5)
+
+namespace {
+
+using namespace std::chrono_literals;
+
+/// One watch of the bench's root, polled by hand; @p interval 0 lists the worktree at every poll.
+class watching {
+  daemon::workspace_watch_poll _poll;
+
+public:
+  explicit watching(bench const& here, std::chrono::milliseconds interval = 0ms, std::string_view run = root) {
+    auto opened = daemon::open_workspace_watch(here.reach(), std::format(R"({{"run_id":"{}"}})", run), interval);
+    INFO((opened ? std::string{} : opened.error().message_));
+    REQUIRE(opened.has_value());
+    _poll = std::move(*opened);
+  }
+
+  /// The events one poll sends, parsed.
+  auto poll() -> std::vector<json::document> {
+    auto events = _poll();
+    REQUIRE(events.has_value());
+    auto out = std::vector<json::document>{};
+    for (auto const& event : *events) {
+      auto parsed = json::document::parse(event);
+      REQUIRE(parsed.has_value());
+      out.push_back(std::move(*parsed));
+    }
+    return out;
+  }
+
+  auto release() -> void {
+    _poll = {};
+  }
+};
+
+/// `type path` for each event, in order.
+auto changes_of(std::vector<json::document> const& events) -> std::vector<std::string> {
+  auto out = std::vector<std::string>{};
+  for (auto const& event : events) {
+    auto const type = text_at(event, "/type");
+    out.push_back(type == "tree" ? type : std::format("{} {}", type, text_at(event, "/path")));
+  }
+  return out;
+}
+
+/// Moves a file's modification time by @p by, so a rewrite within one clock tick still moves it.
+auto shift_mtime(fs::path const& path, std::chrono::seconds by) -> void {
+  fs::last_write_time(path, fs::last_write_time(path) + by);
+}
+
+auto open_refusal(bench const& here, std::string const& args) -> std::expected<std::string, wire::failure> {
+  auto opened = daemon::open_workspace_watch(here.reach(), args, 0ms);
+  if (opened) {
+    return std::string{"opened"};
+  }
+  return std::unexpected(std::move(opened.error()));
+}
+
+} // namespace
+
+TEST_CASE("a watch sends the tree, then each file added, changed and removed, and nothing for a touch", "[daemon][watch]") {
+  bench const here;
+  watching    watch{here};
+
+  auto const first = watch.poll();
+  REQUIRE(first.size() == 1);
+  CHECK(text_at(first[0], "/type") == "tree");
+  CHECK(text_at(first[0], "/state") == "live");
+  CHECK(paths(first[0]) == std::set<std::string>{".gitignore", "docs/spec.md", "keep.txt", "notes.txt", "src/a.txt"});
+  CHECK_FALSE(*first[0].at_key("truncated")->get<bool>());
+  CHECK(watch.poll().empty());
+
+  SECTION("an added file, with its size and hash; an ignored one is never sent") {
+    write_file(here.worktree() / "new.txt", "new\n");
+    write_file(here.worktree() / ".env", "SECRET=1\n");
+    auto const added = watch.poll();
+    REQUIRE(changes_of(added) == std::vector<std::string>{"added new.txt"});
+    CHECK(*added[0].at_key("size")->get<std::uint64_t>() == 4);
+    CHECK(text_at(added[0], "/kind") == "file");
+    CHECK_FALSE(*added[0].at_key("tracked")->get<bool>());
+    // The SHA-256 of "new\n".
+    CHECK(text_at(added[0], "/sha256") == "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c");
+    CHECK(watch.poll().empty());
+  }
+  SECTION("a change of bytes is sent; the same bytes written again are not") {
+    write_file(here.worktree() / "keep.txt", "KEPT\n");
+    shift_mtime(here.worktree() / "keep.txt", 2s);
+    CHECK(changes_of(watch.poll()) == std::vector<std::string>{"changed keep.txt"});
+    write_file(here.worktree() / "keep.txt", "KEPT\n");
+    shift_mtime(here.worktree() / "keep.txt", 4s);
+    CHECK(watch.poll().empty());
+  }
+  SECTION("a removed untracked file is removed; a deleted tracked file changes to missing") {
+    write_file(here.worktree() / "new.txt", "new\n");
+    CHECK(changes_of(watch.poll()) == std::vector<std::string>{"added new.txt"});
+    fs::remove(here.worktree() / "new.txt");
+    fs::remove(here.worktree() / "notes.txt");
+    auto const gone = watch.poll();
+    REQUIRE(changes_of(gone) == std::vector<std::string>{"removed new.txt", "changed notes.txt"});
+    CHECK(text_at(gone[1], "/kind") == "missing");
+    CHECK(*gone[1].at_key("tracked")->get<bool>());
+  }
+  SECTION("more changes than one poll sends come as the tree again") {
+    for (auto file = std::size_t{0}; file <= daemon::workspace_watch_batch; ++file) {
+      write_file(here.worktree() / std::format("many/{:04}.txt", file), "x\n");
+    }
+    auto const again = watch.poll();
+    REQUIRE(changes_of(again) == std::vector<std::string>{"tree"});
+    CHECK(paths(again[0]).size() == 5 + daemon::workspace_watch_batch + 1);
+    CHECK(watch.poll().empty());
+  }
+}
+
+TEST_CASE("a watch of a root with no worktree says so, and sends the tree when one appears or goes", "[daemon][watch]") {
+  bench const here;
+  auto const  moved = here.dir() / "moved";
+  fs::rename(here.worktree(), moved);
+  watching watch{here};
+
+  auto const none = watch.poll();
+  REQUIRE(changes_of(none) == std::vector<std::string>{"tree"});
+  CHECK(text_at(none[0], "/state") == "no_worktree");
+  CHECK(paths(none[0]).empty());
+  CHECK(watch.poll().empty());
+
+  fs::rename(moved, here.worktree());
+  auto const appeared = watch.poll();
+  REQUIRE(changes_of(appeared) == std::vector<std::string>{"tree"});
+  CHECK(text_at(appeared[0], "/state") == "live");
+  CHECK(paths(appeared[0]).contains("keep.txt"));
+
+  fs::rename(here.worktree(), moved);
+  auto const went = watch.poll();
+  REQUIRE(changes_of(went) == std::vector<std::string>{"tree"});
+  CHECK(text_at(went[0], "/state") == "no_worktree");
+  fs::rename(moved, here.worktree());
+}
+
+TEST_CASE("the watches of one root share one poller, which lists at most once an interval and goes with the last watch",
+          "[daemon][watch]") {
+  bench const here;
+  auto const  before = daemon::workspace_pollers();
+  {
+    watching one{here, 1s};
+    watching two{here, 1s, child};
+    CHECK(daemon::workspace_pollers() == before + 1);
+    CHECK(changes_of(one.poll()) == std::vector<std::string>{"tree"});
+    CHECK(changes_of(two.poll()) == std::vector<std::string>{"tree"});
+
+    // Within the interval nothing is listed again, so a new file is not seen yet.
+    write_file(here.worktree() / "new.txt", "new\n");
+    CHECK(one.poll().empty());
+    std::this_thread::sleep_for(1100ms);
+    CHECK(changes_of(one.poll()) == std::vector<std::string>{"added new.txt"});
+    // The other watch is sent the same change from the shared listing.
+    CHECK(changes_of(two.poll()) == std::vector<std::string>{"added new.txt"});
+
+    one.release();
+    CHECK(daemon::workspace_pollers() == before + 1);
+    two.release();
+  }
+  CHECK(daemon::workspace_pollers() == before);
+}
+
+TEST_CASE("a watch is refused for a run the caller cannot see, and for args other than run_id", "[daemon][watch]") {
+  bench const here;
+  CHECK(code(open_refusal(here, std::format(R"({{"run_id":"{}"}})", stranger))) == wire::status::not_found);
+  CHECK(code(open_refusal(here, std::format(R"({{"run_id":"{}","at":{{"revision":1}}}})", root))) == wire::status::invalid);
+  CHECK(code(open_refusal(here, std::format(R"({{"run_id":"{}","path":"keep.txt"}})", root))) == wire::status::invalid);
+  CHECK(code(open_refusal(here, "{}")) == wire::status::invalid);
+  CHECK(open_refusal(here, std::format(R"({{"run_id":"{}"}})", child)).value_or("") == "opened");
 }

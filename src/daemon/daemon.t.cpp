@@ -1,10 +1,13 @@
 // `centuriond`'s composition (ADR-0100): its defaults, its command line, and `serve` in this process: it migrates the store
 // before it takes the lock, refuses a store it may not use before it serves, withholds the direct answer and signal, retires
-// when idle, and `serve status` and `serve stop` reach it.
+// when idle, and `serve status` and `serve stop` reach it. And the workspace watch over the socket (ADR-0103 section 5).
 #include <catch2/catch_test_macros.hpp>
 
+#include <poll.h>
 #include <sqlite3.h>
 #include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 import std;
@@ -12,6 +15,7 @@ import centurion.daemon;
 import centurion.engine.cli;
 import centurion.engine.client;
 import centurion.engine.commands;
+import centurion.engine.json;
 import centurion.engine.store.sqlite;
 import centurion.engine.transport;
 import centurion.engine.wire;
@@ -401,4 +405,162 @@ TEST_CASE("centuriond serves the actor operations: reads on the read pool, chang
     REQUIRE_FALSE(keyless.has_value());
     CHECK(keyless.error().code() == engine::client::error_code::invalid);
   }
+}
+
+namespace {
+
+/// A raw protocol client for a stream, which `engine::client::connection` does not open: frames in, messages out.
+class raw_client {
+  int                        _descriptor{-1};
+  engine::wire::frame_reader _reader{};
+
+public:
+  explicit raw_client(fs::path const& socket) {
+    _descriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    REQUIRE(_descriptor >= 0);
+    auto address       = ::sockaddr_un{};
+    address.sun_family = AF_UNIX;
+    std::ranges::copy(socket.string(), address.sun_path);
+    REQUIRE(::connect(_descriptor, reinterpret_cast<::sockaddr const*>(&address), sizeof address) == 0);
+  }
+  raw_client(raw_client const&)                    = delete;
+  auto operator=(raw_client const&) -> raw_client& = delete;
+  ~raw_client() {
+    ::close(_descriptor);
+  }
+
+  auto send(engine::wire::client_message const& message) -> void {
+    auto body = engine::wire::encode(message);
+    REQUIRE(body.has_value());
+    auto frame = engine::wire::encode_frame(*body);
+    REQUIRE(frame.has_value());
+    REQUIRE(::send(_descriptor, frame->data(), frame->size(), 0) == static_cast<::ssize_t>(frame->size()));
+  }
+
+  /// The next message, or none when nothing came within @p wait.
+  auto next(std::chrono::milliseconds wait) -> std::optional<engine::wire::server_message> {
+    auto const deadline = std::chrono::steady_clock::now() + wait;
+    while (true) {
+      auto body = _reader.next();
+      REQUIRE(body.has_value());
+      if (*body) {
+        auto message = engine::wire::parse_server_message(**body);
+        REQUIRE(message.has_value());
+        return std::move(*message);
+      }
+      auto const left =
+          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+      if (left <= 0) {
+        return std::nullopt;
+      }
+      auto ready = ::pollfd{.fd = _descriptor, .events = POLLIN, .revents = 0};
+      if (::poll(&ready, 1, static_cast<int>(left)) <= 0) {
+        return std::nullopt;
+      }
+      auto       buffer = std::array<char, 4096>{};
+      auto const read   = ::read(_descriptor, buffer.data(), buffer.size());
+      if (read <= 0) {
+        return std::nullopt;
+      }
+      _reader.feed(std::string_view{buffer.data(), static_cast<std::size_t>(read)});
+    }
+  }
+};
+
+auto shell_ok(std::string const& command) -> void {
+  REQUIRE(std::system((command + " >/dev/null 2>&1").c_str()) == 0);
+}
+
+auto text_field(std::string_view json_text, std::string_view pointer) -> std::string {
+  auto document = engine::json::document::parse(json_text);
+  REQUIRE(document.has_value());
+  auto found = document->at_pointer(pointer);
+  REQUIRE(found.has_value());
+  return found->get<std::string>().value_or("");
+}
+
+} // namespace
+
+TEST_CASE("centuriond streams a run's workspace: the tree, a file added within 2 s, and shutdown when it stops",
+          "[daemon][watch]") {
+  using namespace std::chrono_literals;
+  space const       here;
+  auto const        worktrees = here.database().parent_path() / "worktrees";
+  environment const roots{"CENTURION_WORKTREES", worktrees.string()};
+  auto              served_out = outcome{};
+  auto              serving    = std::jthread([&] { served_out = run_daemon(here.database(), {"serve"}); });
+  auto              owner      = join(here.database());
+  CHECK(served(owner.welcome(), daemon::workspace_watch_operation));
+
+  // A run `local` owns, and its worktree: a git repository with one file.
+  auto started = owner.call("run.start_script", R"js({"name":"w","source":"return workflow.complete(workflow.input())",)js"
+                                                R"js("engine_version":"lua-5.5-v9","request_key":"w1"})js");
+  INFO((started ? *started : std::string{started.error().message()}));
+  REQUIRE(started.has_value());
+  auto const run      = text_field(*started, "/run/id");
+  auto const worktree = worktrees / run;
+  fs::create_directories(worktree);
+  shell_ok(std::format("cd '{}' && git init -q && printf 'kept\\n' > keep.txt", worktree.string()));
+
+  raw_client watcher{engine::client::daemon_socket(here.database())};
+  auto       watch_open = false;
+  watcher.send(engine::wire::hello{.protocols_ = {1}, .client_ = "watch-test", .scope_ = "local"});
+  auto welcome = watcher.next(10s);
+  REQUIRE(welcome.has_value());
+  REQUIRE(std::holds_alternative<engine::wire::welcome>(*welcome));
+
+  SECTION("a run the caller cannot see is not found") {
+    watcher.send(engine::wire::request{.id_        = 1,
+                                       .op_        = std::string{daemon::workspace_watch_operation},
+                                       .args_json_ = R"({"run_id":"0b6c1c62-4f8e-4f43-9d8e-2d1a8b3f0a11"})"});
+    auto refused = watcher.next(10s);
+    REQUIRE(refused.has_value());
+    REQUIRE(std::holds_alternative<engine::wire::response>(*refused));
+    auto const& response = std::get<engine::wire::response>(*refused);
+    REQUIRE_FALSE(response.outcome_.has_value());
+    CHECK(response.outcome_.error().code_ == engine::wire::status::not_found);
+  }
+  SECTION("the tree, a change within 2 s, and shutdown on stop") {
+    watcher.send(engine::wire::request{
+        .id_ = 2, .op_ = std::string{daemon::workspace_watch_operation}, .args_json_ = std::format(R"({{"run_id":"{}"}})", run)});
+    auto first = watcher.next(10s);
+    REQUIRE(first.has_value());
+    REQUIRE(std::holds_alternative<engine::wire::event>(*first));
+    auto const& tree = std::get<engine::wire::event>(*first).data_json_;
+    CHECK(text_field(tree, "/type") == "tree");
+    CHECK(text_field(tree, "/state") == "live");
+    CHECK(text_field(tree, "/files/0/path") == "keep.txt");
+
+    // Let the first listing's interval start, so the change below is found by the poller's own pace.
+    std::this_thread::sleep_for(200ms);
+    auto const wrote = std::chrono::steady_clock::now();
+    shell_ok(std::format("printf 'new\\n' > '{}'", (worktree / "new.txt").string()));
+    auto added = watcher.next(5s);
+    REQUIRE(added.has_value());
+    REQUIRE(std::holds_alternative<engine::wire::event>(*added));
+    CHECK(std::chrono::steady_clock::now() - wrote < 2s);
+    auto const& change = std::get<engine::wire::event>(*added).data_json_;
+    CHECK(text_field(change, "/type") == "added");
+    CHECK(text_field(change, "/path") == "new.txt");
+    watch_open = true;
+  }
+
+  auto const stopped = run_daemon(here.database(), {"serve", "stop", "--timeout", "20"});
+  INFO(stopped.out_ << stopped.err_);
+  CHECK(stopped.code_ == 0);
+  // An open watch ends with shutdown, as the daemon retires; nothing else comes before it.
+  auto ended = false;
+  for (auto message = watcher.next(10s); message; message = watcher.next(10s)) {
+    if (std::holds_alternative<engine::wire::stream_end>(*message)) {
+      ended = true;
+      CHECK(std::get<engine::wire::stream_end>(*message).id_ == 2);
+      CHECK(std::get<engine::wire::stream_end>(*message).reason_ == engine::wire::end_reason::shutdown);
+      break;
+    }
+    CHECK_FALSE(std::holds_alternative<engine::wire::response>(*message));
+  }
+  CHECK(ended == watch_open);
+  serving.join();
+  CHECK(served_out.code_ == 0);
+  CHECK(daemon::workspace_pollers() == 0);
 }

@@ -1,11 +1,12 @@
 /// @file
 /// @brief The live workspace on `centuriond` (ADR-0103): `centurion.workspace.tree` and `centurion.workspace.file`, live and
-/// at a spec version.
+/// at a spec version, and the stream `centurion.workspace.watch`.
 ///
-/// Both are reads. The run is resolved to its root as the caller, the worktree is the root's, the file set is git's view of
-/// it (tracked, and untracked but not ignored), and a file is read only when its real path stays in the worktree and is
-/// itself in the file set. At a spec version the bytes come from the store's spec text and from git, as the version's
-/// snapshot allows. Nothing is written, and nothing here logs a path or a file's contents.
+/// The tree and the file are reads; the watch polls the live file set through one poller per root. The run is resolved to its
+/// root as the caller, the worktree is the root's, the file set is git's view of it (tracked, and untracked but not ignored), and
+/// a file is read only when its real path stays in the worktree and is itself in the file set. At a spec version the bytes come
+/// from the store's spec text and from git, as the version's snapshot allows. Nothing is written, and nothing here logs a path or
+/// a file's contents.
 module;
 
 #include <cerrno>
@@ -739,10 +740,359 @@ auto version_file(workspace_reach const& reach, worktree const& tree, at_version
   return finished(out);
 }
 
+// ---------------------------------------------------------------------------
+// the watch (ADR-0103 section 5)
+
+/// A file's modification time in nanoseconds, from `lstat`.
+auto mtime_of(struct stat const& status) -> std::int64_t {
+#if defined(__APPLE__)
+  auto const& time = status.st_mtimespec;
+#else
+  auto const& time = status.st_mtim;
+#endif
+  return static_cast<std::int64_t>(time.tv_sec) * 1'000'000'000 + static_cast<std::int64_t>(time.tv_nsec);
+}
+
+/// The SHA-256 of a regular file of at most 1 MiB whose real path is @p path itself under the worktree and outside `.git`,
+/// read through a descriptor opened with `O_NOFOLLOW`; none otherwise. The bytes are hashed and dropped.
+auto hash_file(fs::path const& worktree_real, std::string const& path) -> std::optional<std::string> {
+  auto       error = std::error_code{};
+  auto const real  = fs::canonical(worktree_real / path, error);
+  if (error) {
+    return std::nullopt;
+  }
+  auto const relative = relative_under(worktree_real, real);
+  if (!relative || *relative->begin() == ".git" || relative->generic_string() != path) {
+    return std::nullopt;
+  }
+  auto const descriptor = ::open(real.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (descriptor < 0) {
+    return std::nullopt;
+  }
+  auto const  closer = std::unique_ptr<int const, decltype([](int const* fd) { ::close(*fd); })>{&descriptor};
+  struct stat status{};
+  if (::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode) ||
+      static_cast<std::uint64_t>(status.st_size) > workspace_max_file_bytes) {
+    return std::nullopt;
+  }
+  auto bytes = std::string{};
+  bytes.reserve(static_cast<std::size_t>(status.st_size));
+  char buffer[65'536];
+  while (true) {
+    auto const count = ::read(descriptor, buffer, sizeof buffer);
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    if (count < 0) {
+      return std::nullopt;
+    }
+    if (count == 0) {
+      break;
+    }
+    bytes.append(buffer, static_cast<std::size_t>(count));
+    if (bytes.size() > workspace_max_file_bytes) {
+      return std::nullopt;
+    }
+  }
+  return engine::crypto::sha256_hex(bytes);
+}
+
+/// One entry of a watched file set, as the last listing saw it.
+struct watched_entry {
+  std::uint64_t              size_{};
+  std::int64_t               mtime_ns_{};
+  std::string_view           kind_{}; // `file`, `symlink` or `missing`
+  bool                       tracked_{};
+  std::optional<std::string> sha256_{}; // a regular file of at most 1 MiB in the worktree
+};
+
+/// Whether two listings of one path show the same file: the same kind and tracking, and either the same size and mtime,
+/// or, for a file whose mtime moved, the same size and bytes.
+auto same_file(watched_entry const& before, watched_entry const& after) -> bool {
+  if (before.kind_ != after.kind_ || before.tracked_ != after.tracked_ || before.size_ != after.size_) {
+    return false;
+  }
+  if (before.mtime_ns_ == after.mtime_ns_) {
+    return true;
+  }
+  return before.sha256_ && after.sha256_ && *before.sha256_ == *after.sha256_;
+}
+
+/// Writes one entry of a file set as `centurion.workspace.tree` lists it.
+auto write_entry(json::writer& out, std::string_view path, watched_entry const& entry) -> void {
+  write_path(out, path);
+  out.key("size").value(entry.size_).key("kind").value(entry.kind_).key("tracked").value(entry.tracked_);
+}
+
+/// The poller of one watched root, shared by every watch of it (ADR-0103 section 5). It has no thread: a watch's poll lists
+/// the worktree when the last listing is older than the interval. What it keeps is bounded: at most
+/// `workspace_max_entries` entries and `workspace_watch_backlog` change events, each under 2 KiB.
+class root_poller {
+  workspace_reach                                      _reach; // git and the worktrees root only
+  std::string                                          _root_run_id;
+  std::string                                          _key;
+  std::chrono::milliseconds                            _interval;
+  std::optional<std::chrono::steady_clock::time_point> _listed;
+  bool                                                 _live{false};
+  bool                                                 _truncated{false};
+  std::map<std::string, watched_entry, std::less<>>    _entries;
+  std::deque<std::pair<std::uint64_t, std::string>>    _backlog; // (sequence, event)
+  std::uint64_t                                        _trimmed_through{0};
+
+  auto reset() -> void {
+    ++epoch_;
+    _backlog.clear();
+    _trimmed_through = sequence_;
+  }
+
+  auto push(std::string event) -> void {
+    ++sequence_;
+    _backlog.emplace_back(sequence_, std::move(event));
+    while (_backlog.size() > workspace_watch_backlog) {
+      _trimmed_through = _backlog.front().first;
+      _backlog.pop_front();
+    }
+  }
+
+  auto push_change(std::string_view type, std::string_view path, watched_entry const* entry) -> void {
+    auto out = json::writer{};
+    out.begin_object().key("type").value(type);
+    if (entry != nullptr) {
+      write_entry(out, path, *entry);
+      if (entry->sha256_) {
+        out.key("sha256").value(*entry->sha256_);
+      }
+    } else {
+      write_path(out, path);
+    }
+    out.end_object();
+    if (auto text = out.finish()) {
+      push(std::move(*text));
+    }
+  }
+
+public:
+  std::mutex    mutex_;       ///< Held by a watch's poll for the whole poll.
+  std::uint64_t epoch_{0};    ///< Moves when the worktree appears or goes; a watch of an older epoch gets a `tree`.
+  std::uint64_t sequence_{0}; ///< The last change event's sequence.
+
+  root_poller(workspace_reach const& reach, std::string root_run_id, std::string key, std::chrono::milliseconds interval)
+      : _root_run_id(std::move(root_run_id)), _key(std::move(key)), _interval(interval) {
+    _reach.worktrees_root_ = reach.worktrees_root_;
+    _reach.git_            = reach.git_;
+  }
+  root_poller(root_poller const&)                    = delete;
+  auto operator=(root_poller const&) -> root_poller& = delete;
+  ~root_poller();
+
+  /// Lists the worktree when the last listing is older than the interval, and records what changed. A listing git refuses
+  /// is skipped. Hold `mutex_`.
+  auto refresh(std::chrono::steady_clock::time_point now) -> void {
+    // A quarter of the interval's slack, so a watch polled once per interval lists at each poll.
+    if (_listed && now - *_listed < _interval - _interval / 4) {
+      return;
+    }
+    auto const first = !_listed;
+    // The interval runs from the end of this listing, so listings never overlap however long git takes.
+    auto const done =
+        std::unique_ptr<root_poller, decltype([](root_poller* self) { self->_listed = std::chrono::steady_clock::now(); })>{this};
+    auto const tree = find_worktree(_reach, _root_run_id);
+    if (tree.real_.empty()) {
+      if (_live || first) {
+        _live      = false;
+        _truncated = false;
+        _entries.clear();
+        reset();
+      }
+      return;
+    }
+    auto set = live_set(_reach, tree);
+    if (!set) {
+      return;
+    }
+    auto next      = std::map<std::string, watched_entry, std::less<>>{};
+    auto truncated = set->cut_;
+    for (auto const& [path, tracked] : set->tracked_) {
+      struct stat status{};
+      auto const  full  = tree.real_ / path;
+      auto        entry = watched_entry{.size_ = 0, .mtime_ns_ = 0, .kind_ = "missing", .tracked_ = tracked, .sha256_ = {}};
+      if (::lstat(full.c_str(), &status) == 0) {
+        if (S_ISREG(status.st_mode)) {
+          entry.kind_ = "file";
+        } else if (S_ISLNK(status.st_mode)) {
+          entry.kind_ = "symlink";
+        } else {
+          continue; // a directory where git has a submodule: not a file
+        }
+        entry.size_     = static_cast<std::uint64_t>(status.st_size);
+        entry.mtime_ns_ = mtime_of(status);
+      }
+      if (next.size() == workspace_max_entries) {
+        truncated = true;
+        break;
+      }
+      auto const before = _entries.find(path);
+      auto const moved  = before == _entries.end() || before->second.size_ != entry.size_ ||
+                          before->second.mtime_ns_ != entry.mtime_ns_ || before->second.kind_ != entry.kind_;
+      if (!moved) {
+        entry.sha256_ = before->second.sha256_;
+      } else if (entry.kind_ == "file" && entry.size_ <= workspace_max_file_bytes) {
+        entry.sha256_ = hash_file(tree.real_, path);
+      }
+      next.emplace(path, std::move(entry));
+    }
+    if (!_live) {
+      _live      = true;
+      _truncated = truncated;
+      _entries   = std::move(next);
+      reset();
+      return;
+    }
+    // One pass over both listings, in byte order.
+    auto before = _entries.begin();
+    auto after  = next.begin();
+    while (before != _entries.end() || after != next.end()) {
+      if (after == next.end() || (before != _entries.end() && before->first < after->first)) {
+        push_change("removed", before->first, nullptr);
+        ++before;
+      } else if (before == _entries.end() || after->first < before->first) {
+        push_change("added", after->first, &after->second);
+        ++after;
+      } else {
+        if (!same_file(before->second, after->second)) {
+          push_change("changed", after->first, &after->second);
+        }
+        ++before;
+        ++after;
+      }
+    }
+    _entries   = std::move(next);
+    _truncated = truncated;
+  }
+
+  /// The whole file set as one `tree` event. Hold `mutex_`.
+  [[nodiscard]] auto tree_event() const -> std::string {
+    auto out = json::writer{};
+    out.begin_object().key("type").value("tree").key("state").value(_live ? "live" : "no_worktree");
+    out.key("files").begin_array();
+    for (auto const& [path, entry] : _entries) {
+      out.begin_object();
+      write_entry(out, path, entry);
+      out.end_object();
+    }
+    out.end_array().key("truncated").value(_truncated).end_object();
+    return out.finish().value_or(R"({"type":"tree","state":"no_worktree","files":[],"truncated":false})");
+  }
+
+  /// Whether a watch whose last event was @p cursor of @p epoch must be sent the whole tree. Hold `mutex_`.
+  [[nodiscard]] auto behind(std::uint64_t epoch, std::uint64_t cursor) const -> bool {
+    return epoch != epoch_ || cursor < _trimmed_through || sequence_ - cursor > workspace_watch_batch;
+  }
+
+  /// The change events after @p cursor, in order. Hold `mutex_`.
+  [[nodiscard]] auto since(std::uint64_t cursor) const -> std::vector<std::string> {
+    auto out = std::vector<std::string>{};
+    for (auto const& [sequence, event] : _backlog) {
+      if (sequence > cursor) {
+        out.push_back(event);
+      }
+    }
+    return out;
+  }
+
+  [[nodiscard]] auto key() const -> std::string const& {
+    return _key;
+  }
+};
+
+/// The pollers of this process, by worktrees root and root run; a poller lives as long as a watch holds it.
+struct poller_registry {
+  std::mutex                                                     mutex_;
+  std::map<std::string, std::weak_ptr<root_poller>, std::less<>> pollers_;
+};
+
+auto pollers() -> poller_registry& {
+  static auto registry = poller_registry{};
+  return registry;
+}
+
+root_poller::~root_poller() {
+  auto& registry = pollers();
+  auto  guard    = std::lock_guard{registry.mutex_};
+  if (auto found = registry.pollers_.find(_key); found != registry.pollers_.end() && found->second.expired()) {
+    registry.pollers_.erase(found);
+  }
+}
+
+/// The poller of a root, shared with the watches of it that are open, or a new one.
+auto poller_of(workspace_reach const& reach, std::string const& root_run_id, std::chrono::milliseconds interval)
+    -> std::shared_ptr<root_poller> {
+  auto const key      = std::format("{}\n{}", reach.worktrees_root_.string(), root_run_id);
+  auto&      registry = pollers();
+  auto       guard    = std::lock_guard{registry.mutex_};
+  if (auto found = registry.pollers_.find(key); found != registry.pollers_.end()) {
+    if (auto shared = found->second.lock()) {
+      return shared;
+    }
+  }
+  auto made                      = std::make_shared<root_poller>(reach, root_run_id, key, interval);
+  registry.pollers_[made->key()] = made;
+  return made;
+}
+
+/// Where one watch has got to.
+struct watch_cursor {
+  bool          opened_{false};
+  std::uint64_t epoch_{0};
+  std::uint64_t sequence_{0};
+};
+
 } // namespace
 
+auto open_workspace_watch(workspace_reach const& reach, std::string_view args_json, std::chrono::milliseconds interval)
+    -> std::expected<workspace_watch_poll, engine::wire::failure> {
+  auto args = parse_args(args_json, false);
+  if (!args) {
+    return std::unexpected(std::move(args.error()));
+  }
+  if (args->at_) {
+    return refusal(wire::status::invalid, "a watch follows the live workspace and takes no at");
+  }
+  if (!reach.root_of_) {
+    return refusal(wire::status::not_found, "no such run");
+  }
+  auto root = reach.root_of_(args->run_id_);
+  if (!root) {
+    return std::unexpected(std::move(root.error()));
+  }
+  auto poller = poller_of(reach, *root, interval);
+  auto cursor = std::make_shared<watch_cursor>();
+  return workspace_watch_poll{
+      [poller = std::move(poller), cursor = std::move(cursor)]() -> std::expected<std::vector<std::string>, wire::failure> {
+        auto const guard = std::lock_guard{poller->mutex_};
+        poller->refresh(std::chrono::steady_clock::now());
+        auto events = std::vector<std::string>{};
+        if (!cursor->opened_ || poller->behind(cursor->epoch_, cursor->sequence_)) {
+          events.push_back(poller->tree_event());
+        } else {
+          events = poller->since(cursor->sequence_);
+        }
+        cursor->opened_   = true;
+        cursor->epoch_    = poller->epoch_;
+        cursor->sequence_ = poller->sequence_;
+        return events;
+      }};
+}
+
+auto workspace_pollers() -> std::size_t {
+  auto& registry = pollers();
+  auto  guard    = std::lock_guard{registry.mutex_};
+  return static_cast<std::size_t>(
+      std::ranges::count_if(registry.pollers_, [](auto const& entry) { return !entry.second.expired(); }));
+}
+
 auto workspace_operation(workspace_reach const& reach, std::string_view operation, std::string_view args_json)
-    -> std::expected<std::string, wire::failure> {
+    -> std::expected<std::string, engine::wire::failure> {
   auto const is_tree = operation == workspace_tree_operation;
   if (!is_tree && operation != workspace_file_operation) {
     return refusal(wire::status::unsupported, std::format("no workspace operation {:?}", operation.substr(0, 64)));
@@ -772,6 +1122,26 @@ auto workspace_operation(workspace_reach const& reach, std::string_view operatio
   return is_tree ? version_tree(reach, tree, *joined) : version_file(reach, tree, *joined, *args->path_);
 }
 
+namespace {
+
+/// The caller's root of a run, through the consumer operation's context (ADR-0103 section 2): the run and its root must both
+/// be the caller's; a child's worktree is its root's, shared by the tree.
+auto context_root_of(engine::transport::operation_context const& context) {
+  return [&context](std::string_view run_id) -> std::expected<std::string, wire::failure> {
+    auto run = context.owned_run(run_id);
+    if (!run) {
+      return std::unexpected(std::move(run.error()));
+    }
+    auto root = context.owned_run(run->root_run_id_.empty() ? run->id_ : run->root_run_id_);
+    if (!root) {
+      return std::unexpected(std::move(root.error()));
+    }
+    return root->id_;
+  };
+}
+
+} // namespace
+
 auto workspace_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation> {
   auto served = std::vector<engine::transport::consumer_operation>{};
   for (auto const name : {workspace_tree_operation, workspace_file_operation}) {
@@ -780,19 +1150,8 @@ auto workspace_operations(std::filesystem::path const& database) -> std::vector<
         .kind_    = engine::transport::operation_kind::read,
         .handler_ = [database, name](engine::transport::operation_context const& context,
                                      std::string_view args_json) -> std::expected<std::string, wire::failure> {
-          auto reach     = workspace_reach{};
-          reach.root_of_ = [&context](std::string_view run_id) -> std::expected<std::string, wire::failure> {
-            auto run = context.owned_run(run_id);
-            if (!run) {
-              return std::unexpected(std::move(run.error()));
-            }
-            // A child's worktree is its root's, shared by the tree; the caller must own the root too (ADR-0103 section 2).
-            auto root = context.owned_run(run->root_run_id_.empty() ? run->id_ : run->root_run_id_);
-            if (!root) {
-              return std::unexpected(std::move(root.error()));
-            }
-            return root->id_;
-          };
+          auto reach        = workspace_reach{};
+          reach.root_of_    = context_root_of(context);
           reach.open_store_ = [&database]() -> std::expected<std::optional<store::database>, wire::failure> {
             auto const where = store::environment_location(database);
             if (!where) {
@@ -811,6 +1170,28 @@ auto workspace_operations(std::filesystem::path const& database) -> std::vector<
         },
         .stream_ = {}});
   }
+  // The watch: its args and the run are checked when it opens; each poll after that reads only the worktree.
+  served.push_back(engine::transport::consumer_operation{
+      .name_    = std::string{workspace_watch_operation},
+      .kind_    = engine::transport::operation_kind::stream,
+      .handler_ = {},
+      .stream_  = [](engine::transport::operation_context const& context,
+                     std::string_view args_json) -> std::expected<engine::transport::stream_poll, wire::failure> {
+        auto reach     = workspace_reach{};
+        reach.root_of_ = context_root_of(context);
+        auto opened    = open_workspace_watch(reach, args_json);
+        if (!opened) {
+          return std::unexpected(std::move(opened.error()));
+        }
+        return engine::transport::stream_poll{[poll = std::move(*opened)](engine::transport::operation_context const&)
+                                                  -> std::expected<engine::transport::stream_step, wire::failure> {
+          auto events = poll();
+          if (!events) {
+            return std::unexpected(std::move(events.error()));
+          }
+          return engine::transport::stream_step{.events_ = std::move(*events), .more_ = false, .ended_ = false};
+        }};
+      }});
   return served;
 }
 
