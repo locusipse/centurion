@@ -125,7 +125,7 @@ auto run_operation(engine::cli::arguments const& args, engine::commands::context
     }
     // Under `join` the daemon went away: go ahead in this process, as the engine's commands do.
   }
-  auto opened = open_store_writer(invocation.options_.database_.path_);
+  auto opened = open_store_writer(invocation.options_.database_.path_, store_write::action);
   if (!opened) {
     invocation.err_ << "error: " << display(opened.error().message()) << '\n';
     return store_exit_code(opened.error());

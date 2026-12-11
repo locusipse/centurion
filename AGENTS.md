@@ -126,7 +126,12 @@ Register every new README or spec in this table or from a linked document.
   `serve` is implied when its command line names no command.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
   families over Centurion's runtime options (`serve` is `centurion.daemon`'s,
-  an alias of `centuriond`), plus `run watch`, `gate` and `steer` (`gate
+  an alias of `centuriond`), with `--daemon auto` as its default
+  (`cli_defaults`, ADR-0100 section 4): a command that acts goes through the
+  `centuriond` that serves the database, or one it starts on demand, and
+  `--local` or `--daemon never` acts in-process, refused while a daemon
+  serves (tests build the tree with `join`, so none starts a daemon unasked;
+  `daemon_mode.t.cpp` runs the built `centuriond`), plus `run watch`, `gate` and `steer` (`gate
   approve|reject` and `steer` call `centurion.gate.answer` and
   `centurion.steer`; `--local` runs the same handler in-process), `actor`
   (`list`, `add`, `grant`, `revoke` over the actor operations; `--local` runs
@@ -139,7 +144,8 @@ Register every new README or spec in this table or from a linked document.
   `pr show`, `review show` and `request show` (the delivery records,
   ADR-0096), `workspace history` (the recorded snapshots, ADR-0095),
   `open_store_writer` (a command's store open: it migrates only when no daemon
-  serves the database, ADR-0094) and `version`.
+  serves the database, ADR-0094, and refuses an action, `store_write::action`,
+  as `daemon_serves` while one does, ADR-0102 section 6) and `version`.
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
   lint, as in impulsor. `extern/centurion-engine/`: the engine.
 

@@ -188,7 +188,7 @@ struct outcome {
 
 // Runs `centurion` over @p base with @p words after the program name.
 auto run_app(centurion::engine::runtime::runtime_options const& base, std::vector<std::string> words) -> outcome {
-  auto application = app::make_application(base);
+  auto application = app::make_application(base, centurion::engine::commands::daemon_mode::join);
   REQUIRE(application.has_value());
   words.insert(words.begin(), "centurion");
   auto pointers = std::vector<char const*>{};
@@ -2433,8 +2433,10 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
 }
 
 // R75 is partial (ADR-0099, ADR-0102 section 7): every route through centuriond checks the actor's grant, but a process of
-// the same uid that opens the database in-process is not stopped. This test pins that known gap: `--daemon never
-// interaction answer` answers while centuriond serves the database and withholds the direct answer from every socket caller.
+// the same uid that opens the database in-process is not stopped. This test pins that known gap: the engine's `--daemon
+// never run signal` and `--daemon never interaction answer` signal and answer while centuriond serves the database and
+// withholds both from every socket caller. Centurion's own commands refuse `--local` and `--daemon never` while it serves;
+// the engine's commands do not, and that is the gap.
 TEST_CASE("R75 known gap: --daemon never interaction answer still answers in-process while centuriond serves",
           "[centurion][agent][gate-cli][daemon]") {
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -2479,10 +2481,22 @@ TEST_CASE("R75 known gap: --daemon never interaction answer still answers in-pro
   auto const id      = text_field(pending, "/0/id");
   REQUIRE_FALSE(id.empty());
 
-  // Through the daemon the answer is withheld.
+  auto const run = text_field(pending, "/0/run_id");
+  REQUIRE_FALSE(run.empty());
+
+  // Through the daemon the answer and the signal are withheld, and Centurion's own in-process route is refused.
   auto const withheld = cli({"interaction", "answer", id, "yes", "--key", "gap-1"});
   INFO(withheld.out_ << withheld.err_);
   CHECK(withheld.err_.contains("unsupported"));
+  auto const unsignalled = cli({"run", "signal", run, "centurion.steer", "--payload", R"({"note_id":"x"})", "--key", "gap-3"});
+  INFO(unsignalled.out_ << unsignalled.err_);
+  CHECK(unsignalled.err_.contains("unsupported"));
+  CHECK(cli({"--daemon", "never", "steer", run, "beside the daemon"}).code_ != 0);
+  // In-process the signal goes in: the known gap, same uid, no grant check, no store row.
+  auto const signalled =
+      cli({"--daemon", "never", "run", "signal", run, "centurion.steer", "--payload", R"({"note_id":"x"})", "--key", "gap-4"});
+  INFO(signalled.out_ << signalled.err_);
+  CHECK(signalled.code_ == 0);
   // In-process it answers: the known gap, same uid, no grant check.
   auto const bypass = cli({"--daemon", "never", "interaction", "answer", id, "yes", "--key", "gap-2"});
   INFO(bypass.out_ << bypass.err_);
@@ -3058,7 +3072,7 @@ TEST_CASE("the database main resolves before parsing is the one bind gives a han
     CAPTURE(row.words_, row.environment_.value_or("<unset>"), row.expected_);
     auto const environment = database_variable{row.environment_};
     auto       base        = centurion::host::runtime_options(":memory:", nullptr);
-    auto       application = app::make_application(base);
+    auto       application = app::make_application(base, centurion::engine::commands::daemon_mode::join);
     REQUIRE(application.has_value());
 
     auto bound = std::string{};

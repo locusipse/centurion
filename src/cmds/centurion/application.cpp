@@ -35,19 +35,27 @@ auto version() -> std::string_view {
   return CENTURION_VERSION;
 }
 
-auto make_application(engine::runtime::runtime_options const& base) -> std::expected<engine::cli::application, std::string> {
-  auto application = engine::cli::application("centurion", "Agent loops as Lua workflows on centurion-engine");
-  if (auto added = engine::commands::add_globals(application, defaults); !added) {
+auto cli_defaults(engine::commands::daemon_mode mode) -> engine::commands::global_defaults {
+  auto chosen         = daemon::global_defaults();
+  chosen.daemon_mode_ = mode;
+  return chosen;
+}
+
+auto make_application(engine::runtime::runtime_options const& base, engine::commands::daemon_mode mode)
+    -> std::expected<engine::cli::application, std::string> {
+  auto const globals     = cli_defaults(mode);
+  auto       application = engine::cli::application("centurion", "Agent loops as Lua workflows on centurion-engine");
+  if (auto added = engine::commands::add_globals(application, globals); !added) {
     return std::unexpected(std::move(added.error()));
   }
   // Every engine family but `serve`, which is `centuriond`'s composition (ADR-0100 section 5).
   constexpr auto families =
       std::array{engine::commands::family::db,         engine::commands::family::bundle, engine::commands::family::script,
                  engine::commands::family::definition, engine::commands::family::run,    engine::commands::family::interaction};
-  if (auto added = engine::commands::add_commands(application, base, defaults, families); !added) {
+  if (auto added = engine::commands::add_commands(application, base, globals, families); !added) {
     return std::unexpected(std::move(added.error()));
   }
-  if (auto added = daemon::add_serve_commands(application, base, defaults); !added) {
+  if (auto added = daemon::add_serve_commands(application, base, globals); !added) {
     return std::unexpected(std::move(added.error()));
   }
   for (auto command :
@@ -179,7 +187,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
   if (auto added = application.add(engine::cli::command{.path_        = {"run", "watch"},
                                                         .help_        = "watch a run on the local daemon",
                                                         .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
-                                                        .handler_     = engine::commands::bind(base, defaults, watch)});
+                                                        .handler_     = engine::commands::bind(base, globals, watch)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }
@@ -199,25 +207,25 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                                        "recorded under the root run id, each open (no settlement recorded) or "
                                        "settled, with no interaction ids",
                               .flag_ = true}},
-            .handler_     = engine::commands::bind(base, defaults, gate_list)},
+            .handler_     = engine::commands::bind(base, globals, gate_list)},
         engine::cli::command{
             .path_        = {"gate", "approve"},
             .help_        = "approve a gate by interaction id, or by run when exactly one gate is pending",
             .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
             .options_     = {gate_option, {.name_ = "note", .help_ = "an optional note, sent as the reason"}, key, act_locally},
-            .handler_     = engine::commands::bind(base, defaults, gate_approve)},
+            .handler_     = engine::commands::bind(base, globals, gate_approve)},
         engine::cli::command{
             .path_        = {"gate", "reject"},
             .help_        = "reject a gate with a reason, addressed as approve is",
             .positionals_ = {{.name_ = "target", .help_ = "interaction identifier, or a run"}},
             .options_     = {gate_option, {.name_ = "reason", .help_ = "why the gate is rejected (required)"}, key, act_locally},
-            .handler_     = engine::commands::bind(base, defaults, gate_reject)},
+            .handler_     = engine::commands::bind(base, globals, gate_reject)},
         engine::cli::command{
             .path_        = {"steer"},
             .help_        = "record a steering note for a run in the store and signal the run with its id (centurion.steer)",
             .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}, {.name_ = "note", .help_ = "the note"}},
             .options_     = {key, act_locally},
-            .handler_     = engine::commands::bind(base, defaults, steer)}}) {
+            .handler_     = engine::commands::bind(base, globals, steer)}}) {
     if (auto added = application.add(std::move(command)); !added) {
       return std::unexpected(std::move(added.error()));
     }
@@ -234,7 +242,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
              {engine::cli::command{.path_    = {"actor", "list"},
                                    .help_    = "list every actor, what it maps from and its grants (--json for JSON)",
                                    .options_ = {local},
-                                   .handler_ = engine::commands::bind(base, defaults, actor_list)},
+                                   .handler_ = engine::commands::bind(base, globals, actor_list)},
               engine::cli::command{.path_        = {"actor", "add"},
                                    .help_        = "add a person mapped from a principal, or a workflow mapped from a bundle",
                                    .positionals_ = {{.name_ = "kind", .help_ = "person or workflow"},
@@ -244,17 +252,17 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                                                     {.name_ = "bundle", .help_ = "the bundle name a workflow maps from"},
                                                     key,
                                                     local},
-                                   .handler_     = engine::commands::bind(base, defaults, actor_add)},
+                                   .handler_     = engine::commands::bind(base, globals, actor_add)},
               engine::cli::command{.path_        = {"actor", "grant"},
                                    .help_        = "grant an actor actions (needs manage)",
                                    .positionals_ = {{.name_ = "name", .help_ = "the actor's name"}, actions},
                                    .options_     = {kind_option, key, local},
-                                   .handler_     = engine::commands::bind(base, defaults, actor_grant)},
+                                   .handler_     = engine::commands::bind(base, globals, actor_grant)},
               engine::cli::command{.path_        = {"actor", "revoke"},
                                    .help_        = "revoke actions from an actor (needs manage)",
                                    .positionals_ = {{.name_ = "name", .help_ = "the actor's name"}, actions},
                                    .options_     = {kind_option, key, local},
-                                   .handler_     = engine::commands::bind(base, defaults, actor_revoke)}})) {
+                                   .handler_     = engine::commands::bind(base, globals, actor_revoke)}})) {
       if (auto added = application.add(std::move(command)); !added) {
         return std::unexpected(std::move(added.error()));
       }
@@ -266,7 +274,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                                .help_ = "show a recorded plan revision from Centurion's store (--json for centurion.plan.v1)",
                                .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
                                .options_     = {{.name_ = "revision", .help_ = "the revision to show (default: the latest)"}},
-                               .handler_     = engine::commands::bind(base, defaults, plan_show)});
+                               .handler_     = engine::commands::bind(base, globals, plan_show)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }
@@ -276,7 +284,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
           .help_        = "show the snapshots of a run's worktree from Centurion's store (--json for centurion.workspace.v1)",
           .positionals_ = {{.name_ = "root", .help_ = "the root run's identifier"}},
           .options_     = {{.name_ = "run", .help_ = "only the snapshots written by this run"}},
-          .handler_     = engine::commands::bind(base, defaults, workspace_history)});
+          .handler_     = engine::commands::bind(base, globals, workspace_history)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }
@@ -287,7 +295,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                           "centurion.pull_request.v1)",
           .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
           .options_     = {{.name_ = "writer", .help_ = "the conductor run that wrote it, when the root has more than one"}},
-          .handler_     = engine::commands::bind(base, defaults, pr_show)});
+          .handler_     = engine::commands::bind(base, globals, pr_show)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }
@@ -298,7 +306,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                           "Centurion's store (--json for centurion.delivery_request.v1)",
           .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
           .options_     = {{.name_ = "writer", .help_ = "the conductor run that wrote it, when the root has more than one"}},
-          .handler_     = engine::commands::bind(base, defaults, request_show)});
+          .handler_     = engine::commands::bind(base, globals, request_show)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }
@@ -310,7 +318,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
           .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
           .options_     = {{.name_ = "writer", .help_ = "the conductor run that wrote them, when the root has more than one"},
                            {.name_ = "round", .help_ = "only this round (default: every round)"}},
-          .handler_     = engine::commands::bind(base, defaults, review_show)});
+          .handler_     = engine::commands::bind(base, globals, review_show)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }
@@ -320,7 +328,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                              .help_        = "show the latest spec version the run recorded, numbered (--json for JSON)",
                              .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
                              .options_ = {{.name_ = "conductor", .help_ = "the run that asked the spec gate, when several did"}},
-                             .handler_ = engine::commands::bind(base, defaults, annotate_show)},
+                             .handler_ = engine::commands::bind(base, globals, annotate_show)},
         engine::cli::command{.path_        = {"annotate", "add"},
                              .help_        = "draft a comment on lines of the latest spec version, kept on this machine",
                              .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
@@ -330,20 +338,20 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                                           {.name_ = "text", .help_ = "the comment (optional for a delete)"},
                                           {.name_ = "with", .help_ = "the new text, for insert and replace"},
                                           {.name_ = "requirement", .help_ = "a requirement the comment is about"}},
-                             .handler_ = engine::commands::bind(base, defaults, annotate_add)},
+                             .handler_ = engine::commands::bind(base, globals, annotate_add)},
         engine::cli::command{.path_        = {"annotate", "list"},
                              .help_        = "list the drafts, the batches sent and their answers (--json for JSON)",
                              .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"}},
-                             .handler_     = engine::commands::bind(base, defaults, annotate_list)},
+                             .handler_     = engine::commands::bind(base, globals, annotate_list)},
         engine::cli::command{.path_        = {"annotate", "drop"},
                              .help_        = "remove one draft",
                              .positionals_ = {{.name_ = "run", .help_ = "workflow run identifier"},
                                               {.name_ = "id", .help_ = "the draft's id, such as c1"}},
-                             .handler_     = engine::commands::bind(base, defaults, annotate_drop)},
+                             .handler_     = engine::commands::bind(base, globals, annotate_drop)},
         engine::cli::command{.path_        = {"annotate", "history"},
                              .help_        = "show everything the store holds of the run's spec (--json for centurion.spec.v1)",
                              .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
-                             .handler_     = engine::commands::bind(base, defaults, annotate_history)},
+                             .handler_     = engine::commands::bind(base, globals, annotate_history)},
         engine::cli::command{.path_        = {"annotate", "send"},
                              .help_        = "send the drafts as one batch and answer the pending spec gate with revise "
                                              "(centurion.spec.send)",
@@ -351,7 +359,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                              .options_     = {{.name_ = "local",
                                                .help_ = "act in this process; refused while a daemon serves the database",
                                                .flag_ = true}},
-                             .handler_     = engine::commands::bind(base, defaults, annotate_send)}}) {
+                             .handler_     = engine::commands::bind(base, globals, annotate_send)}}) {
     if (auto added = application.add(std::move(command)); !added) {
       return std::unexpected(std::move(added.error()));
     }
@@ -365,7 +373,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
               {{.name_ = "conductor", .help_ = "the conductor run, when more than one recorded versions"},
                {.name_ = "key", .help_ = "the request key: a repeat with the same key replays"},
                {.name_ = "local", .help_ = "act in this process; refused while a daemon serves the database", .flag_ = true}},
-          .handler_ = engine::commands::bind(base, defaults, spec_ready)});
+          .handler_ = engine::commands::bind(base, globals, spec_ready)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }
@@ -382,7 +390,7 @@ auto make_application(engine::runtime::runtime_options const& base) -> std::expe
                             .help_ = "start and evaluate in this process; refused while a daemon serves the database",
                             .flag_ = true},
                            {.name_ = "effects", .help_ = "what the run's effect log records, as JSON (as run start)"}},
-          .handler_     = engine::commands::bind(base, defaults, delivery_start)});
+          .handler_     = engine::commands::bind(base, globals, delivery_start)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }

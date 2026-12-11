@@ -72,7 +72,9 @@ party.
   `definition`, `run`, `interaction`) over Centurion's runtime options, so they
   run Centurion's activities, plus its own `version`. Its global defaults name
   `centuriond` (or `$CENTURIOND`) as the daemon `--daemon auto` starts, with a
-  five-minute cooldown, and `centurion <version>` as the server it requires.
+  five-minute cooldown, and `centurion <version>` as the server it requires;
+  `--daemon auto` is its default (ADR-0100 section 4), where
+  `centurion-workflow`'s is `join`.
 - `centurion.daemon` is `centuriond`'s composition
   ([ADR-0100](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0100-centuriond.md)): the
   registry and runtime options both binaries open, and `serve`, `serve status`

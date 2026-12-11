@@ -49,8 +49,10 @@ if(TARGET centurion_tests)
     CENTURION_WORKFLOW_GATE_CHILD="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-gate-child"
     CENTURION_WORKFLOW_CHANGES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-changes"
     CENTURION_WORKFLOW_SPEC="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-spec")
-  # The check tests run the supervisor's fixture tool; the build order is not a link edge.
-  add_dependencies(centurion_tests centurion_supervisor_fixture)
+  # The check tests run the supervisor's fixture tool, and the daemon-mode tests the `centuriond` that `--daemon auto`
+  # starts; the build order is not a link edge.
+  add_dependencies(centurion_tests centurion_supervisor_fixture centuriond)
+  target_compile_definitions(centurion_tests PRIVATE CENTURIOND_BIN="$<TARGET_FILE:centuriond>")
   target_compile_definitions(centurion_tests PRIVATE
     CENTURION_SUPERVISOR_FIXTURE="$<TARGET_FILE:centurion_supervisor_fixture>")
 endif()

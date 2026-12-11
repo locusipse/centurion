@@ -1,5 +1,6 @@
 // How a command opens Centurion's store for writing (ADR-0094 section 0): it migrates only when no daemon serves the
-// database, requires a current store under a daemon, and refuses a store that belongs to another engine database.
+// database, requires a current store under a daemon, never writes an action beside a daemon (ADR-0102 section 6), and
+// refuses a store that belongs to another engine database.
 #include <catch2/catch_test_macros.hpp>
 
 #include <sqlite3.h>
@@ -137,6 +138,25 @@ TEST_CASE("a command refuses to migrate the store while a daemon serves the data
     auto opened = app::open_store_writer(here.database());
     REQUIRE(opened.has_value());
     CHECK(versions_applied(here.store_file()) == 10);
+  }
+}
+
+TEST_CASE("a command never writes an action to the store while a daemon serves the database", "[store][cli]") {
+  space const here;
+  REQUIRE(centurion::host::migrate_store(here.database()).has_value());
+  SECTION("with no daemon, an action opens the store as any write does") {
+    auto opened = app::open_store_writer(here.database(), app::store_write::action);
+    REQUIRE(opened.has_value());
+  }
+  SECTION("under a daemon, an action is refused even on a current store, and a record still opens") {
+    auto lock = engine::transport::daemon_lock::acquire(here.database());
+    REQUIRE(lock.has_value());
+    auto refused = app::open_store_writer(here.database(), app::store_write::action);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == store::error_code::daemon_serves);
+    CHECK(refused.error().message().contains("centurion.* operation"));
+    CHECK(app::store_exit_code(refused.error()) == engine::commands::exit_code::failure);
+    CHECK(app::open_store_writer(here.database(), app::store_write::record).has_value());
   }
 }
 

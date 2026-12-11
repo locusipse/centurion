@@ -18,9 +18,18 @@ import centurion.store;
 
 namespace centurion::cmd::centurion {
 
-/// Centurion's defaults for the engine's global options, the same as `centuriond`'s (`daemon::global_defaults`): a daemon
-/// started on demand is `centuriond`, with a five-minute cooldown (ADR-0100 section 4).
-export inline engine::commands::global_defaults const defaults = daemon::global_defaults();
+/// The CLI's defaults for the engine's global options for a `--daemon` default: `centuriond`'s (`daemon::global_defaults`),
+/// so a daemon started on demand is `centuriond` (or `$CENTURIOND`, read when this is called), with a five-minute cooldown,
+/// and @p mode as the `--daemon` default.
+/// @param mode The `--daemon` default.
+/// @return The defaults.
+export [[nodiscard]] auto cli_defaults(engine::commands::daemon_mode mode = engine::commands::daemon_mode::automatic)
+    -> engine::commands::global_defaults;
+
+/// Centurion's defaults for the engine's global options: `--daemon auto` (ADR-0100 section 4, ADR-0102 section 6), so a
+/// command that acts on a run goes through the `centuriond` that serves the database, or one it starts on demand, and
+/// `--daemon never` (or a command's `--local`) acts in this process.
+export inline engine::commands::global_defaults const defaults = cli_defaults();
 
 /// The engine database a command line selects, resolved as the engine resolves it for `bind`: `--database X` or
 /// `--database=X` among the words (the last before any `--`), else `$CENTURION_DATABASE` when it is not empty, else
@@ -288,13 +297,23 @@ auto request_show(engine::cli::arguments const& args, engine::commands::context&
 ///         store written by a newer Centurion.
 auto review_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
+/// What a command writes to Centurion's store, which decides whether it may write while a daemon serves the database.
+export enum class store_write : std::uint8_t {
+  record, ///< A record no operation of `centuriond` writes: allowed under a daemon at this binary's store version.
+  action, ///< An action on a run or on an actor: a gate answer, a steering note, a spec batch, a ready verdict or an actor
+          ///< change. While a daemon serves the database only its operations write these (ADR-0102 section 6).
+};
+
 /// Opens Centurion's store for writing on behalf of a command (ADR-0094 section 0). The command migrates the store only when
-/// no daemon serves the database; otherwise it requires the store to be at this binary's version and fails
-/// `migration_required` ("restart centurion serve") when it is not. A store that belongs to another engine database is
-/// `store_mismatch`.
+/// no daemon serves the database. Otherwise it refuses an @p writes of `action` as `daemon_serves` (the write goes through
+/// the daemon's operation, ADR-0102 section 6), and for a `record` requires the store to be at this binary's version and
+/// fails `migration_required` ("restart centurion serve") when it is not. A store that belongs to another engine database
+/// is `store_mismatch`.
 /// @param engine_database The engine database the command line selects.
+/// @param writes What the command writes.
 /// @return The connection, or the store's error; `store_unavailable` when no store is configured.
-export [[nodiscard]] auto open_store_writer(std::filesystem::path const& engine_database)
+export [[nodiscard]] auto open_store_writer(std::filesystem::path const& engine_database,
+                                            store_write                  writes = store_write::record)
     -> std::expected<store::database, store::error>;
 
 /// The exit code a store failure gives a command: 2 for a store the command may not use (written by a newer Centurion, of
@@ -306,8 +325,11 @@ export [[nodiscard]] auto store_exit_code(store::error const& failure) -> engine
 /// Builds the command tree.
 /// @param base The runtime composition every command starts from: Centurion's activity registry and worker identity
 ///             (`centurion::host::runtime_options`). `--database` replaces its database.
+/// @param mode The `--daemon` default: `auto` for the binary (ADR-0100 section 4); an embedding that must never start a
+///             daemon on demand, such as a test, passes `join`.
 /// @return The application, or the first registration failure.
-export [[nodiscard]] auto make_application(engine::runtime::runtime_options const& base)
+export [[nodiscard]] auto make_application(engine::runtime::runtime_options const& base,
+                                           engine::commands::daemon_mode mode = engine::commands::daemon_mode::automatic)
     -> std::expected<engine::cli::application, std::string>;
 
 } // namespace centurion::cmd::centurion
