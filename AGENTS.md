@@ -16,8 +16,9 @@ engine's toolchain, and laid out like centurion-engine and impulsor
 is a submodule at `extern/centurion-engine` ([docs/engine.md](docs/engine.md)).
 The previous product's code (the old `centuriond`, console, TUI and gRPC
 contract) is at the tag `legacy/daemon-final`. `centuriond` comes back on the
-engine (construction plan step 4b): in-process, on demand with an idle
-cooldown, or long-running, over the engine's socket protocol. No gRPC.
+engine (construction plan step 4b, [ADR-0100](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0100-centuriond.md)): in-process, on demand
+with an idle cooldown, or long-running, over the engine's socket protocol. No
+gRPC.
 
 ## Context routing table
 
@@ -81,12 +82,22 @@ Register every new README or spec in this table or from a linked document.
   registry of its activities and its runtime options. `store_capability` is the
   `store.put` capability behind `centurion.store@1` (ADR-0093); the runtime
   options derive the store's file from the database path and `CENTURION_STORE`,
-  and `main.cpp` resolves `--database` first so the binary and the test fixtures
-  name the same file. `spec_capability` is `store.document` behind
+  and each binary's `main.cpp` resolves `--database` first so the binaries and the test
+  fixtures name the same file. `spec_capability` is `store.document` behind
   `centurion.store-document@1`: it writes each spec version to the store and
   reads a stored comment batch (ADR-0092), over the same store options.
+- `src/daemon/`: `centurion.daemon`, `centuriond`'s composition
+  ([ADR-0100](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0100-centuriond.md)): the
+  activity registry and runtime options `centurion` and `centuriond` share,
+  their global defaults (the daemon `--daemon auto` starts is `centuriond`,
+  with a five-minute cooldown), and `serve`, `serve status` and `serve stop`.
+  `serve` migrates the store before it takes the daemon lock, and withholds
+  `interaction.answer` and `run.signal` from socket callers (engine ADR-0099).
+- `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
+  `serve` is implied when its command line names no command.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
-  families over Centurion's runtime options, plus `run watch`, `gate`, `steer`,
+  families over Centurion's runtime options (`serve` is `centurion.daemon`'s,
+  an alias of `centuriond`), plus `run watch`, `gate`, `steer`,
   `annotate` (spec comments, ADR-0092; every reader reads the store without
   migrating, `history --json` is `centurion.spec.v1`), `delivery start` (the
   delivery budget, ADR-0091), `plan show` (reads the store alone, ADR-0093),

@@ -174,17 +174,3 @@ TEST_CASE("the host brings the store to its version and records the engine datab
   // No store, no work.
   CHECK(centurion::host::migrate_store(":memory:").has_value());
 }
-
-TEST_CASE("the command is the first word that is not an option or an option's value", "[cli]") {
-  auto const word = [](std::initializer_list<char const*> words) {
-    auto const list = std::vector<char const*>{words};
-    return std::string{app::command_word(list)};
-  };
-  CHECK(word({"centurion", "serve"}) == "serve");
-  CHECK(word({"centurion", "--database", "serve", "serve"}) == "serve");
-  CHECK(word({"centurion", "--database", "serve", "plan", "show"}) == "plan");
-  CHECK(word({"centurion", "--json", "--principal", "serve", "steer", "x", "serve"}) == "steer");
-  CHECK(word({"centurion", "--database=serve", "run", "list"}) == "run");
-  CHECK(word({"centurion"}).empty());
-  CHECK(word({"centurion", "--", "serve"}).empty());
-}

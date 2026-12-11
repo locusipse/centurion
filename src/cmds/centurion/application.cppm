@@ -3,22 +3,24 @@
 /// plus `version`, `run watch`, `gate`, `steer`, `annotate`, `delivery start`, `plan show`, `workspace history`, `pr show` and
 /// `review show`.
 ///
-/// The engine's families (`db`, `bundle`, `script`, `run`, `interaction`, `serve`; engine ADR-0025 and its
-/// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. The
-/// database is `--database`, else `$CENTURION_DATABASE`, else `centurion.db`.
+/// The engine's families (`db`, `bundle`, `script`, `definition`, `run`, `interaction`; engine ADR-0025 and its
+/// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. `serve`,
+/// `serve status` and `serve stop` are `centuriond`'s (ADR-0100 section 5): `centurion serve` runs the same composition in
+/// the foreground. The database is `--database`, else `$CENTURION_DATABASE`, else `centurion.db`.
 export module centurion.cmd.centurion.application;
 
 import std;
 import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.runtime;
+import centurion.daemon;
 import centurion.store;
 
 namespace centurion::cmd::centurion {
 
-/// Centurion's defaults for the engine's global options.
-export inline engine::commands::global_defaults const defaults{
-    .database_variable_ = "CENTURION_DATABASE", .database_file_ = "centurion.db", .principal_ = "local"};
+/// Centurion's defaults for the engine's global options, the same as `centuriond`'s (`daemon::global_defaults`): a daemon
+/// started on demand is `centuriond`, with a five-minute cooldown (ADR-0100 section 4).
+export inline engine::commands::global_defaults const defaults = daemon::global_defaults();
 
 /// The engine database a command line selects, resolved as the engine resolves it for `bind`: `--database X` or
 /// `--database=X` among the words (the last before any `--`), else `$CENTURION_DATABASE` when it is not empty, else
@@ -27,12 +29,6 @@ export inline engine::commands::global_defaults const defaults{
 /// @param argv The command line, including the program name.
 /// @return The database path as given, not made absolute.
 export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) -> std::string;
-
-/// The first word of a command line that names a command: the first word after the program name that is not an option, a
-/// value of `--database` or `--principal`, or the `--` that ends them. `serve` is the command that serves a database.
-/// @param argv The command line, including the program name.
-/// @return The word, a view into @p argv, or empty when there is none.
-export [[nodiscard]] auto command_word(std::span<char const* const> argv) -> std::string_view;
 
 /// Returns Centurion's release version.
 /// @return `major.minor.patch`, from the top-level `project(VERSION)`.
