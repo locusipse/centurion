@@ -307,7 +307,7 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   CHECK_FALSE(schema_file.string().starts_with((f.worktrees / root).string()));
   CHECK(private_file(schema_file));
 
-  // The environment is closed: no vendor credential, CODEX_HOME passed through, the caches under the call's TMPDIR.
+  // The environment is closed: no vendor credential, a private CODEX_HOME, the caches under the call's TMPDIR.
   auto const env = with_prefix(lines, "env=");
   auto       get = [&env](std::string_view name) -> std::optional<std::string> {
     for (auto const& entry : env) {
@@ -323,7 +323,9 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
     CHECK_FALSE(entry.starts_with("CODEX_API_KEY"));
     CHECK_FALSE(entry.starts_with("CENTURION_"));
   }
-  CHECK(get("CODEX_HOME") == "/somewhere/codex-home");
+  // CODEX_HOME is the call's private home (ADR-0108 section 2), never the host's.
+  REQUIRE(get("CODEX_HOME"));
+  CHECK(get("CODEX_HOME") != "/somewhere/codex-home");
   CHECK(get("PATH") == "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
   auto const tmpdir = get("TMPDIR");
   REQUIRE(tmpdir);

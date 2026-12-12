@@ -73,7 +73,12 @@ The call runs as `agent.run/claude-headless@2`: Bash in `--tools`, one
 and no Unix sockets (`--settings`), `--output-format stream-json`, and
 `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` set to the grant's
 `max_command_ms` (else the call's deadline). The call gets its own `TMPDIR`,
-with the common cache variables under it, removed when it ends. The result's
+with the common cache variables under it, removed when it ends. The sandbox
+lets commands write there and in the worktree, and denies the directories
+under Claude Code's temporary tree, `/tmp/claude-<uid>`, which hold other
+Claude Code sessions' files
+([ADR-0108](https://github.com/locusipse/products/blob/df88707d1f3d95e0624a764d24b5366403bd6320/centurion/adrs/0108-agent-call-isolation-after-the-live-check.md)
+section 1). The result's
 `commands` lists each Bash command Claude reported (at most 64) as `ran` with
 its exit code, `denied` or `failed`; a denied command does not end the call.
 The whole stream is kept at `evidence/<run id>/<activity id>.jsonl` (mode
@@ -94,8 +99,14 @@ absolute path). Below that version a call is `launch_failure` with reason
 `codex_version`; with no `codex`, `codex_not_found`. Each call runs
 `codex exec --json` with your configuration ignored, the features ADR-0106
 section 5 lists turned off by name, web search disabled, project instruction
-files not loaded, and `--ephemeral`, in Codex's `read-only` sandbox, or
-`workspace-write` for a call that may write or run commands.
+files not loaded, the skill catalog off, and `--ephemeral`, in Codex's
+`read-only` sandbox, or `workspace-write` for a call that may write or run
+commands. Its `CODEX_HOME` is a private directory of the call that holds only
+links to your `auth.json` and `auth.lock`, so your global `AGENTS.md`, skills,
+configuration and hooks never reach it, and a login Codex refreshes during the
+call is written to your own file
+([ADR-0108](https://github.com/locusipse/products/blob/df88707d1f3d95e0624a764d24b5366403bd6320/centurion/adrs/0108-agent-call-isolation-after-the-live-check.md)
+section 2).
 
 **Grant both vendors.** A version 2 grant names `vendors`, keys `models` and
 `efforts` by vendor, and may set `max_run_tokens.codex`, the tokens all of a

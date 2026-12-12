@@ -47,6 +47,7 @@ public:
   std::filesystem::path worktrees;
   std::filesystem::path evidence;
   std::filesystem::path log;
+  std::filesystem::path temp_root;
   runner::options       settings;
 
   fixture() {
@@ -70,6 +71,11 @@ public:
     settings.worktrees_root_ = worktrees;
     settings.evidence_root_  = evidence;
     settings.environment_    = {{"FAKE_CLAUDE_LOG", log.string()}};
+    temp_root                = _root / "claude-tmp";
+    REQUIRE(std::filesystem::create_directories(temp_root / "other-session"));
+    REQUIRE(std::filesystem::create_directories(temp_root / "a-scratchpad"));
+    auto touched                = std::ofstream(temp_root / "a-file");
+    settings.claude_temp_roots_ = {temp_root};
   }
   ~fixture() {
     auto error = std::error_code{};
@@ -169,7 +175,11 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   auto const calls = f.calls();
   REQUIRE(calls.size() == 1);
   auto const& lines    = calls.front();
-  auto        expected = contract::argv(CENTURION_FAKE_CLAUDE, input);
+  auto const  call_dir = env_of(lines, "TMPDIR");
+  REQUIRE(call_dir);
+  auto expected =
+      contract::argv(CENTURION_FAKE_CLAUDE, input,
+                     contract::claude_sandbox_paths{*call_dir, {f.temp_root / "a-scratchpad", f.temp_root / "other-session"}});
   expected.erase(expected.begin());
   auto const args = with_prefix(lines, "arg=");
   CHECK(args == expected);
@@ -178,7 +188,9 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   CHECK(std::ranges::find(args, "--verbose") != args.end());
   CHECK(at("--tools") == "Read,Grep,Glob,Bash");
   CHECK(at("--allowedTools").contains("Bash(make test:*)"));
-  CHECK(at("--settings") == contract::claude_sandbox_settings);
+  CHECK(at("--settings")
+            .contains(R"("denyWrite":[")" + (f.temp_root / "a-scratchpad").string() + R"(",")" +
+                      (f.temp_root / "other-session").string() + R"("])"));
 
   // The Bash timeouts, and the call's own TMPDIR with the caches under it (decision D13), gone after the call.
   CHECK(env_of(lines, "BASH_DEFAULT_TIMEOUT_MS") == "300000");

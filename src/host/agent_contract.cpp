@@ -848,7 +848,30 @@ auto validate_input(std::string_view input_json, limits const& granted) -> std::
   return input_v1(root, granted);
 }
 
-auto argv(std::string_view executable, input const& call) -> std::vector<std::string> {
+auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string {
+  auto w = json::writer{};
+  w.begin_object().key("sandbox").begin_object();
+  w.key("enabled").value(true).key("autoAllowBashIfSandboxed").value(false).key("allowUnsandboxedCommands").value(false);
+  w.key("network").begin_object();
+  w.key("allowedDomains").begin_array().end_array();
+  w.key("allowUnixSockets").begin_array().end_array();
+  w.key("allowAllUnixSockets").value(false).key("allowLocalBinding").value(false);
+  w.end_object();
+  w.key("filesystem").begin_object().key("allowWrite").begin_array();
+  if (!paths.write_.empty()) {
+    w.value(paths.write_.string());
+  }
+  w.end_array().key("denyWrite").begin_array();
+  for (auto const& path : paths.deny_write_) {
+    w.value(path.string());
+  }
+  w.end_array().end_object();
+  w.end_object().end_object();
+  // Only strings, booleans and containers in a fixed shape: the writer cannot fail here.
+  return w.finish().value_or(std::string{});
+}
+
+auto argv(std::string_view executable, input const& call, claude_sandbox_paths const& paths) -> std::vector<std::string> {
   auto join = [&](std::string_view suffix) {
     auto text = std::string{};
     for (auto const& tool : call.tools_) {
@@ -903,7 +926,7 @@ auto argv(std::string_view executable, input const& call) -> std::vector<std::st
   if (commands) {
     args.insert(args.begin() + 6, "--verbose");
     args.emplace_back("--settings");
-    args.emplace_back(claude_sandbox_settings);
+    args.push_back(claude_sandbox_settings(paths));
   }
   if (call.system_) {
     args.push_back("--append-system-prompt=" + *call.system_);
@@ -979,7 +1002,11 @@ auto codex_argv(std::string_view executable, input const& call, std::filesystem:
                                        "-c",
                                        "project_doc_max_bytes=0",
                                        "-c",
-                                       R"(web_search="disabled")"};
+                                       R"(web_search="disabled")",
+                                       "-c",
+                                       "skills.include_instructions=false",
+                                       "-c",
+                                       "skills.bundled.enabled=false"};
   for (auto const feature : codex_disabled_features) {
     args.emplace_back("--disable");
     args.emplace_back(feature);

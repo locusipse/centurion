@@ -232,21 +232,31 @@ export [[nodiscard]] auto strict_schema_violation(std::string_view schema_json) 
 /// @return The input with defaults applied, or a fixed reason.
 export [[nodiscard]] auto validate_input(std::string_view input_json, limits const& granted) -> std::expected<input, std::string>;
 
-/// The `--settings` a Claude call with commands passes (ADR-0107 section 3): the sandbox on, no unsandboxed escape, no
-/// automatic approval of sandboxed commands outside the rules, no allowed network domain, no Unix socket and no local
-/// binding. Key paths as Claude Code 2.1.341 names them.
-export inline constexpr std::string_view claude_sandbox_settings =
-    R"({"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":false,"allowUnsandboxedCommands":false,"network":{"allowedDomains":[],"allowUnixSockets":[],"allowAllUnixSockets":false,"allowLocalBinding":false}}})";
+/// The paths a Claude call with commands may and may not write besides the worktree (ADR-0108 section 1).
+export struct claude_sandbox_paths {
+  std::filesystem::path              write_{};      ///< The call's directory, where its TMPDIR and caches point.
+  std::vector<std::filesystem::path> deny_write_{}; ///< Each directory under Claude Code's temporary tree at the start.
+};
+
+/// The `--settings` a Claude call with commands passes (ADR-0107 section 3, ADR-0108 section 1): the sandbox on, no
+/// unsandboxed escape, no automatic approval of sandboxed commands outside the rules, no allowed network domain, no
+/// Unix socket and no local binding, and the filesystem's `allowWrite` (the call's directory, when given) and
+/// `denyWrite` (in the order given). Key paths as Claude Code 2.1.341 names them.
+/// @param paths The call's directory and the directories to deny.
+/// @return The settings JSON, compact.
+export [[nodiscard]] auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string;
 
 /// Builds the exact argv for one headless call, in the order of ADR-0085 section 4. No element goes through a shell.
 /// A value that can begin with '-' uses the single-element `--flag=value` form, and `--` precedes the prompt. A version 2
 /// call with commands (ADR-0107 section 3) reads `--output-format stream-json --verbose`, adds `Bash` to `--tools` and
 /// one `Bash(<prefix joined by spaces>:*)` rule per granted prefix to `--allowedTools`, and passes
-/// `--settings claude_sandbox_settings`; every other call's argv is version 1's.
+/// `--settings` with `claude_sandbox_settings(paths)`; every other call's argv is version 1's.
 /// @param executable The absolute path of `claude`.
 /// @param call A validated input.
+/// @param paths The sandbox's write paths, for a call with commands.
 /// @return The argv, `executable` first.
-export [[nodiscard]] auto argv(std::string_view executable, input const& call) -> std::vector<std::string>;
+export [[nodiscard]] auto argv(std::string_view executable, input const& call, claude_sandbox_paths const& paths = {})
+    -> std::vector<std::string>;
 
 /// The Codex sandbox of a call (ADR-0106 section 5, ADR-0107 section 3): `read-only` when its tools are a subset of
 /// Read, Grep and Glob and it does not ask for commands, else `workspace-write`.
@@ -261,7 +271,8 @@ export [[nodiscard]] auto codex_sandbox(input const& call) -> std::string_view;
 export [[nodiscard]] auto toml_string(std::string_view text) -> std::string;
 
 /// Builds the exact argv for one `codex exec` call, in the order of ADR-0106 section 5. No element goes through a shell,
-/// and `--` precedes the prompt. `system` becomes `developer_instructions`.
+/// and `--` precedes the prompt. `system` becomes `developer_instructions`. The skill catalog is off
+/// (`skills.include_instructions` and `skills.bundled.enabled` false, ADR-0108 section 2).
 /// @param executable The absolute path of `codex`.
 /// @param call A validated Codex input.
 /// @param worktree The absolute worktree, passed as `--cd`.

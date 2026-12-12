@@ -72,7 +72,11 @@ TEST_CASE("A Codex call's argv follows ADR-0106 section 5 in order", "[host][age
                                                  "-c",
                                                  "project_doc_max_bytes=0",
                                                  "-c",
-                                                 R"(web_search="disabled")"};
+                                                 R"(web_search="disabled")",
+                                                 "-c",
+                                                 "skills.include_instructions=false",
+                                                 "-c",
+                                                 "skills.bundled.enabled=false"};
   for (auto const feature : {"apps", "plugins", "remote_plugin", "plugin_sharing", "skill_mcp_dependency_install", "browser_use",
                              "browser_use_external", "browser_use_full_cdp_access", "in_app_browser", "computer_use",
                              "image_generation", "hooks", "multi_agent", "daemon_auto_start"}) {

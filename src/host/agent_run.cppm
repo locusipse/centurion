@@ -29,6 +29,9 @@ export struct options {
   std::filesystem::path worktrees_root_{}; ///< Absolute; else CENTURION_WORKTREES, else $HOME/.local/state/centurion/worktrees.
   std::filesystem::path evidence_root_{};  ///< Absolute; else `evidence` beside the worktrees root.
   std::vector<std::pair<std::string, std::string>> environment_{}; ///< Extra child variables, for tests.
+  /// Claude Code's temporary trees, whose directories a call with commands may not write (ADR-0108 section 1); empty
+  /// means `/tmp/claude-<uid>` and `/private/tmp/claude-<uid>`. For tests.
+  std::vector<std::filesystem::path> claude_temp_roots_{};
 };
 
 /// A refusal before anything ran. It is an activity failure, not a result.
