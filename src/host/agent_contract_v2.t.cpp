@@ -337,7 +337,19 @@ TEST_CASE("A version 2 result names its vendor's implementation and carries comm
       *contract::to_json(value) ==
       R"({"outcome":"completed","vendor":"codex","implementation":"agent.run/codex-exec@1","answer":"ok","permission_denials":[],"commands":[{"command":"make test","exit_code":0,"status":"ran"},{"command":"curl x","exit_code":null,"status":"denied"}],"commands_truncated":false,"stream":"/e/run/act.jsonl","stream_sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"})");
 
-  // At most 64 commands, each cut at 512 bytes on a character boundary.
+  // At most 64 commands.
+  auto short_commands      = contract::result{};
+  short_commands.contract_ = 2;
+  short_commands.outcome_  = contract::outcome::completed;
+  for (auto i = 0; i < 70; ++i) {
+    short_commands.commands_.push_back({"make test", i, "ran"});
+  }
+  auto const short_text = contract::to_json(short_commands);
+  REQUIRE(short_text);
+  CHECK(json::document::parse(*short_text)->root().at_key("commands")->get_array()->size() == 64);
+  CHECK(short_text->contains(R"("commands_truncated":true)"));
+
+  // Each cut at 512 bytes on a character boundary, and the list within 24,576 encoded bytes (ADR-0107 section 6).
   auto many      = contract::result{};
   many.contract_ = 2;
   many.outcome_  = contract::outcome::completed;
@@ -350,7 +362,8 @@ TEST_CASE("A version 2 result names its vendor's implementation and carries comm
   REQUIRE(document);
   auto const commands = document->root().at_key("commands")->get_array();
   REQUIRE(commands);
-  CHECK(commands->size() == 64);
+  CHECK(commands->size() < 64);
+  CHECK(json::minify(*document->root().at_key("commands"))->size() <= contract::max_commands_bytes);
   CHECK(document->root().at_key("commands_truncated")->get<bool>() == true);
   CHECK((*commands->begin()).at_key("command")->get<std::string_view>()->size() == 511);
 

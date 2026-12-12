@@ -807,6 +807,10 @@ auto input_v2(json::value root, limits const& granted) -> std::expected<input, s
     return fixed("deadline_ms must be an integer from 1000 to the grant's max_deadline_ms");
   }
   call.deadline_ms_ = *deadline;
+  if (call.commands_ && !codex) {
+    call.command_prefixes_ = granted.claude_commands_->prefixes_;
+    call.command_ms_       = granted.claude_commands_->max_command_ms_.value_or(call.deadline_ms_);
+  }
   return call;
 }
 
@@ -854,12 +858,27 @@ auto argv(std::string_view executable, input const& call) -> std::vector<std::st
     }
     return text;
   };
+  // A version 2 call with commands reads the event stream and may run Bash under the grant's prefixes (ADR-0107).
+  auto const commands = call.contract_ == 2 && call.vendor_ == "claude" && call.commands_;
+  auto       tools    = join("");
+  auto       allowed  = join("(./**)");
+  if (commands) {
+    tools += ",Bash";
+    for (auto const& prefix : call.command_prefixes_) {
+      auto rule = std::string{"Bash("};
+      for (auto index = std::size_t{}; index < prefix.size(); ++index) {
+        rule += index == 0 ? "" : " ";
+        rule += prefix[index];
+      }
+      allowed += "," + rule + ":*)";
+    }
+  }
   auto args = std::vector<std::string>{std::string{executable},
                                        "-p",
                                        "--input-format",
                                        "text",
                                        "--output-format",
-                                       "json",
+                                       commands ? "stream-json" : "json",
                                        "--model",
                                        call.model_,
                                        "--effort",
@@ -878,9 +897,14 @@ auto argv(std::string_view executable, input const& call) -> std::vector<std::st
                                        "--max-budget-usd",
                                        fixed_decimal(call.max_budget_usd_),
                                        "--tools",
-                                       join(""),
+                                       tools,
                                        "--allowedTools",
-                                       join("(./**)")};
+                                       allowed};
+  if (commands) {
+    args.insert(args.begin() + 6, "--verbose");
+    args.emplace_back("--settings");
+    args.emplace_back(claude_sandbox_settings);
+  }
   if (call.system_) {
     args.push_back("--append-system-prompt=" + *call.system_);
   }
@@ -1078,6 +1102,79 @@ auto read_metadata(json::value root, result& out) -> void {
   }
 }
 
+// Reads one Claude result object into @p out, in the order `parse` states. With @p bash_commands (a version 2 call with
+// commands, decision D12) a denied Bash call is a recorded command, not a denial.
+auto read_result(json::value root, bool had_schema, bool bash_commands, result& out) -> void {
+  out.outcome_             = outcome::invalid_stdout;
+  auto const     exit_code = out.exit_code_;
+  auto const     type      = member<std::string_view>(root, "type");
+  auto const     subtype   = member<std::string_view>(root, "subtype");
+  auto const     is_error  = member<bool>(root, "is_error");
+  auto const     denials   = root.at_key("permission_denials").and_then([](json::value v) { return v.get_array(); });
+  constexpr auto failures  = std::array<std::string_view, 3>{"error_during_execution", "error_max_turns", "error_max_budget_usd"};
+  constexpr auto retries   = std::string_view{"error_max_structured_output_retries"};
+  if (type != "result" || !subtype || !is_error || !denials ||
+      !(*subtype == "success" || *subtype == retries || among(failures, *subtype))) {
+    return;
+  }
+
+  read_metadata(root, out);
+  for (auto const entry : *denials) {
+    if (out.permission_denials_.size() == max_denials) {
+      break;
+    }
+    auto const tool = entry.type() == json::value_type::object ? member<std::string_view>(entry, "tool_name") : std::nullopt;
+    if (bash_commands && tool == "Bash") {
+      continue;
+    }
+    out.permission_denials_.emplace_back(tool && tool_name_valid(*tool) ? std::string{*tool} : "unknown");
+  }
+  auto blocking = false;
+  for (auto const entry : *denials) {
+    blocking = blocking || !(bash_commands && entry.type() == json::value_type::object &&
+                             member<std::string_view>(entry, "tool_name") == "Bash");
+  }
+  if (blocking) {
+    out.outcome_ = outcome::blocked;
+    return;
+  }
+
+  auto const succeeded  = *subtype == "success" && !*is_error;
+  auto       structured = std::optional<std::string>{};
+  if (auto const found = root.at_key("structured_output"); found && found->type() == json::value_type::object) {
+    if (auto text = json::minify(*found)) {
+      structured = std::move(*text);
+    }
+  }
+  if (*subtype == retries || (had_schema && succeeded && !structured)) {
+    out.outcome_ = outcome::schema_unmet;
+    return;
+  }
+  if (*is_error || *subtype != "success") {
+    out.outcome_ = outcome::vendor_failed;
+    return;
+  }
+  if (exit_code && *exit_code != 0) {
+    out.outcome_ = outcome::nonzero_exit;
+    return;
+  }
+
+  auto answer = std::optional<std::string>{};
+  if (had_schema) {
+    answer = std::move(structured);
+  } else if (auto const text = member<std::string_view>(root, "result")) {
+    answer = std::string{*text};
+  } else {
+    return;
+  }
+  if (answer->size() > max_answer_bytes) {
+    out.outcome_ = outcome::answer_limit;
+    return;
+  }
+  out.outcome_                                 = outcome::completed;
+  (had_schema ? out.structured_ : out.answer_) = std::move(answer);
+}
+
 } // namespace
 
 /// @cond implementation
@@ -1090,68 +1187,36 @@ auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> ex
   }
   out.outcome_        = outcome::invalid_stdout;
   auto const document = session_stdout::strict_object(stdout_bytes);
-  if (!document) {
-    return out;
+  if (document) {
+    read_result(document->root(), had_schema, false, out);
   }
-  auto const     root     = document->root();
-  auto const     type     = member<std::string_view>(root, "type");
-  auto const     subtype  = member<std::string_view>(root, "subtype");
-  auto const     is_error = member<bool>(root, "is_error");
-  auto const     denials  = root.at_key("permission_denials").and_then([](json::value v) { return v.get_array(); });
-  constexpr auto failures = std::array<std::string_view, 3>{"error_during_execution", "error_max_turns", "error_max_budget_usd"};
-  constexpr auto retries  = std::string_view{"error_max_structured_output_retries"};
-  if (type != "result" || !subtype || !is_error || !denials ||
-      !(*subtype == "success" || *subtype == retries || among(failures, *subtype))) {
-    return out;
-  }
+  return out;
+}
 
-  read_metadata(root, out);
-  for (auto const entry : *denials) {
-    if (out.permission_denials_.size() == max_denials) {
+auto parse_claude_stream(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code) -> result {
+  auto out       = result{};
+  out.contract_  = 2;
+  out.vendor_    = "claude";
+  out.exit_code_ = exit_code;
+  if (stdout_bytes.size() > max_stream_bytes) {
+    out.outcome_ = outcome::output_limit;
+    return out;
+  }
+  out.outcome_      = outcome::invalid_stdout;
+  auto       stream = session_stdout::read_claude_stream(stdout_bytes, max_stream_bytes);
+  auto const line   = stream.valid_ ? session_stdout::strict_object(stream.result_) : std::nullopt;
+  if (!line) {
+    return out;
+  }
+  for (auto& entry : stream.commands_) {
+    if (out.commands_.size() == max_commands) {
+      out.commands_truncated_ = true;
       break;
     }
-    auto const tool = entry.type() == json::value_type::object ? member<std::string_view>(entry, "tool_name") : std::nullopt;
-    out.permission_denials_.emplace_back(tool && tool_name_valid(*tool) ? std::string{*tool} : "unknown");
+    out.commands_.push_back(command_record{
+        .command_ = std::move(entry.command_), .exit_code_ = entry.exit_code_, .status_ = std::move(entry.status_)});
   }
-  if (denials->size() != 0) {
-    out.outcome_ = outcome::blocked;
-    return out;
-  }
-
-  auto const succeeded  = *subtype == "success" && !*is_error;
-  auto       structured = std::optional<std::string>{};
-  if (auto const found = root.at_key("structured_output"); found && found->type() == json::value_type::object) {
-    if (auto text = json::minify(*found)) {
-      structured = std::move(*text);
-    }
-  }
-  if (*subtype == retries || (had_schema && succeeded && !structured)) {
-    out.outcome_ = outcome::schema_unmet;
-    return out;
-  }
-  if (*is_error || *subtype != "success") {
-    out.outcome_ = outcome::vendor_failed;
-    return out;
-  }
-  if (exit_code && *exit_code != 0) {
-    out.outcome_ = outcome::nonzero_exit;
-    return out;
-  }
-
-  auto answer = std::optional<std::string>{};
-  if (had_schema) {
-    answer = std::move(structured);
-  } else if (auto const text = member<std::string_view>(root, "result")) {
-    answer = std::string{*text};
-  } else {
-    return out;
-  }
-  if (answer->size() > max_answer_bytes) {
-    out.outcome_ = outcome::answer_limit;
-    return out;
-  }
-  out.outcome_                                 = outcome::completed;
-  (had_schema ? out.structured_ : out.answer_) = std::move(answer);
+  read_result(line->root(), had_schema, true, out);
   return out;
 }
 
@@ -1234,6 +1299,25 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
           --cut;
         }
         entry.command_.resize(cut);
+      }
+    }
+    // The list stays within 24,576 encoded bytes: brackets, commas and each entry as the writer below encodes it.
+    auto bytes = std::size_t{2};
+    for (auto index = std::size_t{}; index < value.commands_.size(); ++index) {
+      auto const& entry = value.commands_[index];
+      auto        w     = json::writer{};
+      w.begin_object().key("command").value(entry.command_).key("exit_code");
+      if (entry.exit_code_) {
+        w.value(*entry.exit_code_);
+      } else {
+        w.null();
+      }
+      auto const encoded = w.key("status").value(entry.status_).end_object().finish();
+      bytes += (encoded ? encoded->size() : max_commands_bytes) + (index == 0 ? 0 : 1);
+      if (bytes > max_commands_bytes) {
+        value.commands_.resize(index);
+        value.commands_truncated_ = true;
+        break;
       }
     }
   }

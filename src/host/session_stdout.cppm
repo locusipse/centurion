@@ -49,6 +49,32 @@ export struct codex_turn {
 /// @return What the turn reported. Its outcome is `invalid` for a broken grammar.
 export [[nodiscard]] auto read_codex(std::string_view bytes, std::size_t bound) -> codex_turn;
 
+/// One Bash command a Claude `stream-json` stream reported (ADR-0107 section 6).
+export struct claude_command {
+  std::string        command_;     ///< The `command` of the Bash tool call as Claude reported it, unbounded here.
+  std::optional<int> exit_code_{}; ///< 0 for a result without error, N for an error result that begins `Exit code N`.
+  std::string        status_;      ///< `ran` with an exit code, `denied` (in the result's denials) or `failed`.
+};
+
+/// What one Claude `stream-json` stream reported, read over its grammar.
+export struct claude_stream {
+  bool                        valid_{false}; ///< Whether the stream kept the grammar.
+  std::string                 result_{};     ///< The text of its one `result` line, for the version 1 result reader.
+  std::vector<claude_command> commands_{};   ///< Every Bash tool call, in order, then denied ones it never showed.
+};
+
+/// Reads one `claude -p --output-format stream-json --verbose` stream (ADR-0107 section 6): every line is one JSON
+/// object with unique top-level keys and a string `type`; the first is the `system` line of subtype `init`; then come
+/// `assistant` and `user` messages and any other non-result event; the last is the one `result` line. A stream with no
+/// `result` line, two, or one that is not last is broken. Each `tool_use` block named `Bash` in an assistant message is
+/// one command; the `tool_result` block of a user message that answers it gives its exit code: 0 without `is_error`, N
+/// when an error's text begins `Exit code N`, else the command `failed`. A command whose tool-use id the result lists in
+/// `permission_denials` is `denied`, and a denied Bash call the stream never showed is added from its `tool_input`.
+/// @param bytes The entire captured stdout.
+/// @param bound Stdout over this many bytes is broken.
+/// @return What the stream reported; `valid_` is false for a broken grammar.
+export [[nodiscard]] auto read_claude_stream(std::string_view bytes, std::size_t bound) -> claude_stream;
+
 /// Classifies one bounded Codex JSONL turn or one Claude JSON result.
 /// @param vendor The host-selected profile vendor, `codex` or `claude`.
 /// @param bytes The entire captured stdout after the transport has reached EOF.
