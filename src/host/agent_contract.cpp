@@ -872,19 +872,23 @@ auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string {
 }
 
 auto argv(std::string_view executable, input const& call, claude_sandbox_paths const& paths) -> std::vector<std::string> {
-  auto join = [&](std::string_view suffix) {
-    auto text = std::string{};
-    for (auto const& tool : call.tools_) {
-      text += text.empty() ? "" : ",";
-      text += tool;
-      text += suffix;
-    }
-    return text;
-  };
+  auto const has   = [&](std::string_view tool) { return std::ranges::find(call.tools_, tool) != call.tools_.end(); };
+  auto       tools = std::string{};
+  for (auto const& tool : call.tools_) {
+    tools += tools.empty() ? "" : ",";
+    tools += tool;
+  }
+  // Claude Code matches only Read and Edit path rules: Edit covers every tool that writes a file, and Grep and Glob
+  // read (ADR-0109 section 3).
+  auto allowed = std::string{};
+  if (has("Read") || has("Grep") || has("Glob")) {
+    allowed += "Read(./**)";
+  }
+  if (has("Edit") || has("Write")) {
+    allowed += allowed.empty() ? "Edit(./**)" : ",Edit(./**)";
+  }
   // A version 2 call with commands reads the event stream and may run Bash under the grant's prefixes (ADR-0107).
   auto const commands = call.contract_ == 2 && call.vendor_ == "claude" && call.commands_;
-  auto       tools    = join("");
-  auto       allowed  = join("(./**)");
   if (commands) {
     tools += ",Bash";
     for (auto const& prefix : call.command_prefixes_) {
