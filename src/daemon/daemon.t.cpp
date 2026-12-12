@@ -1,7 +1,7 @@
 // `centuriond`'s composition (ADR-0100): its defaults, its command line, and `serve` in this process: it takes the start lock
 // first, migrates the store before it takes the daemon lock, refuses a store it may not use before it serves, withholds the
 // direct answer and signal, retires when idle, and `serve status` and `serve stop` reach it. And the workspace watch over
-// the socket (ADR-0103 section 5).
+// the socket (ADR-0103 section 5), which keeps an on-demand daemon up while it is open (engine ADR-0098, decision 7).
 #include <catch2/catch_test_macros.hpp>
 
 #include <fcntl.h>
@@ -587,5 +587,70 @@ TEST_CASE("centuriond streams a run's workspace: the tree, a file added within 2
   CHECK(ended == watch_open);
   serving.join();
   CHECK(served_out.code_ == 0);
+  CHECK(daemon::workspace_pollers() == 0);
+}
+
+TEST_CASE("an open workspace watch keeps an on-demand centuriond up past its cooldown; it retires after the watch closes",
+          "[daemon][watch]") {
+  using namespace std::chrono_literals;
+  space const       here;
+  auto const        worktrees = here.database().parent_path() / "worktrees";
+  environment const roots{"CENTURION_WORKTREES", worktrees.string()};
+  auto              served_out = outcome{};
+  auto serving = std::jthread([&] { served_out = run_daemon(here.database(), {"serve", "--idle-exit", "300ms"}); });
+
+  auto run = std::string{};
+  {
+    auto owner   = join(here.database());
+    auto started = owner.call("run.start_script", R"js({"name":"w","source":"return workflow.complete(workflow.input())",)js"
+                                                  R"js("engine_version":"lua-5.5-v9","request_key":"w1"})js");
+    INFO((started ? *started : std::string{started.error().message()}));
+    REQUIRE(started.has_value());
+    run = text_field(*started, "/run/id");
+  }
+  auto const worktree = worktrees / run;
+  fs::create_directories(worktree);
+  shell_ok(std::format("cd '{}' && git init -q && printf 'kept\\n' > keep.txt", worktree.string()));
+
+  auto watcher = std::optional<raw_client>{};
+  watcher.emplace(engine::client::daemon_socket(here.database()));
+  watcher->send(engine::wire::hello{.protocols_ = {1}, .client_ = "watch-test", .scope_ = "local"});
+  auto welcome = watcher->next(10s);
+  REQUIRE(welcome.has_value());
+  REQUIRE(std::holds_alternative<engine::wire::welcome>(*welcome));
+  watcher->send(engine::wire::request{
+      .id_ = 1, .op_ = std::string{daemon::workspace_watch_operation}, .args_json_ = std::format(R"({{"run_id":"{}"}})", run)});
+  auto first = watcher->next(10s);
+  REQUIRE(first.has_value());
+  REQUIRE(std::holds_alternative<engine::wire::event>(*first));
+  CHECK(text_field(std::get<engine::wire::event>(*first).data_json_, "/type") == "tree");
+
+  // Well past the cooldown, the watch is the only activity: the daemon is still up and the stream still delivers.
+  std::this_thread::sleep_for(1500ms);
+  CHECK(engine::transport::served_by(here.database()).has_value());
+  shell_ok(std::format("printf 'new\\n' > '{}'", (worktree / "new.txt").string()));
+  auto added = watcher->next(5s);
+  REQUIRE(added.has_value());
+  REQUIRE(std::holds_alternative<engine::wire::event>(*added));
+  CHECK(text_field(std::get<engine::wire::event>(*added).data_json_, "/type") == "added");
+
+  // Closing the watch leaves nothing to keep the daemon up: it retires after the cooldown.
+  watcher.reset();
+  auto retired = false;
+  for (auto const deadline = std::chrono::steady_clock::now() + 10s; std::chrono::steady_clock::now() < deadline;) {
+    if (!engine::transport::served_by(here.database())) {
+      retired = true;
+      break;
+    }
+    std::this_thread::sleep_for(20ms);
+  }
+  if (!retired) {
+    static_cast<void>(run_daemon(here.database(), {"serve", "stop", "--timeout", "20"}));
+  }
+  CHECK(retired);
+  serving.join();
+  INFO(served_out.err_);
+  CHECK(served_out.code_ == 0);
+  CHECK(served_out.err_.contains("retiring: idle"));
   CHECK(daemon::workspace_pollers() == 0);
 }
