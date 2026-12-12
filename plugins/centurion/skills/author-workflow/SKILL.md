@@ -33,16 +33,25 @@ needed to qualify the workflow.
    required for authorized submission.
 
 When the workflow needs a model to read or change a repository, use the
-`centurion.agent@1` activity, one headless Claude Code call per activity.
-The [Lua reference](references/lua.md#the-agent-activity)
+agent activity, one headless call per activity: `centurion.agent@1` runs
+Claude Code, and `centurion.agent@2`, which the workflow library calls, runs
+Claude Code or Codex, so one run may mix the two. The
+[Lua reference](references/lua.md#the-agent-activity)
 has its input and result. It is read-only by default (`Read`, `Grep`,
 `Glob`); `Bash` is refused, and `Edit` and `Write` are opt-in per call and
-must be in the bundle's `agent.run` grant. Decide on the outcome in the
-result, never retry it, and keep secrets out of prompts, which stay in the
-history. Declare the grant and its limits as the
+must be in the bundle's `agent.run` grant. A version 2 call with
+`commands = true` runs commands inside the vendor's sandbox with the network
+off: for Claude, only the argv prefixes the grant lists (such as
+`make test`); for Codex, any command its sandbox permits. Decide on the
+outcome in the result, never retry it, and keep secrets out of prompts,
+which stay in the history. Declare the grant and its limits as the
 [validation reference](references/validation.md#grant-the-agent-activity)
-says, and check the candidate with the fake `claude`, never a real one. The
-[agent-answer example](examples/agent-answer/main.lua) is a starting point. For fan-out (several calls at once, then a join), use the workflow library:
+says (for two vendors and commands,
+[its version 2 grant](references/validation.md#grant-two-vendors-and-commands)),
+and check the candidate with the fake `claude` and the fake `codex`, never a
+real one. The [agent-answer example](examples/agent-answer/main.lua) is a
+starting point, and the [build-then-review example](examples/build-then-review/main.lua)
+grants both vendors: Claude builds and runs `make test`, then Codex reviews. For fan-out (several calls at once, then a join), use the workflow library:
 `require("centurion.workflow")` with `parallel` and `phase`, as the
 [Lua reference](references/lua.md#the-workflow-library) and the
 [review example](examples/review/main.lua) show. Install its child bundle,
@@ -60,8 +69,13 @@ Checklist for agent calls in a bundle:
 - Use `require("centurion.workflow")` for agent calls, not a direct
   `workflow.activity` call, unless the call needs the raw reply.
 - `wf.agent(prompt, opts)` returns `answer, reply` (the reply's `cost_usd` is the
-  recorded cost), or `nil` and the reply when the outcome is not `completed`;
-  test for `nil`.
+  recorded cost, absent for Codex; `reply.vendor` and `reply.commands` say
+  who ran it and what it ran), or `nil` and the reply when the outcome is not
+  `completed`; test for `nil`.
+- `opts.vendor` is `"claude"` (the default) or `"codex"`; a Codex call names
+  its `model` (or the bundle sets one with `wf.defaults`), passes no
+  `max_budget_usd`, and its `schema` keeps to the strict subset. Give
+  `commands = true` only to a call whose prompt you wrote.
 - `wf.parallel(thunks)` takes thunks that return a prompt and options, reads
   to `results.n` with nil slots, and returns `failures` and `costs` (`costs.total`); its items are
   read-only or write disjoint paths.

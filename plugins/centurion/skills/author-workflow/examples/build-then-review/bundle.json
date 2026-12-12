@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "name": "example-build-then-review",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {
+      "focus": "string"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "grants": [
+    {
+      "capability": "agent.run",
+      "limits": {
+        "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH",
+        "vendors": ["claude", "codex"],
+        "models": { "claude": ["sonnet"], "codex": ["gpt-6.2-astra"] },
+        "efforts": { "claude": ["medium"], "codex": ["high"] },
+        "tools": ["Read", "Grep", "Glob", "Edit", "Write"],
+        "max_budget_usd": 3,
+        "max_deadline_ms": 900000,
+        "commands": { "claude": { "prefixes": [["make", "test"]], "max_command_ms": 300000 } },
+        "max_run_tokens": { "codex": 2000000 }
+      }
+    }
+  ]
+}

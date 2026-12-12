@@ -1777,6 +1777,98 @@ TEST_CASE("a bundle with a version 1 grant calls centurion.agent@2 on Claude, an
 #endif
 }
 
+// The authoring plugin's build-then-review example (proposal 0017's worked example; ADR-0106, ADR-0107), copied with its
+// repository placeholder replaced as its reader would. Against the fakes, Claude writes a file and runs `make test` under
+// the grant's prefix, then Codex reviews in its read-only sandbox with the strict findings schema; the history shows
+// both vendors. A focus whose build answer is unreadable ends the run before Codex launches, and a review whose answer
+// misses the schema ends it after.
+TEST_CASE("the build-then-review example builds on Claude with make test and reviews on Codex",
+          "[centurion][agent][example][library][mixed]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto       bench   = agent_bench{};
+  auto const example = std::filesystem::path{CENTURION_EXAMPLES} / "build-then-review";
+  auto const copy    = bench.bundles_ / "build-then-review";
+  std::filesystem::create_directories(copy);
+  std::filesystem::copy_file(example / "main.lua", copy / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{example / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  write_file(copy / "bundle.json", manifest);
+  bench.install();
+
+  // The focus carries one marker for each fake: stream-build for the fake claude, ok-schema for the fake codex.
+  auto const ran = bench.start("example-build-then-review", R"({"focus":"stream-build ok-schema"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/phase") == "Review");
+  CHECK(text_field(doc, "/result/result/summary") == "built");
+  CHECK(text_field(doc, "/result/result/verdict") == "clean");
+  CHECK(text_field(doc, "/result/result/vendors/0") == "claude");
+  CHECK(text_field(doc, "/result/result/vendors/1") == "codex");
+  CHECK(text_field(doc, "/result/result/commands/0/command") == "make test");
+  CHECK(text_field(doc, "/result/result/commands/0/status") == "ran");
+  CHECK(ran.out_.contains(R"("exit_code":0)"));
+  // The build wrote into the run's worktree, which the review then read.
+  auto const worktree = bench.space_.path_ / "state" / "worktrees" / text_field(doc, "/id");
+  CHECK(std::filesystem::exists(worktree / "BUILT.txt"));
+  CHECK(launches(bench.log_) == 1);
+  CHECK(launches(bench.codex_log_) == 1);
+
+  // Claude got the granted tools with Bash, one rule for the prefix, the sandbox settings and the stream; Codex got the
+  // read-only sandbox, its model and effort, and the schema as a file.
+  auto const claude_args = log_lines(bench.log_, "arg=");
+  CHECK(std::ranges::contains(claude_args, "Read,Grep,Glob,Edit,Write,Bash"));
+  CHECK(std::ranges::any_of(claude_args, [](std::string const& arg) { return arg.contains("Bash(make test:*)"); }));
+  CHECK(std::ranges::contains(claude_args, "stream-json"));
+  CHECK(std::ranges::contains(claude_args, "sonnet"));
+  auto const codex_args = log_lines(bench.codex_log_, "arg=");
+  CHECK(std::ranges::contains(codex_args, "read-only"));
+  CHECK_FALSE(std::ranges::contains(codex_args, "workspace-write"));
+  CHECK(std::ranges::contains(codex_args, "gpt-6.2-astra"));
+  CHECK(std::ranges::contains(codex_args, "--output-schema"));
+  CHECK(log_lines(bench.codex_log_, "schema=").size() == 1);
+
+  auto const history = bench.cli({"--json", "run", "history", text_field(doc, "/id")});
+  INFO(history.out_ << history.err_);
+  REQUIRE(history.code_ == 0);
+  CHECK(names_vendor(history.out_, "claude"));
+  CHECK(names_vendor(history.out_, "codex"));
+  CHECK(history.out_.contains(R"("command_key":"phase-1.agent-1")"));
+  CHECK(history.out_.contains(R"("command_key":"phase-2.agent-2")"));
+  auto const effects = bench.cli({"--json", "run", "effects", text_field(doc, "/id")});
+  INFO(effects.out_ << effects.err_);
+  REQUIRE(effects.code_ == 0);
+  CHECK(effects.out_.contains(R"("implementation":"agent.run/claude-headless@2")"));
+  CHECK(effects.out_.contains(R"("implementation":"agent.run/codex-exec@1")"));
+
+  // No marker for the fake claude: its stdout is not a stream, the build does not complete and Codex never launches.
+  auto const unbuilt = bench.start("example-build-then-review", R"({"focus":"no marker here"})");
+  INFO(unbuilt.out_ << unbuilt.err_);
+  auto const unbuilt_doc = parsed(unbuilt);
+  CHECK(text_field(unbuilt_doc, "/status") == "failed");
+  CHECK(text_field(unbuilt_doc, "/error/code") == "build_not_completed");
+  CHECK(launches(bench.log_) == 2);
+  CHECK(launches(bench.codex_log_) == 1);
+
+  // The fake codex answers with no JSON object: the review's outcome is schema_unmet, and the run fails after the build.
+  auto const unreviewed = bench.start("example-build-then-review", R"({"focus":"stream-build schema-unmet"})");
+  INFO(unreviewed.out_ << unreviewed.err_);
+  auto const unreviewed_doc = parsed(unreviewed);
+  CHECK(text_field(unreviewed_doc, "/status") == "failed");
+  CHECK(text_field(unreviewed_doc, "/error/code") == "review_not_completed");
+  CHECK(text_field(unreviewed_doc, "/error/message") == "schema_unmet");
+  CHECK(launches(bench.log_) == 3);
+  CHECK(launches(bench.codex_log_) == 2);
+#endif
+}
+
 // centurion-agent-call@1, installed before ADR-0106, keeps its meaning: a parent that starts it with a version 1 request
 // gets a centurion.agent@1 call and version 1's child result, beside the library's centurion-agent-call@2.
 TEST_CASE("centurion-agent-call@1 still makes a centurion.agent@1 call", "[centurion][agent][library]") {

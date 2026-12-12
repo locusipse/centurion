@@ -28,21 +28,29 @@ through `centurion.check@1`), and start a run that waits at gates with
 says. Put every grant in the handoff for review before
 admission, and do not invent a worktree path.
 
-When the workflow calls `centurion.agent@1`, declare its `agent.run` grant
-as the validation reference says, with the narrowest limits the spec's scope
-allows, and check it only with the repository's fake `claude`
-(`src/host/testdata/fake-claude`). Never launch the real `claude` or `codex`;
-a live call is the operator's decision.
+When the workflow calls the agent activity (`centurion.agent@1`, or
+`centurion.agent@2` through the workflow library), declare its `agent.run`
+grant as the validation reference says, with the narrowest limits the spec's
+scope allows: name only the vendors the workflow calls, and grant `commands`
+only to the vendor whose calls need them, with the fewest prefixes
+([version 2 grant](../skills/author-workflow/references/validation.md#grant-two-vendors-and-commands)).
+Check it only with the repository's fake `claude`
+(`src/host/testdata/fake-claude`) and fake `codex`
+(`src/host/testdata/fake-codex`). Never launch the real `claude` or `codex`;
+a live call is the operator's decision. The
+[build-then-review example](../skills/author-workflow/examples/build-then-review/main.lua)
+shows two vendors and commands in one run.
 
 For agent calls and fan-out, use the workflow library, `require("centurion.workflow")`
 ([Lua reference](../skills/author-workflow/references/lua.md#the-workflow-library)).
 A Claude Code workflow script that is to become a bundle is translated, not rewritten, with the
 [translation reference](../skills/author-workflow/references/translation.md); its list of unsupported constructs says what must change by hand, and its `meaning_changes`
 list says what a faithful translation still does differently. Review that list with the grant before install, and
-never give `Edit` or `Write` to a call that reads another agent's output.
+never give `Edit`, `Write` or commands to a call that reads another agent's output.
 `wf.parallel` takes thunks, functions that return a prompt and an options
-table and never call `wf.agent`. The options are `model`, `effort`, `tools`,
-`system`, `schema`, `max_budget_usd` and `deadline_ms`, which go to the call,
+table and never call `wf.agent`. The options are `vendor`, `model`, `effort`,
+`tools`, `system`, `schema`, `max_budget_usd` (Claude only), `deadline_ms` and
+`commands`, which go to the call,
 and `label` and `phase`, which are only logged. `agentType` and `isolation`
 are refused with `unsupported_option`, and any other key with `invalid_options`.
 Install the child bundle `library/agent-call` (`centurion-agent-call@2`) in the

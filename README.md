@@ -14,9 +14,11 @@ Status (2026-12-09), from [the spec's implementation status](https://github.com/
 
 - Works: the `centurion` command runs Lua bundles and scripts through the
   engine's command families with Centurion's activities registered, plus
-  `version` and `run watch`. Registered activities are the agent activity
-  `centurion.agent@1` (headless Claude Code in a run's worktree, tested
-  offline against a fake `claude`; its live smoke has not been run) and
+  `version` and `run watch`. Registered activities are the agent activity,
+  `centurion.agent@1` (headless Claude Code in a run's worktree) and
+  `centurion.agent@2` (Claude Code or Codex, with commands under the grant),
+  tested offline against a fake `claude` and a fake `codex` (their live
+  checks have not been run), and
   `centurion.check@1` over the `process.exec` and `clock` capabilities
   (no replay substitute, no resource ceilings, no contained execution).
 - Partial: the session capability over the Impulsor library is exercised
@@ -65,7 +67,7 @@ make test-all
 | [Comment on a spec a run waits on](docs/guides/comment-on-a-spec.md) | `centurion annotate` at a delivery run's spec gate |
 | [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities and `plan`, `pr`, `review` and `request show` |
 | [Run Codex exec through Impulsor](docs/guides/codex-exec.md) | The authenticated Codex exec and interactive qualifications |
-| [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1` |
+| [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1` and `@2`: Claude Code, Codex and commands |
 | [Link a pull-request check to Explorer](docs/guides/explorer-link.md) | The `explorer-link` composite action |
 | [Publish approved process output](docs/guides/publish-process-output.md) | `scripts/publish-attempt-output.py` |
 | [Documentation guide](docs/documentation-guide.md) | Where documentation goes and how it is written |
