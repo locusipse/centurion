@@ -7,9 +7,12 @@ import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.log;
 import centurion.engine.store;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.store_capability;
+import centurion.store;
 
 namespace centurion::host::agent_capability {
 namespace {
@@ -20,8 +23,9 @@ namespace async  = engine::async;
 namespace st     = engine::store;
 namespace policy = agent_contract;
 
-constexpr auto pool_workers  = std::size_t{4};
-constexpr auto pool_capacity = std::size_t{16};
+constexpr auto                pool_workers = std::size_t{4};
+constexpr engine::log::logger agent_log{"centurion.agent"};
+constexpr auto                pool_capacity = std::size_t{16};
 
 auto digest(std::string_view text) -> std::string {
   return engine::crypto::sha256_hex(text);
@@ -40,6 +44,7 @@ class agent_run_capability final : public cap::capability {
                                                         .default_              = cap::call_default::once,
                                                         .implementation_       = std::string{policy::implementation}};
   agent_run::options                        _settings;
+  store_capability::options                 _store;
   std::once_flag                            _started;
   std::unique_ptr<async::blocking_executor> _pool;
 
@@ -53,7 +58,20 @@ class agent_run_capability final : public cap::capability {
   }
 
 public:
-  explicit agent_run_capability(agent_run::options settings) : _settings(std::move(settings)) {
+  explicit agent_run_capability(agent_run::options settings, store_capability::options store)
+      : _settings(std::move(settings)), _store(std::move(store)) {
+  }
+
+  /// Opens the store for a Codex call, or nothing when the host has none.
+  auto open_store() const -> std::expected<std::optional<centurion::store::database>, std::string> {
+    if (!_store.file_ || _store.identity_.empty()) {
+      return std::optional<centurion::store::database>{};
+    }
+    auto opened = centurion::store::open_writer(*_store.file_, _store.identity_);
+    if (!opened) {
+      return std::unexpected(std::string{opened.error().message()});
+    }
+    return std::optional<centurion::store::database>{std::move(*opened)};
   }
 
   [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
@@ -78,13 +96,43 @@ public:
     if (!call_input) {
       co_return refuse("agent_input_refused", call_input.error());
     }
-    // The Codex runner and commands come with their runners (proposal 0017, steps G2 and G3): until then a version 2 call
-    // runs only on Claude without commands, through the version 1 runner, and reports version 2's result.
-    if (call_input->contract_ == 2 && call_input->vendor_ != "claude") {
-      co_return refuse("agent_input_refused", "vendor codex is not available in this build");
-    }
-    if (call_input->commands_) {
+    // Claude's commands come with its version 2 runner (proposal 0017, step G3): until then a Claude call runs without
+    // commands, through the version 1 runner, and reports version 2's result.
+    auto const codex = call_input->vendor_ == "codex";
+    if (call_input->commands_ && !codex) {
       co_return refuse("agent_input_refused", "commands are not available in this build");
+    }
+
+    // The per-run Codex token ceiling (ADR-0106 section 6): checked against finished calls before each launch.
+    auto       ledger = std::optional<centurion::store::database>{};
+    auto const key    = centurion::store::codex_call_key{.run_id_        = context.root_run_id_,
+                                                         .caller_run_id_ = context.run_id_,
+                                                         .activity_id_   = context.activity_id_,
+                                                         .attempt_id_    = context.attempt_id_};
+    if (codex) {
+      auto opened = open_store();
+      if (!opened) {
+        co_return refuse("agent_input_refused", "Centurion's store could not be opened to record the Codex call");
+      }
+      ledger = std::move(*opened);
+      if (granted->codex_max_run_tokens_) {
+        if (!ledger) {
+          co_return refuse("agent_input_refused", "the Codex token ceiling needs Centurion's store, and the host has none");
+        }
+        auto const used = centurion::store::codex_tokens(*ledger, context.root_run_id_);
+        if (!used) {
+          co_return refuse("agent_input_refused", "the Codex tokens of the run could not be read");
+        }
+        if (*used >= *granted->codex_max_run_tokens_) {
+          co_return refuse("agent_input_refused", std::format("the run's Codex token ceiling is reached: {} of {} tokens used",
+                                                              *used, *granted->codex_max_run_tokens_));
+        }
+      }
+      if (ledger) {
+        if (auto begun = centurion::store::begin_codex_call(*ledger, key); !begun) {
+          co_return refuse("agent_input_refused", "the Codex call could not be recorded");
+        }
+      }
     }
 
     auto where = agent_run::scope{.root_run_id_ = context.root_run_id_,
@@ -95,6 +143,16 @@ public:
                                   .stop_        = context.cancellation_};
     co_await async::resume_on(pool());
     auto ran = agent_run::run(where, *call_input, *granted, _settings);
+    if (ledger) {
+      // Every end of a launched Codex call finishes its row; a call that reported no usage counts 0 tokens.
+      auto const usage = ran && ran->usage_ ? *ran->usage_ : agent_contract::usage_counts{};
+      auto const finish =
+          centurion::store::finish_codex_call(*ledger, key, usage.input_tokens_.value_or(0), usage.output_tokens_.value_or(0));
+      if (!finish) {
+        // The call ran: its result stands, and the ceiling undercounts by this call's tokens.
+        agent_log.warn("codex call tokens not recorded", {{"run_id", context.run_id_}, {"root_run_id", context.root_run_id_}});
+      }
+    }
     if (!ran) {
       co_return refuse(std::move(ran.error().code_), std::move(ran.error().reason_));
     }
@@ -116,8 +174,8 @@ public:
 } // namespace
 
 /// @cond implementation
-auto make(agent_run::options settings) -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<agent_run_capability>(std::move(settings));
+auto make(agent_run::options settings, store_capability::options store) -> std::shared_ptr<engine::capability::capability> {
+  return std::make_shared<agent_run_capability>(std::move(settings), std::move(store));
 }
 /// @endcond
 
