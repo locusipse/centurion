@@ -119,7 +119,7 @@ keeps every rule of the previous section and adds these:
   every call passes values inside the grant. A call outside the grant fails
   the run with `agent_input_refused`.
 - **Child bundle installed.** `wf.parallel` needs
-  [`centurion-agent-call@1`](../library/agent-call/bundle.json) installed in
+  [`centurion-agent-call@2`](../library/agent-call/bundle.json) installed in
   the same database, beside the bundle:
   `centurion --database DB bundle install library/agent-call`. Without it
   the run fails with `parallel_child_failed` and the child status `refused`.

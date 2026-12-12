@@ -17,7 +17,7 @@ absolute path of `git` and one absolute path for each program a check may run.
 | `/REPLACE/WITH/ABSOLUTE/PATH/TO/git` | `command -v git` |
 | `/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM` | `"/bin/sh", "/usr/bin/make"`: one string per program, replacing the quoted placeholder |
 
-The [install guide](../../../delivery/README.md#placeholders-to-fill-in) has the loop. Install `centurion-agent-call@1`
+The [install guide](../../../delivery/README.md#placeholders-to-fill-in) has the loop. Install `centurion-agent-call@2`
 ([`library/agent-call`](../library/agent-call/bundle.json)) beside the review stage. Then check what is installed:
 
 ```sh

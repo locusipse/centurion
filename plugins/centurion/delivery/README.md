@@ -18,7 +18,7 @@ starting the chain.
 | `spec` | Writes the specification to `spec_path` with Edit and Write, in a shape the input gives, and reads it back with `wf.changes` | `invalid_input`, `agent_<outcome>`, `spec_not_written` | `agent.run` (Read, Grep, Glob, Edit, Write), `workspace.changes` |
 | `plan` | Returns a plan as data (`{summary, steps}`), validated, with a digest of at most 12 KiB. The result is history: the conductor records the plan in Centurion's store, and `centurion plan show` reads it there | `invalid_input`, `agent_<outcome>`, `invalid_plan` | `agent.run` (Read, Grep, Glob) |
 | `build` | For each step: an edit, the step's checks, a read-only review of the step, up to `fix_rounds` fix passes, then one commit through `centurion.commit@1` | `invalid_input`, `agent_<outcome>` of a review, `invalid_findings`, `workspace_unavailable`, the failure of a check or commit call | `agent.run` (with Edit and Write), `process.exec` (root-run form: git and the check programs), `workspace.changes` |
-| `review` | An adversarial review by 1 to 3 lenses at once (child runs of `centurion-agent-call@1`), merged into a verdict that names its actor | `invalid_input`, `workspace_unavailable`, `review_incomplete`, `invalid_findings` | `agent.run` (read tools are the only ones it passes), `workspace.changes` |
+| `review` | An adversarial review by 1 to 3 lenses at once (child runs of `centurion-agent-call@2`), merged into a verdict that names its actor | `invalid_input`, `workspace_unavailable`, `review_incomplete`, `invalid_findings` | `agent.run` (read tools are the only ones it passes), `workspace.changes` |
 | `decide` | `done`, `rework_build`, `rework_plan` or `escalate`, from the round's data alone | none: input it cannot read is `escalate` | none |
 | `revise` | Answers each comment of a batch on the specification (a verdict `applied`, `declined` or `answered`, and a text) and edits the file at `spec_path` where a comment is apt; the comments are quoted in its prompt as untrusted data | `invalid_input`, `prompt_too_large`, `agent_<outcome>`, `invalid_revision` (not exactly one answer for each comment) | `agent.run` (Read, Grep, Glob, Edit, Write) and nothing else |
 
@@ -60,7 +60,7 @@ centurion bundle install "$install_dir"
 ```
 
 Run it from this directory; the `check_programs` the conductor's input names are a subset of those programs'
-basenames. `review` needs `centurion-agent-call@1` installed beside it. The manifests list the
+basenames. `review` needs `centurion-agent-call@2` installed beside it. The manifests list the
 models `haiku` and `sonnet`, the efforts `low` and `medium`, 0.5 USD and 15 minutes per call: change them to what the
 person allows before installing. The bundle's grant is the most a run may use.
 

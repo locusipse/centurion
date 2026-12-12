@@ -177,7 +177,8 @@ Register every new README or spec in this table or from a linked document.
   `centuriond` that serves the database, or one it starts on demand, and
   `--local` or `--daemon never` acts in-process, refused while a daemon
   serves (tests build the tree with `join`, so none starts a daemon unasked;
-  `daemon_mode.t.cpp` runs the built `centuriond`), plus `run watch`, `gate` and `steer` (`gate
+  `daemon_mode.t.cpp` runs the built `centuriond`), plus `run watch` (which names each finished
+  agent call's vendor, ADR-0106 section 9), `gate` and `steer` (`gate
   approve|reject` and `steer` call `centurion.gate.answer` and
   `centurion.steer`; `--local` runs the same handler in-process), `actor`
   (`list`, `add`, `grant`, `revoke` over the actor operations; `--local` runs

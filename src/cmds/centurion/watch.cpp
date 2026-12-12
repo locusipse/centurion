@@ -21,6 +21,22 @@ auto field(value object, std::string_view key) -> std::string {
   return object.at_key(key).and_then([](value item) { return item.get<std::string>(); }).value_or("");
 }
 
+// The vendor of an agent call (ADR-0106 section 9), from the `activity.completed` event that carries its result: a result
+// whose `implementation` is one of `agent.run`'s and whose `vendor` is set. Empty for any other event.
+auto agent_vendor(value event) -> std::string {
+  if (field(event, "type") != "activity.completed") {
+    return {};
+  }
+  auto result = event.at_pointer("/payload/result");
+  if (!result || result->type() != engine::json::value_type::object) {
+    return {};
+  }
+  if (!field(*result, "implementation").starts_with("agent.run/")) {
+    return {};
+  }
+  return field(*result, "vendor");
+}
+
 // The gates Centurion's store records under the root run @p root_run, oldest first. A store that cannot be read, or has
 // none, gives none: the monitor shows the interaction as it is.
 auto recorded_gates(engine::commands::context& invocation, std::string const& root_run) -> std::vector<store::stored_gate> {
@@ -160,6 +176,9 @@ auto watch(engine::cli::arguments const& args, engine::commands::context& invoca
         }
         cursor    = *seq;
         auto line = std::format("{:>6}  {}", cursor, display(type));
+        if (auto const vendor = agent_vendor(event->root()); !vendor.empty()) {
+          line += std::format("   {}   vendor {}", display(field(event->root(), "command_key")), display(vendor));
+        }
         if (!screen) {
           invocation.out_ << line << '\n';
         }

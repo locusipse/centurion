@@ -45,7 +45,7 @@ table and never call `wf.agent`. The options are `model`, `effort`, `tools`,
 `system`, `schema`, `max_budget_usd` and `deadline_ms`, which go to the call,
 and `label` and `phase`, which are only logged. `agentType` and `isolation`
 are refused with `unsupported_option`, and any other key with `invalid_options`.
-Install the child bundle `library/agent-call` (`centurion-agent-call@1`) in the
+Install the child bundle `library/agent-call` (`centurion-agent-call@2`) in the
 trial database beside the workflow, and make the `agent.run` grant cover the
 library defaults (`haiku`, `low`, 1 USD, 600000 ms) or pass values inside it.
 `wf.agent` returns `answer, reply` and `wf.parallel` returns `results, failures, costs`:
