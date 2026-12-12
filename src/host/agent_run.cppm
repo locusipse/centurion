@@ -42,10 +42,13 @@ export struct refusal {
 /// its version checked, the run tree's worktree is created or verified under a file lock, and one call runs in it
 /// through `session_process::run` with an explicit environment, a 32 KiB cast and a deadline of the smaller of the
 /// call's and the scope's. A Claude call is one `claude -p` with a 1 MiB stdout bound, parsed by
-/// `agent_contract::parse`. A Codex call (ADR-0106 section 5) is one `codex exec --json` with the argv of
-/// `agent_contract::codex_argv`, an 8 MiB stream bound, the schema in a 0600 file beside the evidence, a per-call
-/// `TMPDIR` with the common cache variables under it (ADR-0107 section 3a), and `CODEX_HOME` only when Centurion's own
-/// environment sets it; its stream is kept as `<evidence>/<run_id>/<activity_id>.jsonl` (mode 0600) and parsed by
+/// `agent_contract::parse`. A version 2 Claude call with commands (`agent.run/claude-headless@2`, ADR-0107) reads
+/// `stream-json` with an 8 MiB bound, parsed by `agent_contract::parse_claude_stream`, runs with its own `TMPDIR`, the
+/// cache variables under it and `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` set to the call's per-command
+/// timeout, and keeps its stream as `<evidence>/<run_id>/<activity_id>.jsonl` (mode 0600). A Codex call (ADR-0106 section 5) is
+/// one `codex exec --json` with the argv of `agent_contract::codex_argv`, an 8 MiB stream bound, the schema in a 0600 file beside
+/// the evidence, a per-call `TMPDIR` with the common cache variables under it (ADR-0107 section 3a), and `CODEX_HOME` only when
+/// Centurion's own environment sets it; its stream is kept as `<evidence>/<run_id>/<activity_id>.jsonl` (mode 0600) and parsed by
 /// `agent_contract::parse_codex`. Every other end is a result with an outcome, never a refusal.
 /// @param where The caller's identity and the cancellation token.
 /// @param call A call validated against `granted`.

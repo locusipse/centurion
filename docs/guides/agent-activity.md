@@ -59,6 +59,21 @@ repository itself. The recording of each call (a cast of at most 32 KiB, its
 SHA-256 in the result) is at `evidence/<run id>/<activity id>.cast` beside the
 worktrees root.
 
+**Commands (version 2).** `centurion.agent@2` with `commands = true` lets a
+Claude call run the commands its grant's `commands.claude.prefixes` name
+([ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)).
+The call runs as `agent.run/claude-headless@2`: Bash in `--tools`, one
+`Bash(<prefix>:*)` rule per prefix, Claude Code's sandbox on with no network
+and no Unix sockets (`--settings`), `--output-format stream-json`, and
+`BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` set to the grant's
+`max_command_ms` (else the call's deadline). The call gets its own `TMPDIR`,
+with the common cache variables under it, removed when it ends. The result's
+`commands` lists each Bash command Claude reported (at most 64) as `ran` with
+its exit code, `denied` or `failed`; a denied command does not end the call.
+The whole stream is kept at `evidence/<run id>/<activity id>.jsonl` (mode
+0600), named by `stream` and `stream_sha256`. It holds every command's output
+and every file the agent read, so treat it as you treat the worktree.
+
 **Clean up.** Nothing removes a worktree. After you have read or taken what
 you need from it, remove the worktree, its `<root run id>.lock` file beside it
 and the run's evidence. Set `root` to `$CENTURION_WORKTREES` when it is set,
