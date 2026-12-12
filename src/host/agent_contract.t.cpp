@@ -89,7 +89,7 @@ TEST_CASE("Grant limits are closed and bounded", "[host][agent_contract]") {
   auto const ok = contract::validate_limits(good_limits);
   REQUIRE(ok);
   CHECK(ok->repository_ == "/work/repo");
-  CHECK(ok->models_ == std::vector<std::string>{"haiku", "sonnet"});
+  CHECK(contract::for_vendor(ok->models_, "claude") == std::vector<std::string>{"haiku", "sonnet"});
   CHECK(ok->tools_.size() == 4);
   CHECK(ok->max_budget_usd_ == 2.0);
   CHECK(ok->max_deadline_ms_ == 1'200'000);

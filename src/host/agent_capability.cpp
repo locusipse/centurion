@@ -5,6 +5,7 @@ module centurion.host.agent_capability;
 import std;
 import centurion.engine.async;
 import centurion.engine.capability;
+import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
 import centurion.host.agent_contract;
@@ -22,16 +23,20 @@ namespace policy = agent_contract;
 constexpr auto pool_workers  = std::size_t{4};
 constexpr auto pool_capacity = std::size_t{16};
 
+auto digest(std::string_view text) -> std::string {
+  return engine::crypto::sha256_hex(text);
+}
+
 auto refuse(std::string code, std::string message) -> cap::call_outcome {
   return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
 }
 
 class agent_run_capability final : public cap::capability {
   cap::capability_descriptor                _descriptor{.name_                 = std::string{policy::capability_name},
-                                                        .version_              = 1,
-                                                        .input_schema_digest_  = policy::input_schema_sha256(),
-                                                        .output_schema_digest_ = policy::result_schema_sha256(),
-                                                        .limits_schema_digest_ = policy::limits_schema_sha256(),
+                                                        .version_              = policy::capability_version,
+                                                        .input_schema_digest_  = digest(policy::capability_input_schema_json()),
+                                                        .output_schema_digest_ = digest(policy::capability_result_schema_json()),
+                                                        .limits_schema_digest_ = digest(policy::capability_limits_schema_json()),
                                                         .default_              = cap::call_default::once,
                                                         .implementation_       = std::string{policy::implementation}};
   agent_run::options                        _settings;
@@ -73,6 +78,14 @@ public:
     if (!call_input) {
       co_return refuse("agent_input_refused", call_input.error());
     }
+    // The Codex runner and commands come with their runners (proposal 0017, steps G2 and G3): until then a version 2 call
+    // runs only on Claude without commands, through the version 1 runner, and reports version 2's result.
+    if (call_input->contract_ == 2 && call_input->vendor_ != "claude") {
+      co_return refuse("agent_input_refused", "vendor codex is not available in this build");
+    }
+    if (call_input->commands_) {
+      co_return refuse("agent_input_refused", "commands are not available in this build");
+    }
 
     auto where = agent_run::scope{.root_run_id_ = context.root_run_id_,
                                   .run_id_      = context.run_id_,
@@ -85,7 +98,9 @@ public:
     if (!ran) {
       co_return refuse(std::move(ran.error().code_), std::move(ran.error().reason_));
     }
-    auto text = policy::to_json(std::move(*ran));
+    ran->contract_ = call_input->contract_;
+    ran->vendor_   = call_input->vendor_;
+    auto text      = policy::to_json(std::move(*ran));
     if (!text) {
       co_return refuse("agent_result_refused", std::move(text.error()));
     }

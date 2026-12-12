@@ -1,6 +1,10 @@
 /// @file
-/// @brief The contract of the agent activity (ADR-0085): schemas, grant limits, call input, the headless Claude Code
-/// argv, and the bounded answer parsed from its stdout.
+/// @brief The contract of the agent activity (ADR-0085, ADR-0106, ADR-0107): schemas, grant limits, call input, the
+/// headless Claude Code argv, and the bounded answer parsed from its stdout.
+///
+/// Two activity versions share the one capability `agent.run` (ADR-0106 section 1). `centurion.agent@1` keeps its
+/// schemas and digests. `centurion.agent@2` adds `contract = 2` to its input, and the capability applies version 2's
+/// rules to such an input. The capability accepts version 1's grant limits and normalizes them to version 2's.
 ///
 /// Everything here is pure: no process, no filesystem except `verify_repository`, no clock. It builds on every
 /// platform, with or without the Impulsor session library. The runner (`agent_run`) and the capability apply it.
@@ -12,8 +16,14 @@ namespace centurion::host::agent_contract {
 
 /// The capability a bundle is granted to call `centurion.agent@1`.
 export inline constexpr std::string_view capability_name = "agent.run";
-/// The implementation label recorded with every call.
+/// The implementation label recorded with every version 1 call.
 export inline constexpr std::string_view implementation = "agent.run/claude-headless@1";
+/// The implementation label of a version 2 Claude call.
+export inline constexpr std::string_view claude_implementation_v2 = "agent.run/claude-headless@2";
+/// The implementation label of a version 2 Codex call.
+export inline constexpr std::string_view codex_implementation = "agent.run/codex-exec@1";
+/// The capability's contract version: it serves both activity versions (ADR-0106 section 1).
+export inline constexpr std::uint32_t capability_version = 2;
 /// The lowest Claude Code version whose flags this contract uses.
 export inline constexpr std::string_view minimum_claude_version = "2.1.337";
 
@@ -48,6 +58,22 @@ export inline constexpr std::uint64_t max_deadline_ms = 1'500'000;
 export inline constexpr double max_budget_usd = 20.0;
 /// Bytes of a repository path, at most.
 export inline constexpr std::size_t max_repository_len = 4'096;
+/// Command prefixes in a Claude commands grant, at most (ADR-0107 section 2).
+export inline constexpr std::size_t max_command_prefixes = 32;
+/// Tokens of one command prefix, at most.
+export inline constexpr std::size_t max_prefix_tokens = 8;
+/// Characters of one prefix token, at most.
+export inline constexpr std::size_t max_prefix_token_chars = 128;
+/// The shortest per-command timeout a grant may name, in milliseconds.
+export inline constexpr std::uint64_t min_command_ms = 1'000;
+/// The longest per-command timeout a grant may name, in milliseconds.
+export inline constexpr std::uint64_t max_command_ms = 1'500'000;
+/// The greatest per-run Codex token ceiling a grant may name.
+export inline constexpr std::uint64_t max_run_tokens = 1'000'000'000;
+/// Commands recorded in a version 2 result, at most (ADR-0107 section 6).
+export inline constexpr std::size_t max_commands = 64;
+/// Bytes of one recorded command's text, at most.
+export inline constexpr std::size_t max_command_bytes = 512;
 
 /// The canonical (minified) input schema of `centurion.agent@1`. Its SHA-256 is the descriptor's input digest.
 /// @return The schema's canonical text.
@@ -68,28 +94,80 @@ export [[nodiscard]] auto result_schema_sha256() -> std::string;
 /// @return Sixty-four lowercase hex digits.
 export [[nodiscard]] auto limits_schema_sha256() -> std::string;
 
-/// The closed grant limits of `agent.run`, after validation.
+/// The canonical input schema of `centurion.agent@2`, as the caller writes it: it has no `contract` key, which the
+/// activity's code adds. Its SHA-256 is the version 2 activity's input digest.
+/// @return The schema's canonical text.
+export [[nodiscard]] auto input_schema_v2_json() -> std::string_view;
+/// The canonical result schema of `centurion.agent@2`. Its SHA-256 is the version 2 activity's result digest.
+/// @return The schema's canonical text.
+export [[nodiscard]] auto result_schema_v2_json() -> std::string_view;
+/// The canonical schema of version 2's `agent.run` grant limits, keyed by vendor.
+/// @return The schema's canonical text.
+export [[nodiscard]] auto limits_schema_v2_json() -> std::string_view;
+/// The lowercase SHA-256 of `input_schema_v2_json()`.
+/// @return Sixty-four lowercase hex digits.
+export [[nodiscard]] auto input_schema_v2_sha256() -> std::string;
+/// The lowercase SHA-256 of `result_schema_v2_json()`.
+/// @return Sixty-four lowercase hex digits.
+export [[nodiscard]] auto result_schema_v2_sha256() -> std::string;
+/// The lowercase SHA-256 of `limits_schema_v2_json()`.
+/// @return Sixty-four lowercase hex digits.
+export [[nodiscard]] auto limits_schema_v2_sha256() -> std::string;
+
+/// The capability's input schema: a version 1 input, or a version 2 input with `contract` 2.
+/// @return The schema's canonical text.
+export [[nodiscard]] auto capability_input_schema_json() -> std::string;
+/// The capability's result schema: a version 1 or a version 2 result.
+/// @return The schema's canonical text.
+export [[nodiscard]] auto capability_result_schema_json() -> std::string;
+/// The capability's limits schema: version 1's limits or version 2's.
+/// @return The schema's canonical text.
+export [[nodiscard]] auto capability_limits_schema_json() -> std::string;
+
+/// Lists keyed by vendor, in the grant's vendor order.
+export using vendor_lists = std::vector<std::pair<std::string, std::vector<std::string>>>;
+
+/// The list of @p vendor in @p lists.
+/// @param lists Lists keyed by vendor.
+/// @param vendor A vendor name.
+/// @return The vendor's list, or an empty list when the vendor has none.
+export [[nodiscard]] auto for_vendor(vendor_lists const& lists, std::string_view vendor) -> std::vector<std::string> const&;
+
+/// The commands a grant allows Claude (ADR-0107 section 2).
+export struct claude_commands {
+  std::vector<std::vector<std::string>> prefixes_;       ///< 1 to 32 argv prefixes of 1 to 8 tokens.
+  std::optional<std::uint64_t>          max_command_ms_; ///< The per-command timeout, 1,000 to 1,500,000.
+};
+
+/// The closed grant limits of `agent.run`, after validation, in version 2's shape. Version 1's limits are normalized to
+/// it: `vendors` ["claude"], models and efforts keyed `claude`, no commands and no token ceiling (ADR-0106 section 1).
 export struct limits {
-  std::string              repository_;         ///< Absolute, normalized path of the repository the worktree is cut from.
-  std::vector<std::string> vendors_;            ///< Allowed vendors. Only "claude" in v1.
-  std::vector<std::string> models_;             ///< Allowed models, 1 to 16 entries.
-  std::vector<std::string> efforts_;            ///< Allowed effort levels.
-  std::vector<std::string> tools_;              ///< Allowed tools, a subset of Read, Grep, Glob, Edit, Write.
-  double                   max_budget_usd_{0};  ///< Greatest per-call budget, above 0 and at most 20.
-  std::uint64_t            max_deadline_ms_{0}; ///< Greatest per-call deadline, 1,000 to 1,500,000.
+  std::string                    repository_;         ///< Absolute, normalized path of the repository the worktree is cut from.
+  std::vector<std::string>       vendors_;            ///< Allowed vendors: "claude", "codex" or both.
+  vendor_lists                   models_;             ///< Allowed models per vendor, 1 to 16 entries each.
+  vendor_lists                   efforts_;            ///< Allowed effort levels per vendor.
+  std::vector<std::string>       tools_;              ///< Allowed tools, a subset of Read, Grep, Glob, Edit, Write.
+  std::optional<double>          max_budget_usd_{};   ///< Greatest per-call budget, above 0 and at most 20; only with claude.
+  std::uint64_t                  max_deadline_ms_{0}; ///< Greatest per-call deadline, 1,000 to 1,500,000.
+  std::optional<claude_commands> claude_commands_{};  ///< Claude's commands, when granted.
+  bool                           codex_commands_{false};  ///< Codex's `any_in_sandbox`, when granted.
+  std::optional<std::uint64_t>   codex_max_run_tokens_{}; ///< The per-run Codex token ceiling, when granted.
+  std::uint32_t                  shape_{1};               ///< The version whose shape the grant was written in.
 };
 
 /// One call's input, after validation against its grant.
 export struct input {
-  std::string                vendor_;            ///< "claude".
+  std::uint32_t              contract_{1};       ///< 1 for `centurion.agent@1`, 2 for `centurion.agent@2`.
+  std::string                vendor_;            ///< "claude", or "codex" in version 2.
   std::string                prompt_;            ///< The whole prompt: UTF-8, no NUL.
   std::string                model_;             ///< A granted model name.
   std::string                effort_;            ///< A granted effort level.
   std::vector<std::string>   tools_;             ///< Granted tools, in call order, unique.
   std::optional<std::string> schema_;            ///< The answer schema, minified.
   std::optional<std::string> system_;            ///< Text appended to the system prompt.
-  double                     max_budget_usd_{0}; ///< Per-call budget in US dollars.
+  double                     max_budget_usd_{0}; ///< Per-call budget in US dollars; 0 for Codex, which has none.
   std::uint64_t              deadline_ms_{0};    ///< Per-call deadline.
+  bool                       commands_{false};   ///< Whether the call may run commands (version 2, ADR-0107).
 };
 
 /// Checks the lexical form of a grant's repository path: a non-empty UTF-8 string of at most 4,096 bytes without control
@@ -110,7 +188,18 @@ export [[nodiscard]] auto validate_limits(std::string_view limits_json) -> std::
 /// @return Success, or a fixed reason.
 export [[nodiscard]] auto verify_repository(std::filesystem::path const& repository) -> std::expected<void, std::string>;
 
+/// Checks a Codex answer schema against the strict subset of ADR-0106 section 2: the root is an object schema; every
+/// object schema lists all its properties in `required` and sets `additionalProperties` to false; the keywords are
+/// `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`, `description`, `$defs`
+/// and `$ref`.
+/// @param schema_json The minified schema.
+/// @return Nothing when the schema is within the subset, else the JSON pointer (RFC 6901) of the first violation.
+export [[nodiscard]] auto strict_schema_violation(std::string_view schema_json) -> std::optional<std::string>;
+
 /// Validates one call's input: closed schema, every bound, and the grant. A refusal is `agent_input_refused`.
+/// An input without `contract` follows version 1's rules exactly; one with `contract` 2 follows version 2's
+/// (ADR-0106 sections 1 and 2, ADR-0107 section 3). A Codex schema outside the strict subset is refused with the reason
+/// `schema_not_strict:<JSON pointer>`.
 /// @param input_json The activity's input object.
 /// @param granted The validated grant limits.
 /// @return The input with defaults applied, or a fixed reason.
@@ -144,6 +233,8 @@ export enum class launch_reason {
   profile_unavailable, ///< The build has no Impulsor session library.
   claude_not_found,    ///< No absolute `claude` was found.
   claude_version,      ///< `claude --version` is below the minimum.
+  codex_not_found,     ///< No absolute `codex` was found (version 2).
+  codex_version,       ///< `codex --version` is below the minimum (version 2).
   worktree_failed,     ///< The worktree could not be created.
   worktree_mismatch,   ///< An existing worktree belongs to another repository.
 };
@@ -171,6 +262,19 @@ export struct workspace_info {
   std::string base_commit_; ///< The 40-hex commit it was cut from.
 };
 
+/// One command an agent ran, as its vendor reported it (ADR-0107 section 6).
+export struct command_record {
+  std::string        command_;     ///< The command text, at most 512 bytes.
+  std::optional<int> exit_code_{}; ///< Its exit code, or none.
+  std::string        status_;      ///< `ran`, `denied` or `failed`.
+};
+
+/// The evidence stream of a call that read the vendor's event stream.
+export struct stream_info {
+  std::string path_;   ///< The `.jsonl` file.
+  std::string sha256_; ///< Its SHA-256.
+};
+
 /// The evidence cast of a call.
 export struct recording_info {
   std::string path_;   ///< The cast file.
@@ -193,6 +297,11 @@ export struct result {
   std::optional<int>            exit_code_{};                      ///< The vendor's exit status.
   std::optional<launch_reason>  reason_{};                         ///< Why a launch_failure never started.
   std::optional<recording_info> recording_{};                      ///< The evidence cast.
+  std::uint32_t                 contract_{1};                      ///< The contract version the call used.
+  std::string                   vendor_{"claude"};                 ///< The vendor; only "claude" in version 1.
+  std::vector<command_record>   commands_{};                       ///< Version 2: the commands, at most 64.
+  bool                          commands_truncated_{false};        ///< Version 2: more commands were reported.
+  std::optional<stream_info>    stream_{};                         ///< Version 2: the evidence stream.
 };
 
 /// Classifies one `claude -p --output-format json` stdout. The first applicable outcome in this order wins: stdout
@@ -207,8 +316,10 @@ export struct result {
 export [[nodiscard]] auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code = std::nullopt)
     -> result;
 
-/// Renders a result as its canonical minified JSON, adding `vendor` and `implementation`. A result whose encoding
-/// exceeds 96 KiB (escaping can grow an answer) loses its answer and becomes `answer_limit`.
+/// Renders a result as its canonical minified JSON, adding `vendor` and `implementation`. A version 1 result is
+/// encoded exactly as before version 2 existed; a version 2 result names its vendor's implementation and adds
+/// `commands`, `commands_truncated`, `stream` and `stream_sha256` when it has them. A result whose encoding exceeds
+/// 96 KiB (escaping can grow an answer) loses its answer and becomes `answer_limit`.
 /// @param value The result.
 /// @return The JSON text of at most 98,304 bytes, or a fixed reason.
 export [[nodiscard]] auto to_json(result value) -> std::expected<std::string, std::string>;
