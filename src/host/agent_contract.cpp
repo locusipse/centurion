@@ -892,6 +892,88 @@ auto argv(std::string_view executable, input const& call) -> std::vector<std::st
   return args;
 }
 
+auto codex_sandbox(input const& call) -> std::string_view {
+  auto const reads_only = std::ranges::all_of(call.tools_, [](std::string const& tool) {
+    return tool == "Read" || tool == "Grep" || tool == "Glob";
+  });
+  return reads_only && !call.commands_ ? "read-only" : "workspace-write";
+}
+
+auto toml_string(std::string_view text) -> std::string {
+  auto out = std::string{"\""};
+  for (auto const ch : text) {
+    auto const byte = static_cast<unsigned char>(ch);
+    switch (ch) {
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    default:
+      if (byte < 0x20 || byte == 0x7f) {
+        out += std::format("\\u{:04X}", static_cast<unsigned>(byte));
+      } else {
+        out += ch;
+      }
+    }
+  }
+  out += '"';
+  return out;
+}
+
+auto codex_argv(std::string_view executable, input const& call, std::filesystem::path const& worktree,
+                std::filesystem::path const& schema_file) -> std::vector<std::string> {
+  auto args = std::vector<std::string>{std::string{executable},
+                                       "exec",
+                                       "--json",
+                                       "--color",
+                                       "never",
+                                       "--ephemeral",
+                                       "--ignore-user-config",
+                                       "--ignore-rules",
+                                       "--cd",
+                                       worktree.string(),
+                                       "--model",
+                                       call.model_,
+                                       "--sandbox",
+                                       std::string{codex_sandbox(call)},
+                                       "-c",
+                                       R"(approval_policy="never")",
+                                       "-c",
+                                       "model_reasoning_effort=" + toml_string(call.effort_),
+                                       "-c",
+                                       "sandbox_workspace_write.network_access=false",
+                                       "-c",
+                                       "project_doc_max_bytes=0",
+                                       "-c",
+                                       R"(web_search="disabled")"};
+  for (auto const feature : codex_disabled_features) {
+    args.emplace_back("--disable");
+    args.emplace_back(feature);
+  }
+  if (call.system_) {
+    args.emplace_back("-c");
+    args.push_back("developer_instructions=" + toml_string(*call.system_));
+  }
+  if (!schema_file.empty()) {
+    args.emplace_back("--output-schema");
+    args.push_back(schema_file.string());
+  }
+  args.emplace_back("--");
+  args.push_back(call.prompt_);
+  return args;
+}
+
 auto name(outcome value) -> std::string_view {
   switch (value) {
   case outcome::completed:
@@ -1071,6 +1153,69 @@ auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> ex
   }
   out.outcome_                                 = outcome::completed;
   (had_schema ? out.structured_ : out.answer_) = std::move(answer);
+  return out;
+}
+
+auto parse_codex(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code) -> result {
+  auto out       = result{};
+  out.contract_  = 2;
+  out.vendor_    = "codex";
+  out.exit_code_ = exit_code;
+  if (stdout_bytes.size() > max_stream_bytes) {
+    out.outcome_ = outcome::output_limit;
+    return out;
+  }
+  auto turn    = session_stdout::read_codex(stdout_bytes, max_stream_bytes);
+  out.outcome_ = outcome::invalid_stdout;
+  if (turn.outcome_ == session_stdout::outcome::invalid) {
+    return out;
+  }
+  if (!turn.thread_.empty()) {
+    out.session_id_ = turn.thread_;
+  }
+  for (auto& entry : turn.commands_) {
+    auto status = std::string{entry.status_ == "declined" ? "denied" : entry.exit_code_ ? "ran" : "failed"};
+    if (out.commands_.size() == max_commands) {
+      out.commands_truncated_ = true;
+      break;
+    }
+    out.commands_.push_back(command_record{.command_ = std::move(entry.command_), .exit_code_ = entry.exit_code_, .status_ = std::move(status)});
+  }
+
+  if (turn.outcome_ == session_stdout::outcome::completed) {
+    out.usage_ = usage_counts{.input_tokens_      = turn.usage_.input_tokens_,
+                              .output_tokens_     = turn.usage_.output_tokens_,
+                              .cache_read_tokens_ = turn.usage_.cache_read_tokens_};
+    if (had_schema) {
+      auto const object = turn.message_ ? session_stdout::strict_object(*turn.message_) : std::nullopt;
+      auto       text   = std::optional<std::string>{};
+      if (object) {
+        if (auto minified = json::minify(object->root())) {
+          text = std::move(*minified);
+        }
+      }
+      if (!text) {
+        out.outcome_ = outcome::schema_unmet;
+        return out;
+      }
+      turn.message_ = std::move(*text);
+    } else if (!turn.message_) {
+      return out;
+    }
+  } else {
+    out.outcome_ = outcome::vendor_failed;
+    return out;
+  }
+  if (exit_code && *exit_code != 0) {
+    out.outcome_ = outcome::nonzero_exit;
+    return out;
+  }
+  if (turn.message_->size() > max_answer_bytes) {
+    out.outcome_ = outcome::answer_limit;
+    return out;
+  }
+  out.outcome_                                 = outcome::completed;
+  (had_schema ? out.structured_ : out.answer_) = std::move(turn.message_);
   return out;
 }
 

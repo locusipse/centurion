@@ -16,6 +16,7 @@ module centurion.host.agent_run;
 import std;
 import centurion.host.agent_contract;
 #ifdef CENTURION_IMPULSOR_SESSION
+import centurion.engine.crypto;
 import centurion.host.session_process;
 #endif
 
@@ -44,6 +45,11 @@ auto version_at_least(std::string_view text, std::string_view minimum) -> bool {
   auto const have = read(text);
   auto const need = read(minimum);
   return have && need && *have >= *need;
+}
+
+auto codex_version_ok(std::string_view text) -> bool {
+  constexpr auto prefix = std::string_view{"codex-cli "};
+  return text.starts_with(prefix) && version_at_least(text.substr(prefix.size()), agent_contract::minimum_codex_version);
 }
 
 namespace {
@@ -221,9 +227,11 @@ auto executable(std::filesystem::path const& path) -> bool {
   return path.is_absolute() && std::filesystem::is_regular_file(path, error) && !error && ::access(path.c_str(), X_OK) == 0;
 }
 
-auto resolve_claude(options const& settings) -> std::optional<std::filesystem::path> {
-  auto explicit_path = settings.claude_.empty() ? std::optional<std::string>{variable("CENTURION_CLAUDE")}
-                                                : std::optional<std::string>{settings.claude_.string()};
+/// An executable from the host option, else the named variable (absolute), else `PATH`, as an absolute path.
+auto resolve_program(std::filesystem::path const& option, char const* named, std::string_view program)
+    -> std::optional<std::filesystem::path> {
+  auto explicit_path =
+      option.empty() ? std::optional<std::string>{variable(named)} : std::optional<std::string>{option.string()};
   if (explicit_path) {
     auto const path = std::filesystem::path{*explicit_path}.lexically_normal();
     return executable(path) ? std::optional{path} : std::nullopt;
@@ -240,12 +248,20 @@ auto resolve_claude(options const& settings) -> std::optional<std::filesystem::p
     if (!directory.is_absolute()) {
       continue;
     }
-    auto const candidate = (directory / "claude").lexically_normal();
+    auto const candidate = (directory / program).lexically_normal();
     if (executable(candidate)) {
       return candidate;
     }
   }
   return std::nullopt;
+}
+
+auto resolve_claude(options const& settings) -> std::optional<std::filesystem::path> {
+  return resolve_program(settings.claude_, "CENTURION_CLAUDE", "claude");
+}
+
+auto resolve_codex(options const& settings) -> std::optional<std::filesystem::path> {
+  return resolve_program(settings.codex_, "CENTURION_CODEX", "codex");
 }
 
 auto uuid(std::string_view text) -> bool {
@@ -389,6 +405,176 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
   return worktree{path, *head};
 }
 
+/// The cache variables of ADR-0107 section 3a, each pointed at its own directory under the call's cache root.
+constexpr auto cache_variables = std::array<std::string_view, 7>{
+    "XDG_CACHE_HOME", "ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_CACHE_DIR", "CCACHE_DIR", "GOCACHE", "npm_config_cache", "PIP_CACHE_DIR"};
+
+/// A directory for one call under the host's TMPDIR, removed when the call ends. The call's TMPDIR and caches live in it.
+class call_directory {
+  std::filesystem::path _path;
+
+public:
+  explicit call_directory(scope const& where) {
+    auto const base = variable("TMPDIR");
+    auto const root = base && std::filesystem::path{*base}.is_absolute() ? std::filesystem::path{*base} : "/tmp";
+    auto const path = root / ("centurion-call-" + where.activity_id_ + "-" + std::to_string(::getpid()) + "-" +
+                              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    auto error = std::error_code{};
+    if (std::filesystem::create_directory(path, error) && !error) {
+      std::filesystem::permissions(path, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
+      _path = path.lexically_normal();
+    }
+  }
+  call_directory(call_directory const&)                    = delete;
+  auto operator=(call_directory const&) -> call_directory& = delete;
+  ~call_directory() {
+    if (!_path.empty()) {
+      auto error = std::error_code{};
+      std::filesystem::remove_all(_path, error);
+    }
+  }
+  [[nodiscard]] auto path() const -> std::filesystem::path const& {
+    return _path;
+  }
+};
+
+auto codex_environment(options const& settings, std::filesystem::path const& tmpdir) -> environment {
+  auto out = base_environment();
+  out.emplace_back("TMPDIR", tmpdir.string());
+  if (auto const home = variable("CODEX_HOME")) {
+    out.emplace_back("CODEX_HOME", *home);
+  }
+  for (auto const name : cache_variables) {
+    out.emplace_back(std::string{name}, (tmpdir / "cache" / name).string());
+  }
+  out.insert(out.end(), settings.environment_.begin(), settings.environment_.end());
+  return out;
+}
+
+/// Writes a new private file: mode 0600, never through a link, never over an existing file.
+auto write_private(std::filesystem::path const& path, std::string_view bytes) -> bool {
+  auto const fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd == -1) {
+    return false;
+  }
+  auto healthy = true;
+  while (healthy && !bytes.empty()) {
+    auto const count = ::write(fd, bytes.data(), bytes.size());
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    healthy = count > 0;
+    if (healthy) {
+      bytes.remove_prefix(static_cast<std::size_t>(count));
+    }
+  }
+  return ::close(fd) == 0 && healthy;
+}
+
+auto launch_codex(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted,
+                  options const& settings) -> agent_contract::result {
+  using agent_contract::outcome;
+  auto const place = resolve_roots(settings);
+  auto const codex = resolve_codex(settings);
+  if (!codex) {
+    return early(reason::codex_not_found);
+  }
+  auto const scratch = call_directory{where};
+  if (scratch.path().empty()) {
+    auto out     = agent_contract::result{};
+    out.outcome_ = outcome::launch_failure;
+    return out;
+  }
+  auto const env     = codex_environment(settings, scratch.path());
+  auto const version = capture({codex->string(), "--version"}, env, 15s);
+  if (!version || version->code_ != 0 || !codex_version_ok(version->out_)) {
+    return early(reason::codex_version);
+  }
+  if (!place) {
+    return early(reason::worktree_failed);
+  }
+  auto tree = prepare(where, granted, settings, *place);
+  if (!tree) {
+    return early(tree.error());
+  }
+
+  auto out        = agent_contract::result{};
+  out.contract_   = 2;
+  out.vendor_     = "codex";
+  out.workspace_  = agent_contract::workspace_info{tree->path_.string(), tree->base_commit_};
+  auto const dir  = place->evidence_ / where.run_id_;
+  auto const cast = dir / (where.activity_id_ + ".cast");
+  auto const jsonl  = dir / (where.activity_id_ + ".jsonl");
+  auto const schema = call.schema_ ? dir / (where.activity_id_ + ".schema.json") : std::filesystem::path{};
+  if (!make_private(dir) || (call.schema_ && !write_private(schema, *call.schema_))) {
+    out.outcome_ = outcome::evidence_failure;
+    return out;
+  }
+
+  auto bytes   = std::string{};
+  auto request = session_process::request{
+      .vendor_       = "codex",
+      .fixture_      = tree->path_,
+      .recording_    = cast,
+      .argv_         = agent_contract::codex_argv(codex->string(), call, tree->path_, schema),
+      .environment_  = env,
+      .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
+      .stop_         = where.stop_,
+      .stdout_limit_ = agent_contract::max_stream_bytes,
+      .recording_limit_ = agent_contract::max_cast_bytes};
+  auto captured        = false;
+  request.stdout_sink_ = [&bytes, &captured](std::string_view captured_bytes) {
+    bytes.assign(captured_bytes);
+    captured = true;
+  };
+  auto const ended = session_process::run(request);
+
+  using lifecycle = session_process::outcome;
+  switch (ended.outcome_) {
+  case lifecycle::output_limit:
+    out.outcome_ = outcome::output_limit;
+    break;
+  case lifecycle::timed_out:
+    out.outcome_ = outcome::timed_out;
+    break;
+  case lifecycle::cancelled:
+    out.outcome_ = outcome::cancelled;
+    break;
+  case lifecycle::evidence_failure:
+  case lifecycle::unknown:
+    out.outcome_ = outcome::evidence_failure;
+    break;
+  case lifecycle::launch_failure:
+    out.outcome_ = outcome::launch_failure;
+    break;
+  case lifecycle::completed:
+  case lifecycle::blocked:
+  case lifecycle::vendor_failed:
+  case lifecycle::invalid_stdout:
+  case lifecycle::nonzero_exit: {
+    auto parsed       = agent_contract::parse_codex(bytes, call.schema_.has_value(), ended.exit_code_);
+    parsed.workspace_ = std::move(out.workspace_);
+    out               = std::move(parsed);
+    break;
+  }
+  }
+  out.exit_code_ = ended.exit_code_;
+  if (ended.recording_sha256_) {
+    out.recording_ = agent_contract::recording_info{cast.string(), *ended.recording_sha256_};
+  }
+  // The stream is stdout exactly, kept once the process has ended (ADR-0107 section 6).
+  if (captured) {
+    if (write_private(jsonl, bytes)) {
+      out.stream_ = agent_contract::stream_info{jsonl.string(), engine::crypto::sha256_hex(bytes)};
+    } else {
+      out.outcome_ = outcome::evidence_failure;
+      out.answer_.reset();
+      out.structured_.reset();
+    }
+  }
+  return out;
+}
+
 auto launch(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted, options const& settings)
     -> agent_contract::result {
   using agent_contract::outcome;
@@ -401,6 +587,9 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
     auto out     = agent_contract::result{};
     out.outcome_ = outcome::evidence_failure;
     return out;
+  }
+  if (call.vendor_ == "codex") {
+    return launch_codex(where, call, granted, settings);
   }
   auto const place  = resolve_roots(settings);
   auto const claude = resolve_claude(settings);

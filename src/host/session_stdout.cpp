@@ -80,76 +80,112 @@ enum class codex_phase { awaiting_thread, awaiting_turn, active, completed, fail
          field<std::uint64_t>(*usage, "output_tokens");
 }
 
-[[nodiscard]] auto codex(std::string_view bytes, measurements& usage, std::string* thread) -> outcome {
+[[nodiscard]] auto uuid_text(std::string_view value) -> bool {
+  return value.size() == 36U &&
+         std::ranges::all_of(value, [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || ch == '-'; });
+}
+
+// The last agent message and each completed command, from one `item.completed` event of an active turn.
+auto collect(json::value item, codex_turn& turn) -> void {
+  auto const kind = field<std::string_view>(item, "type");
+  if (kind == "agent_message") {
+    if (auto const text = field<std::string_view>(item, "text")) {
+      turn.message_ = std::string{*text};
+    }
+  } else if (kind == "command_execution") {
+    auto entry = codex_command{};
+    if (auto const command = field<std::string_view>(item, "command")) {
+      entry.command_ = *command;
+    }
+    if (auto const code = field<std::int64_t>(item, "exit_code");
+        code && *code >= std::numeric_limits<int>::min() && *code <= std::numeric_limits<int>::max()) {
+      entry.exit_code_ = static_cast<int>(*code);
+    }
+    if (auto const status = field<std::string_view>(item, "status")) {
+      entry.status_ = *status;
+    }
+    turn.commands_.push_back(std::move(entry));
+  }
+}
+
+[[nodiscard]] auto codex(std::string_view bytes) -> codex_turn {
+  auto turn     = codex_turn{};
   auto phase    = codex_phase::awaiting_thread;
   auto identity = std::string{};
   bool fatal    = false;
+  auto invalid  = [&turn] {
+    turn          = codex_turn{};
+    turn.outcome_ = outcome::invalid;
+    return turn;
+  };
 
   for (std::size_t events = 0; !bytes.empty(); ++events) {
     if (events == max_events || phase == codex_phase::completed || phase == codex_phase::failed) {
-      return outcome::invalid;
+      return invalid();
     }
 
     auto const newline = bytes.find('\n');
     auto const event   = envelope(bytes.substr(0, newline));
     bytes              = newline == std::string_view::npos ? std::string_view{} : bytes.substr(newline + 1);
     if (!event) {
-      return outcome::invalid;
+      return invalid();
     }
     auto const root = event->root();
     auto const type = field<std::string_view>(root, "type");
     if (!type) {
-      return outcome::invalid;
+      return invalid();
     }
 
     if (*type == "error" && has_text(root, "message")) {
       fatal = true;
     } else if (*type == "thread.started" && phase == codex_phase::awaiting_thread && !fatal && has_text(root, "thread_id")) {
-      if (thread) {
-        auto const value = *field<std::string_view>(root, "thread_id");
-        if (value.size() == 36U && std::ranges::all_of(value, [](char ch) {
-              return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || ch == '-';
-            })) {
-          identity = value;
-        }
+      if (auto const value = *field<std::string_view>(root, "thread_id"); uuid_text(value)) {
+        identity = value;
       }
       phase = codex_phase::awaiting_turn;
     } else if (*type == "turn.started" && phase == codex_phase::awaiting_turn && !fatal) {
       phase = codex_phase::active;
     } else if (*type == "turn.completed" && phase == codex_phase::active && !fatal && usage_valid(root)) {
-      auto const values        = *root.at_key("usage");
-      usage.input_tokens_      = *field<std::uint64_t>(values, "input_tokens");
-      usage.output_tokens_     = *field<std::uint64_t>(values, "output_tokens");
-      usage.cache_read_tokens_ = *field<std::uint64_t>(values, "cached_input_tokens");
-      phase                    = codex_phase::completed;
+      auto const values             = *root.at_key("usage");
+      turn.usage_.input_tokens_      = *field<std::uint64_t>(values, "input_tokens");
+      turn.usage_.output_tokens_     = *field<std::uint64_t>(values, "output_tokens");
+      turn.usage_.cache_read_tokens_ = *field<std::uint64_t>(values, "cached_input_tokens");
+      phase                          = codex_phase::completed;
     } else if (*type == "turn.failed" && phase == codex_phase::active) {
       auto const error = root.at_key("error");
       if (!error || !has_text(*error, "message")) {
-        return outcome::invalid;
+        return invalid();
       }
       phase = codex_phase::failed;
     } else if (*type == "item.started" || *type == "item.updated" || *type == "item.completed") {
       auto const item = root.at_key("item");
       if (!item || !has_text(*item, "id") || !has_text(*item, "type")) {
-        return outcome::invalid;
+        return invalid();
       }
       // Codex can emit nonfatal deprecation and configuration notices before the turn starts.
       auto const notice = *type == "item.completed" && field<std::string_view>(*item, "type") == "error";
       if (phase != codex_phase::active && !(notice && phase == codex_phase::awaiting_turn)) {
-        return outcome::invalid;
+        return invalid();
+      }
+      if (*type == "item.completed" && phase == codex_phase::active) {
+        collect(*item, turn);
       }
     } else {
-      return outcome::invalid;
+      return invalid();
     }
   }
 
+  turn.thread_ = std::move(identity);
   if (phase == codex_phase::completed) {
-    if (thread) {
-      *thread = std::move(identity);
-    }
-    return outcome::completed;
+    turn.outcome_ = outcome::completed;
+    return turn;
   }
-  return fatal || phase == codex_phase::failed ? outcome::failed : outcome::invalid;
+  if (fatal || phase == codex_phase::failed) {
+    turn.outcome_ = outcome::failed;
+    turn.usage_   = {};
+    return turn;
+  }
+  return invalid();
 }
 
 [[nodiscard]] auto claude(std::string_view bytes, measurements& usage) -> outcome {
@@ -215,14 +251,31 @@ auto classify(std::string_view vendor, std::string_view bytes, measurements* usa
   if (bytes.empty() || bytes.size() > max_bytes) {
     return outcome::invalid;
   }
+  if (vendor == "codex") {
+    auto turn = codex(bytes);
+    if (turn.outcome_ == outcome::completed) {
+      if (usage) {
+        *usage = turn.usage_;
+      }
+      if (codex_thread) {
+        *codex_thread = std::move(turn.thread_);
+      }
+    }
+    return turn.outcome_;
+  }
   measurements values;
-  auto const   result = vendor == "codex"    ? codex(bytes, values, codex_thread)
-                        : vendor == "claude" ? claude(bytes, values)
-                                             : outcome::invalid;
+  auto const   result = vendor == "claude" ? claude(bytes, values) : outcome::invalid;
   if (usage && result == outcome::completed) {
     *usage = values;
   }
   return result;
+}
+
+auto read_codex(std::string_view bytes, std::size_t bound) -> codex_turn {
+  if (bytes.empty() || bytes.size() > bound) {
+    return codex_turn{};
+  }
+  return codex(bytes);
 }
 /// @endcond
 
