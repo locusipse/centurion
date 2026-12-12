@@ -249,8 +249,11 @@ export [[nodiscard]] auto claude_sandbox_settings(claude_sandbox_paths const& pa
 /// Builds the exact argv for one headless call, in the order of ADR-0085 section 4. No element goes through a shell.
 /// A value that can begin with '-' uses the single-element `--flag=value` form, and `--` precedes the prompt. A version 2
 /// call with commands (ADR-0107 section 3) reads `--output-format stream-json --verbose`, adds `Bash` to `--tools` and
-/// one `Bash(<prefix joined by spaces>:*)` rule per granted prefix to `--allowedTools`, and passes
-/// `--settings` with `claude_sandbox_settings(paths)`; every other call's argv is version 1's.
+/// one `Bash(<prefix joined by spaces>:*)` rule per granted prefix to `--allowedTools`, passes
+/// `--settings` with `claude_sandbox_settings(paths)`, and appends the commands note of ADR-0109 section 4 to the
+/// system prompt, after the author's `system` and a blank line; every other call's argv is version 1's.
+/// `--allowedTools` names `Read(./**)` for Read, Grep or Glob and `Edit(./**)` for Edit or Write, each once
+/// (ADR-0109 section 3).
 /// @param executable The absolute path of `claude`.
 /// @param call A validated input.
 /// @param paths The sandbox's write paths, for a call with commands.
@@ -271,7 +274,8 @@ export [[nodiscard]] auto codex_sandbox(input const& call) -> std::string_view;
 export [[nodiscard]] auto toml_string(std::string_view text) -> std::string;
 
 /// Builds the exact argv for one `codex exec` call, in the order of ADR-0106 section 5. No element goes through a shell,
-/// and `--` precedes the prompt. `system` becomes `developer_instructions`. The skill catalog is off
+/// and `--` precedes the prompt. `system` becomes `developer_instructions`; a call in the read-only sandbox appends
+/// the read-only note of ADR-0109 section 4 to it, after a blank line. The skill catalog is off
 /// (`skills.include_instructions` and `skills.bundled.enabled` false, ADR-0108 section 2).
 /// @param executable The absolute path of `codex`.
 /// @param call A validated Codex input.

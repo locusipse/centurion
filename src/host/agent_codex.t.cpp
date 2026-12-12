@@ -12,6 +12,11 @@ namespace contract = centurion::host::agent_contract;
 namespace stdout_  = centurion::host::session_stdout;
 using contract::outcome;
 
+// The read-only note of ADR-0109 section 4, pinned word for word.
+constexpr auto read_only_note =
+    "Commands run in a read-only sandbox with no network. A command that writes, such as a build or a test run, fails "
+    "because of the sandbox; such a failure is not a defect in the code under review.";
+
 constexpr auto limits_text =
     R"({"repository":"/work/repo","vendors":["claude","codex"],"models":{"claude":["haiku"],"codex":["gpt-6.2-astra"]},"efforts":{"claude":["low"],"codex":["low","high"]},"tools":["Read","Grep","Glob","Edit","Write"],"max_budget_usd":1,"max_deadline_ms":1200000,"commands":{"codex":{"any_in_sandbox":true}}})";
 
@@ -83,8 +88,9 @@ TEST_CASE("A Codex call's argv follows ADR-0106 section 5 in order", "[host][age
     expected.emplace_back("--disable");
     expected.emplace_back(feature);
   }
-  expected.insert(expected.end(), {"-c", R"(developer_instructions="Be \"brief\".\nNo shell.")", "--output-schema",
-                                   "/state/evidence/r/a.schema.json", "--", "review it"});
+  expected.insert(expected.end(),
+                  {"-c", std::string{R"(developer_instructions="Be \"brief\".\nNo shell.\n\n)"} + read_only_note + "\"",
+                   "--output-schema", "/state/evidence/r/a.schema.json", "--", "review it"});
   CHECK(args == expected);
 
   // Nothing that widens the call is ever passed.
@@ -103,7 +109,8 @@ TEST_CASE("A Codex call's argv follows ADR-0106 section 5 in order", "[host][age
   // Without system and schema those flags are absent, and the prompt still follows `--`.
   auto const plain = contract::codex_argv("/opt/bin/codex", codex_call(), "/w", {});
   CHECK(std::ranges::find(plain, "--output-schema") == plain.end());
-  CHECK(std::ranges::none_of(plain, [](std::string const& arg) { return arg.starts_with("developer_instructions"); }));
+  // Without system, a read-only call's developer instructions are the note alone.
+  CHECK(std::ranges::find(plain, contract::toml_string(read_only_note).insert(0, "developer_instructions=")) != plain.end());
   CHECK(plain.at(plain.size() - 2) == "--");
   CHECK(plain.back() == "review it");
 }
@@ -114,6 +121,21 @@ TEST_CASE("A Codex call runs read-only unless it can write or asked for commands
   CHECK(contract::codex_sandbox(codex_call(R"(,"tools":["Read","Edit"])")) == "workspace-write");
   CHECK(contract::codex_sandbox(codex_call(R"(,"tools":["Write"])")) == "workspace-write");
   CHECK(contract::codex_sandbox(codex_call(R"(,"commands":true)")) == "workspace-write");
+}
+
+TEST_CASE("Only a Codex call in the read-only sandbox carries the read-only note (ADR-0109 section 4)",
+          "[host][agent_contract][codex]") {
+  auto const instructions = [](contract::input const& call) {
+    auto const args = contract::codex_argv("/opt/bin/codex", call, "/w", {});
+    auto const found =
+        std::ranges::find_if(args, [](std::string const& arg) { return arg.starts_with("developer_instructions="); });
+    return found == args.end() ? std::string{} : *found;
+  };
+  CHECK(instructions(codex_call()) == "developer_instructions=" + contract::toml_string(read_only_note));
+  CHECK(instructions(codex_call(R"(,"system":"Be brief.")")) ==
+        "developer_instructions=" + contract::toml_string(std::string{"Be brief.\n\n"} + read_only_note));
+  CHECK(instructions(codex_call(R"(,"commands":true)")).empty());
+  CHECK(instructions(codex_call(R"(,"tools":["Read","Edit"],"system":"Be brief.")")) == R"(developer_instructions="Be brief.")");
 }
 
 TEST_CASE("Text reaches a Codex configuration key as a TOML basic string", "[host][agent_contract][codex]") {

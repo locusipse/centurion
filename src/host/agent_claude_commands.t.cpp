@@ -67,6 +67,26 @@ auto commands_stream() -> std::string {
 
 } // namespace
 
+TEST_CASE("A Claude call with commands tells Claude its prefixes, after the author's system text (ADR-0109 section 4)",
+          "[host][agent_contract][commands]") {
+  constexpr auto note =
+      "Bash runs only commands that start with one of these prefixes: `make test`, `git diff --stat`. Simple read-only "
+      "commands such as `ls` and `cat` on files in the working directory also run. Run each command on its own: a "
+      "command chained with `;`, `&&`, `||` or `|`, or run in a subshell, is refused as a whole when any part of it is "
+      "refused. A refused command does not stop you; other commands still run. Commands have no network and write only "
+      "in the working directory and their temporary directory.";
+  auto const system = [](contract::input const& call) {
+    auto const args = contract::argv("/opt/bin/claude", call);
+    auto const found =
+        std::ranges::find_if(args, [](std::string const& arg) { return arg.starts_with("--append-system-prompt="); });
+    return found == args.end() ? std::string{} : found->substr(std::string_view{"--append-system-prompt="}.size());
+  };
+  CHECK(system(claude_call(R"(,"commands":true)")) == note);
+  CHECK(system(claude_call(R"(,"commands":true,"system":"Be brief.")")) == std::string{"Be brief.\n\n"} + note);
+  CHECK(system(claude_call(R"(,"system":"Be brief.")")) == "Be brief.");
+  CHECK(system(claude_call()).empty());
+}
+
 TEST_CASE("A Claude call with commands adds Bash, one rule per prefix, the sandbox settings and the stream",
           "[host][agent_contract][commands]") {
   auto const paths = contract::claude_sandbox_paths{"/calls/c1", {"/tmp/claude-501/other", "/tmp/claude-501/s"}};
