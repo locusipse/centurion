@@ -210,6 +210,22 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   CHECK(result.recording_->path_ == (f.evidence / where.run_id_ / (where.activity_id_ + ".cast")).string());
 }
 
+TEST_CASE("a Claude call with commands may write its own directory inside the sandbox", "[host][agent][commands]") {
+  // Proposal 0018 (P-88), C1: the caches point into the call's directory, so the sandbox must allow writes there; the
+  // live check C12 saw `make test` fail with `mkdir: ...: Operation not permitted` without it.
+  auto const f      = fixture{};
+  auto const result = f.run(fixture::scope(), f.call("stream-commands"));
+  REQUIRE(result.outcome_ == outcome::completed);
+  auto const calls = f.calls();
+  REQUIRE(calls.size() == 1);
+  auto const args     = with_prefix(calls.front(), "arg=");
+  auto const settings = *std::next(std::ranges::find(args, "--settings"));
+  auto const tmpdir   = env_of(calls.front(), "TMPDIR");
+  REQUIRE(tmpdir);
+  INFO(settings);
+  CHECK(settings.contains(R"("filesystem":{"allowWrite":[")" + *tmpdir + R"("])"));
+}
+
 TEST_CASE("a Claude call without commands has no Bash and keeps no stream", "[host][agent][commands]") {
   auto const f      = fixture{};
   auto const result = f.run(fixture::scope(), f.call("ok-text", ""));

@@ -203,6 +203,72 @@ TEST_CASE("codex --version must name codex-cli at or above the floor", "[host][a
 
 #ifdef CENTURION_IMPULSOR_SESSION
 
+TEST_CASE("a Codex call runs with a private home that holds only links to the owner's login", "[host][agent][codex]") {
+  // Proposal 0018 (P-88), C2: the live check C12 saw Codex load the owner's global AGENTS.md and skills from CODEX_HOME.
+  auto const f    = fixture{};
+  auto const host = f.root() / "owner-codex-home";
+  REQUIRE(std::filesystem::create_directories(host / "skills" / "marker"));
+  for (auto const& [name, text] : std::vector<std::pair<std::string, std::string>>{{"auth.json", R"({"tokens":"old"})"},
+                                                                                   {"AGENTS.md", "MARKER-GLOBAL"},
+                                                                                   {"config.toml", "model = \"x\""},
+                                                                                   {"hooks.json", "{}"},
+                                                                                   {"skills/marker/SKILL.md", "MARKER-SKILL"}}) {
+    auto out = std::ofstream(host / name);
+    out << text;
+  }
+  auto const home = env_guard{"CODEX_HOME", host.string()};
+
+  SECTION("only auth.json and auth.lock, both links to the owner's files, gone after the call") {
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    REQUIRE(result.outcome_ == outcome::completed);
+    auto const calls = f.calls();
+    REQUIRE(calls.size() == 1);
+    auto const env          = with_prefix(calls.front(), "env=");
+    auto const private_home = [&]() -> std::string {
+      for (auto const& entry : env) {
+        if (entry.starts_with("CODEX_HOME=")) {
+          return entry.substr(11);
+        }
+      }
+      return {};
+    }();
+    auto const tmpdir = [&]() -> std::string {
+      for (auto const& entry : env) {
+        if (entry.starts_with("TMPDIR=")) {
+          return entry.substr(7);
+        }
+      }
+      return {};
+    }();
+    REQUIRE_FALSE(private_home.empty());
+    CHECK(private_home != host.string());
+    CHECK(private_home.starts_with(tmpdir + "/"));
+    CHECK(with_prefix(calls.front(), "home=") == std::vector<std::string>{"auth.json -> " + (host / "auth.json").string(),
+                                                                          "auth.lock -> " + (host / "auth.lock").string()});
+    CHECK_FALSE(std::filesystem::exists(private_home));
+    auto const args = with_prefix(calls.front(), "arg=");
+    CHECK(std::ranges::find(args, "skills.include_instructions=false") != args.end());
+    CHECK(std::ranges::find(args, "skills.bundled.enabled=false") != args.end());
+  }
+
+  SECTION("a login refreshed during the call lands in the owner's auth.json") {
+    auto const result = f.run(fixture::scope(uuid()), f.call("refresh"));
+    REQUIRE(result.outcome_ == outcome::completed);
+    CHECK(read(host / "auth.json") == "{\"refreshed\":true}\n");
+    CHECK_FALSE(std::filesystem::is_symlink(host / "auth.json"));
+  }
+
+  SECTION("no link when the owner has no login") {
+    std::filesystem::remove(host / "auth.json");
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    REQUIRE(result.outcome_ == outcome::completed);
+    auto const calls = f.calls();
+    REQUIRE(calls.size() == 1);
+    CHECK(with_prefix(calls.front(), "home=").empty());
+    CHECK_FALSE(std::filesystem::exists(host / "auth.json"));
+  }
+}
+
 TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and a closed environment", "[host][agent][codex]") {
   auto const openai    = env_guard{"OPENAI_API_KEY", "sk-test-openai"};
   auto const anthropic = env_guard{"ANTHROPIC_API_KEY", "sk-test-anthropic"};
