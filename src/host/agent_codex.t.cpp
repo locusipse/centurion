@@ -89,7 +89,7 @@ TEST_CASE("A Codex call's argv follows ADR-0106 section 5 in order", "[host][age
     expected.emplace_back(feature);
   }
   expected.insert(expected.end(),
-                  {"-c", std::string{R"(developer_instructions="Be \"brief\".\nNo shell.\n\n)"} + read_only_note + "\"",
+                  {"-c", std::string{"developer_instructions=\"Be \\\"brief\\\".\\nNo shell.\\n\\n"} + read_only_note + "\"",
                    "--output-schema", "/state/evidence/r/a.schema.json", "--", "review it"});
   CHECK(args == expected);
 
