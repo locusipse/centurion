@@ -112,15 +112,6 @@ auto base_environment() -> environment {
   return out;
 }
 
-auto claude_environment(options const& settings) -> environment {
-  auto out    = base_environment();
-  auto tmpdir = variable("TMPDIR");
-  out.emplace_back("TMPDIR", tmpdir && std::filesystem::path{*tmpdir}.is_absolute() ? *tmpdir : std::string{"/tmp"});
-  out.emplace_back("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1");
-  out.insert(out.end(), settings.environment_.begin(), settings.environment_.end());
-  return out;
-}
-
 auto git_environment() -> environment {
   auto out = base_environment();
   out.emplace_back("GIT_TERMINAL_PROMPT", "0");
@@ -438,6 +429,27 @@ public:
   }
 };
 
+/// A Claude call's environment. A call with commands gets its own TMPDIR, the cache variables under it (ADR-0107
+/// section 3a) and the Bash timeouts (section 3); every other call gets the host's TMPDIR, as in version 1.
+auto claude_environment(options const& settings, std::filesystem::path const& call_tmpdir = {}, std::uint64_t command_ms = 0)
+    -> environment {
+  auto out = base_environment();
+  if (call_tmpdir.empty()) {
+    auto tmpdir = variable("TMPDIR");
+    out.emplace_back("TMPDIR", tmpdir && std::filesystem::path{*tmpdir}.is_absolute() ? *tmpdir : std::string{"/tmp"});
+  } else {
+    out.emplace_back("TMPDIR", call_tmpdir.string());
+    for (auto const name : cache_variables) {
+      out.emplace_back(std::string{name}, (call_tmpdir / "cache" / name).string());
+    }
+    out.emplace_back("BASH_DEFAULT_TIMEOUT_MS", std::to_string(command_ms));
+    out.emplace_back("BASH_MAX_TIMEOUT_MS", std::to_string(command_ms));
+  }
+  out.emplace_back("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1");
+  out.insert(out.end(), settings.environment_.begin(), settings.environment_.end());
+  return out;
+}
+
 auto codex_environment(options const& settings, std::filesystem::path const& tmpdir) -> environment {
   auto out = base_environment();
   out.emplace_back("TMPDIR", tmpdir.string());
@@ -596,7 +608,18 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   if (!claude) {
     return early(reason::claude_not_found);
   }
-  auto const env     = claude_environment(settings);
+  // A version 2 call with commands reads Claude's event stream and runs in its own TMPDIR (ADR-0107 sections 3a and 6).
+  auto const stream  = call.contract_ == 2 && call.commands_;
+  auto       scratch = std::optional<call_directory>{};
+  if (stream) {
+    scratch.emplace(where);
+  }
+  if (scratch && scratch->path().empty()) {
+    auto out     = agent_contract::result{};
+    out.outcome_ = outcome::launch_failure;
+    return out;
+  }
+  auto const env     = scratch ? claude_environment(settings, scratch->path(), call.command_ms_) : claude_environment(settings);
   auto const version = capture({claude->string(), "--version"}, env, 15s);
   if (!version || version->code_ != 0 || !version_at_least(version->out_, agent_contract::minimum_claude_version)) {
     return early(reason::claude_version);
@@ -609,9 +632,10 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
     return early(tree.error());
   }
 
-  auto out        = agent_contract::result{};
-  out.workspace_  = agent_contract::workspace_info{tree->path_.string(), tree->base_commit_};
-  auto const cast = place->evidence_ / where.run_id_ / (where.activity_id_ + ".cast");
+  auto out         = agent_contract::result{};
+  out.workspace_   = agent_contract::workspace_info{tree->path_.string(), tree->base_commit_};
+  auto const cast  = place->evidence_ / where.run_id_ / (where.activity_id_ + ".cast");
+  auto const jsonl = place->evidence_ / where.run_id_ / (where.activity_id_ + ".jsonl");
   if (!make_private(cast.parent_path())) {
     out.outcome_ = outcome::evidence_failure;
     return out;
@@ -626,10 +650,14 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
-      .stdout_limit_ = agent_contract::max_stdout_bytes,
+      .stdout_limit_ = stream ? agent_contract::max_stream_bytes : agent_contract::max_stdout_bytes,
       .recording_limit_ = agent_contract::max_cast_bytes};
-  request.stdout_sink_ = [&bytes](std::string_view captured_bytes) { bytes.assign(captured_bytes); };
-  auto const ended     = session_process::run(request);
+  auto captured        = false;
+  request.stdout_sink_ = [&bytes, &captured](std::string_view captured_bytes) {
+    bytes.assign(captured_bytes);
+    captured = true;
+  };
+  auto const ended = session_process::run(request);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {
@@ -655,7 +683,8 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   case lifecycle::vendor_failed:
   case lifecycle::invalid_stdout:
   case lifecycle::nonzero_exit: {
-    auto parsed       = agent_contract::parse(bytes, call.schema_.has_value(), ended.exit_code_);
+    auto parsed       = stream ? agent_contract::parse_claude_stream(bytes, call.schema_.has_value(), ended.exit_code_)
+                               : agent_contract::parse(bytes, call.schema_.has_value(), ended.exit_code_);
     parsed.workspace_ = std::move(out.workspace_);
     out               = std::move(parsed);
     break;
@@ -664,6 +693,16 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   out.exit_code_ = ended.exit_code_;
   if (ended.recording_sha256_) {
     out.recording_ = agent_contract::recording_info{cast.string(), *ended.recording_sha256_};
+  }
+  // The stream is stdout exactly, kept once the process has ended (ADR-0107 section 6).
+  if (stream && captured) {
+    if (write_private(jsonl, bytes)) {
+      out.stream_ = agent_contract::stream_info{jsonl.string(), engine::crypto::sha256_hex(bytes)};
+    } else {
+      out.outcome_ = outcome::evidence_failure;
+      out.answer_.reset();
+      out.structured_.reset();
+    }
   }
   return out;
 }

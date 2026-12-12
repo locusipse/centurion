@@ -96,12 +96,7 @@ public:
     if (!call_input) {
       co_return refuse("agent_input_refused", call_input.error());
     }
-    // Claude's commands come with its version 2 runner (proposal 0017, step G3): until then a Claude call runs without
-    // commands, through the version 1 runner, and reports version 2's result.
     auto const codex = call_input->vendor_ == "codex";
-    if (call_input->commands_ && !codex) {
-      co_return refuse("agent_input_refused", "commands are not available in this build");
-    }
 
     // The per-run Codex token ceiling (ADR-0106 section 6): checked against finished calls before each launch.
     auto       ledger = std::optional<centurion::store::database>{};

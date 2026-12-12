@@ -97,7 +97,12 @@ Register every new README or spec in this table or from a linked document.
   fixtures name the same file. `spec_capability` is `store.document` behind
   `centurion.store-document@1`: it writes each spec version to the store and
   reads a stored comment batch (ADR-0092), over the same store options.
-  `agent_run` runs the agent activity's calls: `claude -p` and, for a
+  `agent_run` runs the agent activity's calls: `claude -p`; for a version 2
+  Claude call with commands, `claude -p --output-format stream-json` with Bash
+  under the grant's prefixes and Claude Code's sandbox
+  (`agent.run/claude-headless@2`,
+  [ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)),
+  read by `session_stdout::read_claude_stream`; and, for a
   version 2 Codex call, `codex exec --json` (`agent.run/codex-exec@1`,
   ADR-0106 section 5), whose fake is `testdata/fake-codex`; `agent_capability`
   checks a Codex call against the grant's `max_run_tokens` from the store

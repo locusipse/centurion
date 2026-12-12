@@ -234,9 +234,161 @@ auto collect(json::value item, codex_turn& turn) -> void {
   return outcome::invalid;
 }
 
+// The text of a tool result's `content`: a string, or the text blocks of an array joined.
+[[nodiscard]] auto content_text(json::value block) -> std::string {
+  auto const content = block.at_key("content");
+  if (!content) {
+    return {};
+  }
+  if (auto const text = content->get<std::string_view>()) {
+    return std::string{*text};
+  }
+  auto out = std::string{};
+  if (auto const parts = content->get_array()) {
+    for (auto const part : *parts) {
+      if (part.type() == json::value_type::object) {
+        if (auto const text = field<std::string_view>(part, "text")) {
+          out += *text;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// Claude Code reports a command that exited non-zero as an error result whose text begins `Exit code N`.
+[[nodiscard]] auto exit_code_of(std::string_view text) -> std::optional<int> {
+  constexpr auto prefix = std::string_view{"Exit code "};
+  if (!text.starts_with(prefix)) {
+    return std::nullopt;
+  }
+  text.remove_prefix(prefix.size());
+  auto code              = 0;
+  auto const [end, fail] = std::from_chars(text.data(), text.data() + text.size(), code);
+  if (fail != std::errc{} || (end != text.data() + text.size() && *end != '\n' && *end != ' ')) {
+    return std::nullopt;
+  }
+  return code;
+}
+
+struct pending_command {
+  std::string    id_;
+  claude_command entry_;
+  bool           answered_{false};
+};
+
+// The Bash tool calls of one assistant message, and the answers of one user message.
+auto collect_claude(std::string_view type, json::value root, std::vector<pending_command>& calls) -> void {
+  auto const blocks =
+      root.at_key("message").and_then([](json::value m) { return m.at_key("content"); }).and_then([](json::value c) {
+        return c.get_array();
+      });
+  if (!blocks) {
+    return;
+  }
+  for (auto const block : *blocks) {
+    if (block.type() != json::value_type::object) {
+      continue;
+    }
+    auto const kind = field<std::string_view>(block, "type");
+    if (type == "assistant" && kind == "tool_use" && field<std::string_view>(block, "name") == "Bash") {
+      auto call = pending_command{};
+      if (auto const id = field<std::string_view>(block, "id")) {
+        call.id_ = *id;
+      }
+      if (auto const command = block.at_key("input")
+                                   .and_then([](json::value input) { return input.at_key("command"); })
+                                   .and_then([](json::value text) { return text.get<std::string_view>(); })) {
+        call.entry_.command_ = *command;
+      }
+      call.entry_.status_ = "failed";
+      calls.push_back(std::move(call));
+    } else if (type == "user" && kind == "tool_result") {
+      auto const id = field<std::string_view>(block, "tool_use_id");
+      auto const found =
+          id ? std::ranges::find_if(calls, [&](pending_command const& call) { return !call.answered_ && call.id_ == *id; })
+             : calls.end();
+      if (found == calls.end()) {
+        continue;
+      }
+      found->answered_ = true;
+      if (field<bool>(block, "is_error").value_or(false)) {
+        found->entry_.exit_code_ = exit_code_of(content_text(block));
+      } else {
+        found->entry_.exit_code_ = 0;
+      }
+      found->entry_.status_ = found->entry_.exit_code_ ? "ran" : "failed";
+    }
+  }
+}
+
 } // namespace
 
 /// @cond implementation
+auto read_claude_stream(std::string_view bytes, std::size_t bound) -> claude_stream {
+  auto out = claude_stream{};
+  if (bytes.empty() || bytes.size() > bound) {
+    return out;
+  }
+  auto calls  = std::vector<pending_command>{};
+  auto result = std::optional<json::document>{};
+  for (std::size_t events = 0; !bytes.empty(); ++events) {
+    if (events == max_events || result) {
+      return out; // nothing may follow the result line
+    }
+    auto const newline = bytes.find('\n');
+    auto const text    = bytes.substr(0, newline);
+    bytes              = newline == std::string_view::npos ? std::string_view{} : bytes.substr(newline + 1);
+    auto event         = envelope(text);
+    if (!event) {
+      return out;
+    }
+    auto const root = event->root();
+    auto const type = field<std::string_view>(root, "type");
+    if (!type || (events == 0 && (*type != "system" || field<std::string_view>(root, "subtype") != "init"))) {
+      return out;
+    }
+    if (*type == "result") {
+      out.result_ = text;
+      result      = std::move(*event);
+    } else if (*type == "assistant" || *type == "user") {
+      collect_claude(*type, root, calls);
+    }
+  }
+  if (!result) {
+    return out;
+  }
+  // Denied Bash calls: by tool-use id, and those the stream never showed.
+  if (auto const denials = result->root().at_key("permission_denials").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const denial : *denials) {
+      if (denial.type() != json::value_type::object || field<std::string_view>(denial, "tool_name") != "Bash") {
+        continue;
+      }
+      auto const id    = field<std::string_view>(denial, "tool_use_id").value_or("");
+      auto const found = std::ranges::find_if(calls, [&](pending_command const& call) { return !id.empty() && call.id_ == id; });
+      if (found != calls.end()) {
+        found->entry_.status_    = "denied";
+        found->entry_.exit_code_ = std::nullopt;
+        continue;
+      }
+      auto call           = pending_command{};
+      call.id_            = id;
+      call.entry_.status_ = "denied";
+      if (auto const command = denial.at_key("tool_input")
+                                   .and_then([](json::value input) { return input.at_key("command"); })
+                                   .and_then([](json::value text) { return text.get<std::string_view>(); })) {
+        call.entry_.command_ = *command;
+      }
+      calls.push_back(std::move(call));
+    }
+  }
+  out.valid_ = true;
+  for (auto& call : calls) {
+    out.commands_.push_back(std::move(call.entry_));
+  }
+  return out;
+}
+
 auto strict_object(std::string_view text) -> std::optional<json::document> {
   return envelope(text);
 }

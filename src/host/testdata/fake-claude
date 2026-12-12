@@ -4,8 +4,20 @@
 # the answer (see the scenario block). FAKE_CLAUDE_STATE names a directory, outside the worktree, for the counters a
 # scenario keeps between calls. Without the token, the last argument is the prompt, and a marker in it selects the
 # stdout shape: ok-text, ok-schema, ok-findings (a findings object), ok-verdict (a verdict object; it wins over ok-findings), ok-summary (a schema answer {summary}), ok-big (a 65000-byte answer), edit-files (it appends a line to NOTES.md, creates NEW.txt and an ignored build.log in the working directory, and answers like ok-text), schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
-# file, each call appends its working directory, its argument vector and its HOME to it. FAKE_CLAUDE_VERSION replaces the
+# file, each call appends its working directory, its HOME, its argument vector and its environment to it. FAKE_CLAUDE_VERSION replaces the
 # version `--version` prints.
+#
+# The `stream-json` scenarios of a call with commands (ADR-0107 section 6; proposal 0017, C6) print a `system` init line,
+# assistant and user messages with Bash tool calls and their results, then one `result` line:
+#   stream-commands     `make test` runs twice (exit 0, then `Exit code 2`) and `curl` is denied; the answer is text
+#   stream-build        it writes BUILT.txt in the working directory, runs `make test` (exit 0) and answers "built"
+#   stream-schema       one `make test`, then a structured answer {"colour":"teal","tags":[],"nested":{}}
+#   stream-denied-edit  Edit is denied, with a Bash denial beside it
+#   stream-many         70 `make test` runs
+#   stream-no-result    no result line
+#   stream-two-results  two result lines
+#   stream-big          an assistant text block of 2 MiB, then as stream-commands
+#   stream-huge         over 8 MiB of assistant text
 
 if [ "$1" = "--version" ]; then
   printf '%s (Claude Code)\n' "${FAKE_CLAUDE_VERSION:-2.1.339}"
@@ -24,6 +36,7 @@ if [ -n "$FAKE_CLAUDE_LOG" ]; then
     for arg in "$@"; do
       printf 'arg=%s\n' "$arg"
     done
+    env | LC_ALL=C sort | sed 's/^/env=/'
   } >>"$FAKE_CLAUDE_LOG"
 fi
 
@@ -236,6 +249,79 @@ case "$last" in
     emit_text "unknown stage $stage"
     ;;
   esac
+  exit 0
+  ;;
+esac
+
+stream_init() {
+  printf '{"type":"system","subtype":"init","session_id":"6f1b2c3d-0000-4000-8000-000000000001","tools":["Read","Bash"],"model":"claude-haiku-5-5"}\n'
+}
+# A Bash call: its id, its command, then the result's is_error and text.
+stream_bash() {
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"running"},{"type":"tool_use","id":"%s","name":"Bash","input":{"command":"%s","description":"run it"}}]},"session_id":"6f1b2c3d-0000-4000-8000-000000000001"}\n' "$1" "$2"
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s","content":"%s","is_error":%s}]},"session_id":"6f1b2c3d-0000-4000-8000-000000000001"}\n' "$1" "$4" "$3"
+}
+# The result line: its denials array, then its answer fields.
+stream_result() {
+  printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":%s,%s}\n' "$common" "$1" "$2"
+}
+CURL_DENIED='[{"tool_name":"Bash","tool_use_id":"toolu_3","tool_input":{"command":"curl https://example.invalid"}}]'
+
+case "$last" in
+*stream-commands* | *stream-big*)
+  stream_init
+  if [ "${last#*stream-big}" != "$last" ]; then
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$(head -c 2097152 /dev/zero | tr '\0' a)"
+  fi
+  stream_bash toolu_1 "make test" false "all passed"
+  stream_bash toolu_2 "make test" true "Exit code 2\\nmake: *** [test] Error 2"
+  stream_bash toolu_3 "curl https://example.invalid" true "Claude requested permissions to use Bash, but you have not granted it yet."
+  stream_result "$CURL_DENIED" '"result":"the answer"'
+  exit 0
+  ;;
+*stream-build*)
+  printf 'built by the agent\n' >BUILT.txt
+  stream_init
+  stream_bash toolu_1 "make test" false "all passed"
+  stream_result '[]' '"result":"built"'
+  exit 0
+  ;;
+*stream-schema*)
+  stream_init
+  stream_bash toolu_1 "make test" false "all passed"
+  stream_result '[]' '"result":"raw result text","structured_output":{"colour":"teal","tags":[],"nested":{}}'
+  exit 0
+  ;;
+*stream-denied-edit*)
+  stream_init
+  stream_result '[{"tool_name":"Edit","tool_use_id":"toolu_9","tool_input":{"file_path":"x"}},{"tool_name":"Bash","tool_use_id":"toolu_8","tool_input":{"command":"ls"}}]' '"result":"could not"'
+  exit 0
+  ;;
+*stream-many*)
+  stream_init
+  i=0
+  while [ "$i" -lt 70 ]; do
+    stream_bash "toolu_$i" "make test" false "ok"
+    i=$((i + 1))
+  done
+  stream_result '[]' '"result":"the answer"'
+  exit 0
+  ;;
+*stream-no-result*)
+  stream_init
+  stream_bash toolu_1 "make test" false "ok"
+  exit 0
+  ;;
+*stream-two-results*)
+  stream_init
+  stream_result '[]' '"result":"one"'
+  stream_result '[]' '"result":"two"'
+  exit 0
+  ;;
+*stream-huge*)
+  stream_init
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$(head -c 9437184 /dev/zero | tr '\0' a)"
+  stream_result '[]' '"result":"the answer"'
   exit 0
   ;;
 esac

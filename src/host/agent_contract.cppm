@@ -91,6 +91,8 @@ export inline constexpr std::uint64_t min_command_ms = 1'000;
 export inline constexpr std::uint64_t max_command_ms = 1'500'000;
 /// The greatest per-run Codex token ceiling a grant may name.
 export inline constexpr std::uint64_t max_run_tokens = 1'000'000'000;
+/// Encoded bytes of a result's commands list, at most (ADR-0107 section 6).
+export inline constexpr std::size_t max_commands_bytes = 24'576;
 /// Commands recorded in a version 2 result, at most (ADR-0107 section 6).
 export inline constexpr std::size_t max_commands = 64;
 /// Bytes of one recorded command's text, at most.
@@ -189,6 +191,10 @@ export struct input {
   double                     max_budget_usd_{0}; ///< Per-call budget in US dollars; 0 for Codex, which has none.
   std::uint64_t              deadline_ms_{0};    ///< Per-call deadline.
   bool                       commands_{false};   ///< Whether the call may run commands (version 2, ADR-0107).
+  /// A Claude call with commands: the grant's argv prefixes, each becoming one `Bash(<prefix>:*)` rule.
+  std::vector<std::vector<std::string>> command_prefixes_{};
+  /// A Claude call with commands: the per-command timeout, the grant's `max_command_ms` or else the call's deadline.
+  std::uint64_t command_ms_{0};
 };
 
 /// Checks the lexical form of a grant's repository path: a non-empty UTF-8 string of at most 4,096 bytes without control
@@ -226,8 +232,17 @@ export [[nodiscard]] auto strict_schema_violation(std::string_view schema_json) 
 /// @return The input with defaults applied, or a fixed reason.
 export [[nodiscard]] auto validate_input(std::string_view input_json, limits const& granted) -> std::expected<input, std::string>;
 
+/// The `--settings` a Claude call with commands passes (ADR-0107 section 3): the sandbox on, no unsandboxed escape, no
+/// automatic approval of sandboxed commands outside the rules, no allowed network domain, no Unix socket and no local
+/// binding. Key paths as Claude Code 2.1.341 names them.
+export inline constexpr std::string_view claude_sandbox_settings =
+    R"({"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":false,"allowUnsandboxedCommands":false,"network":{"allowedDomains":[],"allowUnixSockets":[],"allowAllUnixSockets":false,"allowLocalBinding":false}}})";
+
 /// Builds the exact argv for one headless call, in the order of ADR-0085 section 4. No element goes through a shell.
-/// A value that can begin with '-' uses the single-element `--flag=value` form, and `--` precedes the prompt.
+/// A value that can begin with '-' uses the single-element `--flag=value` form, and `--` precedes the prompt. A version 2
+/// call with commands (ADR-0107 section 3) reads `--output-format stream-json --verbose`, adds `Bash` to `--tools` and
+/// one `Bash(<prefix joined by spaces>:*)` rule per granted prefix to `--allowedTools`, and passes
+/// `--settings claude_sandbox_settings`; every other call's argv is version 1's.
 /// @param executable The absolute path of `claude`.
 /// @param call A validated input.
 /// @return The argv, `executable` first.
@@ -359,6 +374,19 @@ export struct result {
 export [[nodiscard]] auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code = std::nullopt)
     -> result;
 
+/// Classifies one `claude -p --output-format stream-json --verbose` stdout of a call with commands (ADR-0107 section 6).
+/// Stdout over 8 MiB is `output_limit`; a stream that breaks the grammar of `session_stdout::read_claude_stream` is
+/// `invalid_stdout`; its one `result` line is then read as `parse` reads version 1's, except that a denied `Bash` call is
+/// recorded in `commands` as `denied` and neither listed in `permission_denials` nor makes the outcome `blocked`
+/// (decision D12): a denial of any other tool still does. The result is a version 2 Claude result with the stream's
+/// commands, at most 64.
+/// @param stdout_bytes The whole captured stdout.
+/// @param had_schema Whether the call passed `--json-schema`.
+/// @param exit_code The vendor's exit status, when it exited.
+/// @return The vendor part of the result.
+export [[nodiscard]] auto parse_claude_stream(std::string_view stdout_bytes, bool had_schema,
+                                              std::optional<int> exit_code = std::nullopt) -> result;
+
 /// Classifies one `codex exec --json` stdout (ADR-0106 section 3). The first applicable outcome in this order wins:
 /// stdout over 8 MiB, a stream that breaks the Codex grammar, a completed turn whose last agent message is not one JSON
 /// object when a schema was given, `turn.failed` or a fatal `error`, a non-zero exit, an answer over its bound,
@@ -375,8 +403,9 @@ export [[nodiscard]] auto parse_codex(std::string_view stdout_bytes, bool had_sc
 
 /// Renders a result as its canonical minified JSON, adding `vendor` and `implementation`. A version 1 result is
 /// encoded exactly as before version 2 existed; a version 2 result names its vendor's implementation and adds
-/// `commands`, `commands_truncated`, `stream` and `stream_sha256` when it has them. A result whose encoding exceeds
-/// 96 KiB (escaping can grow an answer) loses its answer and becomes `answer_limit`.
+/// `commands`, `commands_truncated`, `stream` and `stream_sha256` when it has them. Commands are cut to 64, each text to
+/// 512 bytes on a character boundary, and the list to 24,576 encoded bytes; a cut sets `commands_truncated`. A result whose
+/// encoding exceeds 96 KiB (escaping can grow an answer) loses its answer and becomes `answer_limit`.
 /// @param value The result.
 /// @return The JSON text of at most 98,304 bytes, or a fixed reason.
 export [[nodiscard]] auto to_json(result value) -> std::expected<std::string, std::string>;

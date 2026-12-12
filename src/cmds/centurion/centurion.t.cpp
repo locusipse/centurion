@@ -950,7 +950,7 @@ TEST_CASE("an agent call from an installed bundle runs claude in a worktree and 
 
 // `centurion.agent@2` beside `@1` over the one capability (ADR-0106 section 1; proposal 0017, C1 and C2): a version 1
 // grant is normalized and admits a version 2 Claude call, which reports version 2's result; a version 2 grant names
-// both vendors. Codex and commands come with their runners (steps G2 and G3), so they are refused before any launch.
+// both vendors, and a Claude call asks for commands only under a grant that has them.
 TEST_CASE("centurion.agent@2 runs a Claude call under a version 1 grant and reports version 2's result",
           "[centurion][agent][v2]") {
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -1026,13 +1026,135 @@ return workflow.complete(reply)
     CHECK(launches(bench.codex_log_) == 1);
     CHECK_FALSE(std::filesystem::exists(bench.log_));
   }
-  SECTION("Claude's commands are not available before its version 2 runner") {
-    auto const ran = bench.start("agent-ask-both", R"({"prompt":"ok-text","commands":true})");
+  SECTION("a Claude call with commands runs the version 2 runner and records its commands") {
+    auto const ran = bench.start("agent-ask-both", R"({"prompt":"stream-commands","commands":true})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(text_field(doc, "/result/outcome") == "completed");
+    CHECK(text_field(doc, "/result/implementation") == "agent.run/claude-headless@2");
+    CHECK(text_field(doc, "/result/commands/2/status") == "denied");
+    CHECK(text_field(doc, "/result/stream").ends_with(".jsonl"));
+    CHECK(launches(bench.log_) == 1);
+    auto const args = log_lines(bench.log_, "arg=");
+    CHECK(std::ranges::find(args, "stream-json") != args.end());
+    CHECK(std::ranges::find(args, "Read,Grep,Glob,Bash") != args.end());
+  }
+  SECTION("a Claude call with commands under a grant without them is refused before launch") {
+    auto const ran = bench.start("agent-ask-v2", R"({"prompt":"stream-commands","commands":true})");
     INFO(ran.out_ << ran.err_);
     CHECK(ran.code_ != 0);
     CHECK(ran.out_.contains("agent_input_refused"));
-    CHECK(ran.out_.contains("not available in this build"));
     CHECK_FALSE(std::filesystem::exists(bench.log_));
+  }
+#endif
+}
+
+// A mixed run (proposal 0017, C8): in one run a Claude call with commands writes a file and runs `make test`, and a
+// Codex call returns structured findings; the run's history names both vendors. A `parallel` of two items, one per
+// vendor, completes with both. The same bundle under a grant that lists only Claude fails the Codex call
+// `agent_input_refused`, and the fake codex records no launch.
+TEST_CASE("one run calls Claude with commands and Codex for a review", "[centurion][agent][mixed]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  static constexpr std::string_view mixed = R"lua(
+local build = json.decode(workflow.activity("build", "centurion.agent@2", json.encode({
+  vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.2, deadline_ms = 120000,
+  tools = { "Read", "Edit" }, commands = true, prompt = "stream-build",
+}), { attempt_timeout_ms = 180000, retry = { max_attempts = 1 } }))
+local body, failure = workflow.try_activity("review", "centurion.agent@2", json.encode({
+  vendor = "codex", model = "gpt-6.2-astra", effort = "low", deadline_ms = 120000, prompt = "ok-schema",
+  schema = { type = "object", properties = { verdict = { type = "string" } }, required = { "verdict" },
+             additionalProperties = false },
+}), { attempt_timeout_ms = 180000, retry = { max_attempts = 1 } })
+local review = body and json.decode(body) or { outcome = json.decode(failure).code }
+return workflow.complete(json.encode({ build = build.outcome, vendor = build.vendor, commands = build.commands,
+                                       review = review.outcome, review_vendor = review.vendor,
+                                       verdict = review.structured and review.structured.verdict }))
+)lua";
+  static constexpr std::string_view child = R"lua(
+local body, failure = workflow.try_activity("call", "centurion.agent@2", workflow.input(),
+  { attempt_timeout_ms = 180000, retry = { max_attempts = 1 } })
+if body == nil then
+  return workflow.fail(failure)
+end
+return workflow.complete(body)
+)lua";
+  static constexpr std::string_view pair  = R"lua(
+local claude = json.encode({ vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.2,
+                             deadline_ms = 120000, prompt = "ok-text" })
+local codex = json.encode({ vendor = "codex", model = "gpt-6.2-astra", effort = "low", deadline_ms = 120000,
+                            prompt = "ok-text" })
+workflow.children("pair", {
+  workflow = "mixed-call@1", concurrency = 2, on_failure = "collect_all", grants = { "agent.run" },
+  items = { { key = "claude", input = claude }, { key = "codex", input = codex } },
+})
+local out = {}
+for _, key in ipairs({ "claude", "codex" }) do
+  local status, body = workflow.child_result("pair", key)
+  out[key] = status == "completed" and json.decode(body).vendor or status
+end
+return workflow.complete(json.encode(out))
+)lua";
+  auto                              bench = agent_bench{};
+  auto const                        grant = [&bench](std::string_view vendors, std::string_view models, std::string_view efforts,
+                                                     std::string_view commands) {
+    return R"([{"capability":"agent.run","limits":{"repository":")" + bench.repository_.string() + R"(","vendors":)" +
+           std::string{vendors} + R"(,"models":)" + std::string{models} + R"(,"efforts":)" + std::string{efforts} +
+           R"(,"tools":["Read","Grep","Glob","Edit"],"max_budget_usd":0.5,"max_deadline_ms":120000,"commands":)" +
+           std::string{commands} + "}}]";
+  };
+  auto const both = grant(R"(["claude","codex"])", R"({"claude":["haiku"],"codex":["gpt-6.2-astra"]})",
+                          R"({"claude":["low"],"codex":["low"]})", R"({"claude":{"prefixes":[["make","test"]]}})");
+  auto const claude_only =
+      grant(R"(["claude"])", R"({"claude":["haiku"]})", R"({"claude":["low"]})", R"({"claude":{"prefixes":[["make","test"]]}})");
+  bench.bundle("mixed", mixed, both);
+  bench.bundle("mixed-claude-only", mixed, claude_only);
+  bench.bundle("mixed-call", child, both);
+  bench.bundle("mixed-pair", pair, both);
+  bench.install();
+
+  SECTION("Claude builds and runs make test, Codex reviews, in one run") {
+    auto const ran = bench.start("mixed", R"({"prompt":"x"})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(text_field(doc, "/status") == "completed");
+    CHECK(ran.out_.contains(R"("build":"completed")"));
+    CHECK(ran.out_.contains(R"("review":"completed")"));
+    CHECK(ran.out_.contains(R"("verdict":"clean")"));
+    CHECK(ran.out_.contains(R"("command":"make test")"));
+    // The Claude call wrote its file in the run's worktree.
+    auto const worktree = bench.space_.path_ / "state" / "worktrees" / text_field(doc, "/id");
+    CHECK(std::filesystem::exists(worktree / "BUILT.txt"));
+    CHECK(launches(bench.log_) == 1);
+    CHECK(launches(bench.codex_log_) == 1);
+    // The run's history shows both vendors on the two calls.
+    auto const history = bench.cli({"--json", "run", "history", text_field(doc, "/id")});
+    INFO(history.out_ << history.err_);
+    REQUIRE(history.code_ == 0);
+    auto const names = [&history](std::string_view vendor) {
+      return history.out_.contains(std::format(R"("vendor":"{}")", vendor)) ||
+             history.out_.contains(std::format(R"(\"vendor\":\"{}\")", vendor));
+    };
+    CHECK(names("claude"));
+    CHECK(names("codex"));
+  }
+  SECTION("a parallel of two items, one per vendor, completes with both") {
+    auto const ran = bench.start("mixed-pair", R"({"prompt":"x"})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(text_field(doc, "/status") == "completed");
+    CHECK(ran.out_.contains(R"("claude":"claude")"));
+    CHECK(ran.out_.contains(R"("codex":"codex")"));
+    CHECK(launches(bench.log_) == 1);
+    CHECK(launches(bench.codex_log_) == 1);
+  }
+  SECTION("under a grant that lists only Claude the Codex call is refused and codex never launches") {
+    auto const ran = bench.start("mixed-claude-only", R"({"prompt":"x"})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(ran.out_.contains(R"("build":"completed")"));
+    CHECK(ran.out_.contains(R"("review":"agent_input_refused")"));
+    CHECK(launches(bench.log_) == 1);
+    CHECK_FALSE(std::filesystem::exists(bench.codex_log_));
   }
 #endif
 }
