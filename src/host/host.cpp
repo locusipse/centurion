@@ -40,6 +40,15 @@ extern "C" unsigned long const centurion_host_workflow_lua_size;
 // The agent activity's code: one once call of the capability that fails, rather than parks, when its outcome is unclear.
 constexpr auto agent_source = std::string_view{R"lua(return capability.call("agent.run", input, { unclear = "fail" }))lua"};
 
+// Version 2's code: the same call, with `contract = 2` added, which tells the capability to apply version 2's rules
+// (ADR-0106 section 1). Version 1's closed input never carries the key.
+constexpr auto agent_v2_source = std::string_view{R"lua(local call = {}
+for key, value in pairs(input) do
+  call[key] = value
+end
+call.contract = 2
+return capability.call("agent.run", call, { unclear = "fail" }))lua"};
+
 // The workspace activity's code: one call of the read-only capability. A read repeats safely, so it keeps the default.
 constexpr auto workspace_source = std::string_view{R"lua(return capability.call("workspace.changes", input))lua"};
 
@@ -63,23 +72,39 @@ auto make_extensions(engine::async::executor& /*on*/)
 }
 
 auto add_agent_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
-  auto const descriptor =
-      engine::extension::activity_descriptor{.namespace_               = "centurion",
-                                             .name_                    = "agent",
-                                             .contract_version_        = 1,
-                                             .input_schema_digest_     = agent_contract::input_schema_sha256(),
-                                             .result_schema_digest_    = agent_contract::result_schema_sha256(),
-                                             .result_nullable_         = false,
-                                             .effect_                  = engine::store::activity_effect::idempotent,
-                                             .required_capabilities_   = {std::string{agent_contract::capability_name}},
-                                             .max_concurrent_attempts_ = 4};
-  if (auto registered = registry.register_lua_activity(
-          descriptor,
-          engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{agent_source}});
-      !registered) {
-    return registered;
+  // Both versions over the one capability (ADR-0106 section 1). Version 1's descriptor and code are unchanged.
+  struct version {
+    std::uint32_t    contract_;
+    std::string      input_digest_;
+    std::string      result_digest_;
+    std::string_view source_;
+  };
+  auto const versions = std::array<version, 2>{
+      version{1, agent_contract::input_schema_sha256(), agent_contract::result_schema_sha256(), agent_source},
+      version{2, agent_contract::input_schema_v2_sha256(), agent_contract::result_schema_v2_sha256(), agent_v2_source}};
+  for (auto const& each : versions) {
+    auto const descriptor =
+        engine::extension::activity_descriptor{.namespace_               = "centurion",
+                                               .name_                    = "agent",
+                                               .contract_version_        = each.contract_,
+                                               .input_schema_digest_     = each.input_digest_,
+                                               .result_schema_digest_    = each.result_digest_,
+                                               .result_nullable_         = false,
+                                               .effect_                  = engine::store::activity_effect::idempotent,
+                                               .required_capabilities_   = {std::string{agent_contract::capability_name}},
+                                               .max_concurrent_attempts_ = 4};
+    if (auto registered = registry.register_lua_activity(
+            descriptor,
+            engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{each.source_}});
+        !registered) {
+      return registered;
+    }
+    if (auto authorized = registry.authorize(descriptor.qualified_name(), {std::string{agent_contract::capability_name}});
+        !authorized) {
+      return authorized;
+    }
   }
-  return registry.authorize(descriptor.qualified_name(), {std::string{agent_contract::capability_name}});
+  return {};
 }
 
 auto add_workspace_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {

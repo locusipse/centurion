@@ -944,6 +944,85 @@ TEST_CASE("an agent call from an installed bundle runs claude in a worktree and 
 #endif
 }
 
+// `centurion.agent@2` beside `@1` over the one capability (ADR-0106 section 1; proposal 0017, C1 and C2): a version 1
+// grant is normalized and admits a version 2 Claude call, which reports version 2's result; a version 2 grant names
+// both vendors. Codex and commands come with their runners (steps G2 and G3), so they are refused before any launch.
+TEST_CASE("centurion.agent@2 runs a Claude call under a version 1 grant and reports version 2's result",
+          "[centurion][agent][v2]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  static constexpr std::string_view ask_v2 = R"lua(
+local input = json.decode(workflow.input())
+local request = { vendor = input.vendor or "claude", model = input.model or "haiku", effort = "low",
+                  deadline_ms = 120000, prompt = input.prompt }
+if request.vendor == "claude" then request.max_budget_usd = 0.2 end
+if input.commands then request.commands = true end
+local reply = workflow.activity("ask", "centurion.agent@2", json.encode(request),
+  { attempt_timeout_ms = 180000, retry = { max_attempts = 1 } })
+return workflow.complete(reply)
+)lua";
+  auto                              bench  = agent_bench{};
+  bench.bundle("agent-ask-v1", agent_bench::ask, bench.grants());
+  bench.bundle("agent-ask-v2", ask_v2, bench.grants());
+  auto const both =
+      R"([{"capability":"agent.run","limits":{"repository":")" + bench.repository_.string() +
+      R"(","vendors":["claude","codex"],"models":{"claude":["haiku"],"codex":["gpt-6.2-astra"]},)"
+      R"("efforts":{"claude":["low"],"codex":["low"]},"tools":["Read","Grep","Glob"],"max_budget_usd":0.5,)"
+      R"("max_deadline_ms":120000,"commands":{"claude":{"prefixes":[["make","test"]]},"codex":{"any_in_sandbox":true}}}}])";
+  bench.bundle("agent-ask-both", ask_v2, both);
+  bench.install();
+
+  SECTION("a Claude call under a version 1 grant") {
+    auto const ran = bench.start("agent-ask-v2", R"({"prompt":"ok-text"})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(text_field(doc, "/result/outcome") == "completed");
+    CHECK(text_field(doc, "/result/vendor") == "claude");
+    CHECK(text_field(doc, "/result/implementation") == "agent.run/claude-headless@2");
+    CHECK(ran.out_.contains(R"("commands":[])"));
+    CHECK(ran.out_.contains(R"("commands_truncated":false)"));
+    CHECK(launches(bench.log_) == 1);
+    // The fake saw version 1's argv: no Bash, and no `contract` reached the vendor.
+    auto const args = log_lines(bench.log_, "arg=");
+    CHECK(std::ranges::find(args, "--max-budget-usd") != args.end());
+    for (auto const& arg : args) {
+      CHECK_FALSE(arg.contains("Bash"));
+      CHECK_FALSE(arg.contains("contract"));
+    }
+  }
+  SECTION("a version 1 call in the same build keeps version 1's result") {
+    auto const ran = bench.start("agent-ask-v1", R"({"prompt":"ok-text"})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(text_field(doc, "/result/implementation") == "agent.run/claude-headless@1");
+    CHECK_FALSE(ran.out_.contains("commands"));
+  }
+  SECTION("a Claude call under a grant that names both vendors") {
+    auto const ran = bench.start("agent-ask-both", R"({"prompt":"ok-text"})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(text_field(doc, "/result/implementation") == "agent.run/claude-headless@2");
+  }
+  SECTION("a Codex call under a version 1 grant is refused before launch") {
+    auto const ran = bench.start("agent-ask-v2", R"({"prompt":"ok-text","vendor":"codex","model":"gpt-6.2-astra"})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("agent_input_refused"));
+    CHECK_FALSE(std::filesystem::exists(bench.log_));
+  }
+  SECTION("Codex and commands are not available before their runners") {
+    for (auto const* input :
+         {R"({"prompt":"ok-text","vendor":"codex","model":"gpt-6.2-astra"})", R"({"prompt":"ok-text","commands":true})"}) {
+      auto const ran = bench.start("agent-ask-both", input);
+      INFO(ran.out_ << ran.err_);
+      CHECK(ran.code_ != 0);
+      CHECK(ran.out_.contains("agent_input_refused"));
+      CHECK(ran.out_.contains("not available in this build"));
+    }
+    CHECK_FALSE(std::filesystem::exists(bench.log_));
+  }
+#endif
+}
+
 // The authoring plugin's example, with its repository placeholder replaced as its reader would: it installs and
 // completes against the fake claude, so the guidance's commands are run, not only written.
 TEST_CASE("the agent-answer example installs and completes with the fake claude", "[centurion][agent][example]") {

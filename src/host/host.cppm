@@ -4,9 +4,9 @@
 ///
 /// Model calls and tools are activities registered on the engine's extension registry, native or Lua over native
 /// capabilities; agent loops are Lua workflows that call them (Centurion's architecture, in products). `make_extensions` builds
-/// the registry empty, and `add_agent_activity` adds the agent activity `centurion.agent@1` (ADR-0085), so the Colours runtime,
-/// which builds its own registry from `make_extensions`, never serves it. The registry is passed to the runtime even when empty,
-/// because a registry turns on the engine's contract-resolving host surfaces.
+/// the registry empty, and `add_agent_activity` adds the agent activity `centurion.agent@1` and `@2` (ADR-0085, ADR-0106), so the
+/// Colours runtime, which builds its own registry from `make_extensions`, never serves it. The registry is passed to the runtime
+/// even when empty, because a registry turns on the engine's contract-resolving host surfaces.
 export module centurion.host;
 
 import std;
@@ -28,9 +28,10 @@ export inline constexpr std::string_view worker_id = "centurion";
 export [[nodiscard]] auto make_extensions(engine::async::executor& on)
     -> std::expected<std::shared_ptr<engine::extension::registry>, engine::extension::error>;
 
-/// Registers and authorizes the agent activity `centurion.agent@1` (ADR-0085): a Lua activity over the `agent.run`
-/// capability, which a runtime opened with `runtime_options` serves. The call passes `unclear = "fail"`, so an
-/// unclear once call fails with `effect_outcome_unknown` and never launches twice.
+/// Registers and authorizes the agent activity in both its versions, `centurion.agent@1` (ADR-0085) and
+/// `centurion.agent@2` (ADR-0106): Lua activities over the one `agent.run` capability, which a runtime opened with
+/// `runtime_options` serves. Version 2's code adds `contract = 2` to its input. Each call passes `unclear = "fail"`, so
+/// an unclear once call fails with `effect_outcome_unknown` and never launches twice.
 /// @param registry The registry to add it to.
 /// @return Success, or the registration's or authorization's error.
 export [[nodiscard]] auto add_agent_activity(engine::extension::registry& registry)

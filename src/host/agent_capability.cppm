@@ -10,9 +10,10 @@ import centurion.host.agent_run;
 
 namespace centurion::host::agent_capability {
 
-/// Builds the `agent.run` v1 capability. Its calls default to `once`, so a retry returns the recorded call and an
-/// unclear one is never launched again. A call blocks a worker of the capability's own small pool until the headless
-/// Claude Code call ends, so the engine's Lua executor is never blocked.
+/// Builds the `agent.run` capability, contract version 2: it serves `centurion.agent@1` and `centurion.agent@2`, telling
+/// them apart by the `contract` key the version 2 activity adds (ADR-0106 section 1). Its calls default to `once`, so a retry
+/// returns the recorded call and an unclear one is never launched again. A call blocks a worker of the capability's own small
+/// pool until the headless Claude Code call ends, so the engine's Lua executor is never blocked.
 /// @param settings Host settings for the runner: the `claude` path and the worktrees and evidence roots.
 /// @return The capability.
 export [[nodiscard]] auto make(agent_run::options settings = {}) -> std::shared_ptr<engine::capability::capability>;

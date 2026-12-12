@@ -17,6 +17,18 @@ constexpr auto result_schema =
 constexpr auto limits_schema =
     R"({"type":"object","required":["repository","vendors","models","efforts","tools","max_budget_usd","max_deadline_ms"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096},"vendors":{"type":"array","minItems":1,"maxItems":1,"uniqueItems":true,"items":{"enum":["claude"]}},"models":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"efforts":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000}}})";
 
+// Version 2 (ADR-0106 sections 2 to 4, ADR-0107 sections 2 and 6). Version 1's three schemas above never change.
+constexpr auto input_schema_v2 =
+    R"({"type":"object","required":["vendor","prompt","model","effort","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex"]},"prompt":{"type":"string","minLength":1,"maxLength":65536},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"schema":{"type":"object"},"system":{"type":"string","minLength":1,"maxLength":16384},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"boolean"}}})";
+constexpr auto result_schema_v2 =
+    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
+constexpr auto limits_schema_v2 =
+    R"({"type":"object","required":["repository","vendors","models","efforts","tools","max_deadline_ms"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096},"vendors":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"enum":["claude","codex"]}},"models":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"codex":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}}}},"efforts":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}},"codex":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}}}},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"object","required":["prefixes"],"additionalProperties":false,"properties":{"prefixes":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","pattern":"^[A-Za-z0-9._/=:@+-]{1,128}$"}}},"max_command_ms":{"type":"integer","minimum":1000,"maximum":1500000}}},"codex":{"type":"object","required":["any_in_sandbox"],"additionalProperties":false,"properties":{"any_in_sandbox":{"const":true}}}}},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1,"maximum":1000000000}}}}})";
+
+constexpr std::array<std::string_view, 2>  known_vendors{"claude", "codex"};
+constexpr std::array<std::string_view, 11> strict_keywords{
+    "type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf", "description", "$defs", "$ref"};
+
 constexpr std::array<std::string_view, 5> efforts{"low", "medium", "high", "xhigh", "max"};
 constexpr std::array<std::string_view, 5> known_tools{"Read", "Grep", "Glob", "Edit", "Write"};
 constexpr std::array<std::string_view, 3> default_tools{"Read", "Grep", "Glob"};
@@ -164,6 +176,44 @@ auto result_schema_sha256() -> std::string {
 auto limits_schema_sha256() -> std::string {
   return digest(limits_schema);
 }
+auto input_schema_v2_json() -> std::string_view {
+  return input_schema_v2;
+}
+auto result_schema_v2_json() -> std::string_view {
+  return result_schema_v2;
+}
+auto limits_schema_v2_json() -> std::string_view {
+  return limits_schema_v2;
+}
+auto input_schema_v2_sha256() -> std::string {
+  return digest(input_schema_v2);
+}
+auto result_schema_v2_sha256() -> std::string {
+  return digest(result_schema_v2);
+}
+auto limits_schema_v2_sha256() -> std::string {
+  return digest(limits_schema_v2);
+}
+
+auto capability_input_schema_json() -> std::string {
+  // Version 2's input as the capability sees it: the activity's code has added `contract` 2.
+  auto v2 = std::string{input_schema_v2};
+  v2.replace(v2.find(R"("required":[)") + 12, 0, R"("contract",)");
+  v2.replace(v2.find(R"("properties":{)") + 14, 0, R"("contract":{"const":2},)");
+  return std::format(R"({{"anyOf":[{},{}]}})", input_schema, v2);
+}
+auto capability_result_schema_json() -> std::string {
+  return std::format(R"({{"anyOf":[{},{}]}})", result_schema, result_schema_v2);
+}
+auto capability_limits_schema_json() -> std::string {
+  return std::format(R"({{"anyOf":[{},{}]}})", limits_schema, limits_schema_v2);
+}
+
+auto for_vendor(vendor_lists const& lists, std::string_view vendor) -> std::vector<std::string> const& {
+  static auto const none = std::vector<std::string>{};
+  auto const        it   = std::ranges::find(lists, vendor, &vendor_lists::value_type::first);
+  return it == lists.end() ? none : it->second;
+}
 
 auto repository_path(std::string_view text) -> std::expected<std::string, std::string> {
   if (text.empty() || text.size() > max_repository_len ||
@@ -179,17 +229,14 @@ auto repository_path(std::string_view text) -> std::expected<std::string, std::s
   return std::string{text};
 }
 
-auto validate_limits(std::string_view limits_json) -> std::expected<limits, std::string> {
+/// @endcond
+
+namespace {
+
+// Version 1's limits, exactly as version 1 checks them, normalized to version 2's shape (ADR-0106 section 1).
+auto limits_v1(json::value root) -> std::expected<limits, std::string> {
   constexpr auto keys =
       std::array<std::string_view, 7>{"repository", "vendors", "models", "efforts", "tools", "max_budget_usd", "max_deadline_ms"};
-  if (limits_json.empty() || limits_json.size() > max_input_bytes) {
-    return fixed("limits are empty or too large");
-  }
-  auto const document = session_stdout::strict_object(limits_json);
-  if (!document) {
-    return fixed("limits are not one JSON object with unique keys");
-  }
-  auto const root = document->root();
   if (!closed(root, keys) || std::ranges::any_of(keys, [&](std::string_view key) { return !root.at_key(key); })) {
     return fixed("limits must have exactly repository, vendors, models, efforts, tools, max_budget_usd and max_deadline_ms");
   }
@@ -214,12 +261,12 @@ auto validate_limits(std::string_view limits_json) -> std::expected<limits, std:
   if (!models) {
     return fixed("models must be 1 to 16 unique model names");
   }
-  granted.models_ = std::move(*models);
+  granted.models_.emplace_back("claude", std::move(*models));
   auto levels = string_set(*root.at_key("efforts"), efforts.size(), [](std::string_view text) { return among(efforts, text); });
   if (!levels) {
     return fixed("efforts must be unique levels from low, medium, high, xhigh and max");
   }
-  granted.efforts_ = std::move(*levels);
+  granted.efforts_.emplace_back("claude", std::move(*levels));
   auto tools =
       string_set(*root.at_key("tools"), known_tools.size(), [](std::string_view text) { return among(known_tools, text); });
   if (!tools) {
@@ -237,7 +284,191 @@ auto validate_limits(std::string_view limits_json) -> std::expected<limits, std:
     return fixed("max_deadline_ms must be from 1000 to 1500000");
   }
   granted.max_deadline_ms_ = *deadline;
+  granted.shape_           = 1;
   return granted;
+}
+
+[[nodiscard]] auto prefix_token_valid(std::string_view token) -> bool {
+  return !token.empty() && token.size() <= max_prefix_token_chars && std::ranges::all_of(token, [](char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ||
+           ch == '/' || ch == '=' || ch == ':' || ch == '@' || ch == '+' || ch == '-';
+  });
+}
+
+// An object keyed by exactly the granted vendors, each value a list that `read` accepts.
+template <typename Read>
+[[nodiscard]] auto keyed_by_vendor(json::value value, std::vector<std::string> const& vendors, Read read)
+    -> std::optional<vendor_lists> {
+  auto const object = value.get_object();
+  if (!object || object->size() != vendors.size()) {
+    return std::nullopt;
+  }
+  auto out = vendor_lists{};
+  for (auto const& vendor : vendors) {
+    auto list = value.at_key(vendor).transform(read);
+    if (!list || !*list) {
+      return std::nullopt;
+    }
+    out.emplace_back(vendor, std::move(**list));
+  }
+  return out;
+}
+
+[[nodiscard]] auto claude_commands_of(json::value value) -> std::expected<claude_commands, std::string> {
+  constexpr auto keys     = std::array<std::string_view, 2>{"prefixes", "max_command_ms"};
+  auto const     bad      = "commands.claude must be {prefixes, max_command_ms}: 1 to 32 prefixes of 1 to 8 tokens of "
+                            "[A-Za-z0-9._/=:@+-], and a timeout from 1000 to 1500000";
+  auto const     prefixes = value.at_key("prefixes").and_then([](json::value v) { return v.get_array(); });
+  if (!closed(value, keys) || !prefixes || prefixes->size() == 0 || prefixes->size() > max_command_prefixes) {
+    return fixed(bad);
+  }
+  auto out = claude_commands{};
+  for (auto const prefix : *prefixes) {
+    auto const tokens = prefix.get_array();
+    if (!tokens || tokens->size() == 0 || tokens->size() > max_prefix_tokens) {
+      return fixed(bad);
+    }
+    auto& argv = out.prefixes_.emplace_back();
+    for (auto const token : *tokens) {
+      auto const text = token.get<std::string_view>();
+      if (!text || !prefix_token_valid(*text)) {
+        return fixed(bad);
+      }
+      argv.emplace_back(*text);
+    }
+  }
+  if (auto const timeout = value.at_key("max_command_ms")) {
+    auto const ms = integer(*timeout);
+    if (!ms || *ms < min_command_ms || *ms > max_command_ms) {
+      return fixed(bad);
+    }
+    out.max_command_ms_ = *ms;
+  }
+  return out;
+}
+
+// Version 2's limits (ADR-0106 section 4, ADR-0107 section 2).
+auto limits_v2(json::value root) -> std::expected<limits, std::string> {
+  constexpr auto keys = std::array<std::string_view, 9>{"repository",     "vendors",         "models",   "efforts",       "tools",
+                                                        "max_budget_usd", "max_deadline_ms", "commands", "max_run_tokens"};
+  constexpr auto required =
+      std::array<std::string_view, 6>{"repository", "vendors", "models", "efforts", "tools", "max_deadline_ms"};
+  if (!closed(root, keys) || std::ranges::any_of(required, [&](std::string_view key) { return !root.at_key(key); })) {
+    return fixed("limits must have repository, vendors, models, efforts, tools and max_deadline_ms, and may have "
+                 "max_budget_usd, commands and max_run_tokens");
+  }
+  auto       granted    = limits{};
+  auto const repository = member<std::string_view>(root, "repository");
+  if (!repository) {
+    return fixed("repository must be a path string");
+  }
+  auto path = repository_path(*repository);
+  if (!path) {
+    return std::unexpected{std::move(path.error())};
+  }
+  granted.repository_ = std::move(*path);
+
+  auto vendors =
+      string_set(*root.at_key("vendors"), known_vendors.size(), [](std::string_view text) { return among(known_vendors, text); });
+  if (!vendors) {
+    return fixed("vendors must be 1 or 2 unique vendors from claude and codex");
+  }
+  granted.vendors_  = std::move(*vendors);
+  auto const claude = contains(granted.vendors_, "claude");
+  auto const codex  = contains(granted.vendors_, "codex");
+
+  auto models = keyed_by_vendor(*root.at_key("models"), granted.vendors_,
+                                [](json::value v) { return string_set(v, max_models, model_valid); });
+  if (!models) {
+    return fixed("models must be an object keyed by exactly the granted vendors, each 1 to 16 unique model names");
+  }
+  granted.models_ = std::move(*models);
+  auto levels     = keyed_by_vendor(*root.at_key("efforts"), granted.vendors_, [](json::value v) {
+    return string_set(v, efforts.size(), [](std::string_view text) { return among(efforts, text); });
+  });
+  if (!levels) {
+    return fixed("efforts must be an object keyed by exactly the granted vendors, each unique levels from low, medium, "
+                 "high, xhigh and max");
+  }
+  granted.efforts_ = std::move(*levels);
+  auto tools =
+      string_set(*root.at_key("tools"), known_tools.size(), [](std::string_view text) { return among(known_tools, text); });
+  if (!tools) {
+    return fixed("tools must be unique tools from Read, Grep, Glob, Edit and Write");
+  }
+  granted.tools_ = std::move(*tools);
+
+  auto const budget_value = root.at_key("max_budget_usd");
+  if (claude != budget_value.has_value()) {
+    return fixed("max_budget_usd is required when claude is granted and refused when it is not");
+  }
+  if (budget_value) {
+    auto const budget = number(*budget_value);
+    if (!budget || !(*budget > 0.0) || *budget > max_budget_usd) {
+      return fixed("max_budget_usd must be above 0 and at most 20");
+    }
+    granted.max_budget_usd_ = *budget;
+  }
+  auto const deadline = integer(*root.at_key("max_deadline_ms"));
+  if (!deadline || *deadline < min_deadline_ms || *deadline > max_deadline_ms) {
+    return fixed("max_deadline_ms must be from 1000 to 1500000");
+  }
+  granted.max_deadline_ms_ = *deadline;
+
+  if (auto const commands = root.at_key("commands")) {
+    constexpr auto vendor_keys = std::array<std::string_view, 2>{"claude", "codex"};
+    auto const     object      = commands->get_object();
+    if (!object || object->size() == 0 || !closed(*commands, vendor_keys)) {
+      return fixed("commands must be an object keyed by claude or codex");
+    }
+    for (auto const entry : *object) {
+      if (!contains(granted.vendors_, entry.key_)) {
+        return fixed("commands names a vendor that is not granted");
+      }
+    }
+    if (auto const entry = commands->at_key("claude")) {
+      auto read = claude_commands_of(*entry);
+      if (!read) {
+        return std::unexpected{std::move(read.error())};
+      }
+      granted.claude_commands_ = std::move(*read);
+    }
+    if (auto const entry = commands->at_key("codex")) {
+      constexpr auto codex_keys = std::array<std::string_view, 1>{"any_in_sandbox"};
+      if (!closed(*entry, codex_keys) || member<bool>(*entry, "any_in_sandbox") != true) {
+        return fixed("commands.codex must be {\"any_in_sandbox\":true}");
+      }
+      granted.codex_commands_ = true;
+    }
+  }
+  if (auto const ceiling = root.at_key("max_run_tokens")) {
+    constexpr auto ceiling_keys = std::array<std::string_view, 1>{"codex"};
+    auto const     tokens       = ceiling->at_key("codex").transform([](json::value v) { return integer(v); });
+    if (!codex || !closed(*ceiling, ceiling_keys) || !tokens || !*tokens || **tokens == 0 || **tokens > max_run_tokens) {
+      return fixed("max_run_tokens must be {\"codex\": 1 to 1000000000}, with codex granted");
+    }
+    granted.codex_max_run_tokens_ = **tokens;
+  }
+  granted.shape_ = 2;
+  return granted;
+}
+
+} // namespace
+
+/// @cond implementation
+auto validate_limits(std::string_view limits_json) -> std::expected<limits, std::string> {
+  if (limits_json.empty() || limits_json.size() > max_input_bytes) {
+    return fixed("limits are empty or too large");
+  }
+  auto const document = session_stdout::strict_object(limits_json);
+  if (!document) {
+    return fixed("limits are not one JSON object with unique keys");
+  }
+  // Version 2 keys models (and efforts) by vendor; any other `models` is version 1's, checked by version 1's rules, so a
+  // flat list with codex, or with a version 2 key, is refused.
+  auto const root   = document->root();
+  auto const models = root.at_key("models");
+  return models && models->type() == json::value_type::object ? limits_v2(root) : limits_v1(root);
 }
 
 auto verify_repository(std::filesystem::path const& repository) -> std::expected<void, std::string> {
@@ -252,21 +483,14 @@ auto verify_repository(std::filesystem::path const& repository) -> std::expected
   return {};
 }
 
-auto validate_input(std::string_view input_json, limits const& granted) -> std::expected<input, std::string> {
+/// @endcond
+
+namespace {
+
+// Version 1's input rules, unchanged, against the normalized limits: only Claude's models and efforts count.
+auto input_v1(json::value root, limits const& granted) -> std::expected<input, std::string> {
   constexpr auto keys = std::array<std::string_view, 9>{"vendor", "prompt", "model",          "effort",     "tools",
                                                         "schema", "system", "max_budget_usd", "deadline_ms"};
-  if (input_json.empty() || input_json.size() > 8 * max_input_bytes) {
-    return fixed("input is empty or too large");
-  }
-  auto const document = session_stdout::strict_object(input_json);
-  if (!document) {
-    return fixed("input is not one JSON object with unique keys");
-  }
-  auto const root     = document->root();
-  auto const minified = json::minify(root);
-  if (!minified || minified->size() > max_input_bytes) {
-    return fixed("input is over 131072 bytes");
-  }
   if (!closed(root, keys)) {
     return fixed("input has an unknown field");
   }
@@ -288,7 +512,7 @@ auto validate_input(std::string_view input_json, limits const& granted) -> std::
   if (!model || !model_valid(*model)) {
     return fixed("model must be a model name of at most 64 characters");
   }
-  if (!contains(granted.models_, *model)) {
+  if (!contains(for_vendor(granted.models_, "claude"), *model)) {
     return fixed("model is not granted");
   }
   call.model_ = *model;
@@ -297,7 +521,7 @@ auto validate_input(std::string_view input_json, limits const& granted) -> std::
   if (!effort || !among(efforts, *effort)) {
     return fixed("effort must be low, medium, high, xhigh or max");
   }
-  if (!contains(granted.efforts_, *effort)) {
+  if (!contains(for_vendor(granted.efforts_, "claude"), *effort)) {
     return fixed("effort is not granted");
   }
   call.effort_ = *effort;
@@ -335,7 +559,7 @@ auto validate_input(std::string_view input_json, limits const& granted) -> std::
 
   auto const budget_value = root.at_key("max_budget_usd");
   auto const budget       = budget_value ? number(*budget_value) : std::nullopt;
-  if (!budget || !(*budget > 0.0) || *budget > granted.max_budget_usd_) {
+  if (!budget || !(*budget > 0.0) || !granted.max_budget_usd_ || *budget > *granted.max_budget_usd_) {
     return fixed("max_budget_usd must be above 0 and within the grant");
   }
   call.max_budget_usd_ = *budget;
@@ -347,6 +571,277 @@ auto validate_input(std::string_view input_json, limits const& granted) -> std::
   }
   call.deadline_ms_ = *deadline;
   return call;
+}
+
+// RFC 6901: `~` is `~0` and `/` is `~1`.
+[[nodiscard]] auto pointer_step(std::string_view base, std::string_view token) -> std::string {
+  auto out = std::string{base};
+  out += '/';
+  for (auto const ch : token) {
+    if (ch == '~') {
+      out += "~0";
+    } else if (ch == '/') {
+      out += "~1";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+[[nodiscard]] auto names_object(json::value node) -> bool {
+  auto const type = node.at_key("type");
+  if (!type) {
+    return node.at_key("properties").has_value();
+  }
+  if (type->get<std::string_view>() == std::string_view{"object"}) {
+    return true;
+  }
+  auto const many = type->get_array();
+  if (!many) {
+    return false;
+  }
+  for (auto const each : *many) {
+    if (each.get<std::string_view>() == std::string_view{"object"}) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The first violation of the strict subset under @p node, whose pointer is @p at.
+auto strict_violation(json::value node, std::string const& at, bool root) -> std::optional<std::string> {
+  auto const object = node.get_object();
+  if (!object) {
+    return at;
+  }
+  for (auto const entry : *object) {
+    if (!among(strict_keywords, entry.key_)) {
+      return pointer_step(at, entry.key_);
+    }
+  }
+  auto const is_object = names_object(node);
+  if (root && (!is_object || node.at_key("type").and_then([](json::value v) { return v.get<std::string_view>(); }) !=
+                                 std::string_view{"object"})) {
+    return pointer_step(at, "type");
+  }
+  if (is_object) {
+    auto const properties = node.at_key("properties");
+    auto const fields     = properties.and_then([](json::value v) { return v.get_object(); });
+    if (properties && !fields) {
+      return pointer_step(at, "properties");
+    }
+    if (node.at_key("additionalProperties").and_then([](json::value v) { return v.get<bool>(); }) != false) {
+      return pointer_step(at, "additionalProperties");
+    }
+    auto const required = node.at_key("required").and_then([](json::value v) { return v.get_array(); });
+    auto       listed   = std::vector<std::string_view>{};
+    if (required) {
+      for (auto const name : *required) {
+        auto const text = name.get<std::string_view>();
+        if (!text) {
+          return pointer_step(at, "required");
+        }
+        listed.push_back(*text);
+      }
+    } else if (node.at_key("required")) {
+      return pointer_step(at, "required");
+    }
+    if (fields) {
+      for (auto const field : *fields) {
+        if (std::ranges::find(listed, field.key_) == listed.end()) {
+          return pointer_step(at, "required");
+        }
+      }
+      auto const base = pointer_step(at, "properties");
+      for (auto const field : *fields) {
+        if (auto found = strict_violation(field.value_, pointer_step(base, field.key_), false)) {
+          return found;
+        }
+      }
+    }
+  }
+  if (auto const items = node.at_key("items")) {
+    if (auto found = strict_violation(*items, pointer_step(at, "items"), false)) {
+      return found;
+    }
+  }
+  if (auto const any = node.at_key("anyOf")) {
+    auto const branches = any->get_array();
+    if (!branches || branches->size() == 0) {
+      return pointer_step(at, "anyOf");
+    }
+    auto const base  = pointer_step(at, "anyOf");
+    auto       index = std::size_t{0};
+    for (auto const branch : *branches) {
+      if (auto found = strict_violation(branch, pointer_step(base, std::to_string(index++)), false)) {
+        return found;
+      }
+    }
+  }
+  if (auto const defs = node.at_key("$defs")) {
+    auto const entries = defs->get_object();
+    if (!entries) {
+      return pointer_step(at, "$defs");
+    }
+    auto const base = pointer_step(at, "$defs");
+    for (auto const entry : *entries) {
+      if (auto found = strict_violation(entry.value_, pointer_step(base, entry.key_), false)) {
+        return found;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// Version 2's input rules (ADR-0106 section 2, ADR-0107 section 3).
+auto input_v2(json::value root, limits const& granted) -> std::expected<input, std::string> {
+  constexpr auto keys =
+      std::array<std::string_view, 11>{"contract", "vendor", "prompt",         "model",       "effort",  "tools",
+                                       "schema",   "system", "max_budget_usd", "deadline_ms", "commands"};
+  if (!closed(root, keys)) {
+    return fixed("input has an unknown field");
+  }
+  auto call      = input{};
+  call.contract_ = 2;
+
+  auto const vendor = member<std::string_view>(root, "vendor");
+  if (!vendor || !among(known_vendors, *vendor) || !contains(granted.vendors_, *vendor)) {
+    return fixed("vendor must be claude or codex and granted");
+  }
+  call.vendor_      = *vendor;
+  auto const codex  = call.vendor_ == "codex";
+  auto const prompt = member<std::string_view>(root, "prompt");
+  if (!prompt || !text_valid(*prompt, max_prompt_bytes)) {
+    return fixed("prompt must be 1 to 65536 bytes of UTF-8 without NUL");
+  }
+  call.prompt_ = *prompt;
+
+  auto const model = member<std::string_view>(root, "model");
+  if (!model || !model_valid(*model)) {
+    return fixed("model must be a model name of at most 64 characters");
+  }
+  if (!contains(for_vendor(granted.models_, call.vendor_), *model)) {
+    return fixed("model is not granted for the vendor");
+  }
+  call.model_ = *model;
+
+  auto const effort = member<std::string_view>(root, "effort");
+  if (!effort || !among(efforts, *effort)) {
+    return fixed("effort must be low, medium, high, xhigh or max");
+  }
+  if (!contains(for_vendor(granted.efforts_, call.vendor_), *effort)) {
+    return fixed("effort is not granted for the vendor");
+  }
+  call.effort_ = *effort;
+
+  if (auto const tools = root.at_key("tools")) {
+    auto selected = string_set(*tools, known_tools.size(), [](std::string_view text) { return among(known_tools, text); });
+    if (!selected) {
+      return fixed("tools must be 1 to 5 unique tools from Read, Grep, Glob, Edit and Write");
+    }
+    call.tools_ = std::move(*selected);
+  } else {
+    call.tools_.assign(default_tools.begin(), default_tools.end());
+  }
+  if (!std::ranges::all_of(call.tools_, [&](std::string const& tool) { return contains(granted.tools_, tool); })) {
+    return fixed("a tool is not granted");
+  }
+
+  if (auto const commands = root.at_key("commands")) {
+    auto const flag = commands->get<bool>();
+    if (!flag) {
+      return fixed("commands must be a boolean");
+    }
+    call.commands_ = *flag;
+  }
+  auto const vendor_commands = codex ? granted.codex_commands_ : granted.claude_commands_.has_value();
+  if (call.commands_ && !vendor_commands) {
+    return fixed("commands are not granted for the vendor");
+  }
+  // Codex writes only in its workspace-write sandbox, where it can run any command (ADR-0107 section 3).
+  if (codex && !granted.codex_commands_ &&
+      std::ranges::any_of(call.tools_, [](std::string const& tool) { return tool == "Edit" || tool == "Write"; })) {
+    return fixed("Edit or Write on codex needs the grant's commands.codex");
+  }
+
+  if (auto const schema = root.at_key("schema")) {
+    if (schema->type() != json::value_type::object) {
+      return fixed("schema must be a JSON object");
+    }
+    auto text = json::minify(*schema);
+    if (!text || text->size() > max_schema_bytes) {
+      return fixed("schema is over 16384 bytes");
+    }
+    if (codex) {
+      if (auto const pointer = strict_violation(*schema, std::string{}, true)) {
+        return fixed("schema_not_strict:" + *pointer);
+      }
+    }
+    call.schema_ = std::move(*text);
+  }
+  if (auto const system = root.at_key("system")) {
+    auto const text = system->get<std::string_view>();
+    if (!text || !text_valid(*text, max_system_bytes)) {
+      return fixed("system must be 1 to 16384 bytes of UTF-8 without NUL");
+    }
+    call.system_ = std::string{*text};
+  }
+
+  auto const budget_value = root.at_key("max_budget_usd");
+  if (codex) {
+    if (budget_value) {
+      return fixed("max_budget_usd is refused for codex, which has no budget");
+    }
+  } else {
+    auto const budget = budget_value ? number(*budget_value) : std::nullopt;
+    if (!budget || !(*budget > 0.0) || !granted.max_budget_usd_ || *budget > *granted.max_budget_usd_) {
+      return fixed("max_budget_usd must be above 0 and within the grant");
+    }
+    call.max_budget_usd_ = *budget;
+  }
+
+  auto const deadline_value = root.at_key("deadline_ms");
+  auto const deadline       = deadline_value ? integer(*deadline_value) : std::nullopt;
+  if (!deadline || *deadline < min_deadline_ms || *deadline > granted.max_deadline_ms_) {
+    return fixed("deadline_ms must be an integer from 1000 to the grant's max_deadline_ms");
+  }
+  call.deadline_ms_ = *deadline;
+  return call;
+}
+
+} // namespace
+
+/// @cond implementation
+auto strict_schema_violation(std::string_view schema_json) -> std::optional<std::string> {
+  auto const document = session_stdout::strict_object(schema_json);
+  if (!document) {
+    return std::string{};
+  }
+  return strict_violation(document->root(), std::string{}, true);
+}
+
+auto validate_input(std::string_view input_json, limits const& granted) -> std::expected<input, std::string> {
+  if (input_json.empty() || input_json.size() > 8 * max_input_bytes) {
+    return fixed("input is empty or too large");
+  }
+  auto const document = session_stdout::strict_object(input_json);
+  if (!document) {
+    return fixed("input is not one JSON object with unique keys");
+  }
+  auto const root     = document->root();
+  auto const minified = json::minify(root);
+  if (!minified || minified->size() > max_input_bytes) {
+    return fixed("input is over 131072 bytes");
+  }
+  // Only the version 2 activity's code adds `contract`; version 1's closed input never has it (ADR-0106 section 1).
+  if (auto const contract = root.at_key("contract")) {
+    if (integer(*contract) != std::uint64_t{2}) {
+      return fixed("contract must be 2");
+    }
+    return input_v2(root, granted);
+  }
+  return input_v1(root, granted);
 }
 
 auto argv(std::string_view executable, input const& call) -> std::vector<std::string> {
@@ -439,6 +934,10 @@ auto name(launch_reason value) -> std::string_view {
     return "worktree_failed";
   case launch_reason::worktree_mismatch:
     return "worktree_mismatch";
+  case launch_reason::codex_not_found:
+    return "codex_not_found";
+  case launch_reason::codex_version:
+    return "codex_version";
   }
   return "worktree_failed";
 }
@@ -576,10 +1075,29 @@ auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> ex
 }
 
 auto to_json(result value) -> std::expected<std::string, std::string> {
+  auto const v2 = value.contract_ == 2;
+  if (v2) {
+    // Bound what a runner reported (ADR-0107 section 6): 64 commands, each at most 512 bytes cut on a character boundary.
+    if (value.commands_.size() > max_commands) {
+      value.commands_.resize(max_commands);
+      value.commands_truncated_ = true;
+    }
+    for (auto& entry : value.commands_) {
+      if (entry.command_.size() > max_command_bytes) {
+        auto cut = max_command_bytes;
+        while (cut > 0 && (static_cast<unsigned char>(entry.command_[cut]) & 0xC0U) == 0x80U) {
+          --cut;
+        }
+        entry.command_.resize(cut);
+      }
+    }
+  }
+  auto const vendor = v2 ? std::string_view{value.vendor_} : std::string_view{"claude"};
+  auto const label  = !v2 ? implementation : vendor == "codex" ? codex_implementation : claude_implementation_v2;
   for (auto attempt = 0; attempt < 2; ++attempt) {
     auto w = json::writer{};
     w.begin_object().key("outcome").value(name(value.outcome_));
-    w.key("vendor").value("claude").key("implementation").value(implementation);
+    w.key("vendor").value(vendor).key("implementation").value(label);
     if (value.workspace_) {
       w.key("workspace").begin_object().key("path").value(value.workspace_->path_);
       w.key("base_commit").value(value.workspace_->base_commit_).end_object();
@@ -636,6 +1154,22 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
     }
     if (value.recording_) {
       w.key("recording").value(value.recording_->path_).key("recording_sha256").value(value.recording_->sha256_);
+    }
+    if (v2) {
+      w.key("commands").begin_array();
+      for (auto const& entry : value.commands_) {
+        w.begin_object().key("command").value(entry.command_).key("exit_code");
+        if (entry.exit_code_) {
+          w.value(*entry.exit_code_);
+        } else {
+          w.null();
+        }
+        w.key("status").value(entry.status_).end_object();
+      }
+      w.end_array().key("commands_truncated").value(value.commands_truncated_);
+      if (value.stream_) {
+        w.key("stream").value(value.stream_->path_).key("stream_sha256").value(value.stream_->sha256_);
+      }
     }
     auto text = w.end_object().finish();
     if (!text) {
