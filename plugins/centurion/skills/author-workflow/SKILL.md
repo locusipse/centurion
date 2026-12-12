@@ -49,9 +49,11 @@ says, and check the candidate with the fake `claude`, never a real one. The
 [`library/agent-call`](library/agent-call/bundle.json), beside the workflow.
 A Claude Code workflow script (JavaScript) becomes a bundle with the translator,
 [`translate/js2lua.py`](translate/js2lua.py); its [translation reference](references/translation.md)
-lists what translates, what must be ported by hand and what changes meaning (ADR-0090). Review the translator's
-`meaning_changes` with the grant before you install the bundle, and never give `Edit` or `Write` to a call that
-reads another agent's output.
+lists what translates, what must be ported by hand and what changes meaning (ADR-0090). A call runs on Codex
+through a literal `vendor: "codex"` option or `--default-vendor codex`, and `Bash` becomes commands under the grant
+only with `--command-prefix` (ADR-0106 section 8, ADR-0107). Review the translator's `meaning_changes` with the
+grant before you install the bundle, and never give `Edit`, `Write` or commands to a call that reads another agent's
+output.
 
 Checklist for agent calls in a bundle:
 

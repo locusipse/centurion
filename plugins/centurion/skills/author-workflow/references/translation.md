@@ -11,7 +11,8 @@ The bundle uses the [workflow library](lua.md#the-workflow-library) (ADR-0088), 
 ```sh
 python3 plugins/centurion/skills/author-workflow/translate/js2lua.py SCRIPT.js \
   --out DIR --repository /abs/path/to/repository [--name NAME] [--version N] \
-  [--default-model MODEL] [--default-effort EFFORT] [--strict] [--json]
+  [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex] \
+  [--command-prefix "make test" ...] [--strict] [--json]
 ```
 
 - `--repository` is required when the script calls `agent` or `parallel`: the grant names it, and it must be a
@@ -22,6 +23,11 @@ python3 plugins/centurion/skills/author-workflow/translate/js2lua.py SCRIPT.js \
 - `--default-model M` and `--default-effort E` give a call that names no `model` or `effort` that value (see
   [Model and effort](#model-and-effort)). `E` is one of `low`, `medium`, `high`, `xhigh`, `max`; `M` is 1 to 64
   characters of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. An invalid value exits 1.
+- `--default-vendor V` gives a call that names no `vendor` the vendor `V`, `claude` or `codex`; without it the
+  vendor is `claude` (see [Vendor](#vendor)). Any other value exits 1.
+- `--command-prefix "make test"`, repeatable, lets a call whose `tools` hold `Bash` run commands under the grant
+  (see [Commands](#commands)). Each value is 1 to 8 words, each 1 to 128 characters of `A-Z`, `a-z`, `0-9` and
+  `._/=:@+-`, and at most 32 values are given; anything else (a shell metacharacter, a glob, quoting) exits 1.
 - `--strict` makes every [meaning change](#what-changes-meaning) block the bundle, like an unsupported construct.
 - `--json` prints the report as JSON: `unsupported`, `meaning_changes`, the call counts and the bundle path.
 
@@ -43,7 +49,8 @@ centurion --database DB bundle install DIR
 centurion --database DB run start NAME@1 --input '{"repos":["a"]}' --wait --local
 ```
 
-Check with the fake `claude` only (`CENTURION_CLAUDE` set to `src/host/testdata/fake-claude`), as the
+Check with the fake `claude` only (`CENTURION_CLAUDE` set to `src/host/testdata/fake-claude`), and for a bundle
+with Codex calls the fake `codex` too (`CENTURION_CODEX` set to `src/host/testdata/fake-codex`), as the
 [validation reference](validation.md) says. A live call is the operator's decision.
 
 ## What translates
@@ -54,7 +61,7 @@ Check with the fake `claude` only (`CENTURION_CLAUDE` set to `src/host/testdata/
 | `const`, `let`, `var`, object destructuring of a name (`const { a } = args`) | `local` declarations |
 | `function f(...)`, `async function`, arrows, function expressions | Lua functions; `await` is dropped (`agent()` is synchronous in a bundle) |
 | `args.x` | the input's field `x` (`args` is the decoded input) |
-| `agent(prompt, opts)`, `await agent(...)` | `wf.agent(prompt, opts)`; `opts` keys are `model`, `effort`, `tools`, `system`, `schema`, `max_budget_usd`, `deadline_ms`, and `label` and `phase` (logged, not sent) |
+| `agent(prompt, opts)`, `await agent(...)` | `wf.agent(prompt, opts)`; `opts` keys are `vendor` (a Centurion extension, see [Vendor](#vendor)), `model`, `effort`, `tools`, `system`, `schema`, `max_budget_usd`, `deadline_ms`, and `label` and `phase` (logged, not sent) |
 | `parallel(xs.map(x => () => agent(...)))`, `parallel([() => agent(...), ...])` | `js_parallel` over `wf.parallel`; each item returns its prompt and options |
 | `agent(...).then(r => expr)` as a parallel item | the item's post-processing; it runs on every slot, nil included, as `.then` runs on a null result |
 | `phase(title)`, `log(msg)` | `wf.phase`, `wf.log` |
@@ -73,9 +80,27 @@ Check with the fake `claude` only (`CENTURION_CLAUDE` set to `src/host/testdata/
 | `typeof x`, `Array.isArray(x)` | `js_typeof`, `type(x) == "table"` |
 | `.length`, `.map`, `.filter` (also `.filter(Boolean)`), `.find`, `.some`, `.every`, `.forEach`, `.join`, `.concat`, `.includes`, `.push`, `.slice`, `.trim`, `.split`, `.startsWith`, `.endsWith`, `.toLowerCase`, `.toUpperCase` | prelude helpers, emitted only when used |
 
-Literal options set the grant: each call's `model`, `effort`, `tools` and `max_budget_usd`/`deadline_ms` are
-the grant's limits, together with the library defaults for the budget and the deadline of a call that omits them.
-The grant always lists `tools`; a call that names none gets the read-only set `Read`, `Grep`, `Glob`.
+Literal options set the grant, which is `agent.run`'s version 2 limits
+([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md) section 4):
+`vendors` lists each vendor the calls use; `models` and `efforts` are keyed by vendor and hold each call's
+`model` and `effort` under its vendor; `max_budget_usd` is the largest budget of a Claude call (the library
+default for one that names none) and is left out when no call runs on Claude; `max_deadline_ms` is the largest
+`deadline_ms`, with the library default for a call that omits it. The grant always lists `tools`, for both vendors;
+a call that names none gets the read-only set `Read`, `Grep`, `Glob`. `commands` is written only when a call
+needs it (see [Commands](#commands)):
+
+```json
+{
+  "repository": "/abs/repo",
+  "vendors": ["claude", "codex"],
+  "models": { "claude": ["haiku"], "codex": ["gpt-6.2-astra"] },
+  "efforts": { "claude": ["low"], "codex": ["high"] },
+  "max_budget_usd": 0.5,
+  "max_deadline_ms": 600000,
+  "tools": ["Edit", "Glob", "Grep", "Read", "Write"],
+  "commands": { "claude": { "prefixes": [["make", "test"]] } }
+}
+```
 
 ### JSON text, sets and sorting
 
@@ -140,11 +165,44 @@ change cost and quality. Name them in the script, or choose them for every such 
 value is written into the call itself and into the grant. A literal value that the host would refuse is
 `invalid_option_value:model` or `invalid_option_value:effort`.
 
+The operator's defaults apply to a call of either vendor: with `--default-vendor codex`, pass the Codex model with
+`--default-model`, since the library has no default Codex model.
+
+### Vendor
+
+Claude Code workflow scripts have no vendor option. The translator accepts one as a Centurion extension
+([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md) section 8): a literal `vendor: "codex"` or `vendor: "claude"` in a call's
+options is carried into the bundle. A vendor that is not a literal is `dynamic_option:vendor`, and any other
+literal is `invalid_option_value:vendor`. A call that names none runs on the vendor `--default-vendor` gives,
+written into the call, or on Claude without it.
+
+Every call that runs on Codex is the meaning change `vendor:codex`: the script would have run it on Claude Code,
+and the original cannot be run with that option on Claude Code to compare. Codex has no budget, so a Codex call that
+names `max_budget_usd` is `invalid_option_value:max_budget_usd`, and the grant's budget counts Claude's calls only.
+A Codex call that can `Edit` or `Write` runs in Codex's `workspace-write` sandbox, so the grant gets
+`commands.codex` (`{"any_in_sandbox": true}`): in that sandbox Codex can run any command that writes in the worktree
+([ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md) section 3).
+
 ### Tools
 
-A literal tool must be one of `Read`, `Grep`, `Glob`, `Edit`, `Write`. Any other, `Bash` first among them, is the
-unsupported construct `unsupported_tool:NAME`: the host would refuse the grant. A call with no `tools` gets the
-read-only set and is the meaning change `implicit_tools`.
+A literal tool must be one of `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` under `--command-prefix`. Any
+other, and `Bash` without `--command-prefix`, is the unsupported construct `unsupported_tool:NAME`: the host would
+refuse the grant. A call with no `tools` gets the read-only set and is the meaning change `implicit_tools`.
+
+### Commands
+
+`Bash` is not a tool the host grants. With `--command-prefix` it becomes commands under the grant
+([ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)): the call loses `Bash` from its `tools`, gains `commands = true`, and is the
+meaning change `commands_prefixes`. A call whose only tool was `Bash` gets the read-only set.
+
+- A Claude call runs the granted prefixes and the read-only commands Claude Code allows by itself; the grant gets
+  `commands.claude.prefixes`, one argv prefix per `--command-prefix` value (`"make test"` is `["make", "test"]`),
+  without repeats. A denied command is recorded in the call's `commands` and does not end the call.
+- A Codex call cannot be held to a list of commands: the prefixes do not bind it, and the grant gets
+  `commands.codex` (`{"any_in_sandbox": true}`), any command the `workspace-write` sandbox allows.
+- Every command of either vendor runs with the network off.
+
+Without `--command-prefix`, `Bash` stays `unsupported_tool:Bash`.
 
 ### Results
 
@@ -164,12 +222,14 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 
 | Name | The difference |
 |---|---|
-| `implicit_tools` | The call names no tools: Claude Code gives its agent every tool, the bundle `Read`, `Grep`, `Glob` |
+| `implicit_tools` | The call names no tools: Claude Code gives its agent every tool, the bundle `Read`, `Grep`, `Glob`. For a Codex call that still means a shell, in the read-only sandbox |
+| `vendor:codex` | The call runs on Codex, through its literal `vendor` option or `--default-vendor`; the script would have run it on Claude Code (see [Vendor](#vendor)) |
+| `commands_prefixes` | `Bash` became commands under `--command-prefix`: a Claude call runs only the granted prefixes and the read-only commands Claude Code allows by itself, a Codex call any command its sandbox allows, and neither reaches the network (see [Commands](#commands)) |
 | `default_model:M`, `default_effort:E` | `--default-model` or `--default-effort` stood in for a value the script left to the session |
-| `prompt_needs_shell` | A heuristic: the literal prompt text asks to run a command, a test, a build, `git` or `npm`, which a read-only file agent cannot do (ADR-0085 refuses `Bash`) |
+| `prompt_needs_shell` | A heuristic: the literal prompt text of a call without commands, of either vendor, asks to run a command, a test, a build, `git` or `npm`. A Claude call without commands has no shell; a Codex call can run read-only commands, but a test that writes build output fails in its read-only sandbox |
 | `path_outside_repository` | A heuristic: the literal prompt text names an absolute path, `~/` or `../` outside the grant's repository |
-| `untrusted_input_with_write` | A call that can `Edit` or `Write` has a prompt (or `system`) built from another agent's output, followed through names, templates, concatenation, loops, callbacks and `JSON.stringify` |
-| `parallel_write` | A call inside `parallel` can `Edit` or `Write`; every item shares the root run's one worktree |
+| `untrusted_input_with_write` | A call that can `Edit` or `Write`, or has commands, has a prompt (or `system`) built from another agent's output, followed through names, templates, concatenation, loops, callbacks and `JSON.stringify` |
+| `parallel_write` | A call inside `parallel` can `Edit` or `Write`, has commands, or runs on Codex with `workspace-write` (it can `Edit` or `Write`); every item shares the root run's one worktree, and two builds in one tree collide |
 | `unchecked_agent_result` | A result is read where the translator emits no nil check (see [Results](#results)) |
 | `try_fallback` | The `catch` of the [try fallback](#the-try-fallback) takes fewer failures than in Claude Code |
 | `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
@@ -193,8 +253,8 @@ to write the same thing:
 | `parallel_item_not_thunk`, `parallel_item_not_agent_call` | A thunk must return its call, and a user function that calls `agent()` cannot run inside one | write the call inline in the arrow |
 | `unsupported_option:agentType`, `unsupported_option:isolation` | The library cannot honour them | remove the option; the call runs the default agent |
 | `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
-| `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name | use `Read`, `Grep`, `Glob`, `Edit`, `Write`; a valid model, effort and name |
-| `dynamic_option:model` (and `effort`, `tools`, `max_budget_usd`, `deadline_ms`) | The grant must be closed and known at install | write the literal value |
+| `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name (`invalid_option_value:max_budget_usd` is a budget on a Codex call) | use `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` with `--command-prefix`; a valid vendor, model, effort and name; no budget for Codex |
+| `dynamic_option:model` (and `vendor`, `effort`, `tools`, `max_budget_usd`, `deadline_ms`) | The grant must be closed and known at install | write the literal value |
 | `null_property:KEY` | A `null` in an object is dropped from a Lua table, and the JSON would lose it | leave the key out, or give it a string or number |
 | `json_replacer`, `global_call:JSON.stringify` (no argument, or more than three) | Only `JSON.stringify(x)` and `JSON.stringify(x, null, indent)` translate | write the pieces out |
 | `new_expression` | Only `new Error(msg)` and `new Set(...)` are translated | build the value with the subset |
@@ -214,8 +274,10 @@ A script with any of these produces no bundle. Fix the script (or port the const
 
 - The engine's bounds are tree-wide (16 calls, 4 live, 30 minutes): count the calls the translator reports
   (`agent_calls`, `parallel_calls` in the JSON report) against them.
-- `parallel` items share the root run's worktree, so a translated `parallel` must use read-only tools
-  (`parallel_write` says when it does not).
+- `parallel` items share the root run's worktree, so a translated `parallel` must use read-only tools and no
+  commands (`parallel_write` says when it does not).
+- A bundle with Codex calls: whether to add `max_run_tokens` (`{"codex": N}`) to the grant by hand, since the
+  translator writes none ([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md) section 6).
 - A `js_map`, `filter`, or other helper over a `null` element follows the library's nil slots: check each one.
 - Identifiers that are Lua keywords or collide with the bundle (`end`, `wf`, `args`) are renamed with a `u_`
   prefix; the report does not mention it.

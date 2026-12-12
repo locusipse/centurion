@@ -17,6 +17,7 @@ import js2lua  # noqa: E402
 REPO = HERE.parents[4]
 LIBRARY = HERE.parent / "library" / "agent-call"
 FAKE_CLAUDE = REPO / "src" / "host" / "testdata" / "fake-claude"
+FAKE_CODEX = REPO / "src" / "host" / "testdata" / "fake-codex"
 CENTURION = Path(os.environ.get("CENTURION_BIN", REPO / "build" / "debug" / "bin" / "centurion"))
 
 
@@ -40,7 +41,9 @@ class TranslationTest(unittest.TestCase):
         limits = manifest["grants"][0]["limits"]
         self.assertEqual(sorted(limits), ["efforts", "max_budget_usd", "max_deadline_ms", "models", "repository",
                                           "tools", "vendors"])
-        self.assertEqual(limits["models"], ["haiku"])
+        self.assertEqual(limits["vendors"], ["claude"])
+        self.assertEqual(limits["models"], {"claude": ["haiku"]})  # keyed by vendor (ADR-0106 section 8)
+        self.assertEqual(limits["efforts"], {"claude": ["low"]})
         self.assertEqual(limits["tools"], ["Glob", "Grep", "Read"])
         self.assertEqual(limits["max_budget_usd"], 1)  # the default covers the calls that name none
 
@@ -268,7 +271,7 @@ class MeaningTest(unittest.TestCase):
         self.assertIn('effort = "medium"', main)
         self.assertIn("default_model:sonnet", main.split("local wf = ")[0])
         limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
-        self.assertEqual((limits["models"], limits["efforts"]), (["sonnet"], ["medium"]))
+        self.assertEqual((limits["models"], limits["efforts"]), ({"claude": ["sonnet"]}, {"claude": ["medium"]}))
 
     def test_a_call_with_no_options_takes_the_defaults_too(self):
         source = ("export const meta = { name: 'probe-js', description: 'probe' }\n"
@@ -751,6 +754,148 @@ end
 """
 
 
+class VendorTest(unittest.TestCase):
+    """The vendor of a call, `--default-vendor` and `--command-prefix` (ADR-0106 section 8, ADR-0107 Consequences;
+    proposal 0017, C9)."""
+
+    def limits(self, result):
+        self.assertTrue(result["ok"], result)
+        return json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+
+    def test_a_literal_codex_vendor_is_carried_and_keys_the_grant_by_vendor(self):
+        result = js2lua.translate(fixture("vendors"), None, 1, "/abs/repo", command_prefixes=[["make", "test"]])
+        limits = self.limits(result)
+        self.assertEqual(limits["vendors"], ["claude", "codex"])
+        self.assertEqual(limits["models"], {"claude": ["haiku"], "codex": ["gpt-6.2-astra"]})
+        self.assertEqual(limits["efforts"], {"claude": ["low"], "codex": ["high"]})
+        self.assertEqual(limits["max_budget_usd"], 0.5)  # Claude's calls only
+        self.assertIn('vendor = "codex"', result["files"]["main.lua"])
+        self.assertIn(("vendor:codex", 6), result["meaning_changes"])
+        self.assertNotIn("vendor:codex", [name for name, line in result["meaning_changes"] if line == 3])
+
+    def test_a_script_of_codex_calls_only_grants_no_budget(self):
+        source = call_source("{ vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', tools: ['Read'] }")
+        limits = self.limits(translate_probe(source))
+        self.assertEqual(limits["vendors"], ["codex"])
+        self.assertEqual(limits["models"], {"codex": ["gpt-6.2-astra"]})
+        self.assertNotIn("max_budget_usd", limits)
+        self.assertNotIn("commands", limits)
+
+    def test_a_literal_claude_vendor_is_carried_and_is_no_meaning_change(self):
+        result = translate_probe(call_source("{ vendor: 'claude', model: 'haiku', effort: 'low', tools: ['Read'] }"))
+        self.assertEqual(self.limits(result)["vendors"], ["claude"])
+        self.assertIn('vendor = "claude"', result["files"]["main.lua"])
+        self.assertNotIn("vendor:codex", names_of(result["meaning_changes"]))
+
+    def test_the_default_vendor_stands_in_for_every_call_that_names_none(self):
+        source = call_source("{ model: 'gpt-6.2-astra', effort: 'high', tools: ['Read'] }")
+        result = translate_probe(source, default_vendor="codex")
+        limits = self.limits(result)
+        self.assertEqual(limits["vendors"], ["codex"])
+        self.assertIn('vendor = "codex"', result["files"]["main.lua"])
+        self.assertIn("vendor:codex", names_of(result["meaning_changes"]))
+        # A call that names its vendor keeps it.
+        result = translate_probe(call_source("{ vendor: 'claude', model: 'haiku', effort: 'low', tools: ['Read'] }"),
+                                 default_vendor="codex")
+        self.assertEqual(self.limits(result)["vendors"], ["claude"])
+
+    def test_without_a_default_vendor_a_call_runs_on_claude_as_before(self):
+        result = translate_probe(call_source("{ model: 'haiku', effort: 'low', tools: ['Read'] }"))
+        self.assertEqual(self.limits(result)["vendors"], ["claude"])
+        self.assertNotIn("vendor", result["files"]["main.lua"].split("wf.agent(")[1].split("\n")[0])
+
+    def test_a_vendor_that_is_not_a_literal_or_not_known_is_reported(self):
+        result = translate_probe(call_source("{ vendor: args.vendor, model: 'haiku', effort: 'low', tools: ['Read'] }"))
+        self.assertIn("dynamic_option:vendor", names_of(result["problems"]))
+        result = translate_probe(call_source("{ vendor: 'gemini', model: 'haiku', effort: 'low', tools: ['Read'] }"))
+        self.assertIn("invalid_option_value:vendor", names_of(result["problems"]))
+
+    def test_a_codex_call_with_a_budget_is_an_invalid_option_value(self):
+        source = call_source("{ vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', tools: ['Read'], "
+                             "max_budget_usd: 1 }")
+        result = translate_probe(source)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("invalid_option_value:max_budget_usd", names_of(result["problems"]))
+
+    def test_bash_without_a_command_prefix_stays_unsupported_for_either_vendor(self):
+        for vendor in ("claude", "codex"):
+            source = call_source(f"{{ vendor: '{vendor}', model: 'm1', effort: 'low', tools: ['Read', 'Bash'] }}")
+            result = translate_probe(source)
+            self.assertFalse(result["ok"], vendor)
+            self.assertIn("unsupported_tool:Bash", names_of(result["problems"]), vendor)
+
+    def test_bash_with_a_command_prefix_becomes_commands_under_the_claude_grant(self):
+        source = call_source("{ model: 'haiku', effort: 'low', tools: ['Read', 'Edit', 'Bash'] }",
+                             prompt="Fix it, then run make test.")
+        result = translate_probe(source, command_prefixes=[["make", "test"], ["git", "diff"]])
+        limits = self.limits(result)
+        self.assertEqual(limits["commands"], {"claude": {"prefixes": [["make", "test"], ["git", "diff"]]}})
+        self.assertEqual(limits["tools"], ["Edit", "Read"])  # Bash is commands, not a tool
+        main = result["files"]["main.lua"]
+        self.assertIn("commands = true", main)
+        self.assertNotIn('"Bash"', main)
+        names = names_of(result["meaning_changes"])
+        self.assertIn("commands_prefixes", names)
+        self.assertNotIn("prompt_needs_shell", names)  # the call can run commands
+
+    def test_a_call_whose_only_tool_is_bash_gets_the_read_only_set_and_commands(self):
+        source = call_source("{ model: 'haiku', effort: 'low', tools: ['Bash'] }")
+        result = translate_probe(source, command_prefixes=[["make", "test"]])
+        limits = self.limits(result)
+        self.assertEqual(limits["tools"], ["Glob", "Grep", "Read"])
+        self.assertNotIn("tools =", result["files"]["main.lua"].split("wf.agent(")[1].split("\n")[0])
+
+    def test_a_codex_call_with_bash_gets_commands_any_in_sandbox(self):
+        source = call_source("{ vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', tools: ['Read', 'Bash'] }")
+        result = translate_probe(source, command_prefixes=[["make", "test"]])
+        limits = self.limits(result)
+        self.assertEqual(limits["commands"], {"codex": {"any_in_sandbox": True}})
+        self.assertIn("commands = true", result["files"]["main.lua"])
+        self.assertLessEqual({"vendor:codex", "commands_prefixes"}, names_of(result["meaning_changes"]))
+
+    def test_a_codex_call_that_can_edit_needs_the_codex_commands_grant(self):
+        source = call_source("{ vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', tools: ['Read', 'Edit'] }")
+        limits = self.limits(translate_probe(source))
+        self.assertEqual(limits["commands"], {"codex": {"any_in_sandbox": True}})
+
+    def test_parallel_write_covers_commands_and_a_codex_item_that_can_write(self):
+        def parallel_of(options):
+            return ("export const meta = { name: 'probe-js', description: 'probe' }\n"
+                    f"const out = await parallel([() => agent('Look.', {options})])\n"
+                    "return { out }\n")
+        commands = parallel_of("{ model: 'haiku', effort: 'low', tools: ['Read', 'Bash'] }")
+        result = translate_probe(commands, command_prefixes=[["make", "test"]])
+        self.assertIn("parallel_write", names_of(result["meaning_changes"]))
+        codex = parallel_of("{ vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', tools: ['Read', 'Edit'] }")
+        self.assertIn("parallel_write", names_of(translate_probe(codex)["meaning_changes"]))
+        reader = parallel_of("{ vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', tools: ['Read'] }")
+        self.assertNotIn("parallel_write", names_of(translate_probe(reader)["meaning_changes"]))
+
+    def test_a_codex_call_with_no_tools_is_implicit_tools(self):
+        source = call_source("{ vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high' }")
+        self.assertIn("implicit_tools", names_of(translate_probe(source)["meaning_changes"]))
+
+    def test_a_codex_call_without_commands_that_asks_for_the_tests_is_prompt_needs_shell(self):
+        source = call_source("{ vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', tools: ['Read'] }",
+                             prompt="Run the tests and report.")
+        self.assertIn("prompt_needs_shell", names_of(translate_probe(source)["meaning_changes"]))
+
+    def test_the_command_line_validates_the_vendor_and_the_prefixes(self):
+        script = str(HERE / "fixtures" / "vendors.js")
+        bad = [["--default-vendor", "gemini"], ["--command-prefix", "make; rm"], ["--command-prefix", ""],
+               ["--command-prefix", "a b c d e f g h i"], ["--command-prefix", "x" * 129],
+               ["--command-prefix", "ls *"]]
+        bad.append([arg for i in range(33) for arg in ("--command-prefix", f"tool{i}")])
+        for flags in bad:
+            self.assertEqual(js2lua.main([script, *flags, "--repository", "/abs/repo"]), 1, flags[:2])
+        with TemporaryDirectory() as out:
+            self.assertEqual(js2lua.main([script, "--command-prefix", "make test", "--command-prefix", "make test",
+                                          "--default-vendor", "claude", "--repository", "/abs/repo", "--out", out]),
+                             0)
+            limits = json.loads((Path(out) / "bundle.json").read_text())["grants"][0]["limits"]
+            self.assertEqual(limits["commands"]["claude"], {"prefixes": [["make", "test"]]})  # repeats collapse
+
+
 class LuaTestCase(unittest.TestCase):
     """Run a translated script's main.lua under the plain `lua` binary, with the stand-ins above. Needs `lua`; the
     gate (`make test-all`, CENTURION_REQUIRE_RUN=1) fails without it, and a bare run skips."""
@@ -989,6 +1134,36 @@ class RunTest(unittest.TestCase):
                                       "nulls": ",z", "nested": "1,2,3", "none": "[]", "object": "[object Object]",
                                       "objectPlus": "o=[object Object]", "inArray": "[object Object],q",
                                       "plain": "x1.5true"})
+
+    def test_a_mixed_translation_runs_on_both_vendors(self):
+        """The vendors fixture, with `--command-prefix "make test"`: Claude builds and runs `make test`, Codex reviews,
+        in one run against the fake claude and the fake codex (proposal 0017, C8 and C9)."""
+        with TemporaryDirectory() as root:
+            root = Path(root)
+            repo = root / "repo"
+            repo.mkdir()
+            repo = repo.resolve()
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+            worktrees = root / "worktrees"
+            worktrees.mkdir()
+            database = str(root / "centurion.db")
+            env = {"CENTURION_WORKTREES": str(worktrees), "CENTURION_CODEX": str(FAKE_CODEX)}
+            self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
+            out = root / "bundle"
+            self.assertEqual(js2lua.main([str(HERE / "fixtures" / "vendors.js"), "--out", str(out),
+                                          "--repository", str(repo), "--command-prefix", "make test"]), 0)
+            installed = self.centurion(database, "bundle", "install", str(out), **env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            run = self.centurion(database, "run", "start", "build-then-review-js@1", "--input", "{}", "--wait",
+                                 "--timeout", "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            self.assertEqual(self.result_of(run)["result"], {"built": "built", "review": "the answer"})
+            # The effect log names the implementation that served each call: Claude with commands, then Codex.
+            effects = self.centurion(database, "run", "effects", run.stdout.split()[0], **env).stdout
+            self.assertIn('"implementation":"agent.run/claude-headless@2"', effects)
+            self.assertIn('"implementation":"agent.run/codex-exec@1"', effects)
+            self.assertIn('"commands":true', effects)
 
     def check_review(self, outcome):
         self.assertEqual(outcome["result"]["reviewed"], 3)
