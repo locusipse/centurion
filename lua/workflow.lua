@@ -2,6 +2,8 @@
 --
 --   local wf = require("centurion.workflow")
 --   local answer, reply = wf.agent("Summarise NOTES.md", { schema = { ... } })   -- reply.cost_usd is the recorded cost
+--   local review = wf.agent("Review the change", { vendor = "codex", model = "gpt-6.2-astra", schema = { ... } })
+--   wf.defaults({ vendor = "codex", model = "gpt-6.2-astra", effort = "high" })   -- once, before the first call
 --   local results = wf.parallel({ function() return "Review A", { schema = S } end, ... })
 --   wf.phase("Verify")
 --   wf.log("two reviewers returned")
@@ -11,7 +13,9 @@
 --
 -- The host embeds this module, so a bundle reads it with require("centurion.workflow") and no copy is needed. It
 -- needs `lua-5.5-v11` (require and child grants) and an `agent.run` grant in the bundle's manifest. Every call that
--- reaches the world is a `centurion.agent@1` activity or a child run, so each one is recorded and replays from history.
+-- reaches the world is a `centurion.agent@2` activity or a child run, so each one is recorded and replays from history.
+-- A call runs on Claude Code (`vendor = "claude"`, the default) or on Codex (`vendor = "codex"`), and one run may mix them
+-- (ADR-0106 section 7); a version 1 grant, which names Claude alone, admits the Claude calls (ADR-0106 section 1).
 -- The module keeps no state outside one evaluation: its counters restart with the run, so replay makes the same keys.
 --
 -- An agent outcome that is not `completed` is a value: wf.agent returns nil and the reply, and wf.parallel leaves a nil
@@ -38,9 +42,13 @@
 local wf = {}
 
 -- The activity every agent call uses, and the bundle `parallel` runs once per item. It is installed beside the bundle
--- that calls parallel: `plugins/centurion/skills/author-workflow/library/agent-call`.
-wf.AGENT_ACTIVITY = "centurion.agent@1"
-wf.CHILD_BUNDLE = "centurion-agent-call@1"
+-- that calls parallel: `plugins/centurion/skills/author-workflow/library/agent-call` (ADR-0106 section 7).
+wf.AGENT_ACTIVITY = "centurion.agent@2"
+wf.CHILD_BUNDLE = "centurion-agent-call@2"
+
+-- The version 1 activity, which wf.run_child() without a version still calls: `centurion-agent-call@1`, installed before
+-- ADR-0106, keeps its meaning (`plugins/centurion/skills/author-workflow/library/agent-call-v1`).
+wf.AGENT_ACTIVITY_V1 = "centurion.agent@1"
 
 -- The activity wf.changes uses: a read-only snapshot of the root run's worktree (ADR-0089 section 7).
 wf.WORKSPACE_ACTIVITY = "centurion.workspace@1"
@@ -49,7 +57,9 @@ wf.WORKSPACE_ACTIVITY = "centurion.workspace@1"
 -- Centurion's store (ADR-0092 section 4).
 wf.DOCUMENT_ACTIVITY = "centurion.store-document@1"
 
--- Defaults for an agent call. A bundle's grant must allow them, or the call passes its own values.
+-- Defaults for an agent call. A bundle's grant must allow them, or the call passes its own values, or wf.defaults sets the
+-- bundle's own. The model and effort defaults are Claude's: Codex has no default model (ADR-0106 section 7).
+wf.DEFAULT_VENDOR = "claude"
 wf.DEFAULT_MODEL = "haiku"
 wf.DEFAULT_EFFORT = "low"
 wf.DEFAULT_BUDGET_USD = 1
@@ -90,8 +100,13 @@ local CHANGES_TIMEOUT_MS = 120000 -- the snapshot's git read ends within a minut
 local MAX_CONCURRENCY = 256
 local DEFAULT_CONCURRENCY = 4
 
+-- The vendors an agent call can name (ADR-0106 section 2).
+local VENDORS = { claude = true, codex = true }
+
 -- Options sent to the agent call.
 local AGENT_OPTIONS = {
+  vendor = true,
+  commands = true,
   model = true,
   effort = true,
   tools = true,
@@ -113,11 +128,16 @@ local UNSUPPORTED_OPTIONS = {
   isolation = true,
 }
 
+-- The defaults wf.defaults may set, and the bundle's own, set before the first call.
+local DEFAULT_OPTIONS = { vendor = true, model = true, effort = true }
+
 local phase_index = 0
 local phase_title = "start"
 local sequence = 0
 local collecting = false
 local log_lines = {}
+local bundle_defaults = {}
+local called = false
 
 local function logs_copy()
   local copy = {}
@@ -155,7 +175,7 @@ local function check_options(opts)
     end
     if not AGENT_OPTIONS[key] and not METADATA_OPTIONS[key] then
       refuse("invalid_options", "agent option " .. tostring(key) ..
-        " is not one of model, effort, tools, system, schema, max_budget_usd, deadline_ms, label, phase")
+        " is not one of vendor, model, effort, tools, system, schema, max_budget_usd, deadline_ms, commands, label, phase")
     end
   end
   for key in pairs(METADATA_OPTIONS) do
@@ -163,26 +183,59 @@ local function check_options(opts)
       refuse("invalid_options", "agent option " .. key .. " must be a string")
     end
   end
+  if opts.vendor ~= nil and not VENDORS[opts.vendor] then
+    refuse("invalid_options", "agent option vendor must be \"claude\" or \"codex\"")
+  end
+  if opts.commands ~= nil and type(opts.commands) ~= "boolean" then
+    refuse("invalid_options", "agent option commands must be a boolean")
+  end
   return opts
 end
 
--- The closed request of centurion.agent@1 for one prompt and its options.
+-- The model and effort a call gets when it names none: the bundle's defaults when they are for the call's vendor, otherwise
+-- the library's, which are Claude's. A Codex call has no default model.
+local function default_for(vendor, key, builtin)
+  if bundle_defaults[key] ~= nil and (bundle_defaults.vendor or wf.DEFAULT_VENDOR) == vendor then
+    return bundle_defaults[key]
+  end
+  if vendor == "claude" then
+    return builtin
+  end
+  return nil
+end
+
+-- The closed request of centurion.agent@2 for one prompt and its options (ADR-0106 sections 2 and 7). The vendor is the
+-- call's, else the bundle's default, else Claude. A Codex call needs a model and sends no budget: Codex has none.
 local function request_for(prompt, opts)
   if type(prompt) ~= "string" then
     refuse("invalid_prompt", "agent prompt must be a string")
   end
   opts = check_options(opts)
+  local vendor = opts.vendor or bundle_defaults.vendor or wf.DEFAULT_VENDOR
   local request = {
-    vendor = "claude",
+    vendor = vendor,
     prompt = prompt,
-    model = opts.model or wf.DEFAULT_MODEL,
-    effort = opts.effort or wf.DEFAULT_EFFORT,
-    max_budget_usd = opts.max_budget_usd or wf.DEFAULT_BUDGET_USD,
+    model = opts.model or default_for(vendor, "model", wf.DEFAULT_MODEL),
+    effort = opts.effort or default_for(vendor, "effort", wf.DEFAULT_EFFORT) or wf.DEFAULT_EFFORT,
     deadline_ms = opts.deadline_ms or wf.DEFAULT_DEADLINE_MS,
   }
+  if request.model == nil then
+    refuse("invalid_options", "a " .. vendor .. " call needs a model: pass model, or set one with wf.defaults")
+  end
+  if vendor == "codex" then
+    if opts.max_budget_usd ~= nil then
+      refuse("invalid_options", "agent option max_budget_usd is refused for codex, which has no budget")
+    end
+  else
+    request.max_budget_usd = opts.max_budget_usd or wf.DEFAULT_BUDGET_USD
+  end
   request.tools = opts.tools
   request.system = opts.system
   request.schema = opts.schema
+  if opts.commands then
+    request.commands = true
+  end
+  called = true
   return request, opts
 end
 
@@ -224,7 +277,7 @@ local function log_metadata(key, opts)
   end
 end
 
--- Makes one centurion.agent@1 call under @p key. It returns the answer (the structured object when the request had a
+-- Makes one centurion.agent@2 call under @p key. It returns the answer (the structured object when the request had a
 -- schema, the text otherwise) and the reply when the outcome is `completed`, and nil and the reply for any other outcome. An activity
 -- that failed ends the run. The key must be unique in the run.
 local function call_agent(key, request)
@@ -274,11 +327,43 @@ function wf.fail(code, message)
   return end_run(code, type(message) == "string" and message or code)
 end
 
+-- Sets the bundle's own defaults for its agent calls (ADR-0106 section 7): `vendor` ("claude" or "codex"), and the `model`
+-- and `effort` of that vendor's calls. A call's own option wins, and a call on the other vendor gets that vendor's
+-- defaults (Claude's are wf.DEFAULT_MODEL and wf.DEFAULT_EFFORT; Codex has no default model). Call it once, before the
+-- first agent call or parallel: later it is refused `invalid_defaults`, so every call of a run reads the same defaults.
+-- @param opts {vendor, model, effort}, each optional.
+function wf.defaults(opts)
+  if collecting then
+    refuse("invalid_defaults", "defaults() cannot run inside a parallel thunk")
+  end
+  if called then
+    refuse("invalid_defaults", "defaults() must come before the first agent call")
+  end
+  if type(opts) ~= "table" then
+    refuse("invalid_defaults", "defaults takes a table of vendor, model and effort")
+  end
+  for key, value in pairs(opts) do
+    if not DEFAULT_OPTIONS[key] then
+      refuse("invalid_defaults", "default " .. tostring(key) .. " is not one of vendor, model, effort")
+    end
+    if type(value) ~= "string" then
+      refuse("invalid_defaults", "default " .. key .. " must be a string")
+    end
+  end
+  if opts.vendor ~= nil and not VENDORS[opts.vendor] then
+    refuse("invalid_defaults", "default vendor must be \"claude\" or \"codex\"")
+  end
+  bundle_defaults = { vendor = opts.vendor, model = opts.model, effort = opts.effort }
+end
+
 -- One agent call. Returns the answer, or the structured object when `opts.schema` is given, and the reply when the outcome
 -- is `completed`: the reply's `cost_usd` is what the call cost, recorded, so a workflow that sums it replays the same
--- spend. For any other outcome it returns nil and the reply, whose `outcome` and `reason` say why. An activity
--- that failed ends the run. Not allowed inside a parallel thunk, which only describes its call.
--- @param opts model, effort, tools, system, schema, max_budget_usd, deadline_ms; label and phase are logged, not sent.
+-- spend (a Codex call reports no cost: its reply has none). For any other outcome it returns nil and the reply, whose
+-- `outcome` and `reason` say why; `reply.vendor` names the vendor that ran it and `reply.commands` the commands it ran.
+-- An activity that failed, as a call outside the grant does (`agent_input_refused`), ends the run. Not allowed inside a
+-- parallel thunk, which only describes its call.
+-- @param opts vendor ("claude", the default, or "codex"), model, effort, tools, system, schema, max_budget_usd (Claude
+-- only), deadline_ms, commands (true to run commands under the grant, ADR-0107); label and phase are logged, not sent.
 function wf.agent(prompt, opts)
   if collecting then
     refuse("agent_in_thunk", "agent() cannot run inside a parallel thunk: return the prompt and options instead")
@@ -802,13 +887,20 @@ function wf.spec_batch(batch_id)
   return reply
 end
 
--- The body of a child run: one centurion.agent@1 call whose request is the child's input. It completes with
--- {outcome, value, cost_usd, reason}: any agent outcome is a value, and `value` is set only when it completed. It fails
--- only when the activity failed, with that failure's code. The bundle named by wf.CHILD_BUNDLE calls this from its
--- main.lua.
-function wf.run_child()
+-- The body of a child run: one agent call whose request is the child's input. It completes with
+-- {outcome, value, cost_usd, reason}, and for version 2 the `vendor` too: any agent outcome is a value, and `value` is set
+-- only when it completed. It fails only when the activity failed, with that failure's code. The bundle named by
+-- wf.CHILD_BUNDLE calls this from its main.lua with version 2, `centurion.agent@2`; without a version it calls
+-- `centurion.agent@1`, as `centurion-agent-call@1` always has.
+-- @param version Optional: 2 for `centurion.agent@2`; nil for `centurion.agent@1`.
+function wf.run_child(version)
+  if version ~= nil and version ~= 2 then
+    return workflow.fail(json.encode({ code = "invalid_options", message = "run_child takes no version or 2",
+      retryable = false }))
+  end
+  local activity = version == 2 and wf.AGENT_ACTIVITY or wf.AGENT_ACTIVITY_V1
   local request = json.decode(workflow.input())
-  local body, error_json = workflow.try_activity("call", wf.AGENT_ACTIVITY, json.encode(request), call_options(request))
+  local body, error_json = workflow.try_activity("call", activity, json.encode(request), call_options(request))
   if body == nil then
     local cause = decode_cause(error_json)
     return workflow.fail(json.encode({
@@ -826,11 +918,16 @@ function wf.run_child()
       value = reply.structured
     end
   end
+  local vendor = nil
+  if version == 2 then
+    vendor = reply.vendor
+  end
   return workflow.complete(json.encode({
     outcome = reply.outcome,
     value = value,
     cost_usd = reply.cost_usd,
     reason = reply.reason,
+    vendor = vendor,
   }))
 end
 
@@ -846,8 +943,10 @@ end
 -- that did not complete (failed, refused, cancelled, nondeterministic) is an infrastructure failure: the run ends with
 -- parallel_child_failed, naming the item, its status and its error.
 --
--- Every child shares the root run's one worktree, so parallel calls are for read-only tools or for writes to disjoint
--- paths. Each item is one attempt of the tree's 16.
+-- An item may name either vendor (ADR-0106 section 7). Every child shares the root run's one worktree, so parallel calls
+-- are for read-only tools or for writes to disjoint paths; an item with `commands`, or a Codex item with Edit or Write
+-- (which runs in Codex's workspace-write sandbox), can write as well, and two builds in one tree collide. A Codex call
+-- reports no cost, so its slot in `costs` is 0. Each item is one attempt of the tree's 16, across both vendors.
 -- @param opts.concurrency Children running at once: 1 to 256, default 4.
 function wf.parallel(thunks, opts)
   if type(thunks) ~= "table" then

@@ -230,12 +230,20 @@ over the agent activity and child runs
 ([ADR-0088](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0088-the-workflow-library.md)). The host
 embeds it, so a bundle needs no copy. It needs `lua-5.5-v11` and an
 `agent.run` grant, and a `parallel` call also needs the child bundle
-[`centurion-agent-call@1`](../library/agent-call/bundle.json) installed beside
-the bundle.
+[`centurion-agent-call@2`](../library/agent-call/bundle.json) installed beside
+the bundle. Every call goes through `centurion.agent@2` and runs on Claude Code
+or on Codex, so one run may mix the two
+([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md)
+section 7). A bundle whose grant is version 1's (Claude alone) keeps working
+when reinstalled: its calls run on Claude with the same limits, and gain no
+Codex and no commands. [`library/agent-call-v1`](../library/agent-call-v1/bundle.json)
+is `centurion-agent-call@1`, unchanged, for runs started before the library
+moved to version 2.
 
 | Call | Use |
 |---|---|
-| `wf.agent(prompt, opts)` | One agent call, one attempt. Returns `answer, reply` when the outcome is `completed`: the text, or the `structured` object when `opts.schema` is given, and the reply, whose `reply.cost_usd` is the recorded cost (a workflow that sums it replays the same spend). For any other outcome it returns `nil` and the reply (`reply.outcome`, `reply.reason`). |
+| `wf.agent(prompt, opts)` | One agent call, one attempt. Returns `answer, reply` when the outcome is `completed`: the text, or the `structured` object when `opts.schema` is given, and the reply, whose `reply.cost_usd` is the recorded cost (a workflow that sums it replays the same spend; a Codex call has none), `reply.vendor` the vendor that ran it and `reply.commands` the commands it ran. For any other outcome it returns `nil` and the reply (`reply.outcome`, `reply.reason`). |
+| `wf.defaults(opts)` | Sets the bundle's own `vendor`, and the `model` and `effort` of that vendor's calls, once, before the first `agent` or `parallel` call (later it is refused `invalid_defaults`). A call's own option wins; a call on the other vendor gets that vendor's defaults. |
 | `wf.parallel(thunks, opts)` | Runs each thunk's call as a child run and returns `results, failures, costs`. A thunk is a function that returns the prompt and, optionally, the options. It must not call `wf.agent`. `results.n` is the number of thunks and a slot is `nil` when that call's outcome was not `completed`; `failures` lists `{index, outcome, reason}`. `costs` holds the recorded `cost_usd` of each call (0 when none), `costs.n` and the sum `costs.total`, for every outcome. `opts.concurrency` is 1 to 256, default 4. |
 | `wf.compact(results)` | The non-nil values of a `parallel` result, in order. |
 | `wf.phase(title)` | Starts a phase. Later call keys carry its number, so the history shows which phase made each call. |
@@ -251,13 +259,21 @@ the bundle.
 Read a `parallel` result with `for i = 1, results.n`: a nil slot ends `ipairs`
 and `#` early.
 
-Options for `agent` and `parallel` items are `model` (default `haiku`),
-`effort` (default `low`), `tools`, `system`, `schema`, `max_budget_usd`
-(default 1) and `deadline_ms` (default 600000). Each must lie within the
-grant, as the table in the [agent activity](#the-agent-activity) section says.
-`label` and `phase` are accepted, logged and never sent. `agentType` and
-`isolation` are refused with `unsupported_option`, and any other key with
-`invalid_options`.
+Options for `agent` and `parallel` items are `vendor` (`"claude"`, the
+default, or `"codex"`), `model` (default `haiku` for Claude; Codex has no
+default, so a Codex call with no model and no `wf.defaults` model is refused
+`invalid_options`), `effort` (default `low`), `tools`, `system`, `schema`,
+`max_budget_usd` (Claude only: default 1, and refused `invalid_options` on a
+Codex call), `deadline_ms` (default 600000) and `commands` (a boolean, default
+false: `true` lets the call run commands under the grant's `commands` entry
+for its vendor,
+[ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)).
+Each must lie within the grant for the call's vendor, as the table in the
+[agent activity](#the-agent-activity) section says; a call outside it ends the
+run `agent_input_refused`. A Codex call's `schema` must be in the strict subset
+ADR-0106 section 2 lists. `label` and `phase` are accepted, logged and never
+sent. `agentType` and `isolation` are refused with `unsupported_option`, and
+any other key with `invalid_options`.
 
 What ends the run through `workflow.fail`, so the code and the log reach the
 record: an activity failure of a call (`agent_input_refused`,
@@ -265,7 +281,7 @@ record: an activity failure of a call (`agent_input_refused`,
 `attempt_timed_out`), with the cause's code and the call's key; a child that settled other than `completed`, as `parallel_child_failed`
 with its item, status and error; and a library refusal (`invalid_options`,
 `unsupported_option`, `invalid_prompt`, `invalid_thunks`, `invalid_phase`,
-`invalid_log`, `agent_in_thunk`, and the gate, steering and changes codes below). An engine limit ends the run directly with
+`invalid_log`, `agent_in_thunk`, `invalid_defaults`, and the gate, steering and changes codes below). An engine limit ends the run directly with
 the engine's own error and without the library's logs and phase: the attempt
 ceiling's `resource_exhausted` and `run_deadline_exceeded` on a sequential
 `agent` call (inside `parallel` they fail the child, so the run ends with
@@ -277,9 +293,11 @@ The engine bounds the whole run tree, and the library counts none of it: 16
 calls (each `agent` call and each `parallel` item is one), 4 live at once, a
 30-minute deadline (about 2 sequential default calls), 1 MiB of results (an
 item costs its reply plus its value), 1 MiB of inputs (pass paths, not file
-contents) and 64 owned children. Every child shares the run's one worktree, so
-keep `parallel` calls read-only, or write disjoint paths, and keep build and fix
-rounds sequential. A call that takes earlier agent output in its prompt keeps
+contents) and 64 owned children, across both vendors. Every child shares the
+run's one worktree, so keep `parallel` calls read-only, or write disjoint
+paths, and keep build and fix rounds sequential. An item with `commands`, or a
+Codex item with `Edit` or `Write`, can write too: two builds in one tree
+collide. A call that takes earlier agent output in its prompt keeps
 read-only tools.
 
 ```lua
@@ -760,7 +778,7 @@ It completes with `passed: true`, `build: "building\n"` and
 
 The [review](../examples/review/main.lua) example needs the agent-call child
 bundle as well as its own repository path. Install
-[`library/agent-call`](../library/agent-call/bundle.json) with it, in the same
+[`library/agent-call`](../library/agent-call/bundle.json) (`centurion-agent-call@2`) with it, in the same
 directory of bundles, and replace the placeholder in `review/bundle.json` as the
 agent-answer steps below do. Run it against the fake `claude` with
 `{"focus":"ok-findings"}`: three reviewers and one verify call complete, and

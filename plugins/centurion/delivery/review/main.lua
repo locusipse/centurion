@@ -11,7 +11,7 @@
 -- (`review_incomplete`: a verdict with a lens missing would pass what it did not see) and when a reply is malformed
 -- (`invalid_findings`).
 -- Grants: agent.run (a bundle that holds Edit and Write still passes only the read tools) and workspace.changes, and the
--- bundle centurion-agent-call@1 installed beside it. Its prompts carry [stage:review] and [lens:<name>].
+-- bundle centurion-agent-call@2 installed beside it. Its prompts carry [stage:review] and [lens:<name>].
 
 local wf = require("centurion.workflow")
 local delivery = require("centurion.delivery")

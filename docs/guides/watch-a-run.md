@@ -5,7 +5,9 @@
 Start the daemon with `centurion --database ./workflows.db serve`. Open a second
 terminal and run `centurion --database ./workflows.db run watch RUN_ID` with
 the identifier printed when the run started. The view shows the latest twelve
-events, pending approvals, worker waits and the recorded outcome. Ctrl-C leaves
+events, pending approvals, worker waits and the recorded outcome. A finished
+agent call's line also names its key and its vendor, as in
+`activity.completed   phase-2.agent-2   vendor codex`. Ctrl-C leaves
 the workflow running. Redirect output to keep every event in a plain transcript.
 Point [Explorer](https://github.com/locusipse/centurion-explorer/blob/main/docs/guides/run-locally.md)
 at the same database socket and scope to open the same run in a browser.

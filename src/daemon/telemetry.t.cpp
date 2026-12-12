@@ -285,8 +285,10 @@ public:
   }
 };
 
-/// An `agent.run` that echoes the prompt it was given in its answer, with a receipt.
+/// An `agent.run` that echoes the prompt it was given in its answer, with a receipt: Claude's, with a cost, or Codex's,
+/// which reports tokens and no cost (ADR-0106 section 3).
 class echo_agent final : public cap::capability {
+  std::string                _vendor;
   cap::capability_descriptor _descriptor{.name_                 = "agent.run",
                                          .version_              = 1,
                                          .input_schema_digest_  = "",
@@ -296,17 +298,23 @@ class echo_agent final : public cap::capability {
                                          .implementation_       = "fake"};
 
 public:
+  explicit echo_agent(std::string vendor = "claude") : _vendor(std::move(vendor)) {
+  }
   [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
     return _descriptor;
   }
   auto call(cap::capability_context, json::value input, json::value)
       -> centurion::engine::async::task<cap::call_outcome> override {
     auto const prompt = input.at_key("prompt").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
+    auto const model  = input.at_key("model").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
     auto       out    = json::writer{};
-    out.begin_object().key("outcome").value("completed").key("vendor").value("claude").key("model").value("claude-test");
+    out.begin_object().key("outcome").value("completed").key("vendor").value(_vendor).key("model").value(model);
     out.key("answer").value(std::format("you said {}", prompt));
     out.key("usage").begin_object().key("input_tokens").value(12).key("output_tokens").value(7).end_object();
-    out.key("cost_usd").value(0.25).end_object();
+    if (_vendor == "claude") {
+      out.key("cost_usd").value(0.25);
+    }
+    out.end_object();
     // A writer finishes once: the answer's text is parsed twice, for the value and for the record. Nothing is asserted
     // here, off the test's thread; a malformed answer comes back as a failure the caller checks.
     auto const text   = out.finish();
@@ -320,8 +328,9 @@ public:
   }
 };
 
-auto call_agent(cap::capability& agent) -> cap::call_outcome {
-  auto input  = json::document::parse(std::format(R"({{"prompt":"{}","model":"claude-test"}})", planted));
+auto call_agent(cap::capability& agent, std::string_view request = "") -> cap::call_outcome {
+  auto input  = json::document::parse(request.empty() ? std::format(R"({{"prompt":"{}","model":"claude-test"}})", planted)
+                                                      : std::string{request});
   auto limits = json::document::parse("{}");
   REQUIRE(input.has_value());
   REQUIRE(limits.has_value());
@@ -491,6 +500,37 @@ TEST_CASE("a capability call gets its span and the agent's usage, and no planted
   CHECK(metrics.contains("centurion.agent.cost"));
   CHECK(metrics.contains("centurion.agent.duration"));
   CHECK(metrics.contains("centurion.operation.duration"));
+}
+
+// A Codex call (ADR-0106 section 9; proposal 0017, C10): its span and token metric carry `vendor = codex`, and no cost is
+// emitted, since Codex reports none.
+TEST_CASE("a Codex agent call is observed with its vendor and no cost measurement", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const agent     = host::observe(std::make_shared<echo_agent>("codex"));
+    auto const outcome   = call_agent(
+        *agent,
+        R"({"contract":2,"vendor":"codex","model":"gpt-6.2-astra","effort":"low","deadline_ms":60000,"prompt":"review"})");
+    REQUIRE(outcome.has_value());
+  }
+  auto const requests = collector.requests();
+  REQUIRE_FALSE(requests.empty());
+  auto const  spans = items_of(requests, "/v1/traces");
+  auto const* span  = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("vendor") == "codex");
+  CHECK(span->attributes_.at("model") == "gpt-6.2-astra");
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("centurion.agent.tokens"));
+  CHECK(metrics.contains("codex"));
+  CHECK_FALSE(metrics.contains("centurion.agent.cost"));
+  CHECK(metrics.contains("centurion.agent.duration"));
 }
 
 TEST_CASE("a command's stderr keeps Centurion's info lines back and passes its warnings and the engine's lines",

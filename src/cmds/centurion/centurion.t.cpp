@@ -1538,6 +1538,293 @@ TEST_CASE("a parallel of 17 items stops at the tree's 16 attempts", "[centurion]
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// The library's vendors (ADR-0106 section 7; proposal 0017, C9 and C10): `vendor` and `commands` options, wf.defaults,
+// every call through `centurion.agent@2` and every parallel item a child run of `centurion-agent-call@2`.
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Installs the workflow-vendors test bundle, whose grant names Claude and Codex, with its repository placeholder replaced,
+// and the library's child bundle.
+auto install_vendors_test(agent_bench const& bench) -> void {
+  auto const source = std::filesystem::path{CENTURION_WORKFLOW_VENDORS};
+  auto const test   = bench.bundles_ / "workflow-vendors";
+  std::filesystem::create_directories(test);
+  std::filesystem::copy_file(source / "main.lua", test / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  write_file(test / "bundle.json", manifest);
+  auto const child = bench.bundles_ / "agent-call";
+  std::filesystem::create_directories(child);
+  for (auto const* file : {"bundle.json", "main.lua"}) {
+    std::filesystem::copy_file(std::filesystem::path{CENTURION_AGENT_CALL} / file, child / file);
+  }
+  bench.install();
+}
+
+// True when @p text names @p vendor as a JSON field, as it is or inside an encoded string.
+auto names_vendor(std::string_view text, std::string_view vendor) -> bool {
+  return text.contains(std::format(R"("vendor":"{}")", vendor)) || text.contains(std::format(R"(\"vendor\":\"{}\")", vendor));
+}
+
+// C10: the proposal's worked example through the library. Claude builds with commands and runs `make test`, Codex reviews
+// with a schema, in one run; the history shows both vendors and the version 2 activity, and the Codex reply has no cost.
+TEST_CASE("the library runs the worked example: Claude builds and runs make test, Codex reviews",
+          "[centurion][agent][library][mixed]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_vendors_test(bench);
+  auto const ran = bench.start("workflow-vendors", R"({"mode":"worked-example"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/phase") == "Review");
+  CHECK(text_field(doc, "/result/result/summary") == "built");
+  CHECK(text_field(doc, "/result/result/verdict") == "clean");
+  CHECK(text_field(doc, "/result/result/build_vendor") == "claude");
+  CHECK(text_field(doc, "/result/result/review_vendor") == "codex");
+  CHECK(text_field(doc, "/result/result/review_cost") == "absent");
+  CHECK(text_field(doc, "/result/result/commands/0/command") == "make test");
+  CHECK(text_field(doc, "/result/result/commands/0/status") == "ran");
+  auto const worktree = bench.space_.path_ / "state" / "worktrees" / text_field(doc, "/id");
+  CHECK(std::filesystem::exists(worktree / "BUILT.txt"));
+  CHECK(launches(bench.log_) == 1);
+  CHECK(launches(bench.codex_log_) == 1);
+  // The Claude call got Bash under the grant's prefix; the Codex call got the model and effort it named.
+  auto const claude_args = log_lines(bench.log_, "arg=");
+  CHECK(std::ranges::contains(claude_args, "Read,Grep,Glob,Edit,Bash"));
+  CHECK(std::ranges::contains(claude_args, "stream-json"));
+
+  auto const history = bench.cli({"--json", "run", "history", text_field(doc, "/id")});
+  INFO(history.out_ << history.err_);
+  REQUIRE(history.code_ == 0);
+  CHECK(names_vendor(history.out_, "claude"));
+  CHECK(names_vendor(history.out_, "codex"));
+  CHECK(history.out_.contains(R"("command_key":"phase-1.agent-1")"));
+  CHECK(history.out_.contains(R"("command_key":"phase-2.agent-2")"));
+  CHECK_FALSE(history.out_.contains("centurion.agent@1"));
+  auto const effects = bench.cli({"--json", "run", "effects", text_field(doc, "/id")});
+  INFO(effects.out_ << effects.err_);
+  REQUIRE(effects.code_ == 0);
+  CHECK(effects.out_.contains(R"("implementation":"agent.run/claude-headless@2")"));
+  CHECK(effects.out_.contains(R"("implementation":"agent.run/codex-exec@1")"));
+
+  // Replay re-evaluates the run against its history and launches neither vendor again.
+  auto const replayed = bench.cli({"--json", "run", "replay", text_field(doc, "/id")});
+  INFO(replayed.out_ << replayed.err_);
+  REQUIRE(replayed.code_ == 0);
+  CHECK(replayed.out_.contains(R"("verdict":"consistent")"));
+  CHECK(launches(bench.log_) == 1);
+  CHECK(launches(bench.codex_log_) == 1);
+#endif
+}
+
+// A parallel's items may name either vendor: each is a child run of centurion-agent-call@2, and a Codex item's cost is 0.
+TEST_CASE("a parallel of one Claude and one Codex item completes with both", "[centurion][agent][library][mixed]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_vendors_test(bench);
+  auto const ran = bench.start("workflow-vendors", R"({"mode":"mixed-parallel"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("n":2)"));
+  CHECK(ran.out_.contains(R"("failures":0)"));
+  CHECK(ran.out_.contains(R"("codex_cost":0)"));
+  CHECK(text_field(doc, "/result/result/second") == "the answer");
+  CHECK(launches(bench.log_) == 1);
+  CHECK(launches(bench.codex_log_) == 1);
+  auto host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  auto const& store = host->workflows();
+  for (auto const& [item, implementation, vendor] :
+       {std::tuple{"item-1", "agent.run/claude-headless@2", "claude"}, std::tuple{"item-2", "agent.run/codex-exec@1", "codex"}}) {
+    CAPTURE(item);
+    auto const child   = owned_child(store, text_field(doc, "/id"), "phase-0.parallel-1", item);
+    auto const effects = bench.cli({"--json", "run", "effects", child});
+    INFO(effects.out_ << effects.err_);
+    REQUIRE(effects.code_ == 0);
+    CHECK(effects.out_.contains(std::format(R"("implementation":"{}")", implementation)));
+    // The child ran the library's version 2 child bundle, whose result names the vendor.
+    auto const shown = bench.cli({"--json", "run", "show", child});
+    INFO(shown.out_ << shown.err_);
+    REQUIRE(shown.code_ == 0);
+    CHECK(text_field(parsed(shown), "/result/vendor") == vendor);
+  }
+#endif
+}
+
+// wf.defaults sets the bundle's vendor and that vendor's model; a call on the other vendor gets that vendor's defaults.
+TEST_CASE("wf.defaults applies to later calls, and a Claude call keeps Claude's defaults", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_vendors_test(bench);
+  auto const ran = bench.start("workflow-vendors", R"({"mode":"defaults"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/first") == "codex");
+  CHECK(text_field(doc, "/result/result/second") == "claude");
+  CHECK(ran.out_.contains(R"("answered":true)"));
+  CHECK(launches(bench.codex_log_) == 1);
+  CHECK(launches(bench.log_) == 1);
+  // The Codex call ran the bundle's model, and the Claude call the library's default.
+  CHECK(std::ranges::contains(log_lines(bench.codex_log_, "arg="), "gpt-6.2-astra"));
+  CHECK(std::ranges::contains(log_lines(bench.log_, "arg="), "haiku"));
+#endif
+}
+
+// The library's vendor refusals end the run through workflow.fail before any vendor is launched.
+TEST_CASE("a vendor, commands or defaults refusal fails the run with its code and the log", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_vendors_test(bench);
+  auto const [mode, code] = GENERATE(table<std::string_view, std::string_view>({
+      {"codex-no-model", "invalid_options"},
+      {"codex-budget", "invalid_options"},
+      {"bad-vendor", "invalid_options"},
+      {"bad-commands", "invalid_options"},
+      {"defaults-late", "invalid_defaults"},
+      {"defaults-bad-key", "invalid_defaults"},
+  }));
+  CAPTURE(mode, code);
+  auto const ran = bench.start("workflow-vendors", R"({"mode":")" + std::string{mode} + R"("})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == code);
+  CHECK(text_field(doc, "/error/logs/0") == "before the refusal");
+  CHECK(launches(bench.codex_log_) == 0);
+  CHECK(launches(bench.log_) == (mode == "defaults-late" ? 1U : 0U));
+#endif
+}
+
+// C9: the review example's version 1 grant, as written, reinstalled against this library. Its calls go through
+// centurion.agent@2 with vendor claude and complete; the same bundle with a Codex call added is refused, since its grant
+// names no Codex, and codex is never launched.
+TEST_CASE("a bundle with a version 1 grant calls centurion.agent@2 on Claude, and a Codex call is refused",
+          "[centurion][agent][library][example]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto       bench    = agent_bench{};
+  auto const example  = std::filesystem::path{CENTURION_EXAMPLES} / "review";
+  auto       main     = std::string{};
+  auto       manifest = std::string{};
+  {
+    auto in = std::ifstream{example / "main.lua", std::ios::binary};
+    main.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  {
+    auto in = std::ifstream{example / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  auto const     at          = manifest.find(placeholder);
+  REQUIRE(at != std::string::npos);
+  manifest.replace(at, placeholder.size(), bench.repository_.string());
+  write_file(bench.bundles_ / "review" / "main.lua", main);
+  write_file(bench.bundles_ / "review" / "bundle.json", manifest);
+
+  // The same bundle under another name, with a Codex call before its review phase.
+  constexpr auto review_phase = std::string_view{R"(wf.phase("Review"))"};
+  auto           with_codex   = main;
+  auto const     phase_at     = with_codex.find(review_phase);
+  REQUIRE(phase_at != std::string::npos);
+  with_codex.insert(phase_at, R"(wf.agent("ok-text", { vendor = "codex", model = "gpt-6.2-astra", deadline_ms = 60000 }))"
+                              "\n");
+  auto       codex_manifest = manifest;
+  auto const name_at        = codex_manifest.find(R"("example-review")");
+  REQUIRE(name_at != std::string::npos);
+  codex_manifest.replace(name_at, std::string_view{R"("example-review")"}.size(), R"("example-review-codex")");
+  write_file(bench.bundles_ / "review-codex" / "main.lua", with_codex);
+  write_file(bench.bundles_ / "review-codex" / "bundle.json", codex_manifest);
+
+  auto const child = bench.bundles_ / "agent-call";
+  std::filesystem::create_directories(child);
+  for (auto const* file : {"bundle.json", "main.lua"}) {
+    std::filesystem::copy_file(std::filesystem::path{CENTURION_AGENT_CALL} / file, child / file);
+  }
+  bench.install();
+
+  auto const ran = bench.start("example-review", R"({"focus":"ok-findings"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(launches(bench.log_) == 4);
+  auto const effects = bench.cli({"--json", "run", "effects", text_field(doc, "/id")});
+  INFO(effects.out_ << effects.err_);
+  REQUIRE(effects.code_ == 0);
+  // The verify call went through centurion.agent@2, which adds the contract key, and the version 2 runner served it.
+  CHECK(effects.out_.contains(R"("contract":2)"));
+  CHECK(effects.out_.contains(R"("implementation":"agent.run/claude-headless@2")"));
+  // The fake saw a Claude call with the budget and no Bash: the version 1 grant gained nothing.
+  auto const args = log_lines(bench.log_, "arg=");
+  CHECK(std::ranges::contains(args, "--max-budget-usd"));
+  for (auto const& arg : args) {
+    CHECK_FALSE(arg.contains("Bash"));
+  }
+
+  auto const refused = bench.start("example-review-codex", R"({"focus":"ok-findings"})");
+  INFO(refused.out_ << refused.err_);
+  auto const refused_doc = parsed(refused);
+  CHECK(text_field(refused_doc, "/status") == "failed");
+  CHECK(text_field(refused_doc, "/error/code") == "agent_input_refused");
+  CHECK_FALSE(std::filesystem::exists(bench.codex_log_));
+#endif
+}
+
+// centurion-agent-call@1, installed before ADR-0106, keeps its meaning: a parent that starts it with a version 1 request
+// gets a centurion.agent@1 call and version 1's child result, beside the library's centurion-agent-call@2.
+TEST_CASE("centurion-agent-call@1 still makes a centurion.agent@1 call", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  for (auto const& [from, to] :
+       {std::pair{std::filesystem::path{CENTURION_AGENT_CALL}, "agent-call"},
+        std::pair{std::filesystem::path{CENTURION_AGENT_CALL} / ".." / "agent-call-v1", "agent-call-v1"}}) {
+    std::filesystem::create_directories(bench.bundles_ / to);
+    for (auto const* file : {"bundle.json", "main.lua"}) {
+      std::filesystem::copy_file(from / file, bench.bundles_ / to / file);
+    }
+  }
+  write_file(bench.bundles_ / "parent" / "bundle.json",
+             R"({"schema_version":1,"name":"v1-parent","version":1,"entry":"main.lua","lua_version":"5.5",)"
+             R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
+             R"("required":{}},"authorized_principals":["local"],"grants":)" +
+                 bench.grants() + "}");
+  write_file(bench.bundles_ / "parent" / "main.lua", R"lua(
+local request = json.encode({ vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.2,
+                              deadline_ms = 60000, prompt = "ok-text" })
+workflow.children("old", {
+  workflow = "centurion-agent-call@1", concurrency = 1, on_failure = "collect_all", grants = { "agent.run" },
+  items = { { key = "one", input = request } },
+})
+local status, body = workflow.child_result("old", "one")
+return workflow.complete(json.encode({ status = status, child = json.decode(body) }))
+)lua");
+  bench.install();
+  auto const ran = bench.start("v1-parent", "{}");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/status") == "completed");
+  CHECK(text_field(doc, "/result/child/outcome") == "completed");
+  CHECK_FALSE(ran.out_.contains("vendor"));
+  auto host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  auto const child   = owned_child(host->workflows(), text_field(doc, "/id"), "old", "one");
+  auto const effects = bench.cli({"--json", "run", "effects", child});
+  INFO(effects.out_ << effects.err_);
+  REQUIRE(effects.code_ == 0);
+  CHECK(effects.out_.contains(R"("implementation":"agent.run/claude-headless@1","workspace")"));
+  CHECK_FALSE(effects.out_.contains(R"("contract":2)"));
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Gates and steering in the workflow library (ADR-0089): wf.gate, wf.steering, answered through the engine commands.
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -2728,6 +3015,54 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
 
   // A principal that does not own the run is refused through the daemon too.
   CHECK(cli({"--principal", "mallory", "gate", "list", run}).code_ == 1);
+  serving->stop();
+#endif
+}
+
+// `run watch` names the vendor of each agent call (ADR-0106 section 9; proposal 0017, C10): the worked example runs
+// through a daemon that serves the database, and the watch of the finished run prints `vendor claude` beside the build
+// call and `vendor codex` beside the review.
+TEST_CASE("run watch prints the vendor of each agent call", "[centurion][agent][library][mixed][daemon]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench  = agent_bench{};
+  auto space  = short_scratch{};
+  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
+  install_vendors_test(bench);
+  auto const& database = bench.base_.database_.path_;
+  {
+    auto const where = store::environment_location(database);
+    REQUIRE(where.has_value());
+    REQUIRE(store::open_writer(*where, store::identity_of(database), store::migration_mode::apply).has_value());
+  }
+  auto lock = engine::transport::daemon_lock::acquire(database);
+  REQUIRE(lock.has_value());
+  auto host = engine::runtime::runtime::open(bench.base_);
+  REQUIRE(host.has_value());
+  REQUIRE(host->recover().has_value());
+  auto serving = engine::transport::server::start(*host, *lock, centurion::daemon::serve_options(database));
+  REQUIRE(serving.has_value());
+  REQUIRE(host->start().has_value());
+
+  auto clients = engine::async::thread_executor{};
+  auto made    = centurion::host::make_extensions(clients);
+  REQUIRE(made.has_value());
+  REQUIRE(centurion::host::add_agent_activity(**made).has_value());
+  auto const client_base = centurion::host::runtime_options(database, *made, bench.settings());
+  auto const cli         = [&](std::vector<std::string> words) {
+    words.insert(words.begin(), {"--database", database});
+    return run_app(client_base, std::move(words));
+  };
+
+  auto const started =
+      cli({"--json", "run", "start", "workflow-vendors", "--input", R"({"mode":"worked-example"})", "--wait", "--timeout", "60"});
+  INFO(started.out_ << started.err_);
+  auto const doc = parsed(started);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  auto const watched = cli({"run", "watch", text_field(doc, "/id")});
+  INFO(watched.out_ << watched.err_);
+  CHECK(watched.code_ == 0);
+  CHECK(watched.out_.contains("activity.completed   phase-1.agent-1   vendor claude"));
+  CHECK(watched.out_.contains("activity.completed   phase-2.agent-2   vendor codex"));
   serving->stop();
 #endif
 }
