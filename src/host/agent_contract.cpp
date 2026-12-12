@@ -848,6 +848,28 @@ auto validate_input(std::string_view input_json, limits const& granted) -> std::
   return input_v1(root, granted);
 }
 
+auto claude_commands_note(std::vector<std::vector<std::string>> const& prefixes) -> std::string {
+  auto names = std::string{};
+  for (auto const& prefix : prefixes) {
+    names += names.empty() ? "`" : ", `";
+    for (auto index = std::size_t{}; index < prefix.size(); ++index) {
+      names += index == 0 ? "" : " ";
+      names += prefix[index];
+    }
+    names += "`";
+  }
+  return "Bash runs only commands that start with one of these prefixes: " + names +
+         ". Simple read-only commands such as `ls` and `cat` on files in the working directory also run. Run each "
+         "command on its own: a command chained with `;`, `&&`, `||` or `|`, or run in a subshell, is refused as a "
+         "whole when any part of it is refused. A refused command does not stop you; other commands still run. "
+         "Commands have no network and write only in the working directory and their temporary directory.";
+}
+
+auto codex_read_only_note() -> std::string_view {
+  return "Commands run in a read-only sandbox with no network. A command that writes, such as a build or a test run, "
+         "fails because of the sandbox; such a failure is not a defect in the code under review.";
+}
+
 auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string {
   auto w = json::writer{};
   w.begin_object().key("sandbox").begin_object();
@@ -872,19 +894,23 @@ auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string {
 }
 
 auto argv(std::string_view executable, input const& call, claude_sandbox_paths const& paths) -> std::vector<std::string> {
-  auto join = [&](std::string_view suffix) {
-    auto text = std::string{};
-    for (auto const& tool : call.tools_) {
-      text += text.empty() ? "" : ",";
-      text += tool;
-      text += suffix;
-    }
-    return text;
-  };
+  auto const has   = [&](std::string_view tool) { return std::ranges::find(call.tools_, tool) != call.tools_.end(); };
+  auto       tools = std::string{};
+  for (auto const& tool : call.tools_) {
+    tools += tools.empty() ? "" : ",";
+    tools += tool;
+  }
+  // Claude Code matches only Read and Edit path rules: Edit covers every tool that writes a file, and Grep and Glob
+  // read (ADR-0109 section 3).
+  auto allowed = std::string{};
+  if (has("Read") || has("Grep") || has("Glob")) {
+    allowed += "Read(./**)";
+  }
+  if (has("Edit") || has("Write")) {
+    allowed += allowed.empty() ? "Edit(./**)" : ",Edit(./**)";
+  }
   // A version 2 call with commands reads the event stream and may run Bash under the grant's prefixes (ADR-0107).
   auto const commands = call.contract_ == 2 && call.vendor_ == "claude" && call.commands_;
-  auto       tools    = join("");
-  auto       allowed  = join("(./**)");
   if (commands) {
     tools += ",Bash";
     for (auto const& prefix : call.command_prefixes_) {
@@ -928,8 +954,14 @@ auto argv(std::string_view executable, input const& call, claude_sandbox_paths c
     args.emplace_back("--settings");
     args.push_back(claude_sandbox_settings(paths));
   }
-  if (call.system_) {
-    args.push_back("--append-system-prompt=" + *call.system_);
+  // The author's system text, then the note of ADR-0109 section 4 for a call with commands.
+  auto system = call.system_.value_or(std::string{});
+  if (commands) {
+    system += system.empty() ? "" : "\n\n";
+    system += claude_commands_note(call.command_prefixes_);
+  }
+  if (!system.empty()) {
+    args.push_back("--append-system-prompt=" + system);
   }
   if (call.schema_) {
     args.push_back("--json-schema=" + *call.schema_);
@@ -1011,9 +1043,15 @@ auto codex_argv(std::string_view executable, input const& call, std::filesystem:
     args.emplace_back("--disable");
     args.emplace_back(feature);
   }
-  if (call.system_) {
+  // The author's system text, then the read-only note of ADR-0109 section 4 for a call in the read-only sandbox.
+  auto system = call.system_.value_or(std::string{});
+  if (codex_sandbox(call) == "read-only") {
+    system += system.empty() ? "" : "\n\n";
+    system += codex_read_only_note();
+  }
+  if (!system.empty()) {
     args.emplace_back("-c");
-    args.push_back("developer_instructions=" + toml_string(*call.system_));
+    args.push_back("developer_instructions=" + toml_string(system));
   }
   if (!schema_file.empty()) {
     args.emplace_back("--output-schema");

@@ -302,7 +302,9 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   CHECK(with_prefix(lines, "arg=") == expected);
   auto const args = with_prefix(lines, "arg=");
   CHECK(std::ranges::find(args, "read-only") != args.end());
-  CHECK(std::ranges::find(args, R"(developer_instructions="Be brief.")") != args.end());
+  CHECK(std::ranges::any_of(args, [](std::string const& arg) {
+    return arg.starts_with("developer_instructions=\"Be brief.\\n\\nCommands run in a read-only sandbox");
+  }));
   CHECK(with_prefix(lines, "schema=") == std::vector<std::string>{schema});
   CHECK_FALSE(schema_file.string().starts_with((f.worktrees / root).string()));
   CHECK(private_file(schema_file));

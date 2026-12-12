@@ -354,7 +354,28 @@ TEST_CASE("The argv has the exact order of ADR-0085", "[host][agent_contract]") 
     return item.starts_with("--append-system-prompt") || item.starts_with("--json-schema");
   }));
   CHECK(std::ranges::find(plain, "Read,Grep,Glob") != plain.end());
-  CHECK(std::ranges::find(plain, "Read(./**),Grep(./**),Glob(./**)") != plain.end());
+  CHECK(std::ranges::find(plain, "Read(./**)") != plain.end());
+}
+
+TEST_CASE("The permission rules name only Read and Edit, which Claude Code matches (ADR-0109 section 3)",
+          "[host][agent_contract]") {
+  auto const all   = *contract::validate_limits(limits_with("tools", R"(["Read","Grep","Glob","Edit","Write"])"));
+  auto const rules = [&](std::string_view tools) {
+    auto const call = contract::validate_input(input_text(std::format(R"("tools":{})", tools)), all);
+    REQUIRE(call.has_value());
+    auto const args  = contract::argv("/c", *call);
+    auto const found = std::ranges::find(args, "--allowedTools");
+    REQUIRE(found + 1 < args.end());
+    return *(found + 1);
+  };
+  CHECK(rules(R"(["Read","Write"])") == "Read(./**),Edit(./**)");
+  CHECK(rules(R"(["Read","Grep","Glob"])") == "Read(./**)");
+  CHECK(rules(R"(["Edit","Write"])") == "Edit(./**)");
+  CHECK(rules(R"(["Write","Glob"])") == "Read(./**),Edit(./**)");
+  CHECK(rules(R"(["Grep"])") == "Read(./**)");
+  // --tools still names each granted tool.
+  auto const args = contract::argv("/c", *contract::validate_input(input_text(R"("tools":["Read","Write"])"), all));
+  CHECK(std::ranges::find(args, "Read,Write") != args.end());
 }
 
 TEST_CASE("A value that starts with a dash stays one argv element", "[host][agent_contract]") {
