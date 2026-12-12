@@ -34,8 +34,10 @@ first-decision check covers only that part of qualification.
 
 ## Grant the agent activity
 
-A bundle that calls `centurion.agent@1` declares the `agent.run` capability
-in its manifest `grants`, with closed limits
+A bundle that calls the agent activity declares the `agent.run` capability
+in its manifest `grants`, with closed limits. The limits below are version
+1's, for Claude Code alone; a grant for Codex or commands is written in
+version 2's shape ([below](#grant-two-vendors-and-commands))
 ([ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md),
 [example](../examples/agent-answer/bundle.json)):
 
@@ -59,9 +61,9 @@ in its manifest `grants`, with closed limits
 | Limit | Rule |
 |---|---|
 | `repository` | Absolute, normalized, equal to its realpath (no symlink in it), and a non-bare git work tree. The repository's operator supplies it; the example holds a placeholder to replace. |
-| `vendors` | `["claude"]`. |
+| `vendors` | `["claude"]`; version 2 adds `"codex"`. |
 | `models`, `efforts` | 1 to 16 models; efforts from `low`, `medium`, `high`, `xhigh`, `max`. A call must name one of each. |
-| `tools` | A subset of `Read`, `Grep`, `Glob`, `Edit`, `Write`. Grant the least: `Edit` and `Write` let a call change the worktree. `Bash` and the rest are refused. |
+| `tools` | A subset of `Read`, `Grep`, `Glob`, `Edit`, `Write`. Grant the least: `Edit` and `Write` let a call change the worktree. `Bash` and the rest are refused; commands are granted with `commands` in version 2. |
 | `max_budget_usd` | Above 0, at most 20, per call. |
 | `max_deadline_ms` | 1,000 to 1,500,000, per call. |
 
@@ -99,8 +101,52 @@ Check the candidate with the fake `claude`, never a real one: set
 `CENTURION_WORKTREES` to a directory in the disposable trial, and use a
 temporary git repository as the grant's `repository`. The fake picks its
 answer by a marker in the prompt (see the script's header), so a candidate's
-success and failure paths can be exercised without a model. A live call is the
-operator's decision.
+success and failure paths can be exercised without a model. A Codex call is
+checked the same way with `CENTURION_CODEX` set to
+`src/host/testdata/fake-codex`. A live call is the operator's decision.
+
+### Grant two vendors and commands
+
+A version 2 grant names the vendors a bundle may call, keys `models` and
+`efforts` by vendor, and may add `commands` and a Codex token ceiling
+([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md) sections 3 and 6,
+[ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md) section 2;
+[example](../examples/build-then-review/bundle.json)):
+
+```json
+"limits": {
+  "repository": "/abs/path/to/repository",
+  "vendors": ["claude", "codex"],
+  "models": { "claude": ["sonnet"], "codex": ["gpt-6.2-astra"] },
+  "efforts": { "claude": ["medium"], "codex": ["high"] },
+  "tools": ["Read", "Grep", "Glob", "Edit", "Write"],
+  "max_budget_usd": 3,
+  "max_deadline_ms": 900000,
+  "commands": { "claude": { "prefixes": [["make", "test"]], "max_command_ms": 300000 } },
+  "max_run_tokens": { "codex": 2000000 }
+}
+```
+
+| Limit | Rule |
+|---|---|
+| `vendors` | `claude`, `codex` or both. Every vendor-keyed entry below names only granted vendors, or the grant is `grant_refused`. |
+| `models`, `efforts` | Objects keyed by vendor, 1 to 16 models and the efforts of the previous table for each. A model granted only for one vendor is refused on the other's calls. |
+| `max_budget_usd` | Claude's per-call budget, as before; a grant without `claude` has none. Codex reports no dollars. |
+| `commands.claude` | `prefixes`: 1 to 32 argv prefixes of 1 to 8 tokens, each token 1 to 128 characters of `A-Z a-z 0-9 . _ / = : @ + -` (no space, `;` or glob). Optional `max_command_ms`, 1,000 to 1,500,000. |
+| `commands.codex` | `{"any_in_sandbox": true}`, the only form: any command Codex's `workspace-write` sandbox permits. A Codex call with `Edit`, `Write` or `commands` needs it. |
+| `max_run_tokens` | `{"codex": N}`, 1 to 1,000,000,000 tokens, cached input included, across the root run's Codex calls; each launch is checked against the finished calls, so a `parallel` can pass it by the calls already live. |
+
+Every command runs with the network off, and no key turns it on. Grant
+`commands` only for the calls that need them, and the fewest prefixes. The
+prefixes state intent and catch mistakes; they are not a boundary, because
+an agent that can edit the repository can change what `make test` runs
+(SEC-008). In the handoff, list each vendor's calls, the prefixes, the Codex
+token ceiling, and which calls write.
+
+A version 1 grant (`vendors` `["claude"]` with flat `models` and `efforts`)
+stays valid: it is read as version 2's with both lists keyed `claude`, no
+commands and no Codex. A bundle with it that adds a Codex call is refused
+`agent_input_refused` at that call.
 
 ## Check a bundle that uses the workflow library
 
@@ -117,17 +163,21 @@ keeps every rule of the previous section and adds these:
   hold all four (`models` with `haiku`, `efforts` with `low`,
   `max_budget_usd` of at least 1, `max_deadline_ms` of at least 600000), or
   every call passes values inside the grant. A call outside the grant fails
-  the run with `agent_input_refused`.
+  the run with `agent_input_refused`. These defaults are Claude's: a Codex
+  call names its model, or the bundle sets one with `wf.defaults`, and passes
+  no `max_budget_usd`.
 - **Child bundle installed.** `wf.parallel` needs
   [`centurion-agent-call@2`](../library/agent-call/bundle.json) installed in
   the same database, beside the bundle:
   `centurion --database DB bundle install library/agent-call`. Without it
   the run fails with `parallel_child_failed` and the child status `refused`.
-- **Check with the fake `claude`, and nothing else.** Run `bundle install` and
+- **Check with the fakes, and nothing else.** Run `bundle install` and
   `run start NAME@VERSION --wait --local` with `CENTURION_CLAUDE` set to
-  `src/host/testdata/fake-claude`, as in the previous section. Never use
-  `script run`: admission refuses a generated origin, and the first call
-  fails with `agent_admission_refused`. Never check against a real `claude`.
+  `src/host/testdata/fake-claude`, and `CENTURION_CODEX` set to
+  `src/host/testdata/fake-codex` when a call names Codex, as in the previous
+  section. Never use `script run`: admission refuses a generated origin, and
+  the first call fails with `agent_admission_refused`. Never check against a
+  real `claude` or `codex`.
 - **Tree-wide bounds.** The engine bounds the run and its children together,
   and the library counts none of it: 16 calls (each `agent` call and each
   `parallel` item is one), 4 live at once, a 30-minute run deadline (about

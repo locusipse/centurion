@@ -4,9 +4,15 @@
 worktree of a repository you name, and returns a bounded result: the outcome,
 the answer, the cost and a recording. Its contract, bounds and refusals are in
 the [spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#the-agent-activity) and
-[ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md). Everything below uses a real
-Claude Code login and spends money, so run it on purpose. The test suite never
-does: it runs a fake `claude` (`src/host/testdata/fake-claude`).
+[ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md).
+`centurion.agent@2`, beside it over the same `agent.run` capability, runs
+Claude Code or Codex and may run commands under the grant
+([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md);
+see *Commands* and *Two vendors in one run* below). Everything below uses a
+real Claude Code or Codex login and spends money or tokens, so run it on
+purpose. The test suite never does: it runs a
+fake `claude` (`src/host/testdata/fake-claude`) and a fake `codex`
+(`src/host/testdata/fake-codex`).
 
 **Install.** Build `centurion` (see [Getting started](../../README.md#getting-started)). The activity is built in
 only when the Impulsor session library is (`CENTURION_IMPULSOR_SESSION`, the
@@ -73,6 +79,54 @@ its exit code, `denied` or `failed`; a denied command does not end the call.
 The whole stream is kept at `evidence/<run id>/<activity id>.jsonl` (mode
 0600), named by `stream` and `stream_sha256`. It holds every command's output
 and every file the agent read, so treat it as you treat the worktree.
+
+**Two vendors in one run.** `centurion.agent@2` runs a call on the vendor it
+names, so one run can build with Claude Code and review with Codex in the
+same worktree
+([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md)). The workflow library
+makes every call through it: `wf.agent(prompt, {vendor = "codex", model =
+...})`, as the [Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands)
+says.
+
+**Install Codex.** Codex CLI 0.175.0 or later, signed in for the same user,
+on `PATH` as an absolute executable or named by `CENTURION_CODEX` (an
+absolute path). Below that version a call is `launch_failure` with reason
+`codex_version`; with no `codex`, `codex_not_found`. Each call runs
+`codex exec --json` with your configuration ignored, the features ADR-0106
+section 5 lists turned off by name, web search disabled, project instruction
+files not loaded, and `--ephemeral`, in Codex's `read-only` sandbox, or
+`workspace-write` for a call that may write or run commands.
+
+**Grant both vendors.** A version 2 grant names `vendors`, keys `models` and
+`efforts` by vendor, and may set `max_run_tokens.codex`, the tokens all of a
+root run's Codex calls may use (cached input included), checked before each
+Codex launch. Codex reports no dollars, so a Codex call takes no
+`max_budget_usd` and its result has no `cost_usd`; the deadline and the token
+ceiling bound it. The rules are in the
+[validation reference](../../plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands).
+
+**The example.** The
+[build-then-review example](../../plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua)
+is proposal 0017's worked example: Claude (`sonnet`, `medium`) implements
+`TASK.md` and runs `make test` under the grant's one prefix, then Codex
+(`gpt-6.2-astra`, `high`) reviews the uncommitted change in its read-only
+sandbox and returns findings in a strict schema. Replace the repository
+placeholder in its `bundle.json` and the model names with ones your logins
+use, then run it with `--local`:
+
+```sh
+centurion --database /absolute/agent.db bundle install /absolute/build-then-review
+centurion --database /absolute/agent.db --json run start example-build-then-review \
+  --input '{"focus":"keep the change small"}' --wait --timeout 1700 --local
+```
+
+The result holds the build's answer, the review's `verdict` and `findings`,
+`commands` (each command the build ran, with its exit code, or `denied`) and
+`vendors` `["claude","codex"]`. `run watch` and `run history` name each
+call's vendor, and `run effects` its implementation,
+`agent.run/claude-headless@2` or `agent.run/codex-exec@1`. The test suite
+runs the example against both fakes
+(`src/cmds/centurion/centurion.t.cpp`, tag `[example]`).
 
 **Clean up.** Nothing removes a worktree. After you have read or taken what
 you need from it, remove the worktree, its `<root run id>.lock` file beside it

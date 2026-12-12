@@ -58,6 +58,14 @@ not piece a of the table above. It is built as
 `agent.run` capability beside `session.run`, and is described in the
 [spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#the-agent-activity) and
 [agent activity guide](guides/agent-activity.md). Its live smoke is not run yet.
+Change P-86 adds `centurion.agent@2` over the same capability: Codex as a
+second vendor, so one run can mix the two, and commands under the grant
+inside the vendor's sandbox
+([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md),
+[ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)),
+with the
+[build-then-review example](../plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua);
+its live check waits for the owner.
 The delivery chain's status flips in products, in a pull request linked to the
 one that built it.
 

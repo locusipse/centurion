@@ -6,7 +6,9 @@ sequence and fan-out examples need no activities or capability grants. The
 [check example](../examples/check/main.lua) calls `centurion.check@1` under a
 `process.exec` grant, and the
 [agent-answer example](../examples/agent-answer/main.lua) calls
-`centurion.agent@1` under an `agent.run` grant.
+`centurion.agent@1` under an `agent.run` grant, and the
+[build-then-review example](../examples/build-then-review/main.lua) calls
+`centurion.agent@2` on Claude Code and on Codex in one run.
 
 ## Workflow decisions
 
@@ -31,8 +33,9 @@ Workflows call activities. An activity or its host can invoke capabilities
 under the run's grants. Before authoring an activity call, get the exact
 `type@version`, input and output contracts, retry behavior, and required
 grants from the target host's activity definitions or its maintainer.
-Centurion's default CLI registers two activities: `centurion.agent@1`
-(ADR-0085), over the `agent.run` capability, and `centurion.check@1`
+Centurion's default CLI registers, among others, the agent activity in two
+versions over the one `agent.run` capability, `centurion.agent@1` (ADR-0085)
+and `centurion.agent@2` (ADR-0106), and `centurion.check@1`
 ([below](#run-a-build-or-test-with-centurioncheck1)). A fixture activity or
 a capability name alone does not establish an activity contract.
 
@@ -222,6 +225,56 @@ non-`completed` outcome means, as the example does with `workflow.fail`.
 - **One worktree per root run,** shared by its child runs and made from the
   repository's `HEAD`: uncommitted changes are not in it. It is never removed
   automatically.
+
+### Version 2: Claude Code or Codex, and commands
+
+`centurion.agent@2` takes the same input with three changes
+([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md),
+[ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)).
+The workflow library makes every call through it, so a bundle that uses
+`wf.agent` and `wf.parallel` sets these as options rather than input fields.
+
+| Field | Rule in version 2 |
+|---|---|
+| `vendor` | `"claude"` or `"codex"`, in the grant's `vendors`. |
+| `model`, `effort` | In the grant's lists for the call's vendor. |
+| `max_budget_usd` | Required for Claude; refused on a Codex call, which reports tokens and no dollars. |
+| `commands` | Optional boolean, default `false`. `true` needs the grant's `commands` entry for the call's vendor. |
+| `schema` | On a Codex call, within the strict subset: every object lists all its properties in `required` and sets `additionalProperties` to `false`, with only `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`, `description`, `$defs` and `$ref`. Outside it the call is refused `schema_not_strict:<pointer>`. A schema inside the subset works on both vendors. |
+
+- **Claude with commands** runs as `agent.run/claude-headless@2`: `Bash`
+  under one `Bash(<prefix>:*)` rule per granted prefix, Claude Code's
+  sandbox with the network and Unix sockets off, and the per-command
+  timeout `max_command_ms`. A command outside the prefixes is recorded as
+  `denied` and does not end the call; a denied `Edit` or `Write` still
+  makes it `blocked`. Without `commands`, the call has no `Bash`, as in
+  version 1.
+- **Codex** runs as `agent.run/codex-exec@1` in Codex's sandbox with the
+  network off: `read-only` when its tools are `Read`, `Grep` and `Glob`
+  and it has no `commands` (it still runs read-only commands to read, and
+  they are recorded), else `workspace-write`, which needs the grant's
+  `commands.codex`. Codex has no default model, and its `cost_usd` is
+  absent; the grant's `max_run_tokens.codex` bounds the tokens of all its
+  calls in one root run, checked before each launch.
+- **The result** adds `vendor`, `commands` (at most 64 entries, each
+  `{command, exit_code, status}`, `status` `ran`, `denied` or `failed`),
+  `commands_truncated`, and `stream` and `stream_sha256`, the vendor's event
+  stream kept as evidence beside the recording. `commands` is the vendor's
+  report of what ran; command output stays in the evidence file.
+- **What a command can write:** the worktree and the call's own `TMPDIR`,
+  where the common cache variables point. `git commit` and toolchain caches
+  outside the worktree fail; commit with
+  [`centurion.commit@1`](#commit-a-step-with-centurioncommit1).
+- **The prefixes are intent, not a boundary.** An agent that may edit the
+  `Makefile` and run `make test` can run anything the sandbox allows. Give
+  commands only to calls whose prompts you wrote, never to a call that reads
+  another agent's output.
+
+The grant for two vendors and commands is in the
+[validation reference](validation.md#grant-two-vendors-and-commands). The
+[build-then-review example](../examples/build-then-review/main.lua) is the
+whole shape: Claude builds and runs `make test`, then Codex reviews in its
+read-only sandbox.
 
 ## The workflow library
 
@@ -785,6 +838,17 @@ agent-answer steps below do. Run it against the fake `claude` with
 `reviewed` is 3. A focus without the marker leaves every reviewer's outcome
 `invalid_stdout`, so every slot is nil and the run fails with
 `no_review_completed`.
+
+The [build-then-review](../examples/build-then-review/main.lua) example
+needs a repository path in its grant, as the review example does, and runs
+against both fakes: set `CENTURION_CLAUDE` to `src/host/testdata/fake-claude`
+and `CENTURION_CODEX` to `src/host/testdata/fake-codex`. With
+`{"focus":"stream-build ok-schema"}` the fake `claude` writes `BUILT.txt` and
+reports one `make test`, and the fake `codex` returns a clean verdict: the run
+completes with `summary` `built`, `vendors` `["claude","codex"]` and the
+command in `commands`. A focus without a marker fails the run with
+`build_not_completed` before Codex launches, and
+`{"focus":"stream-build schema-unmet"}` fails it with `review_not_completed`.
 
 The [agent-answer](../examples/agent-answer/main.lua) example needs a real
 repository path in its grant. Check a candidate with the repository's fake
