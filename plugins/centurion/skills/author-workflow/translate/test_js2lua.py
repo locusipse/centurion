@@ -1148,9 +1148,7 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
-            codex_log = root / "codex.log"
-            env = {"CENTURION_WORKTREES": str(worktrees), "CENTURION_CODEX": str(FAKE_CODEX),
-                   "FAKE_CODEX_LOG": str(codex_log)}
+            env = {"CENTURION_WORKTREES": str(worktrees), "CENTURION_CODEX": str(FAKE_CODEX)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             out = root / "bundle"
             self.assertEqual(js2lua.main([str(HERE / "fixtures" / "vendors.js"), "--out", str(out),
@@ -1161,7 +1159,11 @@ class RunTest(unittest.TestCase):
                                  "--timeout", "60", "--local", **env)
             self.assertIn("completed", run.stdout, run.stdout + run.stderr)
             self.assertEqual(self.result_of(run)["result"], {"built": "built", "review": "the answer"})
-            self.assertIn("arg=exec", codex_log.read_text())
+            # The effect log names the implementation that served each call: Claude with commands, then Codex.
+            effects = self.centurion(database, "run", "effects", run.stdout.split()[0], **env).stdout
+            self.assertIn('"implementation":"agent.run/claude-headless@2"', effects)
+            self.assertIn('"implementation":"agent.run/codex-exec@1"', effects)
+            self.assertIn('"commands":true', effects)
 
     def check_review(self, outcome):
         self.assertEqual(outcome["result"]["reviewed"], 3)

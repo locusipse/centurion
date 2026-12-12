@@ -2,11 +2,15 @@
 """Translate a Claude Code dynamic workflow script into a Centurion bundle (ADR-0090).
 
     js2lua.py SCRIPT.js --out DIR --repository ABSOLUTE_PATH [--name NAME] [--version N] [--json]
-                [--default-model MODEL] [--default-effort EFFORT] [--strict]
+                [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex]
+                [--command-prefix "make test" ...] [--strict]
 
 The script is JavaScript in the form Claude Code's workflow runner reads: `export const meta`, a body that calls
 `agent()`, `parallel()`, `phase()`, `log()` and reads `args`. The output is a bundle directory (bundle.json and
-main.lua) that requires `centurion.workflow` (ADR-0088) and needs `centurion-agent-call@2` installed beside it.
+main.lua) that requires `centurion.workflow` (ADR-0088) and needs `centurion-agent-call@2` installed beside it. The
+grant is `agent.run`'s version 2 limits, keyed by vendor (ADR-0106 section 8): a call runs on Claude Code unless its
+literal `vendor` option, a Centurion extension, or `--default-vendor` names Codex. `--command-prefix` turns a call's
+`Bash` tool into commands under the grant (ADR-0107).
 
 Nothing is dropped silently. Every construct the translator does not handle is recorded with its line, and when there
 is any, no bundle is written: the exit status is 2 and the report names each construct. A file that is not readable
@@ -53,7 +57,8 @@ LUA_RESERVED = LUA_KEYWORDS | {
 PARALLEL_CALLS = {"agent", "parallel", "phase", "log"}
 KNOWN_GLOBALS = {"JSON", "Promise", "Math", "Object", "Array", "String", "Number", "Boolean", "Error", "console",
                  "pipeline", "schema", "schemas", "process", "require"}
-AGENT_OPTION_KEYS = {"model", "effort", "tools", "system", "schema", "max_budget_usd", "deadline_ms", "label", "phase"}
+AGENT_OPTION_KEYS = {"vendor", "model", "effort", "tools", "system", "schema", "max_budget_usd", "deadline_ms", "label",
+                     "phase"}
 # The library's defaults (ADR-0088): a call that names none of these uses them, so the grant must allow them.
 DEFAULT_MODEL = "haiku"
 DEFAULT_EFFORT = "low"
@@ -65,6 +70,13 @@ IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ALLOWED_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
 WRITE_TOOLS = ("Edit", "Write")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# The vendors of agent.run version 2 (ADR-0106 section 2), in the order the grant lists them.
+VENDORS = ("claude", "codex")
+# A command prefix of the Claude commands grant (ADR-0107 section 2): 1 to 32 prefixes of 1 to 8 tokens, each token 1
+# to 128 characters with no shell metacharacter, space or glob.
+COMMAND_TOKEN_RE = re.compile(r"^[A-Za-z0-9._/=:@+-]{1,128}$")
+MAX_COMMAND_PREFIXES = 32
+MAX_COMMAND_TOKENS = 8
 MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 BUNDLE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_:.\-]")
@@ -1224,11 +1236,14 @@ NON_PRIMITIVE_KINDS = ("object", "array", "arrow", "fnexpr", "new", "regex")
 
 
 class Translator:
-    def __init__(self, problems, repository=None, default_model=None, default_effort=None):
+    def __init__(self, problems, repository=None, default_model=None, default_effort=None, default_vendor=None,
+                 command_prefixes=None):
         self.problems = problems
         self.repository = repository
         self.default_model = default_model
         self.default_effort = default_effort
+        self.default_vendor = default_vendor
+        self.command_prefixes = command_prefixes or []
         self.meaning = []  # (name, line): differences of meaning the translation cannot remove (ADR-0090 section 8)
         self.tainted = set()  # names that hold another agent's output
         self.literals = {}  # names of constants that hold literal text, for the prompt heuristics
@@ -1247,11 +1262,13 @@ class Translator:
         self.top_names = []
         self.agent_calls = 0
         self.parallel_calls = 0
-        self.models = set()
-        self.efforts = set()
+        self.vendors = set()
+        self.models = {}  # vendor to its models (ADR-0106 section 4)
+        self.efforts = {}
         self.tools = set()
         self.tools_omitted = False
-        self.budgets = []
+        self.budgets = []  # Claude's calls only: Codex has no budget
+        self.commands = set()  # the vendors whose calls need the grant's `commands` entry (ADR-0107 section 2)
         self.deadlines = []
         self.meta = None
 
@@ -1713,11 +1730,15 @@ class Translator:
         """The meaning changes of one agent call that its options and prompt show (ADR-0090 section 8)."""
         system = info["system"]
         text = self.literal_text(prompt) + " " + self.literal_text(system)
-        if SHELL_RE.search(text):
+        # A call with commands can run them; one without, of either vendor, cannot run a test that writes (ADR-0106
+        # section 8).
+        if SHELL_RE.search(text) and not info["commands"]:
             self.meaning_change("prompt_needs_shell", line)
         if self.outside_paths(text):
             self.meaning_change("path_outside_repository", line)
-        if info["tools"] is not None and set(info["tools"]) & set(WRITE_TOOLS):
+        # A call writes when it can Edit or Write, or has commands; a Codex call with either runs workspace-write.
+        writes = info["commands"] or (info["tools"] is not None and bool(set(info["tools"]) & set(WRITE_TOOLS)))
+        if writes:
             if self.refs_taint(prompt) or self.refs_taint(system):
                 self.meaning_change("untrusted_input_with_write", line)
             if self.parallel_depth:
@@ -2169,7 +2190,7 @@ class Translator:
     def options(self, node, line):
         """The call's options as a table, the limits they need from the grant, and what the checks read of them."""
         values = {}
-        info = {"tools": None, "system": None}
+        info = {"tools": None, "system": None, "commands": False}
         if node is not None:
             if node["k"] != "object" or any(p[0] != "prop" for p in node["props"]):
                 self.problem("dynamic_options", line)
@@ -2181,25 +2202,58 @@ class Translator:
                 elif key not in AGENT_OPTION_KEYS:
                     self.problem("agent_option:" + key, prop[3])
                 values[key] = prop[2]
-        info["tools"] = self.record_grant(values, line)
+        info["tools"], info["commands"] = self.record_grant(values, line)
         info["system"] = values.get("system")
         props = list(node["props"]) if node is not None else []
+        if info["commands"]:
+            # `Bash` is not a tool of the host: the call runs commands under the grant's prefixes instead (ADR-0107).
+            props = [prop for prop in props if prop[1] != "tools"]
+            kept = [tool for tool in info["tools"] if tool != "Bash"]
+            if kept:
+                items = [{"k": "str", "value": tool, "line": line} for tool in kept]
+                props.append(("prop", "tools", {"k": "array", "items": items, "line": line}, line))
+            props.append(("prop", "commands", {"k": "bool", "value": True, "line": line}, line))
         # A call the script leaves to the session's model or effort gets the operator's choice, in the call itself, so
-        # the library's own default never stands in for it.
-        for key, value in (("model", self.default_model), ("effort", self.default_effort)):
+        # the library's own default never stands in for it; so does the vendor, when the operator names one.
+        for key, value in (("vendor", self.default_vendor), ("model", self.default_model),
+                           ("effort", self.default_effort)):
             if key not in values and value is not None:
                 props.append(("prop", key, {"k": "str", "value": value, "line": line}, line))
         if not props:
             return "nil", info
         return self.expr({"k": "object", "props": props, "line": line}), info
 
+    def record_vendor(self, values, line):
+        """The call's vendor: its literal `vendor` option, else `--default-vendor`, else Claude (ADR-0106 section 8).
+        Returns None when the option is not one the translator can carry."""
+        node = values.get("vendor")
+        if node is None:
+            vendor = self.default_vendor or "claude"
+        elif node["k"] != "str":
+            self.problem("dynamic_option:vendor", line)
+            return None
+        elif node["value"] not in VENDORS:
+            self.problem("invalid_option_value:vendor", line)
+            return None
+        else:
+            vendor = node["value"]
+        self.vendors.add(vendor)
+        if vendor == "codex":
+            # The script would have run the call on Claude Code, and the original cannot be run on Codex to compare.
+            self.meaning_change("vendor:codex", line)
+        return vendor
+
     def record_grant(self, values, line):
         """Adds the call's literal options to the grant and records what they leave to the session. Returns the call's
-        literal tools, or None."""
-        self.record_choice(values, "model", self.default_model, self.models, lambda v: MODEL_RE.match(v), line)
-        self.record_choice(values, "effort", self.default_effort, self.efforts, lambda v: v in EFFORTS, line)
+        literal tools, or None, and whether the call runs commands."""
+        vendor = self.record_vendor(values, line) or "claude"
+        self.record_choice(values, "model", self.default_model, self.models.setdefault(vendor, set()),
+                           lambda v: MODEL_RE.match(v), line)
+        self.record_choice(values, "effort", self.default_effort, self.efforts.setdefault(vendor, set()),
+                           lambda v: v in EFFORTS, line)
         tools = values.get("tools")
         listed = None
+        commands = False
         if tools is None:
             self.tools_omitted = True
             self.meaning_change("implicit_tools", line)
@@ -2208,13 +2262,30 @@ class Translator:
             for tool in listed:
                 if tool in ALLOWED_TOOLS:
                     self.tools.add(tool)
+                elif tool == "Bash" and self.command_prefixes:
+                    commands = True
                 else:
                     self.problem("unsupported_tool:" + tool, line)
+            if commands:
+                # Claude runs the granted prefixes; Codex cannot be held to them and runs any command its
+                # workspace-write sandbox allows (ADR-0107 section 2).
+                self.commands.add(vendor)
+                self.meaning_change("commands_prefixes", line)
+                if not [tool for tool in listed if tool != "Bash"]:
+                    self.tools.update(DEFAULT_TOOLS)
+            if vendor == "codex" and set(listed) & set(WRITE_TOOLS):
+                # A Codex call that can Edit or Write runs workspace-write, which needs `commands.codex` (ADR-0107
+                # section 3).
+                self.commands.add("codex")
         else:
             self.problem("dynamic_option:tools", line)
-        self.record_number(values, "max_budget_usd", DEFAULT_BUDGET_USD, self.budgets, float, line)
+        if vendor == "codex":
+            if "max_budget_usd" in values:
+                self.problem("invalid_option_value:max_budget_usd", line)
+        else:
+            self.record_number(values, "max_budget_usd", DEFAULT_BUDGET_USD, self.budgets, float, line)
         self.record_number(values, "deadline_ms", DEFAULT_DEADLINE_MS, self.deadlines, lambda t: int(float(t)), line)
-        return listed
+        return listed, commands
 
     def record_choice(self, values, key, default, grant, valid, line):
         node = values.get(key)
@@ -2490,9 +2561,12 @@ def header_lines(meta, meaning):
 
 
 def translate(src: str, name: str | None, version: int, repository: str | None, default_model: str | None = None,
-              default_effort: str | None = None, strict: bool = False):
+              default_effort: str | None = None, strict: bool = False, default_vendor: str | None = None,
+              command_prefixes: list | None = None):
     """Translate a script. Returns a dict: `problems` (construct, line), `meaning_changes` (name, line), and `files`
-    (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem."""
+    (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem.
+    `default_vendor` is the vendor of a call that names none (Claude without it); `command_prefixes`, a list of argv
+    prefixes, turns a call's `Bash` tool into commands under the grant (ADR-0106 section 8, ADR-0107)."""
     problems: list = []
     try:
         program = parse(src, problems)
@@ -2502,7 +2576,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     except (ValueError, IndexError, RecursionError) as error:
         return {"ok": False, "error": f"cannot read the script: {type(error).__name__}", "problems": named(problems),
                 "meaning_changes": []}
-    translator = Translator(problems, repository, default_model, default_effort)
+    translator = Translator(problems, repository, default_model, default_effort, default_vendor, command_prefixes)
     body = translator.program(program)
     translator.report_unreached_tries(program)
     meta = translator.meta or {}
@@ -2554,19 +2628,29 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         if repository is None:
             return {"ok": False, "error": "the script calls agent or parallel: pass --repository", "problems": [],
                     "meaning_changes": meaning}
+        # agent.run's version 2 limits (ADR-0106 section 4): each vendor used, with its models and efforts, and a
+        # budget only when Claude is used.
+        vendors = [vendor for vendor in VENDORS if vendor in translator.vendors]
         limits = {
             "repository": repository,
-            "vendors": ["claude"],
-            "models": sorted(translator.models),
-            "efforts": sorted(translator.efforts),
-            "max_budget_usd": max(translator.budgets),
-            "max_deadline_ms": max(translator.deadlines),
+            "vendors": vendors,
+            "models": {vendor: sorted(translator.models[vendor]) for vendor in vendors},
+            "efforts": {vendor: sorted(translator.efforts[vendor]) for vendor in vendors},
         }
-        # The grant must list all seven limits. A call that names no tools uses the read-only set, so the grant
-        # holds it as well (ADR-0090 section 4).
+        if "claude" in translator.vendors:
+            limits["max_budget_usd"] = max(translator.budgets)
+        limits["max_deadline_ms"] = max(translator.deadlines)
+        # A call that names no tools uses the read-only set, so the grant holds it as well (ADR-0090 section 4).
         if translator.tools_omitted:
             translator.tools.update(DEFAULT_TOOLS)
         limits["tools"] = sorted(translator.tools)
+        commands = {}
+        if "claude" in translator.commands:
+            commands["claude"] = {"prefixes": [list(prefix) for prefix in command_prefixes]}
+        if "codex" in translator.commands:
+            commands["codex"] = {"any_in_sandbox": True}
+        if commands:
+            limits["commands"] = commands
         manifest["grants"] = [{"capability": "agent.run", "limits": limits}]
     return {
         "ok": True,
@@ -2585,9 +2669,30 @@ def option_error(args) -> str | None:
         return "--default-model must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_' and '-'"
     if args.default_effort is not None and args.default_effort not in EFFORTS:
         return "--default-effort must be one of " + ", ".join(EFFORTS)
+    if args.default_vendor is not None and args.default_vendor not in VENDORS:
+        return "--default-vendor must be one of " + ", ".join(VENDORS)
+    prefixes = command_prefixes(args.command_prefix)
+    if prefixes is None:
+        return (f"--command-prefix must be 1 to {MAX_COMMAND_PREFIXES} prefixes of 1 to {MAX_COMMAND_TOKENS} words, "
+                "each 1 to 128 characters of A-Z, a-z, 0-9 and ._/=:@+-")
     if args.version < 1:
         return "--version must be 1 or more"
     return None
+
+
+def command_prefixes(values):
+    """The `--command-prefix` values as argv prefixes, without repeats and in their order, or None when one is invalid
+    (ADR-0107 section 2): a word is a token, so no shell metacharacter, glob or quoting reaches the grant."""
+    prefixes = []
+    for value in values or []:
+        tokens = value.split()
+        if not 1 <= len(tokens) <= MAX_COMMAND_TOKENS or not all(COMMAND_TOKEN_RE.match(t) for t in tokens):
+            return None
+        if tokens not in prefixes:
+            prefixes.append(tokens)
+    if len(prefixes) > MAX_COMMAND_PREFIXES:
+        return None
+    return prefixes
 
 
 def main(argv=None):
@@ -2599,6 +2704,11 @@ def main(argv=None):
     parser.add_argument("--repository", help="absolute path of the repository the agent grant names")
     parser.add_argument("--default-model", help="the model for a call that names none (recorded as default_model:M)")
     parser.add_argument("--default-effort", help="the effort for a call that names none (recorded as default_effort:E)")
+    parser.add_argument("--default-vendor", help="the vendor for a call that names none, claude (the default) or codex "
+                                                 "(each Codex call is recorded as vendor:codex)")
+    parser.add_argument("--command-prefix", action="append", metavar="PREFIX",
+                        help="a command a call with the Bash tool may run, as words (\"make test\"); repeatable. "
+                             "Bash becomes commands under the grant (recorded as commands_prefixes)")
     parser.add_argument("--strict", action="store_true", help="a meaning change blocks the bundle like an unsupported construct")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
@@ -2613,7 +2723,7 @@ def main(argv=None):
         print(f"error: cannot read {args.script}: {type(error).__name__}")
         return 1
     result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
-                       args.strict)
+                       args.strict, args.default_vendor, command_prefixes(args.command_prefix))
     problems = [{"construct": c, "line": l} for c, l in result.get("problems", [])]
     meaning = [{"construct": c, "line": l} for c, l in result.get("meaning_changes", [])]
     blocked = bool(result.get("blocked_by_strict"))
