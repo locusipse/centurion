@@ -69,8 +69,9 @@ auto commands_stream() -> std::string {
 
 TEST_CASE("A Claude call with commands adds Bash, one rule per prefix, the sandbox settings and the stream",
           "[host][agent_contract][commands]") {
-  auto const args = contract::argv("/opt/bin/claude", claude_call(R"(,"commands":true,"tools":["Read","Edit"])"));
-  auto const at   = [&](std::string_view flag) {
+  auto const paths = contract::claude_sandbox_paths{"/calls/c1", {"/tmp/claude-501/other", "/tmp/claude-501/s"}};
+  auto const args  = contract::argv("/opt/bin/claude", claude_call(R"(,"commands":true,"tools":["Read","Edit"])"), paths);
+  auto const at    = [&](std::string_view flag) {
     auto const found = std::ranges::find(args, flag);
     REQUIRE(found != args.end());
     REQUIRE(found + 1 != args.end());
@@ -81,7 +82,7 @@ TEST_CASE("A Claude call with commands adds Bash, one rule per prefix, the sandb
       std::vector<std::string>{"/opt/bin/claude", "-p", "--input-format", "text", "--output-format", "stream-json", "--verbose"});
   CHECK(at("--tools") == "Read,Edit,Bash");
   CHECK(at("--allowedTools") == "Read(./**),Edit(./**),Bash(make test:*),Bash(git diff --stat:*)");
-  CHECK(at("--settings") == contract::claude_sandbox_settings);
+  CHECK(at("--settings") == contract::claude_sandbox_settings(paths));
   CHECK(at("--permission-mode") == "dontAsk");
   CHECK(at("--permission-prompts") == "none");
   CHECK(std::ranges::find(args, "--restricted") != args.end());
@@ -89,13 +90,17 @@ TEST_CASE("A Claude call with commands adds Bash, one rule per prefix, the sandb
   CHECK(args.back() == "build it");
 
   // The sandbox: on, no unsandboxed escape, no automatic approval, no network domain, no Unix socket.
-  auto const settings = std::string_view{contract::claude_sandbox_settings};
+  auto const settings = contract::claude_sandbox_settings(paths);
   CHECK(settings.contains(R"("enabled":true)"));
   CHECK(settings.contains(R"("allowUnsandboxedCommands":false)"));
   CHECK(settings.contains(R"("autoAllowBashIfSandboxed":false)"));
   CHECK(settings.contains(R"("allowedDomains":[])"));
   CHECK(settings.contains(R"("allowUnixSockets":[])"));
   CHECK(settings.contains(R"("allowAllUnixSockets":false)"));
+  // The filesystem (ADR-0108 section 1): the call's directory writable, each directory of Claude Code's temporary
+  // tree not.
+  CHECK(settings.contains(
+      R"("filesystem":{"allowWrite":["/calls/c1"],"denyWrite":["/tmp/claude-501/other","/tmp/claude-501/s"]})"));
 }
 
 TEST_CASE("Without commands a version 2 Claude call keeps version 1's argv, with no Bash", "[host][agent_contract][commands]") {

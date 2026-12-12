@@ -450,12 +450,71 @@ auto claude_environment(options const& settings, std::filesystem::path const& ca
   return out;
 }
 
-auto codex_environment(options const& settings, std::filesystem::path const& tmpdir) -> environment {
+/// The directories directly under Claude Code's temporary trees when the call starts, sorted, for the sandbox's
+/// `denyWrite` (ADR-0108 section 1). The trees' roots stay writable: Claude Code points a command's TMPDIR there.
+auto claude_deny_write(options const& settings) -> std::vector<std::filesystem::path> {
+  auto roots = settings.claude_temp_roots_;
+  if (roots.empty()) {
+    auto const uid = std::to_string(::getuid());
+    roots          = {std::filesystem::path{"/tmp/claude-" + uid}, std::filesystem::path{"/private/tmp/claude-" + uid}};
+  }
+  auto out = std::vector<std::filesystem::path>{};
+  for (auto const& root : roots) {
+    auto error = std::error_code{};
+    for (auto it = std::filesystem::directory_iterator{root, error}; !error && it != std::filesystem::directory_iterator{};
+         it.increment(error)) {
+      auto status_error = std::error_code{};
+      if (std::filesystem::is_directory(it->symlink_status(status_error)) && !status_error) {
+        out.push_back(it->path().lexically_normal());
+      }
+    }
+  }
+  std::ranges::sort(out);
+  return out;
+}
+
+/// The owner's Codex home: CODEX_HOME from Centurion's environment, else `~/.codex`.
+auto owner_codex_home() -> std::optional<std::filesystem::path> {
+  if (auto const home = variable("CODEX_HOME")) {
+    return std::filesystem::path{*home};
+  }
+  if (auto const home = variable("HOME")) {
+    return std::filesystem::path{*home} / ".codex";
+  }
+  return std::nullopt;
+}
+
+/// Makes the call's private Codex home under @p call_dir (ADR-0108 section 2): mode 0700, holding only links named
+/// `auth.json` and `auth.lock` to the owner's files, and no link when the owner has no `auth.json`. Codex 0.175 resolves
+/// the link on a refresh, so the owner's login is the one refreshed.
+/// @return The private home, or nothing when it could not be made.
+auto private_codex_home(std::filesystem::path const& call_dir) -> std::optional<std::filesystem::path> {
+  auto const home  = call_dir / "codex-home";
+  auto       error = std::error_code{};
+  if (!std::filesystem::create_directory(home, error) || error) {
+    return std::nullopt;
+  }
+  std::filesystem::permissions(home, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
+  if (error) {
+    return std::nullopt;
+  }
+  auto const owner = owner_codex_home();
+  if (owner && owner->is_absolute() && std::filesystem::exists(*owner / "auth.json", error)) {
+    for (auto const* name : {"auth.json", "auth.lock"}) {
+      std::filesystem::create_symlink(*owner / name, home / name, error);
+      if (error) {
+        return std::nullopt;
+      }
+    }
+  }
+  return home;
+}
+
+auto codex_environment(options const& settings, std::filesystem::path const& tmpdir, std::filesystem::path const& codex_home)
+    -> environment {
   auto out = base_environment();
   out.emplace_back("TMPDIR", tmpdir.string());
-  if (auto const home = variable("CODEX_HOME")) {
-    out.emplace_back("CODEX_HOME", *home);
-  }
+  out.emplace_back("CODEX_HOME", codex_home.string());
   for (auto const name : cache_variables) {
     out.emplace_back(std::string{name}, (tmpdir / "cache" / name).string());
   }
@@ -497,7 +556,13 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     out.outcome_ = outcome::launch_failure;
     return out;
   }
-  auto const env     = codex_environment(settings, scratch.path());
+  auto const home = private_codex_home(scratch.path());
+  if (!home) {
+    auto out     = agent_contract::result{};
+    out.outcome_ = outcome::launch_failure;
+    return out;
+  }
+  auto const env     = codex_environment(settings, scratch.path(), *home);
   auto const version = capture({codex->string(), "--version"}, env, 15s);
   if (!version || version->code_ != 0 || !codex_version_ok(version->out_)) {
     return early(reason::codex_version);
@@ -643,10 +708,12 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
 
   auto bytes   = std::string{};
   auto request = session_process::request{
-      .vendor_       = "claude",
-      .fixture_      = tree->path_,
-      .recording_    = cast,
-      .argv_         = agent_contract::argv(claude->string(), call),
+      .vendor_    = "claude",
+      .fixture_   = tree->path_,
+      .recording_ = cast,
+      .argv_ = agent_contract::argv(claude->string(), call,
+                                    scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings)}
+                                            : agent_contract::claude_sandbox_paths{}),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,

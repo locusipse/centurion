@@ -203,6 +203,72 @@ TEST_CASE("codex --version must name codex-cli at or above the floor", "[host][a
 
 #ifdef CENTURION_IMPULSOR_SESSION
 
+TEST_CASE("a Codex call runs with a private home that holds only links to the owner's login", "[host][agent][codex]") {
+  // Proposal 0018 (P-88), C2: the live check C12 saw Codex load the owner's global AGENTS.md and skills from CODEX_HOME.
+  auto const f    = fixture{};
+  auto const host = f.root() / "owner-codex-home";
+  REQUIRE(std::filesystem::create_directories(host / "skills" / "marker"));
+  for (auto const& [name, text] : std::vector<std::pair<std::string, std::string>>{{"auth.json", R"({"tokens":"old"})"},
+                                                                                   {"AGENTS.md", "MARKER-GLOBAL"},
+                                                                                   {"config.toml", "model = \"x\""},
+                                                                                   {"hooks.json", "{}"},
+                                                                                   {"skills/marker/SKILL.md", "MARKER-SKILL"}}) {
+    auto out = std::ofstream(host / name);
+    out << text;
+  }
+  auto const home = env_guard{"CODEX_HOME", host.string()};
+
+  SECTION("only auth.json and auth.lock, both links to the owner's files, gone after the call") {
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    REQUIRE(result.outcome_ == outcome::completed);
+    auto const calls = f.calls();
+    REQUIRE(calls.size() == 1);
+    auto const env          = with_prefix(calls.front(), "env=");
+    auto const private_home = [&]() -> std::string {
+      for (auto const& entry : env) {
+        if (entry.starts_with("CODEX_HOME=")) {
+          return entry.substr(11);
+        }
+      }
+      return {};
+    }();
+    auto const tmpdir = [&]() -> std::string {
+      for (auto const& entry : env) {
+        if (entry.starts_with("TMPDIR=")) {
+          return entry.substr(7);
+        }
+      }
+      return {};
+    }();
+    REQUIRE_FALSE(private_home.empty());
+    CHECK(private_home != host.string());
+    CHECK(private_home.starts_with(tmpdir + "/"));
+    CHECK(with_prefix(calls.front(), "home=") == std::vector<std::string>{"auth.json -> " + (host / "auth.json").string(),
+                                                                          "auth.lock -> " + (host / "auth.lock").string()});
+    CHECK_FALSE(std::filesystem::exists(private_home));
+    auto const args = with_prefix(calls.front(), "arg=");
+    CHECK(std::ranges::find(args, "skills.include_instructions=false") != args.end());
+    CHECK(std::ranges::find(args, "skills.bundled.enabled=false") != args.end());
+  }
+
+  SECTION("a login refreshed during the call lands in the owner's auth.json") {
+    auto const result = f.run(fixture::scope(uuid()), f.call("refresh"));
+    REQUIRE(result.outcome_ == outcome::completed);
+    CHECK(read(host / "auth.json") == "{\"refreshed\":true}\n");
+    CHECK_FALSE(std::filesystem::is_symlink(host / "auth.json"));
+  }
+
+  SECTION("no link when the owner has no login") {
+    std::filesystem::remove(host / "auth.json");
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    REQUIRE(result.outcome_ == outcome::completed);
+    auto const calls = f.calls();
+    REQUIRE(calls.size() == 1);
+    CHECK(with_prefix(calls.front(), "home=").empty());
+    CHECK_FALSE(std::filesystem::exists(host / "auth.json"));
+  }
+}
+
 TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and a closed environment", "[host][agent][codex]") {
   auto const openai    = env_guard{"OPENAI_API_KEY", "sk-test-openai"};
   auto const anthropic = env_guard{"ANTHROPIC_API_KEY", "sk-test-anthropic"};
@@ -241,7 +307,7 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   CHECK_FALSE(schema_file.string().starts_with((f.worktrees / root).string()));
   CHECK(private_file(schema_file));
 
-  // The environment is closed: no vendor credential, CODEX_HOME passed through, the caches under the call's TMPDIR.
+  // The environment is closed: no vendor credential, a private CODEX_HOME, the caches under the call's TMPDIR.
   auto const env = with_prefix(lines, "env=");
   auto       get = [&env](std::string_view name) -> std::optional<std::string> {
     for (auto const& entry : env) {
@@ -257,7 +323,9 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
     CHECK_FALSE(entry.starts_with("CODEX_API_KEY"));
     CHECK_FALSE(entry.starts_with("CENTURION_"));
   }
-  CHECK(get("CODEX_HOME") == "/somewhere/codex-home");
+  // CODEX_HOME is the call's private home (ADR-0108 section 2), never the host's.
+  REQUIRE(get("CODEX_HOME"));
+  CHECK(get("CODEX_HOME") != "/somewhere/codex-home");
   CHECK(get("PATH") == "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
   auto const tmpdir = get("TMPDIR");
   REQUIRE(tmpdir);
@@ -438,7 +506,9 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
   }
 
   // Features 0.175.0 turns on by default that reach nothing outside the call: setup wizards, the terminal UI, model and
-  // tool plumbing, and the shell the sandbox holds.
+  // tool plumbing, and the shell the sandbox holds. 0.177.3 adds seven that only change how existing tools, models and
+  // skills are presented in context: command_sessions_world_state, defer_async_user_messaging, defer_goal_tools,
+  // hide_model_catalog_in_context, model_catalog_in_context, model_catalog_lookup and omit_skill_descriptions.
   constexpr auto harmless = std::to_array<std::string_view>({"api_key_cyber_access_programs",
                                                              "api_key_model_discovery",
                                                              "auth_elicitation",
@@ -449,10 +519,13 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
                                                              "code_mode_host_output_truncation",
                                                              "code_mode_interrupt",
                                                              "collaboration_modes",
+                                                             "command_sessions_world_state",
                                                              "compaction_image_budget",
                                                              "concurrent_reasoning_summaries",
                                                              "content_item_kinds",
                                                              "daemon_updates",
+                                                             "defer_async_user_messaging",
+                                                             "defer_goal_tools",
                                                              "deferred_tool_world_state",
                                                              "enable_request_compression",
                                                              "fast_mode",
@@ -462,6 +535,7 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
                                                              "guardian_approval",
                                                              "guardian_include_additional_context",
                                                              "guardian_reuse_parent_compaction",
+                                                             "hide_model_catalog_in_context",
                                                              "in_app_chat",
                                                              "in_app_dictation",
                                                              "in_app_local_automation",
@@ -477,6 +551,9 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
                                                              "mcp_oauth_refresh_coordination",
                                                              "mcp_shared_repl_cwd",
                                                              "mentions_v2",
+                                                             "model_catalog_in_context",
+                                                             "model_catalog_lookup",
+                                                             "omit_skill_descriptions",
                                                              "pets",
                                                              "pets_creation",
                                                              "prediction_preserve_parent_tools",

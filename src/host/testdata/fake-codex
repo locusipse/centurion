@@ -23,7 +23,10 @@
 #   big-stream      about 3 MiB of item.updated events, then as ok-text
 #   huge            over 8 MiB of item.updated events
 #   sleep           writes its pid and its child's to FAKE_CODEX_PIDS, then sleeps 30 s
-# When FAKE_CODEX_LOG names a file, each call appends its working directory, its argument vector, its environment and,
+#   refresh         replaces $CODEX_HOME/auth.json as Codex 0.175 does on a login refresh (the link resolved, a temporary
+#                   file beside its target renamed over it, holding {"refreshed":true}), then as ok-text
+# When FAKE_CODEX_LOG names a file, each call appends its working directory, its argument vector, its environment, one
+# `home=<name> -> <link target>` line (or `home=<name>` for a file that is not a link) per entry of $CODEX_HOME and,
 # when it got --output-schema, that file's contents.
 
 if [ "$1" = "--version" ]; then
@@ -48,6 +51,16 @@ if [ -n "$FAKE_CODEX_LOG" ]; then
       printf 'arg=%s\n' "$arg"
     done
     env | LC_ALL=C sort | sed 's/^/env=/'
+    if [ -n "$CODEX_HOME" ] && [ -d "$CODEX_HOME" ]; then
+      for entry in "$CODEX_HOME"/* "$CODEX_HOME"/.[!.]*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        if [ -L "$entry" ]; then
+          printf 'home=%s -> %s\n' "${entry##*/}" "$(readlink "$entry")"
+        else
+          printf 'home=%s\n' "${entry##*/}"
+        fi
+      done
+    fi
     if [ -n "$schema_file" ]; then
       printf 'schema=%s\n' "$(cat "$schema_file")"
     fi
@@ -76,6 +89,12 @@ filler() {
 }
 
 case "$last" in
+*refresh*)
+  target="$CODEX_HOME/auth.json"
+  [ -L "$target" ] && target=$(readlink "$target")
+  printf '{"refreshed":true}\n' >"${target%/*}/.auth-fake.$$" && mv "${target%/*}/.auth-fake.$$" "$target"
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
+  ;;
 *ok-schema*)
   line "$thread"; line "$started"
   message '{\"verdict\":\"clean\",\"findings\":[]}' 0
