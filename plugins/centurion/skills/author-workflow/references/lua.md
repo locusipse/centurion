@@ -247,12 +247,17 @@ The workflow library makes every call through it, so a bundle that uses
   sandbox with the network and Unix sockets off, and the per-command
   timeout `max_command_ms`. A command outside the prefixes is recorded as
   `denied` and does not end the call; a denied `Edit` or `Write` still
-  makes it `blocked`. Without `commands`, the call has no `Bash`, as in
-  version 1.
+  makes it `blocked`. Claude Code's own read-only commands (`ls`, `cat`,
+  `grep` and the like) on worktree files also run, and so do redirects
+  where `Edit` is granted. The runner tells Claude the prefixes, and to run
+  each command on its own, in a note after your `system` text, so your
+  prompt need not repeat the grant. Without `commands`, the call has no
+  `Bash`, as in version 1.
 - **Codex** runs as `agent.run/codex-exec@1` in Codex's sandbox with the
   network off: `read-only` when its tools are `Read`, `Grep` and `Glob`
   and it has no `commands` (it still runs read-only commands to read, and
-  they are recorded), else `workspace-write`, which needs the grant's
+  they are recorded; a note after your `system` text tells it that a
+  command that writes, such as a test run, fails there), else `workspace-write`, which needs the grant's
   `commands.codex`. Codex has no default model, and its `cost_usd` is
   absent; the grant's `max_run_tokens.codex` bounds the tokens of all its
   calls in one root run, checked before each launch.

@@ -85,6 +85,20 @@ The whole stream is kept at `evidence/<run id>/<activity id>.jsonl` (mode
 0600), named by `stream` and `stream_sha256`. It holds every command's output
 and every file the agent read, so treat it as you treat the worktree.
 
+**What else runs, and what the agent is told.** Besides the prefixes, Claude
+Code runs its own read-only commands (`ls`, `cat`, `head`, `tail`, `grep`,
+`find`, read-only `git` and the like) on files in the worktree, and writes by
+redirection (`cat > file`) where the call's `Edit` rule allows. Neither reaches
+further than the call's `Read` and `Edit` tools. The runner appends a fixed note
+to the system prompt, after your `system` text: it names the prefixes and tells
+Claude to run each command on its own, because a chained command is refused
+whole when any part is refused. A Codex call in the read-only sandbox gets a
+note too: a command that writes, such as a test run, fails there because of
+the sandbox, not because of the code
+([ADR-0109](https://github.com/locusipse/products/blob/debb911ee263dfd44e2648d28b83e60f366d2ef9/centurion/adrs/0109-what-an-agent-call-may-run.md)). Every
+call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules
+Claude Code matches; `Write` is covered by the `Edit` rule.
+
 **Two vendors in one run.** `centurion.agent@2` runs a call on the vendor it
 names, so one run can build with Claude Code and review with Codex in the
 same worktree
