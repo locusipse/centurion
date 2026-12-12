@@ -597,7 +597,7 @@ TEST_CASE("an open workspace watch keeps an on-demand centuriond up past its coo
   auto const        worktrees = here.database().parent_path() / "worktrees";
   environment const roots{"CENTURION_WORKTREES", worktrees.string()};
   auto              served_out = outcome{};
-  auto serving = std::jthread([&] { served_out = run_daemon(here.database(), {"serve", "--idle-exit", "300ms"}); });
+  auto              serving = std::jthread([&] { served_out = run_daemon(here.database(), {"serve", "--idle-exit", "300ms"}); });
 
   auto run = std::string{};
   {
