@@ -1944,9 +1944,10 @@ auto list_workspace_snapshots(database& source, std::string_view run_id, std::op
 namespace {
 
 auto check_codex_key(codex_call_key const& key) -> std::expected<void, error> {
-  auto const fields = std::array<std::pair<std::string_view, std::string_view>, 4>{
-      {{"run id", key.run_id_}, {"caller run id", key.caller_run_id_}, {"activity id", key.activity_id_},
-       {"attempt id", key.attempt_id_}}};
+  auto const fields = std::array<std::pair<std::string_view, std::string_view>, 4>{{{"run id", key.run_id_},
+                                                                                    {"caller run id", key.caller_run_id_},
+                                                                                    {"activity id", key.activity_id_},
+                                                                                    {"attempt id", key.attempt_id_}}};
   for (auto const& [what, text] : fields) {
     if (auto problem = token_problem(text, max_identifier_bytes)) {
       return std::unexpected(error(error_code::invalid_input, std::format("{} {}", what, *problem)));
@@ -2001,11 +2002,11 @@ auto begin_codex_call(database& target, codex_call_key const& key) -> std::expec
   if (*state != codex_row::absent) {
     return std::unexpected(error(error_code::record_conflict, "the Codex call is already recorded"));
   }
-  if (auto inserted = execute(*connection,
-                              "insert into codex_calls (run_id, caller_run_id, activity_id, attempt_id, launched_at_ms) "
-                              "values (?1, ?2, ?3, ?4, ?5)",
-                              {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, now_ms()},
-                              "record a Codex call");
+  if (auto inserted =
+          execute(*connection,
+                  "insert into codex_calls (run_id, caller_run_id, activity_id, attempt_id, launched_at_ms) "
+                  "values (?1, ?2, ?3, ?4, ?5)",
+                  {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, now_ms()}, "record a Codex call");
       !inserted) {
     return std::unexpected(storage(inserted.error()));
   }
@@ -2062,8 +2063,7 @@ auto codex_tokens(database& source, std::string_view run_id) -> std::expected<st
   auto sums = query_rows_in<std::uint64_t>(
       *connection, "codex_calls",
       "select coalesce(sum(input_tokens + output_tokens), 0) from codex_calls where run_id = ?1 and finished_at_ms is not null",
-      {run_id}, "sum the Codex tokens of a run",
-      [](sqlite3_stmt* row) -> std::expected<std::uint64_t, error> {
+      {run_id}, "sum the Codex tokens of a run", [](sqlite3_stmt* row) -> std::expected<std::uint64_t, error> {
         return static_cast<std::uint64_t>(std::max<std::int64_t>(0, sqlite3_column_int64(row, 0)));
       });
   if (!sums) {

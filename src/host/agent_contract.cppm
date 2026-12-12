@@ -31,10 +31,20 @@ export inline constexpr std::string_view minimum_codex_version = "0.175.0";
 /// The Codex features on by default in 0.175.0 that every Codex call turns off by name with `--disable`, in argv order
 /// (ADR-0106 section 5). Apps and plugins, browser and computer use, image generation, hooks, sub-agents and the shared
 /// background server.
-export inline constexpr auto codex_disabled_features = std::array<std::string_view, 14>{
-    "apps",          "plugins",        "remote_plugin", "plugin_sharing",     "skill_mcp_dependency_install",
-    "browser_use",   "browser_use_external",            "browser_use_full_cdp_access", "in_app_browser",
-    "computer_use",  "image_generation", "hooks",       "multi_agent",        "daemon_auto_start"};
+export inline constexpr auto codex_disabled_features = std::array<std::string_view, 14>{"apps",
+                                                                                        "plugins",
+                                                                                        "remote_plugin",
+                                                                                        "plugin_sharing",
+                                                                                        "skill_mcp_dependency_install",
+                                                                                        "browser_use",
+                                                                                        "browser_use_external",
+                                                                                        "browser_use_full_cdp_access",
+                                                                                        "in_app_browser",
+                                                                                        "computer_use",
+                                                                                        "image_generation",
+                                                                                        "hooks",
+                                                                                        "multi_agent",
+                                                                                        "daemon_auto_start"};
 
 // Bounds of the contract, also stated in the schemas and in ADR-0085 section 8.
 /// Prompt bytes, at most.

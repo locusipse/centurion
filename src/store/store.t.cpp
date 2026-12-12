@@ -2977,9 +2977,9 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts,
-                  [](auto const& script) { return script.first.starts_with("0009") || script.first.starts_with("0010") ||
-                                       script.first.starts_with("0011"); });
+    std::erase_if(scripts, [](auto const& script) {
+      return script.first.starts_with("0009") || script.first.starts_with("0010") || script.first.starts_with("0011");
+    });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -3126,9 +3126,12 @@ TEST_CASE("the Codex calls of a root run are recorded and their finished tokens 
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
   REQUIRE(db.has_value());
-  auto const first  = store::codex_call_key{.run_id_ = "root-1", .caller_run_id_ = "root-1", .activity_id_ = "ask", .attempt_id_ = "a1"};
-  auto const second = store::codex_call_key{.run_id_ = "root-1", .caller_run_id_ = "child-1", .activity_id_ = "call", .attempt_id_ = "a2"};
-  auto const other  = store::codex_call_key{.run_id_ = "root-2", .caller_run_id_ = "root-2", .activity_id_ = "ask", .attempt_id_ = "a3"};
+  auto const first =
+      store::codex_call_key{.run_id_ = "root-1", .caller_run_id_ = "root-1", .activity_id_ = "ask", .attempt_id_ = "a1"};
+  auto const second =
+      store::codex_call_key{.run_id_ = "root-1", .caller_run_id_ = "child-1", .activity_id_ = "call", .attempt_id_ = "a2"};
+  auto const other =
+      store::codex_call_key{.run_id_ = "root-2", .caller_run_id_ = "root-2", .activity_id_ = "ask", .attempt_id_ = "a3"};
 
   CHECK(store::codex_tokens(*db, "root-1") == std::uint64_t{0});
   REQUIRE(store::begin_codex_call(*db, first).has_value());
@@ -3148,7 +3151,8 @@ TEST_CASE("the Codex calls of a root run are recorded and their finished tokens 
   SECTION("an attempt launches once and finishes once") {
     CHECK(store::begin_codex_call(*db, first).error().code() == store::error_code::record_conflict);
     CHECK(store::finish_codex_call(*db, first, 1, 1).error().code() == store::error_code::record_conflict);
-    auto const never = store::codex_call_key{.run_id_ = "root-1", .caller_run_id_ = "root-1", .activity_id_ = "ask", .attempt_id_ = "a9"};
+    auto const never =
+        store::codex_call_key{.run_id_ = "root-1", .caller_run_id_ = "root-1", .activity_id_ = "ask", .attempt_id_ = "a9"};
     CHECK(store::finish_codex_call(*db, never, 1, 1).error().code() == store::error_code::invalid_input);
     CHECK(store::codex_tokens(*db, "root-1") == std::uint64_t{1200});
   }

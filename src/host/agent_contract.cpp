@@ -893,9 +893,8 @@ auto argv(std::string_view executable, input const& call) -> std::vector<std::st
 }
 
 auto codex_sandbox(input const& call) -> std::string_view {
-  auto const reads_only = std::ranges::all_of(call.tools_, [](std::string const& tool) {
-    return tool == "Read" || tool == "Grep" || tool == "Glob";
-  });
+  auto const reads_only = std::ranges::all_of(
+      call.tools_, [](std::string const& tool) { return tool == "Read" || tool == "Grep" || tool == "Glob"; });
   return reads_only && !call.commands_ ? "read-only" : "workspace-write";
 }
 
@@ -1179,7 +1178,8 @@ auto parse_codex(std::string_view stdout_bytes, bool had_schema, std::optional<i
       out.commands_truncated_ = true;
       break;
     }
-    out.commands_.push_back(command_record{.command_ = std::move(entry.command_), .exit_code_ = entry.exit_code_, .status_ = std::move(status)});
+    out.commands_.push_back(
+        command_record{.command_ = std::move(entry.command_), .exit_code_ = entry.exit_code_, .status_ = std::move(status)});
   }
 
   if (turn.outcome_ == session_stdout::outcome::completed) {

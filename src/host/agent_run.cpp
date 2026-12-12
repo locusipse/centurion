@@ -230,8 +230,7 @@ auto executable(std::filesystem::path const& path) -> bool {
 /// An executable from the host option, else the named variable (absolute), else `PATH`, as an absolute path.
 auto resolve_program(std::filesystem::path const& option, char const* named, std::string_view program)
     -> std::optional<std::filesystem::path> {
-  auto explicit_path =
-      option.empty() ? std::optional<std::string>{variable(named)} : std::optional<std::string>{option.string()};
+  auto explicit_path = option.empty() ? std::optional<std::string>{variable(named)} : std::optional<std::string>{option.string()};
   if (explicit_path) {
     auto const path = std::filesystem::path{*explicit_path}.lexically_normal();
     return executable(path) ? std::optional{path} : std::nullopt;
@@ -406,8 +405,9 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
 }
 
 /// The cache variables of ADR-0107 section 3a, each pointed at its own directory under the call's cache root.
-constexpr auto cache_variables = std::array<std::string_view, 7>{
-    "XDG_CACHE_HOME", "ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_CACHE_DIR", "CCACHE_DIR", "GOCACHE", "npm_config_cache", "PIP_CACHE_DIR"};
+constexpr auto cache_variables =
+    std::array<std::string_view, 7>{"XDG_CACHE_HOME", "ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_CACHE_DIR", "CCACHE_DIR",
+                                    "GOCACHE",        "npm_config_cache",     "PIP_CACHE_DIR"};
 
 /// A directory for one call under the host's TMPDIR, removed when the call ends. The call's TMPDIR and caches live in it.
 class call_directory {
@@ -415,11 +415,11 @@ class call_directory {
 
 public:
   explicit call_directory(scope const& where) {
-    auto const base = variable("TMPDIR");
-    auto const root = base && std::filesystem::path{*base}.is_absolute() ? std::filesystem::path{*base} : "/tmp";
-    auto const path = root / ("centurion-call-" + where.activity_id_ + "-" + std::to_string(::getpid()) + "-" +
-                              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    auto error = std::error_code{};
+    auto const base  = variable("TMPDIR");
+    auto const root  = base && std::filesystem::path{*base}.is_absolute() ? std::filesystem::path{*base} : "/tmp";
+    auto const path  = root / ("centurion-call-" + where.activity_id_ + "-" + std::to_string(::getpid()) + "-" +
+                               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    auto       error = std::error_code{};
     if (std::filesystem::create_directory(path, error) && !error) {
       std::filesystem::permissions(path, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
       _path = path.lexically_normal();
@@ -498,12 +498,12 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     return early(tree.error());
   }
 
-  auto out        = agent_contract::result{};
-  out.contract_   = 2;
-  out.vendor_     = "codex";
-  out.workspace_  = agent_contract::workspace_info{tree->path_.string(), tree->base_commit_};
-  auto const dir  = place->evidence_ / where.run_id_;
-  auto const cast = dir / (where.activity_id_ + ".cast");
+  auto out          = agent_contract::result{};
+  out.contract_     = 2;
+  out.vendor_       = "codex";
+  out.workspace_    = agent_contract::workspace_info{tree->path_.string(), tree->base_commit_};
+  auto const dir    = place->evidence_ / where.run_id_;
+  auto const cast   = dir / (where.activity_id_ + ".cast");
   auto const jsonl  = dir / (where.activity_id_ + ".jsonl");
   auto const schema = call.schema_ ? dir / (where.activity_id_ + ".schema.json") : std::filesystem::path{};
   if (!make_private(dir) || (call.schema_ && !write_private(schema, *call.schema_))) {

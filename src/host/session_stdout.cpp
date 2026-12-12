@@ -146,7 +146,7 @@ auto collect(json::value item, codex_turn& turn) -> void {
     } else if (*type == "turn.started" && phase == codex_phase::awaiting_turn && !fatal) {
       phase = codex_phase::active;
     } else if (*type == "turn.completed" && phase == codex_phase::active && !fatal && usage_valid(root)) {
-      auto const values             = *root.at_key("usage");
+      auto const values              = *root.at_key("usage");
       turn.usage_.input_tokens_      = *field<std::uint64_t>(values, "input_tokens");
       turn.usage_.output_tokens_     = *field<std::uint64_t>(values, "output_tokens");
       turn.usage_.cache_read_tokens_ = *field<std::uint64_t>(values, "cached_input_tokens");

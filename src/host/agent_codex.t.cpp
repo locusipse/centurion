@@ -47,14 +47,32 @@ auto stream(std::initializer_list<std::string_view> lines) -> std::string {
 } // namespace
 
 TEST_CASE("A Codex call's argv follows ADR-0106 section 5 in order", "[host][agent_contract][codex]") {
-  auto const call = codex_call(R"(,"system":"Be \"brief\".\nNo shell.")");
-  auto const args = contract::codex_argv("/opt/bin/codex", call, "/state/worktrees/w1", "/state/evidence/r/a.schema.json");
-  auto       expected =
-      std::vector<std::string>{"/opt/bin/codex", "exec", "--json", "--color", "never", "--ephemeral", "--ignore-user-config",
-                               "--ignore-rules", "--cd", "/state/worktrees/w1", "--model", "gpt-6.2-astra", "--sandbox",
-                               "read-only", "-c", R"(approval_policy="never")", "-c", R"(model_reasoning_effort="high")", "-c",
-                               "sandbox_workspace_write.network_access=false", "-c", "project_doc_max_bytes=0", "-c",
-                               R"(web_search="disabled")"};
+  auto const call     = codex_call(R"(,"system":"Be \"brief\".\nNo shell.")");
+  auto const args     = contract::codex_argv("/opt/bin/codex", call, "/state/worktrees/w1", "/state/evidence/r/a.schema.json");
+  auto       expected = std::vector<std::string>{"/opt/bin/codex",
+                                                 "exec",
+                                                 "--json",
+                                                 "--color",
+                                                 "never",
+                                                 "--ephemeral",
+                                                 "--ignore-user-config",
+                                                 "--ignore-rules",
+                                                 "--cd",
+                                                 "/state/worktrees/w1",
+                                                 "--model",
+                                                 "gpt-6.2-astra",
+                                                 "--sandbox",
+                                                 "read-only",
+                                                 "-c",
+                                                 R"(approval_policy="never")",
+                                                 "-c",
+                                                 R"(model_reasoning_effort="high")",
+                                                 "-c",
+                                                 "sandbox_workspace_write.network_access=false",
+                                                 "-c",
+                                                 "project_doc_max_bytes=0",
+                                                 "-c",
+                                                 R"(web_search="disabled")"};
   for (auto const feature : {"apps", "plugins", "remote_plugin", "plugin_sharing", "skill_mcp_dependency_install", "browser_use",
                              "browser_use_external", "browser_use_full_cdp_access", "in_app_browser", "computer_use",
                              "image_generation", "hooks", "multi_agent", "daemon_auto_start"}) {
@@ -135,16 +153,14 @@ TEST_CASE("A Codex stream maps to its outcome in the order of ADR-0106 section 3
     CHECK_FALSE(result.answer_);
   }
   SECTION("a final message that is not one object under a schema is schema_unmet") {
-    CHECK(contract::parse_codex(stream({thread, started, message("not json"), done}), true, 0).outcome_ ==
-          outcome::schema_unmet);
+    CHECK(contract::parse_codex(stream({thread, started, message("not json"), done}), true, 0).outcome_ == outcome::schema_unmet);
     CHECK(contract::parse_codex(stream({thread, started, message("[1]"), done}), true, 0).outcome_ == outcome::schema_unmet);
     CHECK(contract::parse_codex(stream({thread, started, done}), true, 0).outcome_ == outcome::schema_unmet);
   }
   SECTION("turn.failed and a fatal error are vendor_failed, before schema_unmet and nonzero_exit") {
     auto const failed = R"({"type":"turn.failed","error":{"message":"schema refused"}})";
     CHECK(contract::parse_codex(stream({thread, started, failed}), true, 1).outcome_ == outcome::vendor_failed);
-    CHECK(contract::parse_codex(stream({R"({"type":"error","message":"gone"})"}), false, 1).outcome_ ==
-          outcome::vendor_failed);
+    CHECK(contract::parse_codex(stream({R"({"type":"error","message":"gone"})"}), false, 1).outcome_ == outcome::vendor_failed);
   }
   SECTION("a broken grammar is invalid_stdout") {
     CHECK(contract::parse_codex("not json\n", false, 0).outcome_ == outcome::invalid_stdout);
@@ -176,10 +192,16 @@ TEST_CASE("A Codex stream's commands are recorded with their exit codes", "[host
   };
   auto const started_item =
       R"({"type":"item.started","item":{"id":"c1","type":"command_execution","command":"make test","aggregated_output":"","exit_code":null,"status":"in_progress"}})";
-  auto const lines = std::vector<std::string>{
-      thread, started, started_item, command(1, "make test", "0", "completed"), command(2, "grep x", "1", "failed"),
-      command(3, "curl https://example.com", "null", "failed"), command(4, "touch outside", "null", "declined"), message("done"), done};
-  auto text = std::string{};
+  auto const lines = std::vector<std::string>{thread,
+                                              started,
+                                              started_item,
+                                              command(1, "make test", "0", "completed"),
+                                              command(2, "grep x", "1", "failed"),
+                                              command(3, "curl https://example.com", "null", "failed"),
+                                              command(4, "touch outside", "null", "declined"),
+                                              message("done"),
+                                              done};
+  auto       text  = std::string{};
   for (auto const& line : lines) {
     text += line + "\n";
   }

@@ -134,10 +134,10 @@ public:
 
   auto call(std::string const& prompt, std::string_view extra = "", std::uint64_t deadline_ms = 600'000) const
       -> contract::input {
-    auto const text = R"({"contract":2,"vendor":"codex","prompt":")" + prompt +
-                      R"(","model":"gpt-6.2-astra","effort":"low","deadline_ms":)" + std::to_string(deadline_ms) +
-                      std::string{extra} + "}";
-    auto checked = contract::validate_input(text, limits());
+    auto const text    = R"({"contract":2,"vendor":"codex","prompt":")" + prompt +
+                         R"(","model":"gpt-6.2-astra","effort":"low","deadline_ms":)" + std::to_string(deadline_ms) +
+                         std::string{extra} + "}";
+    auto       checked = contract::validate_input(text, limits());
     INFO(text << (checked ? std::string{} : checked.error()));
     REQUIRE(checked.has_value());
     return *checked;
@@ -211,7 +211,8 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   auto const f         = fixture{};
   auto const root      = uuid();
   auto const where     = fixture::scope(root);
-  auto const schema    = R"({"type":"object","properties":{"verdict":{"type":"string"}},"required":["verdict"],"additionalProperties":false})";
+  auto const schema =
+      R"({"type":"object","properties":{"verdict":{"type":"string"}},"required":["verdict"],"additionalProperties":false})";
   auto const input =
       f.call("ok-schema review", std::string{R"(,"system":"Be brief.","schema":)"} + schema + R"(,"tools":["Read","Grep"])");
 
@@ -386,7 +387,7 @@ TEST_CASE("a Codex call past its deadline is stopped with its process group", "[
 
 TEST_CASE("a missing codex or one below the floor never launches", "[host][agent][codex]") {
   SECTION("codex_not_found") {
-    auto f         = fixture{};
+    auto f            = fixture{};
     f.settings.codex_ = f.root() / "missing" / "codex";
     auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
     CHECK(result.outcome_ == outcome::launch_failure);
@@ -403,10 +404,10 @@ TEST_CASE("a missing codex or one below the floor never launches", "[host][agent
     CHECK_FALSE(std::filesystem::exists(f.worktrees));
   }
   SECTION("CENTURION_CODEX names it when the host option does not") {
-    auto       f        = fixture{};
-    auto const named    = env_guard{"CENTURION_CODEX", CENTURION_FAKE_CODEX};
+    auto       f     = fixture{};
+    auto const named = env_guard{"CENTURION_CODEX", CENTURION_FAKE_CODEX};
     f.settings.codex_.clear();
-    auto const result   = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
     CHECK(result.outcome_ == outcome::completed);
     CHECK(f.calls().size() == 1);
   }
@@ -430,7 +431,7 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
   if (codex.empty() || !std::filesystem::exists(codex)) {
     SKIP("codex is not installed on this host");
   }
-  auto const quoted = "'" + codex + "'";
+  auto const quoted  = "'" + codex + "'";
   auto const version = output(quoted + " --version 2>/dev/null");
   if (!runner::codex_version_ok(version)) {
     SKIP("the installed codex is below the floor: " + version);
@@ -438,21 +439,73 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
 
   // Features 0.175.0 turns on by default that reach nothing outside the call: setup wizards, the terminal UI, model and
   // tool plumbing, and the shell the sandbox holds.
-  constexpr auto harmless = std::to_array<std::string_view>({
-      "api_key_cyber_access_programs", "api_key_model_discovery", "auth_elicitation", "bedrock_setup_wizard",
-      "browser_annotation_api", "cli_daybreak", "code_mode_host", "code_mode_host_output_truncation", "code_mode_interrupt",
-      "collaboration_modes", "compaction_image_budget", "concurrent_reasoning_summaries", "content_item_kinds",
-      "daemon_updates", "deferred_tool_world_state", "enable_request_compression", "fast_mode", "gateway_setup_wizard",
-      "gcp_setup_wizard", "goals", "guardian_approval", "guardian_include_additional_context",
-      "guardian_reuse_parent_compaction", "in_app_chat", "in_app_dictation", "in_app_local_automation", "in_app_updates",
-      "in_app_voice", "incremental_tools", "incremental_tools_legacy", "incremental_tools_legacy_gcp", "instant_interrupt",
-      "item_ids", "mcp_connection_sharing", "mcp_lazy_stdio_startup", "mcp_oauth_refresh_coordination",
-      "mcp_shared_repl_cwd", "mentions_v2", "pets", "pets_creation", "prediction_preserve_parent_tools",
-      "realtime_conversation", "reasoning_effort_override", "resize_all_images", "retain_client_tool_outputs",
-      "shell_snapshot", "shell_tool", "sleep_tool", "sqlite", "steer", "system_proxy_fallback", "terminal_resize_reflow",
-      "tool_call_mcp_elicitation", "tool_search_always_defer_mcp_tools", "tool_suggest", "tui_app_server", "tui_workspace",
-      "ultrafast_mode", "unbounded_connection_retries", "unified_exec", "unified_exec_tty", "unified_image_budget",
-      "untrusted_as_tool_output", "view_image", "workspace_dependencies", "worktrees", "write_stdin_approval"});
+  constexpr auto harmless = std::to_array<std::string_view>({"api_key_cyber_access_programs",
+                                                             "api_key_model_discovery",
+                                                             "auth_elicitation",
+                                                             "bedrock_setup_wizard",
+                                                             "browser_annotation_api",
+                                                             "cli_daybreak",
+                                                             "code_mode_host",
+                                                             "code_mode_host_output_truncation",
+                                                             "code_mode_interrupt",
+                                                             "collaboration_modes",
+                                                             "compaction_image_budget",
+                                                             "concurrent_reasoning_summaries",
+                                                             "content_item_kinds",
+                                                             "daemon_updates",
+                                                             "deferred_tool_world_state",
+                                                             "enable_request_compression",
+                                                             "fast_mode",
+                                                             "gateway_setup_wizard",
+                                                             "gcp_setup_wizard",
+                                                             "goals",
+                                                             "guardian_approval",
+                                                             "guardian_include_additional_context",
+                                                             "guardian_reuse_parent_compaction",
+                                                             "in_app_chat",
+                                                             "in_app_dictation",
+                                                             "in_app_local_automation",
+                                                             "in_app_updates",
+                                                             "in_app_voice",
+                                                             "incremental_tools",
+                                                             "incremental_tools_legacy",
+                                                             "incremental_tools_legacy_gcp",
+                                                             "instant_interrupt",
+                                                             "item_ids",
+                                                             "mcp_connection_sharing",
+                                                             "mcp_lazy_stdio_startup",
+                                                             "mcp_oauth_refresh_coordination",
+                                                             "mcp_shared_repl_cwd",
+                                                             "mentions_v2",
+                                                             "pets",
+                                                             "pets_creation",
+                                                             "prediction_preserve_parent_tools",
+                                                             "realtime_conversation",
+                                                             "reasoning_effort_override",
+                                                             "resize_all_images",
+                                                             "retain_client_tool_outputs",
+                                                             "shell_snapshot",
+                                                             "shell_tool",
+                                                             "sleep_tool",
+                                                             "sqlite",
+                                                             "steer",
+                                                             "system_proxy_fallback",
+                                                             "terminal_resize_reflow",
+                                                             "tool_call_mcp_elicitation",
+                                                             "tool_search_always_defer_mcp_tools",
+                                                             "tool_suggest",
+                                                             "tui_app_server",
+                                                             "tui_workspace",
+                                                             "ultrafast_mode",
+                                                             "unbounded_connection_retries",
+                                                             "unified_exec",
+                                                             "unified_exec_tty",
+                                                             "unified_image_budget",
+                                                             "untrusted_as_tool_output",
+                                                             "view_image",
+                                                             "workspace_dependencies",
+                                                             "worktrees",
+                                                             "write_stdin_approval"});
 
   auto listed = std::map<std::string, bool>{};
   auto lines  = std::istringstream{output(quoted + " features list 2>/dev/null")};
