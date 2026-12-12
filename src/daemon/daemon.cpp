@@ -2,7 +2,11 @@
 /// @brief Implements `centuriond`'s composition and its `serve` commands (ADR-0100).
 module;
 
+#include <cerrno>
 #include <csignal>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 module centurion.daemon;
@@ -78,6 +82,51 @@ auto connect_served(engine::commands::context& invocation)
   }
 }
 
+/// The start lock: an exclusive `flock` on `<database>.centuriond.lock` that `serve` takes before anything else and holds
+/// until it exits. `serve` migrates the store before it takes the daemon lock (ADR-0100 section 2), so without it a
+/// `centuriond` still migrating is invisible to a client, which starts another after half a second (engine ADR-0026); one
+/// still starting when the first is stopped would then take the daemon lock and serve. With it, a second `centuriond`
+/// exits at once with `conflict` whether the first is starting or serving, having opened nothing but its lock files, as
+/// engine ADR-0026 asks of the losers of a start race. The kernel releases it when the process exits by any means.
+class start_lock {
+  int _descriptor{-1};
+
+  explicit start_lock(int descriptor) noexcept : _descriptor(descriptor) {
+  }
+
+public:
+  start_lock(start_lock const&)                    = delete;
+  auto operator=(start_lock const&) -> start_lock& = delete;
+  start_lock(start_lock&& other) noexcept : _descriptor(std::exchange(other._descriptor, -1)) {
+  }
+  auto operator=(start_lock&&) -> start_lock& = delete;
+  ~start_lock() {
+    if (_descriptor >= 0) {
+      ::close(_descriptor);
+    }
+  }
+
+  /// Takes the start lock for @p database, without waiting.
+  /// @return The lock, or the message: `conflict: ...` when another `centuriond` holds it.
+  [[nodiscard]] static auto take(std::filesystem::path const& database) -> std::expected<start_lock, std::string> {
+    auto const path = std::filesystem::path{database.string() + ".centuriond.lock"};
+    // Close-on-exec: a process an activity starts must not keep the lock after the daemon exits.
+    auto const descriptor = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (descriptor < 0) {
+      return std::unexpected(std::format("cannot open the start lock {}: {}", path.string(), std::strerror(errno)));
+    }
+    if (::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
+      auto const failure = errno;
+      ::close(descriptor);
+      if (failure == EWOULDBLOCK) {
+        return std::unexpected(std::format("conflict: another centuriond is starting or serving {}", database.string()));
+      }
+      return std::unexpected(std::format("cannot lock {}: {}", path.string(), std::strerror(failure)));
+    }
+    return start_lock{descriptor};
+  }
+};
+
 auto not_served(engine::commands::context& invocation, std::string_view json_text) -> exit_code {
   if (invocation.json_) {
     invocation.out_ << json_text << '\n';
@@ -90,7 +139,8 @@ auto not_served(engine::commands::context& invocation, std::string_view json_tex
 // ---------------------------------------------------------------------------
 // handlers
 
-// `serve` (ADR-0100 section 2, engine ADR-0026): migrate the store, take the lock, recover, serve until stopped or idle.
+// `serve` (ADR-0100 section 2, engine ADR-0026): take the start lock, migrate the store, take the daemon lock, recover, serve
+// until stopped or idle.
 auto serve(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
   auto const database = invocation.options_.database_.path_;
   auto       options  = serve_options(database);
@@ -115,6 +165,11 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
                     exit_code::usage);
     }
     options.idle_exit_ = *parsed;
+  }
+  // One centuriond per database from its first step, before the store migration that precedes the daemon lock.
+  auto const starting = start_lock::take(database);
+  if (!starting) {
+    return failed(invocation, starting.error());
   }
   // The store first (ADR-0100 section 2, ADR-0094 section 0): a served database always has a current store, so a CLI writer,
   // which may not migrate under a daemon, finds one. A store this binary may not use stops the daemon before it serves.

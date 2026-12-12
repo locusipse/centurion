@@ -3,14 +3,22 @@
 // process, refused while a daemon serves. These cases run the built `centuriond` as the daemon a command starts.
 #include <catch2/catch_test_macros.hpp>
 
+#include <cerrno>
+#include <fcntl.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdlib.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 
 import std;
 import centurion.cmd.centurion.application;
 import centurion.daemon;
+import centurion.engine.client;
 import centurion.engine.commands;
+import centurion.engine.store.sqlite;
 import centurion.engine.transport;
 import centurion.store;
 
@@ -20,6 +28,7 @@ namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
 namespace store  = centurion::store;
+namespace sqlite = centurion::engine::store::sqlite;
 
 struct outcome {
   int         code_{};
@@ -95,7 +104,8 @@ public:
   }
   /// Stops every daemon that serves the database with `serve stop`, until none has served it for a second. Under load the
   /// client may launch a second `centuriond` while the first is still starting (it retries after 500 ms, and `centuriond`
-  /// migrates the store before it takes the lock); that one can take the lock only after the first stops.
+  /// migrates the store before it takes the daemon lock); the start lock makes that one exit at once, so one round is
+  /// expected, and the rounds only bound a regression.
   /// @return Whether every `serve stop` exited 0 and no daemon serves the database.
   [[nodiscard]] auto stop_all() const -> bool {
     auto stopped = true;
@@ -114,6 +124,71 @@ public:
     }
     return false;
   }
+  /// Starts the built `centurion --database <db> WORDS...` as a process of its own, its output in @p output.
+  /// @return The child's pid.
+  [[nodiscard]] auto spawn(std::vector<std::string> words, fs::path const& output) const -> ::pid_t {
+    words.insert(words.begin(), {CENTURION_BIN, "--database", database().string()});
+    auto argv = std::vector<char*>{};
+    for (auto& word : words) {
+      argv.push_back(word.data());
+    }
+    argv.push_back(nullptr);
+    auto actions = ::posix_spawn_file_actions_t{};
+    REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
+    REQUIRE(::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0);
+    REQUIRE(::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600) == 0);
+    REQUIRE(::posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO) == 0);
+    auto       child   = ::pid_t{};
+    auto const spawned = ::posix_spawn(&child, CENTURION_BIN, &actions, nullptr, argv.data(), environ);
+    ::posix_spawn_file_actions_destroy(&actions);
+    REQUIRE(spawned == 0);
+    return child;
+  }
+  /// The pids of the `centuriond` processes started for the database (`$CENTURIOND --database <db> ...`), starting or
+  /// serving, as `pgrep` sees them. `pgrep` runs without a shell, so no command line but a daemon's matches.
+  [[nodiscard]] auto daemons() const -> std::set<::pid_t> {
+    auto pattern = std::format("centuriond --database {} ", database().string());
+    auto words   = std::vector<std::string>{"pgrep", "-f", "--", pattern};
+    auto argv    = std::vector<char*>{};
+    for (auto& word : words) {
+      argv.push_back(word.data());
+    }
+    argv.push_back(nullptr);
+    auto ends = std::array<int, 2>{};
+    REQUIRE(::pipe(ends.data()) == 0);
+    auto actions = ::posix_spawn_file_actions_t{};
+    REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
+    REQUIRE(::posix_spawn_file_actions_adddup2(&actions, ends[1], STDOUT_FILENO) == 0);
+    REQUIRE(::posix_spawn_file_actions_addclose(&actions, ends[0]) == 0);
+    REQUIRE(::posix_spawn_file_actions_addclose(&actions, ends[1]) == 0);
+    auto       child   = ::pid_t{};
+    auto const spawned = ::posix_spawnp(&child, "pgrep", &actions, nullptr, argv.data(), environ);
+    ::posix_spawn_file_actions_destroy(&actions);
+    ::close(ends[1]);
+    auto output = std::string{};
+    auto buffer = std::array<char, 256>{};
+    for (auto got = ::ssize_t{}; (got = ::read(ends[0], buffer.data(), buffer.size())) != 0;) {
+      if (got < 0 && errno == EINTR) {
+        continue;
+      }
+      REQUIRE(got > 0);
+      output.append(buffer.data(), static_cast<std::size_t>(got));
+    }
+    ::close(ends[0]);
+    REQUIRE(spawned == 0);
+    auto status = 0;
+    while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    }
+    // pgrep exits 1 when nothing matches.
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) <= 1);
+    auto pids  = std::set<::pid_t>{};
+    auto lines = std::istringstream{output};
+    for (auto pid = ::pid_t{}; lines >> pid;) {
+      pids.insert(pid);
+    }
+    return pids;
+  }
   /// Runs `centurion --database <db> WORDS...` as the binary does: the shared composition, and the binary's defaults.
   [[nodiscard]] auto cli(std::vector<std::string> words) const -> outcome {
     auto composed = centurion::daemon::compose(database());
@@ -129,6 +204,47 @@ public:
     auto err  = std::ostringstream{};
     auto code = application->run(pointers, out, err);
     return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+  }
+};
+
+/// The `centurion` commands a case started; any still running when the case ends, as when a REQUIRE fails before they are
+/// reaped, are killed and reaped, so none outlives the case's directory.
+class commands {
+  std::vector<std::pair<::pid_t, fs::path>> _running;
+
+public:
+  commands()                                   = default;
+  commands(commands const&)                    = delete;
+  auto operator=(commands const&) -> commands& = delete;
+  ~commands() {
+    for (auto const& [child, output] : _running) {
+      ::kill(child, SIGKILL);
+      static_cast<void>(reap(child));
+    }
+  }
+  auto add(::pid_t child, fs::path output) -> void {
+    _running.emplace_back(child, std::move(output));
+  }
+  /// Waits for every command to exit.
+  /// @return Each command's wait status and output, in the order they were added.
+  [[nodiscard]] auto wait_all() -> std::vector<std::pair<int, std::string>> {
+    auto finished = std::vector<std::pair<int, std::string>>{};
+    for (auto const& [child, output] : _running) {
+      auto const status   = reap(child);
+      auto       read     = std::ifstream{output};
+      auto       answered = std::string{std::istreambuf_iterator<char>{read}, std::istreambuf_iterator<char>{}};
+      finished.emplace_back(status, std::move(answered));
+    }
+    _running.clear();
+    return finished;
+  }
+
+private:
+  static auto reap(::pid_t child) -> int {
+    auto status = 0;
+    while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    }
+    return status;
   }
 };
 
@@ -192,4 +308,78 @@ TEST_CASE("with no daemon, an actor command starts centuriond and acts through i
   CHECK(after.out_.contains("bob  person  principal bob  grants -"));
   CHECK_FALSE(after.out_.contains("carol"));
   CHECK_FALSE(engine::transport::served_by(here.database()).has_value());
+}
+
+TEST_CASE("concurrent actor commands with no daemon start exactly one centuriond, and one serve stop leaves none",
+          "[centurion][daemon-mode]") {
+  space const here;
+  REQUIRE_FALSE(engine::transport::served_by(here.database()).has_value());
+
+  // Hold the store's write lock, so the first centuriond is still starting (waiting in its store migration, without the
+  // daemon lock) while every command's client, finding no daemon, starts one and starts another every half second. The
+  // hold ends 1.5 s after the first centuriond is seen, well inside the migration's five-second busy timeout, so that one
+  // waits rather than fails.
+  auto holder = sqlite::database::open({.path_ = here.store_file()});
+  REQUIRE(holder.has_value());
+  REQUIRE(sqlite::execute_sql(holder->native_handle(), "BEGIN IMMEDIATE", "hold the store's write lock").has_value());
+
+  constexpr auto count   = 4;
+  auto           started = commands{};
+  for (auto index = 0; index < count; ++index) {
+    auto output = here.database().parent_path() / std::format("command-{}.out", index);
+    started.add(here.spawn({"actor", "list"}, output), output);
+  }
+
+  // Once the first centuriond runs, keep the race going for a second and a half. A centuriond that loses the start race
+  // exits at once, but under load or a sanitizer "at once" can take a second, and the clients start more every half
+  // second, so how many run at one instant says nothing; the log, below, says which got past the start lock.
+  auto seen = std::set<::pid_t>{};
+  for (auto tries = 0; tries < 100 && seen.empty(); ++tries) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    seen = here.daemons();
+  }
+  REQUIRE_FALSE(seen.empty());
+  std::this_thread::sleep_for(std::chrono::milliseconds{1500});
+  auto const racing = here.daemons();
+  INFO("first seen " << seen.size() << ", before the release " << racing.size());
+
+  REQUIRE(sqlite::execute_sql(holder->native_handle(), "COMMIT", "release the store's write lock").has_value());
+  REQUIRE(holder->close().has_value());
+
+  for (auto const& [status, answered] : started.wait_all()) {
+    INFO(answered);
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    CHECK(answered.contains("owner  person  principal local"));
+  }
+  // The daemon that serves is one that was waiting while the store was held, not one started after the race.
+  auto const serving_pid = engine::transport::served_by(here.database());
+  REQUIRE(serving_pid.has_value());
+  CHECK(racing.contains(*serving_pid));
+
+  // One daemon served, so one `serve stop` leaves none, and none takes its place.
+  auto const stopped = here.cli({"serve", "stop"});
+  INFO(stopped.out_ << stopped.err_);
+  CHECK(stopped.code_ == 0);
+  REQUIRE(here.wait_retired());
+  std::this_thread::sleep_for(std::chrono::seconds{1});
+  CHECK_FALSE(engine::transport::served_by(here.database()).has_value());
+  CHECK(here.daemons().empty());
+
+  auto       log    = std::ifstream{engine::client::daemon_log(here.database())};
+  auto const logged = std::string{std::istreambuf_iterator<char>{log}, std::istreambuf_iterator<char>{}};
+  INFO(logged);
+  auto const occurrences = [&logged](std::string_view text) {
+    auto found = 0;
+    for (auto at = logged.find(text); at != std::string::npos; at = logged.find(text, at + 1)) {
+      ++found;
+    }
+    return found;
+  };
+  // Each daemon that served wrote `serving <db> on <socket>`; one that lost the start race exits naming no socket.
+  CHECK(occurrences(std::format("serving {} on ", here.database().string())) == 1);
+  // And every other start failed on the start lock, not later: none got as far as the store or the daemon lock. With
+  // the daemons all gone, every centuriond the clients started has served or written its error.
+  // `error: ` and the message are separate writes, so lines interleave, but each write is whole: count the pieces.
+  CHECK(occurrences("error: ") == occurrences("conflict: another centuriond is starting or serving"));
 }
