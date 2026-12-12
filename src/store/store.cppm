@@ -524,6 +524,39 @@ export [[nodiscard]] auto list_workspace_snapshots(database& source, std::string
                                                    std::optional<std::string_view> writer_run_id)
     -> std::expected<std::vector<stored_workspace_snapshot>, error>;
 
+/// The identity of one Codex call (ADR-0106 section 6): the root run, the run that made it, its activity and its attempt.
+/// Each is 1 to 128 bytes of UTF-8 without control characters.
+export struct codex_call_key {
+  std::string_view run_id_;        ///< The root run of the tree.
+  std::string_view caller_run_id_; ///< The run that made the call.
+  std::string_view activity_id_;   ///< The calling activity.
+  std::string_view attempt_id_;    ///< The attempt; a retried attempt is another call.
+};
+
+/// Records that a Codex call launches, in one transaction. A key already recorded is `record_conflict`: an attempt
+/// launches once.
+/// @param target A connection from `open_writer`.
+/// @param key The call.
+/// @return Success, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto begin_codex_call(database& target, codex_call_key const& key) -> std::expected<void, error>;
+
+/// Records the tokens a launched Codex call used and that it ended, in one transaction. A call that reported no usage
+/// records 0 for each. Finishing a call twice is `record_conflict`; finishing one never launched is `invalid_input`.
+/// @param target A connection from `open_writer`.
+/// @param key The call.
+/// @param input_tokens Codex's input count, cached input included.
+/// @param output_tokens Codex's output count.
+/// @return Success, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto finish_codex_call(database& target, codex_call_key const& key, std::uint64_t input_tokens,
+                                            std::uint64_t output_tokens) -> std::expected<void, error>;
+
+/// The tokens the finished Codex calls of a root run used: the sum of their input and output counts. Calls still running
+/// count nothing. A store without the table has recorded none.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The sum, or `invalid_input` or `storage`.
+export [[nodiscard]] auto codex_tokens(database& source, std::string_view run_id) -> std::expected<std::uint64_t, error>;
+
 /// The most bytes of a pull request's title.
 export inline constexpr std::size_t max_pull_request_title_bytes = 200;
 /// The most bytes of a pull request's body.

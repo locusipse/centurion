@@ -1939,6 +1939,140 @@ auto list_workspace_snapshots(database& source, std::string_view run_id, std::op
 }
 
 // ---------------------------------------------------------------------------
+// The Codex calls of a run tree (ADR-0106 section 6)
+
+namespace {
+
+auto check_codex_key(codex_call_key const& key) -> std::expected<void, error> {
+  auto const fields = std::array<std::pair<std::string_view, std::string_view>, 4>{
+      {{"run id", key.run_id_}, {"caller run id", key.caller_run_id_}, {"activity id", key.activity_id_},
+       {"attempt id", key.attempt_id_}}};
+  for (auto const& [what, text] : fields) {
+    if (auto problem = token_problem(text, max_identifier_bytes)) {
+      return std::unexpected(error(error_code::invalid_input, std::format("{} {}", what, *problem)));
+    }
+  }
+  return {};
+}
+
+auto as_count(std::uint64_t value) -> std::expected<std::int64_t, error> {
+  if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    return std::unexpected(error(error_code::invalid_input, "a token count is too large"));
+  }
+  return static_cast<std::int64_t>(value);
+}
+
+/// The state of a Codex call's row: absent, launched, or finished.
+enum class codex_row : std::uint8_t { absent, launched, finished };
+
+auto codex_row_of(sqlite3* connection, codex_call_key const& key) -> std::expected<codex_row, error> {
+  auto found = first_of(query_rows<codex_row>(
+      connection,
+      "select finished_at_ms is not null from codex_calls where run_id = ?1 and caller_run_id = ?2 and activity_id = ?3 "
+      "and attempt_id = ?4",
+      {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_}, "look for a Codex call",
+      [](sqlite3_stmt* row) -> std::expected<codex_row, error> {
+        return sqlite3_column_int64(row, 0) != 0 ? codex_row::finished : codex_row::launched;
+      }));
+  if (!found) {
+    return std::unexpected(std::move(found.error()));
+  }
+  return found->value_or(codex_row::absent);
+}
+
+} // namespace
+
+auto begin_codex_call(database& target, codex_call_key const& key) -> std::expected<void, error> {
+  if (auto checked = check_codex_key(key); !checked) {
+    return checked;
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a Codex call"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto const state = codex_row_of(*connection, key);
+  if (!state) {
+    return std::unexpected(state.error());
+  }
+  if (*state != codex_row::absent) {
+    return std::unexpected(error(error_code::record_conflict, "the Codex call is already recorded"));
+  }
+  if (auto inserted = execute(*connection,
+                              "insert into codex_calls (run_id, caller_run_id, activity_id, attempt_id, launched_at_ms) "
+                              "values (?1, ?2, ?3, ?4, ?5)",
+                              {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, now_ms()},
+                              "record a Codex call");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  return commit_write(transaction, "record a Codex call");
+}
+
+auto finish_codex_call(database& target, codex_call_key const& key, std::uint64_t input_tokens, std::uint64_t output_tokens)
+    -> std::expected<void, error> {
+  if (auto checked = check_codex_key(key); !checked) {
+    return checked;
+  }
+  auto const input  = as_count(input_tokens);
+  auto const output = as_count(output_tokens);
+  if (!input || !output) {
+    return std::unexpected(!input ? input.error() : output.error());
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "finish a Codex call"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto const state = codex_row_of(*connection, key);
+  if (!state) {
+    return std::unexpected(state.error());
+  }
+  if (*state == codex_row::absent) {
+    return std::unexpected(error(error_code::invalid_input, "the Codex call was never recorded as launched"));
+  }
+  if (*state == codex_row::finished) {
+    return std::unexpected(error(error_code::record_conflict, "the Codex call is already finished"));
+  }
+  if (auto updated = execute(*connection,
+                             "update codex_calls set input_tokens = ?5, output_tokens = ?6, finished_at_ms = ?7 "
+                             "where run_id = ?1 and caller_run_id = ?2 and activity_id = ?3 and attempt_id = ?4",
+                             {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, *input, *output, now_ms()},
+                             "finish a Codex call");
+      !updated) {
+    return std::unexpected(storage(updated.error()));
+  }
+  return commit_write(transaction, "finish a Codex call");
+}
+
+auto codex_tokens(database& source, std::string_view run_id) -> std::expected<std::uint64_t, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("run id {}", *problem)));
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sums = query_rows_in<std::uint64_t>(
+      *connection, "codex_calls",
+      "select coalesce(sum(input_tokens + output_tokens), 0) from codex_calls where run_id = ?1 and finished_at_ms is not null",
+      {run_id}, "sum the Codex tokens of a run",
+      [](sqlite3_stmt* row) -> std::expected<std::uint64_t, error> {
+        return static_cast<std::uint64_t>(std::max<std::int64_t>(0, sqlite3_column_int64(row, 0)));
+      });
+  if (!sums) {
+    return std::unexpected(std::move(sums.error()));
+  }
+  return sums->empty() ? std::uint64_t{0} : sums->front();
+}
+
+// ---------------------------------------------------------------------------
 // The delivery records (ADR-0096)
 
 namespace {

@@ -20,8 +20,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0010_action_records).
-constexpr auto migration_count = 10;
+/// How many migrations the store has (0001_plan to 0011_codex_calls).
+constexpr auto migration_count = 11;
 
 /// A directory that exists for one test.
 class directory {
@@ -504,8 +504,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0011_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0011_later.down.sql", "drop table later;");
+    scripts.emplace_back("0012_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0012_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -955,8 +955,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0011_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0011_later.down.sql", "drop table later;");
+      scripts.emplace_back("0012_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0012_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2978,7 +2978,8 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
   {
     auto scripts = owned_scripts();
     std::erase_if(scripts,
-                  [](auto const& script) { return script.first.starts_with("0009") || script.first.starts_with("0010"); });
+                  [](auto const& script) { return script.first.starts_with("0009") || script.first.starts_with("0010") ||
+                                       script.first.starts_with("0011"); });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -3117,4 +3118,63 @@ TEST_CASE("a version written by the loop carries its action record, recorded", "
   CHECK((*record)->actor_id_ == (**conductor).actor_id_);
   CHECK((*record)->state_ == store::action_state::recorded);
   CHECK(scalar(db, "select count(*) from action_records") == 1);
+}
+
+// The Codex calls of a run tree and the tokens they used (ADR-0106 section 6): a row when a call launches, its tokens when
+// it ends, and the sum of a root run's finished calls for the per-run token ceiling.
+TEST_CASE("the Codex calls of a root run are recorded and their finished tokens summed", "[store][codex]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto const first  = store::codex_call_key{.run_id_ = "root-1", .caller_run_id_ = "root-1", .activity_id_ = "ask", .attempt_id_ = "a1"};
+  auto const second = store::codex_call_key{.run_id_ = "root-1", .caller_run_id_ = "child-1", .activity_id_ = "call", .attempt_id_ = "a2"};
+  auto const other  = store::codex_call_key{.run_id_ = "root-2", .caller_run_id_ = "root-2", .activity_id_ = "ask", .attempt_id_ = "a3"};
+
+  CHECK(store::codex_tokens(*db, "root-1") == std::uint64_t{0});
+  REQUIRE(store::begin_codex_call(*db, first).has_value());
+  REQUIRE(store::begin_codex_call(*db, second).has_value());
+  REQUIRE(store::begin_codex_call(*db, other).has_value());
+  // Calls still running count nothing: two launched calls see a sum of 0.
+  CHECK(store::codex_tokens(*db, "root-1") == std::uint64_t{0});
+
+  REQUIRE(store::finish_codex_call(*db, first, 500, 100).has_value());
+  CHECK(store::codex_tokens(*db, "root-1") == std::uint64_t{600});
+  REQUIRE(store::finish_codex_call(*db, second, 550, 50).has_value());
+  REQUIRE(store::finish_codex_call(*db, other, 7, 3).has_value());
+  CHECK(store::codex_tokens(*db, "root-1") == std::uint64_t{1200});
+  CHECK(store::codex_tokens(*db, "root-2") == std::uint64_t{10});
+  CHECK(store::codex_tokens(*db, "root-3") == std::uint64_t{0});
+
+  SECTION("an attempt launches once and finishes once") {
+    CHECK(store::begin_codex_call(*db, first).error().code() == store::error_code::record_conflict);
+    CHECK(store::finish_codex_call(*db, first, 1, 1).error().code() == store::error_code::record_conflict);
+    auto const never = store::codex_call_key{.run_id_ = "root-1", .caller_run_id_ = "root-1", .activity_id_ = "ask", .attempt_id_ = "a9"};
+    CHECK(store::finish_codex_call(*db, never, 1, 1).error().code() == store::error_code::invalid_input);
+    CHECK(store::codex_tokens(*db, "root-1") == std::uint64_t{1200});
+  }
+  SECTION("identifiers are bounded") {
+    auto const empty = store::codex_call_key{.run_id_ = "", .caller_run_id_ = "r", .activity_id_ = "a", .attempt_id_ = "t"};
+    CHECK(store::begin_codex_call(*db, empty).error().code() == store::error_code::invalid_input);
+    CHECK(store::codex_tokens(*db, std::string(129, 'r')).error().code() == store::error_code::invalid_input);
+  }
+  SECTION("the counts survive a reopen") {
+    db = store::open_writer(dir.path(), identity);
+    REQUIRE(db.has_value());
+    CHECK(store::codex_tokens(*db, "root-1") == std::uint64_t{1200});
+  }
+}
+
+TEST_CASE("a store that predates the Codex call table has recorded no tokens", "[store][codex]") {
+  directory const dir;
+  {
+    auto scripts = owned_scripts();
+    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0011"); });
+    auto set = migrator_for(scripts);
+    auto db  = raw_open(dir.path());
+    REQUIRE(set.run(db).has_value());
+  }
+  auto opened = store::open_reader(dir.path(), identity);
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->has_value());
+  CHECK(store::codex_tokens((*opened)->connection_, "root-1") == std::uint64_t{0});
 }
