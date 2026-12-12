@@ -225,7 +225,7 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
                                        .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)},
            engine::runtime::lua_module{.name_   = std::string{delivery_module},
                                        .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)}},
-      .capabilities_ = {agent_capability::make(agent), workspace_capability::make(agent, store),
+      .capabilities_ = {agent_capability::make(agent, store), workspace_capability::make(agent, store),
                         spec_capability::make(agent, store), store_capability::make(store),
                         store_read_capability::make(std::move(store))},
       .grant_policy_ = [](std::string_view,

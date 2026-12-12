@@ -1,0 +1,161 @@
+#!/bin/sh
+# A stand-in for `codex` in offline tests (ADR-0106 section 5; proposal 0017, C3 to C5). No model is called.
+#
+# `codex --version` prints `codex-cli <version>`, FAKE_CODEX_VERSION or 0.175.0. `codex exec ...` prints one JSONL turn
+# whose shape a marker in its last argument, the prompt, selects:
+#   ok-text         one agent message, "the answer", and usage of 300 input (100 of them cached) and 50 output tokens
+#   ok-schema       an agent message holding the JSON object {"verdict":"clean","findings":[]}
+#   usage-600       as ok-text, with 500 input (200 cached) and 100 output tokens: 600 in all
+#   pair            as usage-600, after waiting (up to 15 s) until two calls have launched: FAKE_CODEX_STATE names the
+#                   directory where each launch leaves a file
+#   commands        three command_execution items (make test exits 0, grep exits 1, curl fails with no exit code), then
+#                   an answer
+#   many-commands   70 command_execution items, then an answer
+#   turn-failed     turn.failed, exit 1
+#   schema-rejected turn.failed whose message says the schema was refused, exit 1
+#   error           a fatal error event, exit 1
+#   garbage         a line that is not JSON
+#   broken          turn.completed before turn.started
+#   no-message      a completed turn with no agent message
+#   nonzero         a completed turn, exit 3
+#   answer-limit    an agent message of 70,000 bytes
+#   schema-unmet    an agent message that is not a JSON object
+#   big-stream      about 3 MiB of item.updated events, then as ok-text
+#   huge            over 8 MiB of item.updated events
+#   sleep           writes its pid and its child's to FAKE_CODEX_PIDS, then sleeps 30 s
+# When FAKE_CODEX_LOG names a file, each call appends its working directory, its argument vector, its environment and,
+# when it got --output-schema, that file's contents.
+
+if [ "$1" = "--version" ]; then
+  printf 'codex-cli %s\n' "${FAKE_CODEX_VERSION:-0.175.0}"
+  exit 0
+fi
+
+for last in "$@"; do :; done
+
+schema_file=
+previous=
+for arg in "$@"; do
+  [ "$previous" = "--output-schema" ] && schema_file=$arg
+  previous=$arg
+done
+
+if [ -n "$FAKE_CODEX_LOG" ]; then
+  {
+    printf 'call\n'
+    printf 'cwd=%s\n' "$(pwd -P)"
+    for arg in "$@"; do
+      printf 'arg=%s\n' "$arg"
+    done
+    env | LC_ALL=C sort | sed 's/^/env=/'
+    if [ -n "$schema_file" ]; then
+      printf 'schema=%s\n' "$(cat "$schema_file")"
+    fi
+  } >>"$FAKE_CODEX_LOG"
+fi
+
+thread='{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}'
+started='{"type":"turn.started"}'
+line() { printf '%s\n' "$1"; }
+message() { line "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_$2\",\"type\":\"agent_message\",\"text\":\"$1\"}}"; }
+completed() {
+  line "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":$1,\"cached_input_tokens\":$2,\"output_tokens\":$3}}"
+}
+command_item() {
+  line "{\"type\":\"item.started\",\"item\":{\"id\":\"cmd_$1\",\"type\":\"command_execution\",\"command\":\"$2\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}"
+  line "{\"type\":\"item.completed\",\"item\":{\"id\":\"cmd_$1\",\"type\":\"command_execution\",\"command\":\"$2\",\"aggregated_output\":\"output\",\"exit_code\":$3,\"status\":\"$4\"}}"
+}
+filler() {
+  # $1 events of about 1 KiB each.
+  pad=$(head -c 1000 /dev/zero | tr '\0' a)
+  i=0
+  while [ "$i" -lt "$1" ]; do
+    line "{\"type\":\"item.updated\",\"item\":{\"id\":\"r_$i\",\"type\":\"reasoning\",\"text\":\"$pad\"}}"
+    i=$((i + 1))
+  done
+}
+
+case "$last" in
+*ok-schema*)
+  line "$thread"; line "$started"
+  message '{\"verdict\":\"clean\",\"findings\":[]}' 0
+  completed 300 100 50
+  ;;
+*usage-600*)
+  line "$thread"; line "$started"; message 'the answer' 0; completed 500 200 100
+  ;;
+*pair*)
+  mkdir -p "$FAKE_CODEX_STATE"
+  : >"$FAKE_CODEX_STATE/launch-$$"
+  waited=0
+  while [ "$(ls "$FAKE_CODEX_STATE" | grep -c '^launch-')" -lt 2 ] && [ "$waited" -lt 150 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  line "$thread"; line "$started"; message 'the answer' 0; completed 500 200 100
+  ;;
+*many-commands*)
+  line "$thread"; line "$started"
+  i=0
+  while [ "$i" -lt 70 ]; do
+    command_item "$i" "echo $i" 0 completed
+    i=$((i + 1))
+  done
+  message 'ran them' 0; completed 300 100 50
+  ;;
+*commands*)
+  line "$thread"; line "$started"
+  command_item 1 "/bin/zsh -lc 'make test'" 0 completed
+  command_item 2 "/bin/zsh -lc 'grep -r colour .'" 1 failed
+  command_item 3 "/bin/zsh -lc 'curl https://example.com'" null failed
+  message 'tests pass' 9; completed 300 100 50
+  ;;
+*turn-failed*)
+  line "$thread"; line "$started"
+  line '{"type":"turn.failed","error":{"message":"the model failed"}}'
+  exit 1
+  ;;
+*schema-rejected*)
+  line "$thread"; line "$started"
+  line '{"type":"turn.failed","error":{"message":"Invalid schema for response_format: unsupported keyword"}}'
+  exit 1
+  ;;
+*error*)
+  line '{"type":"error","message":"stream disconnected"}'
+  exit 1
+  ;;
+*garbage*)
+  line 'this is not json'
+  ;;
+*broken*)
+  line "$thread"; completed 1 0 1
+  ;;
+*no-message*)
+  line "$thread"; line "$started"; completed 300 100 50
+  ;;
+*nonzero*)
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
+  exit 3
+  ;;
+*answer-limit*)
+  line "$thread"; line "$started"; message "$(head -c 70000 /dev/zero | tr '\0' a)" 0; completed 300 100 50
+  ;;
+*schema-unmet*)
+  line "$thread"; line "$started"; message 'not an object' 0; completed 300 100 50
+  ;;
+*big-stream*)
+  line "$thread"; line "$started"; filler 3000; message 'the answer' 0; completed 300 100 50
+  ;;
+*huge*)
+  line "$thread"; line "$started"; filler 9000; message 'the answer' 0; completed 300 100 50
+  ;;
+*sleep*)
+  sleep 30 &
+  printf '%s %s\n' "$$" "$!" >"$FAKE_CODEX_PIDS"
+  wait
+  ;;
+*)
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
+  ;;
+esac
+exit 0

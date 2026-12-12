@@ -80,7 +80,10 @@ Register every new README or spec in this table or from a linked document.
   the action records that name who acted on a run under which grant and
   whether it reached the run, and the ready verdicts
   ([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md):
-  migration `0010_action_records`), and the writer and reader open rules (a
+  migration `0010_action_records`), the Codex calls of a run tree and their
+  tokens, for the per-run Codex token ceiling
+  ([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md)
+  section 6: migration `0011_codex_calls`), and the writer and reader open rules (a
   reader never migrates). It never names an engine table or calls the
   engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
@@ -94,6 +97,11 @@ Register every new README or spec in this table or from a linked document.
   fixtures name the same file. `spec_capability` is `store.document` behind
   `centurion.store-document@1`: it writes each spec version to the store and
   reads a stored comment batch (ADR-0092), over the same store options.
+  `agent_run` runs the agent activity's calls: `claude -p` and, for a
+  version 2 Codex call, `codex exec --json` (`agent.run/codex-exec@1`,
+  ADR-0106 section 5), whose fake is `testdata/fake-codex`; `agent_capability`
+  checks a Codex call against the grant's `max_run_tokens` from the store
+  before it launches.
   `telemetry` is Centurion's side of
   [ADR-0105](https://github.com/locusipse/products/blob/main/centurion/adrs/0105-centurions-telemetry.md):
   `install`, which `centuriond` and `centurion` call first in `main` (the

@@ -230,7 +230,8 @@ auto record_round(bench const& space, std::string_view run, std::string_view con
 void write_store_without_spec_tables(fs::path const& path) {
   auto files = std::vector<sqlite::migration_file>{};
   for (auto const& file : store::migration_files()) {
-    if (!file.name_.starts_with("0008") && !file.name_.starts_with("0009") && !file.name_.starts_with("0010")) {
+    if (!file.name_.starts_with("0008") && !file.name_.starts_with("0009") && !file.name_.starts_with("0010") &&
+        !file.name_.starts_with("0011")) {
       files.push_back(file);
     }
   }
@@ -247,8 +248,8 @@ void write_store_from_the_future(fs::path const& path) {
   for (auto const& file : store::migration_files()) {
     files.push_back(file);
   }
-  files.push_back({.name_ = "0011_later.up.sql", .sql_ = "create table later (a integer);"});
-  files.push_back({.name_ = "0011_later.down.sql", .sql_ = "drop table later;"});
+  files.push_back({.name_ = "0012_later.up.sql", .sql_ = "create table later (a integer);"});
+  files.push_back({.name_ = "0012_later.down.sql", .sql_ = "drop table later;"});
   auto set = sqlite::migrator::from_files(files, "test", std::string{store::migrations_table});
   REQUIRE(set.has_value());
   auto opened = store::database::open(sqlite::options{.path_ = path});

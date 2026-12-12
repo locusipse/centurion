@@ -26,6 +26,25 @@ export inline constexpr std::string_view codex_implementation = "agent.run/codex
 export inline constexpr std::uint32_t capability_version = 2;
 /// The lowest Claude Code version whose flags this contract uses.
 export inline constexpr std::string_view minimum_claude_version = "2.1.337";
+/// The lowest Codex CLI version whose flags the Codex runner uses (ADR-0106 section 5, decision D10): a floor, not a pin.
+export inline constexpr std::string_view minimum_codex_version = "0.175.0";
+/// The Codex features on by default in 0.175.0 that every Codex call turns off by name with `--disable`, in argv order
+/// (ADR-0106 section 5). Apps and plugins, browser and computer use, image generation, hooks, sub-agents and the shared
+/// background server.
+export inline constexpr auto codex_disabled_features = std::array<std::string_view, 14>{"apps",
+                                                                                        "plugins",
+                                                                                        "remote_plugin",
+                                                                                        "plugin_sharing",
+                                                                                        "skill_mcp_dependency_install",
+                                                                                        "browser_use",
+                                                                                        "browser_use_external",
+                                                                                        "browser_use_full_cdp_access",
+                                                                                        "in_app_browser",
+                                                                                        "computer_use",
+                                                                                        "image_generation",
+                                                                                        "hooks",
+                                                                                        "multi_agent",
+                                                                                        "daemon_auto_start"};
 
 // Bounds of the contract, also stated in the schemas and in ADR-0085 section 8.
 /// Prompt bytes, at most.
@@ -38,6 +57,8 @@ export inline constexpr std::size_t max_schema_bytes = 16'384;
 export inline constexpr std::size_t max_input_bytes = 131'072;
 /// Captured stdout bytes, at most.
 export inline constexpr std::size_t max_stdout_bytes = 1'048'576;
+/// Bytes of a vendor event stream, at most (ADR-0107 section 6): every Codex call reads one.
+export inline constexpr std::size_t max_stream_bytes = 8U * 1'048'576U;
 /// Answer bytes, at most (minified for a structured answer).
 export inline constexpr std::size_t max_answer_bytes = 65'536;
 /// Encoded result bytes, at most.
@@ -212,6 +233,28 @@ export [[nodiscard]] auto validate_input(std::string_view input_json, limits con
 /// @return The argv, `executable` first.
 export [[nodiscard]] auto argv(std::string_view executable, input const& call) -> std::vector<std::string>;
 
+/// The Codex sandbox of a call (ADR-0106 section 5, ADR-0107 section 3): `read-only` when its tools are a subset of
+/// Read, Grep and Glob and it does not ask for commands, else `workspace-write`.
+/// @param call A validated Codex input.
+/// @return `read-only` or `workspace-write`.
+export [[nodiscard]] auto codex_sandbox(input const& call) -> std::string_view;
+
+/// A TOML basic string holding @p text: quoted, with `"`, `\` and control characters escaped. Codex parses a `-c`
+/// value as TOML, so this is how text reaches a configuration key as text.
+/// @param text UTF-8 text.
+/// @return The quoted string.
+export [[nodiscard]] auto toml_string(std::string_view text) -> std::string;
+
+/// Builds the exact argv for one `codex exec` call, in the order of ADR-0106 section 5. No element goes through a shell,
+/// and `--` precedes the prompt. `system` becomes `developer_instructions`.
+/// @param executable The absolute path of `codex`.
+/// @param call A validated Codex input.
+/// @param worktree The absolute worktree, passed as `--cd`.
+/// @param schema_file The file holding the minified schema, outside the worktree; empty when the call has no schema.
+/// @return The argv, `executable` first.
+export [[nodiscard]] auto codex_argv(std::string_view executable, input const& call, std::filesystem::path const& worktree,
+                                     std::filesystem::path const& schema_file) -> std::vector<std::string>;
+
 /// How a call ended. The workflow, not the activity, decides what a non-completed outcome means.
 export enum class outcome {
   completed,        ///< The agent answered.
@@ -314,6 +357,20 @@ export struct result {
 /// @param exit_code The vendor's exit status, when it exited.
 /// @return The vendor part of the result.
 export [[nodiscard]] auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code = std::nullopt)
+    -> result;
+
+/// Classifies one `codex exec --json` stdout (ADR-0106 section 3). The first applicable outcome in this order wins:
+/// stdout over 8 MiB, a stream that breaks the Codex grammar, a completed turn whose last agent message is not one JSON
+/// object when a schema was given, `turn.failed` or a fatal `error`, a non-zero exit, an answer over its bound,
+/// completed. A completed turn with no agent message is `invalid_stdout` without a schema. `session_id` is the thread
+/// id; `usage` carries Codex's input (cached input included), output and cached input counts, and never a cost. Each
+/// completed `command_execution` item becomes a command: `ran` with its exit code, `denied` when Codex declined it,
+/// `failed` when it ended with no exit code. The result is a version 2 Codex result.
+/// @param stdout_bytes The whole captured stdout.
+/// @param had_schema Whether the call passed `--output-schema`.
+/// @param exit_code Codex's exit status, when it exited.
+/// @return The vendor part of the result.
+export [[nodiscard]] auto parse_codex(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code = std::nullopt)
     -> result;
 
 /// Renders a result as its canonical minified JSON, adding `vendor` and `implementation`. A version 1 result is

@@ -803,8 +803,9 @@ public:
 struct agent_bench {
   scratch                                      space_;
   std::filesystem::path                        repository_;
-  std::filesystem::path                        bundles_ = space_.path_ / "bundles";
-  std::filesystem::path                        log_     = space_.path_ / "fake.log";
+  std::filesystem::path                        bundles_   = space_.path_ / "bundles";
+  std::filesystem::path                        log_       = space_.path_ / "fake.log";
+  std::filesystem::path                        codex_log_ = space_.path_ / "fake-codex.log";
   engine::async::thread_executor               executor_;
   std::shared_ptr<engine::extension::registry> registry_;
   engine::runtime::runtime_options             base_;
@@ -831,9 +832,12 @@ struct agent_bench {
   auto settings() const -> centurion::host::agent_run::options {
     auto out            = centurion::host::agent_run::options{};
     out.claude_         = CENTURION_FAKE_CLAUDE;
+    out.codex_          = CENTURION_FAKE_CODEX;
     out.worktrees_root_ = space_.path_ / "state" / "worktrees";
     out.evidence_root_  = space_.path_ / "state" / "evidence";
-    out.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()}};
+    out.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()},
+                           {"FAKE_CODEX_LOG", codex_log_.string()},
+                           {"FAKE_CODEX_STATE", (space_.path_ / "codex-state").string()}};
     return out;
   }
 
@@ -1008,17 +1012,112 @@ return workflow.complete(reply)
     CHECK(ran.code_ != 0);
     CHECK(ran.out_.contains("agent_input_refused"));
     CHECK_FALSE(std::filesystem::exists(bench.log_));
+    CHECK_FALSE(std::filesystem::exists(bench.codex_log_));
   }
-  SECTION("Codex and commands are not available before their runners") {
-    for (auto const* input :
-         {R"({"prompt":"ok-text","vendor":"codex","model":"gpt-6.2-astra"})", R"({"prompt":"ok-text","commands":true})"}) {
-      auto const ran = bench.start("agent-ask-both", input);
-      INFO(ran.out_ << ran.err_);
-      CHECK(ran.code_ != 0);
-      CHECK(ran.out_.contains("agent_input_refused"));
-      CHECK(ran.out_.contains("not available in this build"));
-    }
+  SECTION("a Codex call under a grant that names both vendors runs the Codex runner") {
+    auto const ran = bench.start("agent-ask-both", R"({"prompt":"ok-text","vendor":"codex","model":"gpt-6.2-astra"})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(text_field(doc, "/result/outcome") == "completed");
+    CHECK(text_field(doc, "/result/vendor") == "codex");
+    CHECK(text_field(doc, "/result/implementation") == "agent.run/codex-exec@1");
+    CHECK(text_field(doc, "/result/answer") == "the answer");
+    CHECK_FALSE(ran.out_.contains("cost_usd"));
+    CHECK(launches(bench.codex_log_) == 1);
     CHECK_FALSE(std::filesystem::exists(bench.log_));
+  }
+  SECTION("Claude's commands are not available before its version 2 runner") {
+    auto const ran = bench.start("agent-ask-both", R"({"prompt":"ok-text","commands":true})");
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.out_.contains("agent_input_refused"));
+    CHECK(ran.out_.contains("not available in this build"));
+    CHECK_FALSE(std::filesystem::exists(bench.log_));
+  }
+#endif
+}
+
+// The per-run Codex token ceiling (ADR-0106 section 6; proposal 0017, C5): the tokens of a root run's finished Codex calls
+// are read from Centurion's store before each Codex launch, and a call is refused once they reach the grant's
+// `max_run_tokens.codex`. Each fake call reports 600 tokens (500 input, 200 of them cached, and 100 output).
+TEST_CASE("a run's Codex calls stop at the grant's token ceiling", "[centurion][agent][codex]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  static constexpr std::string_view three = R"lua(
+local outcomes = {}
+for index = 1, 3 do
+  local request = { vendor = "codex", model = "gpt-6.2-astra", effort = "low", deadline_ms = 120000, prompt = "usage-600" }
+  local body, failure = workflow.try_activity("ask-" .. index, "centurion.agent@2", json.encode(request),
+    { attempt_timeout_ms = 180000, retry = { max_attempts = 1 } })
+  outcomes[index] = body and json.decode(body).outcome or json.decode(failure).code
+end
+return workflow.complete(json.encode(outcomes))
+)lua";
+  static constexpr std::string_view child = R"lua(
+local body, failure = workflow.try_activity("call", "centurion.agent@2", workflow.input(),
+  { attempt_timeout_ms = 180000, retry = { max_attempts = 1 } })
+if body == nil then
+  return workflow.fail(failure)
+end
+return workflow.complete(body)
+)lua";
+  static constexpr std::string_view pair  = R"lua(
+local request = json.encode({ vendor = "codex", model = "gpt-6.2-astra", effort = "low", deadline_ms = 120000,
+                              prompt = "pair" })
+workflow.children("pair", {
+  workflow = "codex-call@1", concurrency = 2, on_failure = "collect_all", grants = { "agent.run" },
+  items = { { key = "one", input = request }, { key = "two", input = request } },
+})
+local outcomes = {}
+for _, key in ipairs({ "one", "two" }) do
+  local status, body = workflow.child_result("pair", key)
+  outcomes[#outcomes + 1] = status == "completed" and json.decode(body).outcome or status
+end
+local after = json.encode({ vendor = "codex", model = "gpt-6.2-astra", effort = "low", deadline_ms = 120000,
+                            prompt = "usage-600" })
+local body, failure = workflow.try_activity("after", "centurion.agent@2", after,
+  { attempt_timeout_ms = 180000, retry = { max_attempts = 1 } })
+outcomes[#outcomes + 1] = body and json.decode(body).outcome or json.decode(failure).code
+return workflow.complete(json.encode(outcomes))
+)lua";
+  auto                              bench = agent_bench{};
+  auto const                        grant = [&bench](std::string_view tokens) {
+    return R"([{"capability":"agent.run","limits":{"repository":")" + bench.repository_.string() +
+           R"(","vendors":["codex"],"models":{"codex":["gpt-6.2-astra"]},"efforts":{"codex":["low"]},)"
+           R"("tools":["Read","Grep","Glob"],"max_deadline_ms":120000)" +
+           std::string{tokens} + "}}]";
+  };
+  bench.bundle("codex-three", three, grant(R"(,"max_run_tokens":{"codex":1000})"));
+  bench.bundle("codex-unbounded", three, grant(""));
+  bench.bundle("codex-call", child, grant(R"(,"max_run_tokens":{"codex":1000})"));
+  bench.bundle("codex-pair", pair, grant(R"(,"max_run_tokens":{"codex":1000})"));
+  bench.install();
+
+  SECTION("the second call launches at 600 tokens and the third is refused before launch") {
+    auto const ran = bench.start("codex-three", R"({"prompt":"x"})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(ran.out_.contains(R"(["completed","completed","agent_input_refused"])"));
+    CHECK(launches(bench.codex_log_) == 2);
+    // The counts live in Centurion's store, beside the engine's database, never in engine history: a fresh connection,
+    // as a restarted host would open, reads the two finished calls.
+    auto store = centurion::store::open_reader(centurion::store::environment_location(bench.base_.database_.path_).value(),
+                                               centurion::store::identity_of(bench.base_.database_.path_));
+    REQUIRE(store.has_value());
+    REQUIRE(store->has_value());
+    CHECK(centurion::store::codex_tokens((*store)->connection_, text_field(doc, "/id")) == std::uint64_t{1200});
+  }
+  SECTION("without a ceiling every call launches") {
+    auto const ran = bench.start("codex-unbounded", R"({"prompt":"x"})");
+    REQUIRE(ran.code_ == 0);
+    CHECK(ran.out_.contains(R"(["completed","completed","completed"])"));
+    CHECK(launches(bench.codex_log_) == 3);
+  }
+  SECTION("two calls launched while the sum is 0 both run, and the next is refused") {
+    auto const ran = bench.start("codex-pair", R"({"prompt":"x"})");
+    auto const doc = parsed(ran);
+    REQUIRE(ran.code_ == 0);
+    CHECK(ran.out_.contains(R"(["completed","completed","agent_input_refused"])"));
+    CHECK(launches(bench.codex_log_) == 2);
   }
 #endif
 }

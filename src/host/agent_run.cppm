@@ -24,6 +24,7 @@ export struct scope {
 /// Host-owned settings. An empty path means "resolve from the environment".
 export struct options {
   std::filesystem::path claude_{};         ///< Absolute `claude`; else CENTURION_CLAUDE, else `PATH`.
+  std::filesystem::path codex_{};          ///< Absolute `codex`; else CENTURION_CODEX, else `PATH`.
   std::filesystem::path git_{};            ///< Absolute `git`; else /usr/bin/git.
   std::filesystem::path worktrees_root_{}; ///< Absolute; else CENTURION_WORKTREES, else $HOME/.local/state/centurion/worktrees.
   std::filesystem::path evidence_root_{};  ///< Absolute; else `evidence` beside the worktrees root.
@@ -37,11 +38,15 @@ export struct refusal {
 };
 
 /// Runs one call. It blocks until the call ends: the capability calls it on a dedicated thread so that the Lua home
-/// executor is never blocked. Admission (origin "file") is checked first; then `claude` is resolved and its version
-/// checked, the run tree's worktree is created or verified under a file lock, and one `claude -p` runs in it through
-/// `session_process::run` with an explicit environment, a 1 MiB stdout bound, a 32 KiB cast and a deadline of the
-/// smaller of the call's and the scope's. The stdout is parsed by `agent_contract::parse`. Every other end is a result
-/// with an outcome, never a refusal.
+/// executor is never blocked. Admission (origin "file") is checked first; then the vendor's executable is resolved and
+/// its version checked, the run tree's worktree is created or verified under a file lock, and one call runs in it
+/// through `session_process::run` with an explicit environment, a 32 KiB cast and a deadline of the smaller of the
+/// call's and the scope's. A Claude call is one `claude -p` with a 1 MiB stdout bound, parsed by
+/// `agent_contract::parse`. A Codex call (ADR-0106 section 5) is one `codex exec --json` with the argv of
+/// `agent_contract::codex_argv`, an 8 MiB stream bound, the schema in a 0600 file beside the evidence, a per-call
+/// `TMPDIR` with the common cache variables under it (ADR-0107 section 3a), and `CODEX_HOME` only when Centurion's own
+/// environment sets it; its stream is kept as `<evidence>/<run_id>/<activity_id>.jsonl` (mode 0600) and parsed by
+/// `agent_contract::parse_codex`. Every other end is a result with an outcome, never a refusal.
 /// @param where The caller's identity and the cancellation token.
 /// @param call A call validated against `granted`.
 /// @param granted The validated grant limits.
@@ -58,6 +63,11 @@ export [[nodiscard]] auto run(scope const& where, agent_contract::input const& c
 /// @return The absolute path, or nothing when the id is not a UUID or no absolute root is known.
 export [[nodiscard]] auto worktree_path(std::string_view root_run_id, options const& settings)
     -> std::optional<std::filesystem::path>;
+
+/// Reads the version `codex --version` prints.
+/// @param text Such as "codex-cli 0.175.0".
+/// @return True when it names `codex-cli` and a version at least `agent_contract::minimum_codex_version`.
+export [[nodiscard]] auto codex_version_ok(std::string_view text) -> bool;
 
 /// Compares dotted version numbers.
 /// @param text A version such as "2.1.339" or "2.1.339 (Claude Code)"; only the leading `N.N.N` is read.

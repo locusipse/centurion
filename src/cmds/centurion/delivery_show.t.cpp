@@ -546,7 +546,7 @@ TEST_CASE("pr show and review show read an older store as it is, and refuse a ne
   }
   SECTION("a store a newer Centurion wrote") {
     migrate_with(space, [](std::string_view) { return true; },
-                 {{"0011_later.up.sql", "create table later (a integer);"}, {"0011_later.down.sql", "drop table later;"}});
+                 {{"0012_later.up.sql", "create table later (a integer);"}, {"0012_later.down.sql", "drop table later;"}});
     auto const pr = space.cli({"pr", "show", "run-1"});
     CHECK(pr.code_ == 2);
     CHECK(pr.err_.contains("newer centurion"));

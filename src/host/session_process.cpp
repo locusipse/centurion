@@ -25,6 +25,8 @@ namespace session = impulsor::session;
 using namespace std::chrono_literals;
 
 constexpr std::size_t evidence_ceiling = 2U * 1024U * 1024U;
+// A vendor event stream may reach 8 MiB (ADR-0107 section 6); the cast keeps the evidence ceiling.
+constexpr std::size_t stdout_ceiling = 8U * 1024U * 1024U;
 
 auto cast_digest(std::filesystem::path const& path, std::size_t limit) -> std::optional<std::string> {
   auto const fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
@@ -232,7 +234,7 @@ auto run(request const& profile) -> result {
     return {outcome::timed_out};
   }
   if ((profile.vendor_ != "codex" && profile.vendor_ != "claude") || profile.stdout_limit_ == 0 ||
-      profile.stdout_limit_ > evidence_ceiling || profile.recording_limit_ == 0 || profile.recording_limit_ > evidence_ceiling ||
+      profile.stdout_limit_ > stdout_ceiling || profile.recording_limit_ == 0 || profile.recording_limit_ > evidence_ceiling ||
       !profile.fixture_.is_absolute() || !profile.recording_.is_absolute() || profile.argv_.empty() ||
       !std::filesystem::path{profile.argv_.front()}.is_absolute()) {
     return {outcome::launch_failure};

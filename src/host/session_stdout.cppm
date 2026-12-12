@@ -24,6 +24,31 @@ export struct measurements {
   std::optional<double>        cost_usd_{};           ///< Total cost reported by the vendor in US dollars.
 };
 
+/// One command a Codex turn reported (a completed `command_execution` item).
+export struct codex_command {
+  std::string        command_;     ///< The command text as Codex reported it, unbounded here.
+  std::optional<int> exit_code_{}; ///< Its exit code, when Codex reported one.
+  std::string        status_;      ///< Codex's item status, such as `completed`, `failed` or `declined`.
+};
+
+/// What one Codex `exec --json` turn reported, read over the grammar `classify` enforces for Codex.
+export struct codex_turn {
+  outcome                    outcome_{outcome::invalid}; ///< completed, failed (turn.failed or a fatal error) or invalid.
+  measurements               usage_{};                   ///< The usage of a completed turn.
+  std::string                thread_{};                  ///< The thread id when it is a lowercase UUID, else empty.
+  std::optional<std::string> message_{};                 ///< The text of the last `agent_message` item, when there was one.
+  std::vector<codex_command> commands_{};                ///< Completed `command_execution` items, in order.
+};
+
+/// Reads one Codex JSONL turn: one `thread.started`, one `turn.started`, `item.*` events, then exactly one
+/// `turn.completed` (with usage) or `turn.failed`; a fatal `error` event may come before the end, and nonfatal `error`
+/// items may precede the turn. Unlike `classify` it keeps the last agent message and the commands, for the agent
+/// activity's Codex runner (ADR-0106 section 5), and it takes the caller's byte bound.
+/// @param bytes The entire captured stdout.
+/// @param bound Stdout over this many bytes is invalid.
+/// @return What the turn reported. Its outcome is `invalid` for a broken grammar.
+export [[nodiscard]] auto read_codex(std::string_view bytes, std::size_t bound) -> codex_turn;
+
 /// Classifies one bounded Codex JSONL turn or one Claude JSON result.
 /// @param vendor The host-selected profile vendor, `codex` or `claude`.
 /// @param bytes The entire captured stdout after the transport has reached EOF.

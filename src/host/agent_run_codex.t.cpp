@@ -1,0 +1,545 @@
+// Exercises the Codex runner, `agent.run/codex-exec@1` (ADR-0106 section 5), against the fake `codex` and a temporary
+// git repository: resolution and the version floor, the exact argv and the closed environment, the schema file and the
+// stream evidence, and every outcome. No model is called. Proposal 0017, C3 and C4; the companion check of C3 reads the
+// installed `codex` (`features list`, `exec --help`) where there is one.
+#include <catch2/catch_test_macros.hpp>
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+import std;
+import centurion.engine.crypto;
+import centurion.host.agent_contract;
+import centurion.host.agent_run;
+
+namespace {
+
+namespace contract = centurion::host::agent_contract;
+namespace runner   = centurion::host::agent_run;
+using contract::outcome;
+using namespace std::chrono_literals;
+
+auto shell(std::string const& command) -> int {
+  return std::system(command.c_str());
+}
+
+auto output(std::string const& command) -> std::string {
+  auto text = std::string{};
+  auto pipe = ::popen(command.c_str(), "r");
+  REQUIRE(pipe != nullptr);
+  char buffer[4096];
+  while (auto const count = std::fread(buffer, 1, sizeof buffer, pipe)) {
+    text.append(buffer, count);
+  }
+  ::pclose(pipe);
+  return text;
+}
+
+auto read(std::filesystem::path const& path) -> std::string {
+  auto file = std::ifstream(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>{file}, {}};
+}
+
+auto uuid() -> std::string {
+  auto text = centurion::engine::crypto::random_hex_token();
+  while (text.size() < 32) {
+    text += centurion::engine::crypto::random_hex_token();
+  }
+  return text.substr(0, 8) + "-" + text.substr(8, 4) + "-4" + text.substr(13, 3) + "-8" + text.substr(17, 3) + "-" +
+         text.substr(20, 12);
+}
+
+/// Sets an environment variable for one scope.
+class env_guard {
+  std::string                _name;
+  std::optional<std::string> _old;
+
+public:
+  env_guard(std::string name, std::optional<std::string> value) : _name(std::move(name)) {
+    if (auto const* old = ::getenv(_name.c_str())) {
+      _old = old;
+    }
+    set(value);
+  }
+  ~env_guard() {
+    set(_old);
+  }
+  env_guard(env_guard const&)                    = delete;
+  auto operator=(env_guard const&) -> env_guard& = delete;
+
+private:
+  void set(std::optional<std::string> const& value) const {
+    if (value) {
+      ::setenv(_name.c_str(), value->c_str(), 1);
+    } else {
+      ::unsetenv(_name.c_str());
+    }
+  }
+};
+
+constexpr auto grant_tail =
+    R"(","vendors":["claude","codex"],"models":{"claude":["haiku"],"codex":["gpt-6.2-astra"]},"efforts":{"claude":["low"],"codex":["low"]},"tools":["Read","Grep","Glob","Edit","Write"],"max_budget_usd":1,"max_deadline_ms":1200000,"commands":{"codex":{"any_in_sandbox":true}}})";
+
+/// A temporary directory with a git repository, the fake codex and its log.
+class fixture {
+  std::filesystem::path _root;
+
+public:
+  std::filesystem::path repository;
+  std::filesystem::path worktrees;
+  std::filesystem::path evidence;
+  std::filesystem::path log;
+  runner::options       settings;
+
+  fixture() {
+    auto error = std::error_code{};
+    _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
+                 ("centurion-codex-run-" + centurion::engine::crypto::random_hex_token());
+    REQUIRE(std::filesystem::create_directory(_root));
+    repository = _root / "repo";
+    worktrees  = _root / "state" / "worktrees";
+    evidence   = _root / "state" / "evidence";
+    log        = _root / "fake.log";
+    REQUIRE(std::filesystem::create_directories(repository));
+    {
+      auto out = std::ofstream(repository / "NOTES.md");
+      out << "The colour of the sky in this repo is teal.\n";
+    }
+    auto const dir = repository.string();
+    REQUIRE(shell("git init -q -b main '" + dir + "' && git -C '" + dir + "' add -A && git -C '" + dir +
+                  "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
+    settings.codex_          = CENTURION_FAKE_CODEX;
+    settings.claude_         = CENTURION_FAKE_CLAUDE;
+    settings.worktrees_root_ = worktrees;
+    settings.evidence_root_  = evidence;
+    settings.environment_    = {{"FAKE_CODEX_LOG", log.string()}, {"FAKE_CODEX_PIDS", (_root / "pids").string()}};
+  }
+  ~fixture() {
+    auto error = std::error_code{};
+    std::filesystem::remove_all(_root, error);
+  }
+  fixture(fixture const&)                    = delete;
+  auto operator=(fixture const&) -> fixture& = delete;
+
+  auto root() const -> std::filesystem::path const& {
+    return _root;
+  }
+
+  auto limits() const -> contract::limits {
+    auto checked = contract::validate_limits(R"({"repository":")" + repository.string() + grant_tail);
+    REQUIRE(checked.has_value());
+    return *checked;
+  }
+
+  auto call(std::string const& prompt, std::string_view extra = "", std::uint64_t deadline_ms = 600'000) const
+      -> contract::input {
+    auto const text    = R"({"contract":2,"vendor":"codex","prompt":")" + prompt +
+                         R"(","model":"gpt-6.2-astra","effort":"low","deadline_ms":)" + std::to_string(deadline_ms) +
+                         std::string{extra} + "}";
+    auto       checked = contract::validate_input(text, limits());
+    INFO(text << (checked ? std::string{} : checked.error()));
+    REQUIRE(checked.has_value());
+    return *checked;
+  }
+
+  static auto scope(std::string root) -> runner::scope {
+    return {.root_run_id_ = std::move(root), .run_id_ = "run-" + uuid(), .activity_id_ = "act-" + uuid(), .origin_ = "file"};
+  }
+
+  auto run(runner::scope const& where, contract::input const& input) const -> contract::result {
+    auto result = runner::run(where, input, limits(), settings);
+    REQUIRE(result.has_value());
+    return *result;
+  }
+
+  /// The calls the fake logged: each is its lines after `call`.
+  auto calls() const -> std::vector<std::vector<std::string>> {
+    auto out  = std::vector<std::vector<std::string>>{};
+    auto file = std::ifstream(log);
+    auto line = std::string{};
+    while (std::getline(file, line)) {
+      if (line == "call") {
+        out.emplace_back();
+      } else if (!out.empty()) {
+        out.back().push_back(line);
+      }
+    }
+    return out;
+  }
+};
+
+auto with_prefix(std::vector<std::string> const& lines, std::string_view prefix) -> std::vector<std::string> {
+  auto out = std::vector<std::string>{};
+  for (auto const& line : lines) {
+    if (line.starts_with(prefix)) {
+      out.push_back(line.substr(prefix.size()));
+    }
+  }
+  return out;
+}
+
+auto private_file(std::filesystem::path const& path) -> bool {
+  auto const mode = std::filesystem::status(path).permissions() & std::filesystem::perms::all;
+  return mode == (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+}
+
+auto alive(int pid) -> bool {
+  return ::kill(pid, 0) == 0;
+}
+
+} // namespace
+
+TEST_CASE("codex --version must name codex-cli at or above the floor", "[host][agent][codex]") {
+  CHECK(runner::codex_version_ok("codex-cli 0.175.0"));
+  CHECK(runner::codex_version_ok("codex-cli 0.175.0\n"));
+  CHECK(runner::codex_version_ok("codex-cli 0.176.2"));
+  CHECK(runner::codex_version_ok("codex-cli 1.0.0"));
+  CHECK_FALSE(runner::codex_version_ok("codex-cli 0.174.0"));
+  CHECK_FALSE(runner::codex_version_ok("0.175.0"));
+  CHECK_FALSE(runner::codex_version_ok("claude 0.175.0"));
+  CHECK_FALSE(runner::codex_version_ok(""));
+}
+
+#ifdef CENTURION_IMPULSOR_SESSION
+
+TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and a closed environment", "[host][agent][codex]") {
+  auto const openai    = env_guard{"OPENAI_API_KEY", "sk-test-openai"};
+  auto const anthropic = env_guard{"ANTHROPIC_API_KEY", "sk-test-anthropic"};
+  auto const codex_key = env_guard{"CODEX_API_KEY", "sk-test-codex"};
+  auto const home      = env_guard{"CODEX_HOME", "/somewhere/codex-home"};
+  auto const f         = fixture{};
+  auto const root      = uuid();
+  auto const where     = fixture::scope(root);
+  auto const schema =
+      R"({"type":"object","properties":{"verdict":{"type":"string"}},"required":["verdict"],"additionalProperties":false})";
+  auto const input =
+      f.call("ok-schema review", std::string{R"(,"system":"Be brief.","schema":)"} + schema + R"(,"tools":["Read","Grep"])");
+
+  auto const result = f.run(where, input);
+  REQUIRE(result.outcome_ == outcome::completed);
+  CHECK(result.structured_ == R"({"verdict":"clean","findings":[]})");
+  CHECK(result.vendor_ == "codex");
+  CHECK(result.session_id_ == "0199a213-81c0-7800-8aa1-bbab2a035a53");
+  REQUIRE(result.workspace_);
+  CHECK(result.workspace_->path_ == (f.worktrees / root).string());
+
+  auto const calls = f.calls();
+  REQUIRE(calls.size() == 1);
+  auto const& lines = calls.front();
+  CHECK(lines.at(0) == "cwd=" + (f.worktrees / root).string());
+
+  // The argv is the contract's, with the schema in a file outside the worktree.
+  auto const schema_file = f.evidence / where.run_id_ / (where.activity_id_ + ".schema.json");
+  auto       expected    = contract::codex_argv(CENTURION_FAKE_CODEX, input, f.worktrees / root, schema_file);
+  expected.erase(expected.begin());
+  CHECK(with_prefix(lines, "arg=") == expected);
+  auto const args = with_prefix(lines, "arg=");
+  CHECK(std::ranges::find(args, "read-only") != args.end());
+  CHECK(std::ranges::find(args, R"(developer_instructions="Be brief.")") != args.end());
+  CHECK(with_prefix(lines, "schema=") == std::vector<std::string>{schema});
+  CHECK_FALSE(schema_file.string().starts_with((f.worktrees / root).string()));
+  CHECK(private_file(schema_file));
+
+  // The environment is closed: no vendor credential, CODEX_HOME passed through, the caches under the call's TMPDIR.
+  auto const env = with_prefix(lines, "env=");
+  auto       get = [&env](std::string_view name) -> std::optional<std::string> {
+    for (auto const& entry : env) {
+      if (entry.starts_with(std::string{name} + "=")) {
+        return entry.substr(name.size() + 1);
+      }
+    }
+    return std::nullopt;
+  };
+  for (auto const& entry : env) {
+    CHECK_FALSE(entry.starts_with("OPENAI_"));
+    CHECK_FALSE(entry.starts_with("ANTHROPIC_"));
+    CHECK_FALSE(entry.starts_with("CODEX_API_KEY"));
+    CHECK_FALSE(entry.starts_with("CENTURION_"));
+  }
+  CHECK(get("CODEX_HOME") == "/somewhere/codex-home");
+  CHECK(get("PATH") == "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
+  auto const tmpdir = get("TMPDIR");
+  REQUIRE(tmpdir);
+  CHECK(std::filesystem::path{*tmpdir}.filename().string().starts_with("centurion-call-"));
+  for (auto const* name : {"XDG_CACHE_HOME", "ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_CACHE_DIR", "CCACHE_DIR", "GOCACHE",
+                           "npm_config_cache", "PIP_CACHE_DIR"}) {
+    CAPTURE(name);
+    auto const value = get(name);
+    REQUIRE(value);
+    CHECK(value->starts_with(*tmpdir + "/"));
+  }
+  // The call's directory is gone once the call ended.
+  CHECK_FALSE(std::filesystem::exists(*tmpdir));
+
+  // The stream is kept as evidence beside the cast, mode 0600, and the result names it with its digest.
+  auto const jsonl = f.evidence / where.run_id_ / (where.activity_id_ + ".jsonl");
+  REQUIRE(result.stream_);
+  CHECK(result.stream_->path_ == jsonl.string());
+  CHECK(result.stream_->sha256_ == centurion::engine::crypto::sha256_hex(read(jsonl)));
+  CHECK(read(jsonl).starts_with(R"({"type":"thread.started")"));
+  CHECK(private_file(jsonl));
+  REQUIRE(result.recording_);
+  CHECK(result.recording_->path_ == (f.evidence / where.run_id_ / (where.activity_id_ + ".cast")).string());
+}
+
+TEST_CASE("a Codex call that can write, or asked for commands, runs workspace-write", "[host][agent][codex]") {
+  auto const f = fixture{};
+  for (auto const* extra : {R"(,"tools":["Read","Edit"])", R"(,"commands":true)"}) {
+    CAPTURE(extra);
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text", extra));
+    CHECK(result.outcome_ == outcome::completed);
+  }
+  auto const calls = f.calls();
+  REQUIRE(calls.size() == 2);
+  for (auto const& lines : calls) {
+    auto const args = with_prefix(lines, "arg=");
+    auto const at   = std::ranges::find(args, "--sandbox");
+    REQUIRE(at != args.end());
+    CHECK(*std::next(at) == "workspace-write");
+  }
+}
+
+TEST_CASE("each end of a Codex call maps to its outcome", "[host][agent][codex]") {
+  struct row {
+    std::string_view   prompt;
+    outcome            expected;
+    std::optional<int> exit_code;
+    bool               schema{false};
+  };
+  auto const rows = std::vector<row>{
+      {"ok-text", outcome::completed, 0},
+      {"turn-failed", outcome::vendor_failed, 1},
+      {"error", outcome::vendor_failed, 1},
+      {"schema-rejected", outcome::vendor_failed, 1, true},
+      {"garbage", outcome::invalid_stdout, 0},
+      {"broken", outcome::invalid_stdout, 0},
+      {"nonzero", outcome::nonzero_exit, 3},
+      {"answer-limit", outcome::answer_limit, 0},
+      {"schema-unmet", outcome::schema_unmet, 0, true},
+      {"big-stream", outcome::completed, 0},
+      {"huge", outcome::output_limit, std::nullopt},
+  };
+  auto const schema = std::string{R"(,"schema":{"type":"object","properties":{},"required":[],"additionalProperties":false})"};
+  for (auto const& entry : rows) {
+    CAPTURE(entry.prompt);
+    auto const f      = fixture{};
+    auto const result = f.run(fixture::scope(uuid()), f.call(std::string{entry.prompt}, entry.schema ? schema : ""));
+    CHECK(result.outcome_ == entry.expected);
+    if (entry.exit_code) {
+      CHECK(result.exit_code_ == entry.exit_code);
+    }
+    CHECK(result.workspace_);
+    CHECK(result.recording_);
+    CHECK_FALSE(result.reason_);
+    CHECK_FALSE(result.cost_usd_);
+    CHECK(result.permission_denials_.empty());
+    if (entry.expected == outcome::completed) {
+      CHECK(result.answer_ == "the answer");
+      REQUIRE(result.usage_);
+      CHECK(result.usage_->input_tokens_ == 300U);
+      CHECK(result.usage_->output_tokens_ == 50U);
+      CHECK(result.usage_->cache_read_tokens_ == 100U);
+      CHECK_FALSE(result.usage_->cache_write_tokens_);
+    }
+    if (entry.expected == outcome::answer_limit) {
+      CHECK_FALSE(result.answer_);
+    }
+    // Every stream that was read whole is kept; one over the bound is not.
+    CHECK(result.stream_.has_value() == (entry.expected != outcome::output_limit));
+  }
+}
+
+TEST_CASE("a Codex call's commands are recorded from its stream, read-only or writing", "[host][agent][codex]") {
+  auto const f = fixture{};
+  for (auto const* extra : {"", R"(,"commands":true)"}) {
+    CAPTURE(extra);
+    auto const result = f.run(fixture::scope(uuid()), f.call("commands", extra));
+    REQUIRE(result.outcome_ == outcome::completed);
+    REQUIRE(result.commands_.size() == 3);
+    CHECK(result.commands_[0].command_ == "/bin/zsh -lc 'make test'");
+    CHECK(result.commands_[0].exit_code_ == 0);
+    CHECK(result.commands_[0].status_ == "ran");
+    CHECK(result.commands_[1].exit_code_ == 1);
+    CHECK(result.commands_[1].status_ == "ran");
+    CHECK_FALSE(result.commands_[2].exit_code_);
+    CHECK(result.commands_[2].status_ == "failed");
+  }
+  auto const many = f.run(fixture::scope(uuid()), f.call("many-commands"));
+  CHECK(many.commands_.size() == 64);
+  CHECK(many.commands_truncated_);
+}
+
+TEST_CASE("a Codex call past its deadline is stopped with its process group", "[host][agent][codex]") {
+  auto const f      = fixture{};
+  auto const start  = std::chrono::steady_clock::now();
+  auto const result = f.run(fixture::scope(uuid()), f.call("sleep", "", 1000));
+  CHECK(result.outcome_ == outcome::timed_out);
+  CHECK(std::chrono::steady_clock::now() - start < 20s);
+  CHECK(result.workspace_);
+  auto pids = std::istringstream{read(f.root() / "pids")};
+  auto fake = 0;
+  auto kid  = 0;
+  REQUIRE(pids >> fake >> kid);
+  CHECK_FALSE(alive(fake));
+  CHECK_FALSE(alive(kid));
+}
+
+TEST_CASE("a missing codex or one below the floor never launches", "[host][agent][codex]") {
+  SECTION("codex_not_found") {
+    auto f            = fixture{};
+    f.settings.codex_ = f.root() / "missing" / "codex";
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    CHECK(result.outcome_ == outcome::launch_failure);
+    CHECK(result.reason_ == contract::launch_reason::codex_not_found);
+    CHECK_FALSE(std::filesystem::exists(f.worktrees));
+  }
+  SECTION("codex_version") {
+    auto f = fixture{};
+    f.settings.environment_.emplace_back("FAKE_CODEX_VERSION", "0.174.0");
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    CHECK(result.outcome_ == outcome::launch_failure);
+    CHECK(result.reason_ == contract::launch_reason::codex_version);
+    CHECK(f.calls().empty());
+    CHECK_FALSE(std::filesystem::exists(f.worktrees));
+  }
+  SECTION("CENTURION_CODEX names it when the host option does not") {
+    auto       f     = fixture{};
+    auto const named = env_guard{"CENTURION_CODEX", CENTURION_FAKE_CODEX};
+    f.settings.codex_.clear();
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    CHECK(result.outcome_ == outcome::completed);
+    CHECK(f.calls().size() == 1);
+  }
+}
+
+#endif
+
+// The companion check of C3 (ADR-0106 section 5): where Codex is installed, its features list still has each feature the
+// runner turns off, it turns on by default nothing outside that list and the features known to be harmless, and
+// `codex exec --help` still offers `-c` and `--disable`. It runs `codex` with no model call, and is skipped without one.
+TEST_CASE("the installed codex has the features and flags the runner relies on", "[host][agent][codex][codex-host]") {
+  auto codex = std::string{};
+  if (auto const* named = ::getenv("CENTURION_CODEX"); named && *named) {
+    codex = named;
+  } else {
+    codex = output("command -v codex 2>/dev/null");
+    while (!codex.empty() && codex.back() == '\n') {
+      codex.pop_back();
+    }
+  }
+  if (codex.empty() || !std::filesystem::exists(codex)) {
+    SKIP("codex is not installed on this host");
+  }
+  auto const quoted  = "'" + codex + "'";
+  auto const version = output(quoted + " --version 2>/dev/null");
+  if (!runner::codex_version_ok(version)) {
+    SKIP("the installed codex is below the floor: " + version);
+  }
+
+  // Features 0.175.0 turns on by default that reach nothing outside the call: setup wizards, the terminal UI, model and
+  // tool plumbing, and the shell the sandbox holds.
+  constexpr auto harmless = std::to_array<std::string_view>({"api_key_cyber_access_programs",
+                                                             "api_key_model_discovery",
+                                                             "auth_elicitation",
+                                                             "bedrock_setup_wizard",
+                                                             "browser_annotation_api",
+                                                             "cli_daybreak",
+                                                             "code_mode_host",
+                                                             "code_mode_host_output_truncation",
+                                                             "code_mode_interrupt",
+                                                             "collaboration_modes",
+                                                             "compaction_image_budget",
+                                                             "concurrent_reasoning_summaries",
+                                                             "content_item_kinds",
+                                                             "daemon_updates",
+                                                             "deferred_tool_world_state",
+                                                             "enable_request_compression",
+                                                             "fast_mode",
+                                                             "gateway_setup_wizard",
+                                                             "gcp_setup_wizard",
+                                                             "goals",
+                                                             "guardian_approval",
+                                                             "guardian_include_additional_context",
+                                                             "guardian_reuse_parent_compaction",
+                                                             "in_app_chat",
+                                                             "in_app_dictation",
+                                                             "in_app_local_automation",
+                                                             "in_app_updates",
+                                                             "in_app_voice",
+                                                             "incremental_tools",
+                                                             "incremental_tools_legacy",
+                                                             "incremental_tools_legacy_gcp",
+                                                             "instant_interrupt",
+                                                             "item_ids",
+                                                             "mcp_connection_sharing",
+                                                             "mcp_lazy_stdio_startup",
+                                                             "mcp_oauth_refresh_coordination",
+                                                             "mcp_shared_repl_cwd",
+                                                             "mentions_v2",
+                                                             "pets",
+                                                             "pets_creation",
+                                                             "prediction_preserve_parent_tools",
+                                                             "realtime_conversation",
+                                                             "reasoning_effort_override",
+                                                             "resize_all_images",
+                                                             "retain_client_tool_outputs",
+                                                             "shell_snapshot",
+                                                             "shell_tool",
+                                                             "sleep_tool",
+                                                             "sqlite",
+                                                             "steer",
+                                                             "system_proxy_fallback",
+                                                             "terminal_resize_reflow",
+                                                             "tool_call_mcp_elicitation",
+                                                             "tool_search_always_defer_mcp_tools",
+                                                             "tool_suggest",
+                                                             "tui_app_server",
+                                                             "tui_workspace",
+                                                             "ultrafast_mode",
+                                                             "unbounded_connection_retries",
+                                                             "unified_exec",
+                                                             "unified_exec_tty",
+                                                             "unified_image_budget",
+                                                             "untrusted_as_tool_output",
+                                                             "view_image",
+                                                             "workspace_dependencies",
+                                                             "worktrees",
+                                                             "write_stdin_approval"});
+
+  auto listed = std::map<std::string, bool>{};
+  auto lines  = std::istringstream{output(quoted + " features list 2>/dev/null")};
+  auto line   = std::string{};
+  while (std::getline(lines, line)) {
+    auto words = std::istringstream{line};
+    auto parts = std::vector<std::string>{};
+    for (auto word = std::string{}; words >> word;) {
+      parts.push_back(word);
+    }
+    if (parts.size() >= 2) {
+      listed[parts.front()] = parts.back() == "true";
+    }
+  }
+  REQUIRE_FALSE(listed.empty());
+  for (auto const feature : contract::codex_disabled_features) {
+    CAPTURE(feature);
+    CHECK(listed.contains(std::string{feature}));
+  }
+  for (auto const& [feature, on] : listed) {
+    if (!on) {
+      continue;
+    }
+    CAPTURE(feature);
+    auto const known = std::ranges::find(contract::codex_disabled_features, feature) != contract::codex_disabled_features.end() ||
+                       std::ranges::find(harmless, feature) != harmless.end();
+    CHECK(known);
+  }
+
+  auto const help = output(quoted + " exec --help 2>/dev/null");
+  CHECK(help.contains("-c, --config <key=value>"));
+  CHECK(help.contains("--disable <FEATURE>"));
+  CHECK(help.contains("--ignore-user-config"));
+  CHECK(help.contains("--ignore-rules"));
+  CHECK(help.contains("--output-schema <FILE>"));
+  CHECK(help.contains("--ephemeral"));
+}
