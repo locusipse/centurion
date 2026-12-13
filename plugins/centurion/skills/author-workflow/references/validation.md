@@ -148,6 +148,32 @@ stays valid: it is read as version 2's with both lists keyed `claude`, no
 commands and no Codex. A bundle with it that adds a Codex call is refused
 `agent_input_refused` at that call.
 
+## Grant model turns and file reads
+
+A bundle that calls `wf.model` or `wf.tool_loop` holds a `turn.call` grant;
+one that reads files holds `workspace.read` ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), [ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md)). The
+[read-and-answer example](../examples/read-and-answer/bundle.json) holds both:
+
+```json
+{"capability": "turn.call", "limits": {
+  "vendors": ["claude", "codex"],
+  "models": {"claude": ["sonnet"], "codex": ["gpt-6.2-astra"]},
+  "efforts": {"claude": ["low"], "codex": ["low"]},
+  "max_budget_usd": 0.5, "max_deadline_ms": 300000,
+  "max_run_tokens": {"codex": 200000}}},
+{"capability": "workspace.read", "limits": {
+  "repository": "/absolute/repository", "max_read_bytes": 65536}}
+```
+
+`turn.call` takes the version 2 agent grant's vendor, model, effort, budget,
+deadline and Codex token limits, and no `repository`, `tools` or `commands`:
+a turn has no tool of the vendor's own and runs in an empty directory.
+`workspace.read` names one absolute repository; `max_read_bytes` (at most
+262144) and `max_result_bytes` are optional. Both admit only a run of a bundle
+installed from a file. Check the loop against the fake `claude`, whose
+`@turn:` scenarios answer, ask for reads and misbehave; never a real one
+without the owner's go-ahead.
+
 ## Check a bundle that uses the workflow library
 
 A bundle that calls `require("centurion.workflow")` (the

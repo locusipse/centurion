@@ -159,6 +159,24 @@ return workflow.complete(json.encode(result))
     REQUIRE(installed.code_ == 0);
   }
 
+  /// Installs the authoring plugin's read-and-answer example with its repository placeholder replaced, as its reader would.
+  auto install_example() const -> void {
+    auto const     source      = fs::path{CENTURION_EXAMPLES} / "read-and-answer";
+    auto const     copy        = _root / "example";
+    auto           in          = std::ifstream{source / "bundle.json", std::ios::binary};
+    auto           manifest    = std::string{std::istreambuf_iterator<char>{in}, {}};
+    constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+    auto const     at          = manifest.find(placeholder);
+    REQUIRE(at != std::string::npos);
+    manifest.replace(at, placeholder.size(), repository().string());
+    write(copy / "bundle.json", manifest);
+    auto main = std::ifstream{source / "main.lua", std::ios::binary};
+    write(copy / "main.lua", std::string{std::istreambuf_iterator<char>{main}, {}});
+    auto const installed = cli({"bundle", "install", copy.string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
+  }
+
   [[nodiscard]] auto cli(std::vector<std::string> words) const -> outcome {
     words.insert(words.begin(), {"centurion", "--database", (_root / "centurion.db").string()});
     auto pointers = std::vector<char const*>{};
@@ -202,6 +220,7 @@ TEST_CASE("the tool loop reads files as activities until the model answers", "[t
         "phase-0.loop-1.turn-1.call-" + text_at(result, "/result/tool_calls/0/id"));
   CHECK(text_at(result, "/result/tool_calls/1/key").starts_with("phase-0.loop-1.turn-2.call-"));
   CHECK(text_at(result, "/result/tool_calls/2/failed") == "false");
+  CHECK(text_at(result, "/result/tool_calls/0/outcome") == "read");
   // The conversation: question, ask, results, ask, results, answer. The reads returned the files.
   CHECK(parse(text_at(result, "/result/messages")).root().get_array()->size() == 6);
   CHECK(text_at(result, "/result/messages/2/content/0/content/0/value/content") == "Teal is the colour.\n");
@@ -244,7 +263,25 @@ TEST_CASE("an unknown tool goes back to the model as an error result, not a fail
   CHECK(text_at(result, "/result/structured/answer") == "told");
   CHECK(text_at(result, "/result/tool_calls/0/name") == "write_file");
   CHECK(text_at(result, "/result/tool_calls/0/failed") == "true");
+  CHECK(text_at(result, "/result/tool_calls/0/outcome") == "unknown_tool");
   CHECK(text_at(result, "/result/messages/2/content/0/is_error") == "true");
   CHECK(text_at(result, "/result/messages/2/content/0/content/0/text") == "There is no tool named write_file.");
+#endif
+}
+
+TEST_CASE("the read-and-answer example installs and answers through the fake claude", "[tool_loop][example]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = loop_space{};
+  space.install_example();
+  auto const ran = space.cli({"--json", "run", "start", "example-read-and-answer", "--input",
+                              R"({"question":"What colour? @turn:turn-loop"})", "--wait", "--timeout", "60", "--local"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto const result = parse(ran.out_);
+  CHECK(text_at(result, "/status") == "completed");
+  CHECK(text_at(result, "/result/answer") == "teal");
+  CHECK(text_at(result, "/result/turns") == "3");
+  CHECK(text_at(result, "/result/reads") == "3");
+  CHECK(space.vendor_calls() == 3);
 #endif
 }

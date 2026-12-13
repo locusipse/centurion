@@ -1182,8 +1182,8 @@ end
 -- stops at an answer (`completed`), at `opts.max_turns` turns (`turn_limit`, default 8, at most 32), when a Claude loop's
 -- `max_budget_usd` is spent (`budget_exceeded`), or at a turn that did not complete (its outcome).
 -- Returns {outcome, reason, content, structured, messages, model_calls, tool_calls}: the final content, the parsed answer
--- when a response_schema was given, the whole conversation, every turn's metrics, and each tool call's name, id, key and
--- outcome. Replay reads every turn and tool call from history.
+-- when a response_schema was given, the whole conversation, every turn's metrics, and each tool call's name, id, key,
+-- outcome (the tool's own, such as `read` or `not_found`; `unknown_tool`; `activity_failed`) and whether it failed. Replay reads every turn and tool call from history.
 -- @param opts max_turns; parallel is reserved and refused until it is built.
 function wf.tool_loop(request, opts)
   check_turn_request(request, "tool_loop")
@@ -1248,9 +1248,11 @@ function wf.tool_loop(request, opts)
         local call_key = key .. ".call-" .. block.id
         local content
         local failed
+        local outcome
         if definition == nil then
           content = { { type = "text", text = "There is no tool named " .. tostring(block.name) .. "." } }
           failed = true
+          outcome = "unknown_tool"
         else
           local body, error_json = workflow.try_activity(call_key, definition.activity, json.encode(without_nulls(block.input)), {
             retry = { max_attempts = 1 },
@@ -1259,14 +1261,16 @@ function wf.tool_loop(request, opts)
             local cause = decode_cause(error_json)
             content = { { type = "text", text = "The tool failed: " .. tostring(cause.code) .. ": " .. tostring(cause.message) } }
             failed = true
+            outcome = "activity_failed"
           else
             local value = json.decode(body)
             content = { { type = "json", value = value } }
             failed = tool_failed(value)
+            outcome = type(value) == "table" and type(value.outcome) == "string" and value.outcome or "completed"
           end
         end
         results[#results + 1] = { type = "tool_result", tool_use_id = block.id, content = json.array(content), is_error = failed }
-        tool_calls[#tool_calls + 1] = { name = block.name, id = block.id, key = call_key, failed = failed }
+        tool_calls[#tool_calls + 1] = { name = block.name, id = block.id, key = call_key, outcome = outcome, failed = failed }
       end
     end
     messages[#messages + 1] = { role = "user", content = json.array(results) }

@@ -51,7 +51,11 @@ says (for two vendors and commands,
 and check the candidate with the fake `claude` and the fake `codex`, never a
 real one. The [agent-answer example](examples/agent-answer/main.lua) is a
 starting point, and the [build-then-review example](examples/build-then-review/main.lua)
-grants both vendors: Claude builds and runs `make test`, then Codex reviews. For fan-out (several calls at once, then a join), use the workflow library:
+grants both vendors: Claude builds and runs `make test`, then Codex reviews.
+For a model that answers from files it asks for, with no tool of the vendor's
+own, use `wf.tool_loop` with `wf.tools.read_file`, as the
+[read-and-answer example](examples/read-and-answer/main.lua) and the
+[Lua reference](references/lua.md#model-turns-and-tools) show. For fan-out (several calls at once, then a join), use the workflow library:
 `require("centurion.workflow")` with `parallel` and `phase`, as the
 [Lua reference](references/lua.md#the-workflow-library) and the
 [review example](examples/review/main.lua) show. Install its child bundle,
