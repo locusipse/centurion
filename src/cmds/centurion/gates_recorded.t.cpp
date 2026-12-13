@@ -196,8 +196,8 @@ void write_store_from_the_future(fs::path const& path) {
   for (auto const& file : store::migration_files()) {
     files.push_back(file);
   }
-  files.push_back({.name_ = "0012_later.up.sql", .sql_ = "create table later (a integer);"});
-  files.push_back({.name_ = "0012_later.down.sql", .sql_ = "drop table later;"});
+  files.push_back({.name_ = "0013_later.up.sql", .sql_ = "create table later (a integer);"});
+  files.push_back({.name_ = "0013_later.down.sql", .sql_ = "drop table later;"});
   auto set = sqlite::migrator::from_files(files, "test", std::string{store::migrations_table});
   REQUIRE(set.has_value());
   auto opened = store::database::open(sqlite::options{.path_ = path});
