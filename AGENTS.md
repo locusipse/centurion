@@ -283,6 +283,11 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   ([docs/engine.md](docs/engine.md)). Never `find_package`, `FetchContent`
   or git sources for third-party dependencies. ADR-0073 pins first-party
   Impulsor as a library-only source submodule ([docs/impulsor.md](docs/impulsor.md)).
+  One exception: the system's libcurl, 7.85.0 or later with HTTPS, found by
+  [cmake/libcurl.cmake](cmake/libcurl.cmake) and linked only by the host
+  library, whose `centurion.host.https` is the only code that includes curl's
+  headers ([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md) section 6;
+  [docs/engine.md](docs/engine.md#the-systems-libcurl)).
 - **Docs** change in the same commit as what they describe; for the spec,
   architecture and ADRs, in products, in a linked pull request of the same
   change. One source of

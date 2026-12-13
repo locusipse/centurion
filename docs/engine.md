@@ -93,3 +93,22 @@ party.
   resolved path as its default file, so its own resolution agrees. The commands
   are documented once, in the engine's
   [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md).
+
+## The system's libcurl
+
+One library comes from the host instead of the engine's set: libcurl, for
+the `anthropic` vendor of `turn.call`
+([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md) section 6).
+[cmake/libcurl.cmake](../cmake/libcurl.cmake) finds it with CMake's own
+`FindCURL` module, never a `CURLConfig.cmake` a curl build installed, then
+builds and runs a small program against it, and fails the configure with one
+line naming the package to install when it is missing, older than 7.85.0 or
+built without HTTPS:
+
+- macOS: the SDK's libcurl and headers; nothing to install.
+- Debian and Ubuntu: `libcurl4-openssl-dev` to build, `libcurl4` to run.
+- Fedora and RHEL: `libcurl-devel` to build, `libcurl` to run.
+
+Hosts whose libcurl is older than 7.85.0, such as Ubuntu 22.04 and RHEL 9,
+cannot build Centurion. The TLS library, the trust store and their security
+updates are the system's.
