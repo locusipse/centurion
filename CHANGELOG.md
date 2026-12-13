@@ -2,6 +2,16 @@
 
 What changed in each tagged release of this repository, newest first.
 
+## v0.2.1 (2026-12-13)
+
+The Impulsor pin moved to `bb13e5f` so a release built from a tag builds.
+v0.2.0 was tagged but never released, because its release build failed:
+libghostty-vt refused to build from a tagged checkout.
+
+- `cmake --install` now installs Impulsor's `terminal-licenses` component, the
+  licence notices of libghostty-vt and its dependencies, under
+  `share/impulsor/licenses/`; the distributed binary links that library.
+
 ## v0.2.0 (2026-12-13)
 
 Centurion rebuilt as a harness substrate on centurion-engine, from the tag
