@@ -15,6 +15,12 @@ Centurion rebuilt as a harness substrate on centurion-engine, from the tag
   ([ADR-0114](https://github.com/locusipse/products/blob/a43848b5ba564d245ee942a5741f184feefdb48c/centurion/adrs/0114-centurions-home-and-config-toml.md)).
   A development build run with no flag, variable or home no longer writes
   `./centurion.db`; pass `--database`.
+- The plugin in the install (change P-107): `cmake --install` puts the
+  marketplace file and `plugins/centurion` (without the translator's tests and
+  fixtures) under `share/centurion/`; the skill's references name files by their
+  path inside the plugin, and the plugin's README says how to load it into
+  Claude Code and Codex
+  ([ADR-0115](https://github.com/locusipse/products/blob/a43848b5ba564d245ee942a5741f184feefdb48c/centurion/adrs/0115-the-plugin-ships-with-the-install.md)).
 - Model turns and tools (change P-96): `centurion.turn@1` over `turn.call`,
   one turn of Claude Code or Codex with no vendor tool, in content blocks
   ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), names from [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md)); `centurion.read_file@1` over

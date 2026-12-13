@@ -5,6 +5,16 @@ description: Author or revise a Centurion Lua workflow and its bundle from an ap
 
 # Author a Centurion workflow
 
+Paths here and in the references are inside the plugin, so they hold for an
+install and for a checkout. The plugin's root, `$PLUGIN` below, is
+`<home>/share/centurion/plugins/centurion` for an installed Centurion (the
+home is `$CENTURION_HOME`, else `~/.centurion`), and `plugins/centurion` in a
+checkout of the repository. This skill's directory is
+`$SKILL=$PLUGIN/skills/author-workflow`. The translator is
+`$SKILL/translate/js2lua.py`, the child bundle `centurion-agent-call@2` is
+`$SKILL/library/agent-call`, and the examples are `$SKILL/examples`. Set
+`PLUGIN` to the root before running a command that names `$SKILL`.
+
 Work from the supplied spec and its acceptance checks, the target Centurion
 build and host, and the operator's output directory. Preserve the spec and
 its IDs. If the target or an activity contract is missing, report what is
@@ -61,7 +71,7 @@ own, use `wf.tool_loop` with `wf.tools.read_file`, as the
 [review example](examples/review/main.lua) show. Install its child bundle,
 [`library/agent-call`](library/agent-call/bundle.json), beside the workflow.
 A Claude Code workflow script (JavaScript) becomes a bundle with the translator,
-[`translate/js2lua.py`](translate/js2lua.py); its [translation reference](references/translation.md)
+[`translate/js2lua.py`](translate/js2lua.py) (Python, standard library only: it needs `python3` and nothing else); its [translation reference](references/translation.md)
 lists what translates, what must be ported by hand and what changes meaning (ADR-0090). A call runs on Codex
 through a literal `vendor: "codex"` option or `--default-vendor codex`, and `Bash` becomes commands under the grant
 only with `--command-prefix` (ADR-0106 section 8, ADR-0107). Review the translator's `meaning_changes` with the
@@ -111,8 +121,8 @@ Checklist for agent calls in a bundle:
   verdict schemas, their fail-closed validators and `decide`, and the spec revision
   loop's data layer; the six stage bundles that use it (spec, plan, build, review,
   decide, revise) are in
-  [`plugins/centurion/delivery/`](../../delivery/README.md), with their install
-  guide. [Lua reference](references/lua.md#the-delivery-chains-module-and-stage-bundles).
+  [`$PLUGIN/delivery/`](../../delivery/README.md), with their install
+  guide (`centurion delivery install --repository PATH` installs them). [Lua reference](references/lua.md#the-delivery-chains-module-and-stage-bundles).
 - The conductor that runs the stages, with its gates, bounds and security model, is
   described in the [delivery chain reference](references/delivery-chain.md). Start it only
   with `centurion delivery start`. The [hold-for-review example](examples/hold-for-review/main.lua)

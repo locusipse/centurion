@@ -195,7 +195,8 @@ keeps every rule of the previous section and adds these:
 - **Child bundle installed.** `wf.parallel` needs
   [`centurion-agent-call@2`](../library/agent-call/bundle.json) installed in
   the same database, beside the bundle:
-  `centurion --database DB bundle install library/agent-call`. Without it
+  `centurion --database DB bundle install "$SKILL/library/agent-call"` (the skill's directory, as the
+  [skill](../SKILL.md) defines `$SKILL`). Without it
   the run fails with `parallel_child_failed` and the child status `refused`.
 - **Check with the fakes, and nothing else.** Run `bundle install` and
   `run start NAME@VERSION --wait --local` with `CENTURION_CLAUDE` set to
