@@ -1671,6 +1671,51 @@ TEST_CASE("conductor_input normalizes the defaults and refuses what leaves its b
 
 namespace {
 
+/// The `max_budget_usd` of every `agent.run` grant in the delivery bundles' `bundle.json` files.
+auto agent_grant_limits() -> std::vector<double> {
+  auto limits = std::vector<double>{};
+  for (auto const& entry : fs::directory_iterator{fs::path{CENTURION_DELIVERY_BUNDLES}}) {
+    auto const manifest = entry.path() / "bundle.json";
+    if (!fs::exists(manifest)) {
+      continue;
+    }
+    auto stream = std::ifstream{manifest};
+    auto const doc = parse(std::string{std::istreambuf_iterator<char>{stream}, {}});
+    for (auto index = 0; has(doc, std::format("/grants/{}", index)); ++index) {
+      if (string_at(doc, std::format("/grants/{}/capability", index)) == "agent.run") {
+        limits.push_back(number_at(doc, std::format("/grants/{}/limits/max_budget_usd", index)));
+      }
+    }
+  }
+  return limits;
+}
+
+} // namespace
+
+TEST_CASE("conductor_input refuses a max_call_usd above the per-call limit of the bundles' agent grants", "[delivery][module]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  // Every stage calls agents under its own grant, so one limit holds for the whole chain: the bundles agree on it.
+  auto const limits = agent_grant_limits();
+  REQUIRE(limits.size() >= 6);
+  for (auto const limit : limits) {
+    CHECK(limit == limits.front());
+  }
+  auto const limit = limits.front();
+  auto const space = chain_bench{};
+  auto const doc   = space.module("conductor_input",
+                                  cases_of({
+                                      input_case(std::format(R"(,"max_call_usd":{})", limit)),
+                                      input_case(std::format(R"(,"max_call_usd":{})", limit + 0.01)),
+                                  }));
+  CHECK(number_at(doc, "/result/results/0/value/max_call_usd") == limit);
+  CHECK_FALSE(has(doc, "/result/results/1/value"));
+  CHECK(string_at(doc, "/result/results/1/message").contains(std::format("at most {}", limit)));
+  CHECK(string_at(doc, "/result/results/1/message").contains("per-call limit"));
+#endif
+}
+
+namespace {
+
 /// A spec version as wf.spec_version returns it, for the batch cases: four lines, the second blank.
 constexpr auto spec_version_json = std::string_view{
     R"({"path":"docs/spec.md","blob":"0123456789012345678901234567890123456789","revision":1,"bytes":50,"lines":4,)"

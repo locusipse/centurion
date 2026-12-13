@@ -904,6 +904,10 @@ TEST_CASE("a failing check starts one fix pass fed with its output, and the step
   CHECK(space.logged("[stage:build-fix]") == 2);
   CHECK(space.logged("[stage:build-review]") == 2);
   CHECK(space.logged("## Checks that failed\none-exists exited 1") == 1);
+  // Each step review is told the checks it follows passed and, after a fix pass, what that pass fixed (ADR-0118).
+  CHECK(space.logged("## The step's checks, which passed\n- one-exists: ") == 1);
+  CHECK(space.logged("## The step's checks, which passed\n- two-exists: ") == 1);
+  CHECK(space.logged("## What this fix pass addressed\n- the check one-exists, which exited 1") == 1);
   CHECK(space.git("rev-list --count refs/heads/feat/chain") == "3");
 #endif
 }
