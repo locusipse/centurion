@@ -133,40 +133,50 @@ public:
   auto apply(std::string_view name, std::string_view data) -> std::expected<void, std::string>;
 
   /// Whether `message_start` arrived.
+  /// @return True after `message_start`.
   [[nodiscard]] auto started() const -> bool {
     return _started;
   }
   /// Whether `message_stop` arrived.
+  /// @return True after `message_stop`.
   [[nodiscard]] auto stopped() const -> bool {
     return _stopped;
   }
   /// The API's message id.
+  /// @return The id, empty before `message_start`.
   [[nodiscard]] auto id() const -> std::string const& {
     return _id;
   }
   /// The model that served the turn.
+  /// @return The model's id.
   [[nodiscard]] auto model() const -> std::string const& {
     return _model;
   }
   /// The reported usage; output tokens are final once `message_delta` carried them.
+  /// @return The usage so far.
   [[nodiscard]] auto counts() const -> usage const& {
     return _usage;
   }
   /// The output tokens so far: the reported count once final, else an estimate from the streamed bytes.
+  /// @return The count or the estimate.
   [[nodiscard]] auto output_tokens_so_far() const -> std::uint64_t;
   /// The stop reason, once `message_delta` carried it.
+  /// @return The stop reason, or none yet.
   [[nodiscard]] auto stop_reason() const -> std::optional<std::string> const& {
     return _stop_reason;
   }
   /// `stop_details.category` of a refusal.
+  /// @return The category, or none.
   [[nodiscard]] auto stop_category() const -> std::optional<std::string> const& {
     return _stop_category;
   }
   /// The type of an `error` event's error.
+  /// @return The error's type, or none.
   [[nodiscard]] auto error_type() const -> std::optional<std::string> const& {
     return _error_type;
   }
   /// The type of the block being written, if one is open.
+  /// @return The block's type, or none between blocks.
   [[nodiscard]] auto open_block_type() const -> std::optional<std::string>;
 
   /// The reply's content blocks in the turn's block format: `text`, `tool_use` with the API's ids, and `opaque` for
@@ -174,6 +184,7 @@ public:
   /// @return The blocks as a JSON array.
   [[nodiscard]] auto content_json() const -> std::string;
   /// The concatenated text of the text blocks.
+  /// @return The text, empty when the reply has none.
   [[nodiscard]] auto text() const -> std::string;
 };
 

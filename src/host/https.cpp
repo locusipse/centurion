@@ -157,17 +157,22 @@ auto libcurl_version() -> std::string {
   return info != nullptr && info->version != nullptr ? std::string{info->version} : std::string{"unknown"};
 }
 
+/// The driver's shared state: transfers waiting to start, cancellations, the running transfers by id, and the thread.
 struct driver::state {
-  std::mutex                                         mutex_;
-  std::vector<std::unique_ptr<transfer>>             starting_;
-  std::vector<std::uint64_t>                         cancelling_;
-  std::map<std::uint64_t, std::unique_ptr<transfer>> running_;
-  std::uint64_t                                      next_id_{1};
-  bool                                               stopping_{};
-  CURLM*                                             multi_{};
-  std::jthread                                       thread_;
+  std::mutex                             mutex_;      ///< Guards the queues and the flag below.
+  std::vector<std::unique_ptr<transfer>> starting_;   ///< Transfers waiting for the driver thread to add them.
+  std::vector<std::uint64_t>             cancelling_; ///< Ids whose cancellation the driver thread has yet to apply.
+  std::map<std::uint64_t, std::unique_ptr<transfer>>
+                running_;    ///< The transfers on the multi handle, by id; the driver thread's alone.
+  std::uint64_t next_id_{1}; ///< The next transfer's id.
+  bool          stopping_{}; ///< Set when the driver is destroyed.
+  CURLM*        multi_{};    ///< The curl multi handle.
+  std::jthread  thread_;     ///< The driver thread.
 
-  // Ends @p t: removes it from the multi handle and calls its completion.
+  /// Ends @p t: removes it from the multi handle and calls its completion.
+  /// @param t The transfer.
+  /// @param why Its failure, or none for a response.
+  /// @param detail What went wrong, for the response's detail.
   auto finish(std::unique_ptr<transfer> t, std::optional<failure> why, std::string detail = {}) -> void {
     curl_multi_remove_handle(multi_, t->easy_);
     if (why) {
@@ -182,7 +187,9 @@ struct driver::state {
     done(std::move(out));
   }
 
-  // Configures @p t's easy handle; a refusal is the reason.
+  /// Configures @p t's easy handle; a refusal is the reason.
+  /// @param t The transfer.
+  /// @return None when configured, else why the request is refused.
   auto configure(transfer& t) -> std::optional<std::string> {
     if (!libcurl_usable()) {
       return std::format("libcurl is older than {}", minimum_libcurl);
@@ -231,7 +238,7 @@ struct driver::state {
     return std::nullopt;
   }
 
-  // Moves the starting transfers onto the multi handle and ends the cancelled ones.
+  /// Moves the starting transfers onto the multi handle and ends the cancelled ones.
   auto take_requests() -> void {
     auto starting   = std::vector<std::unique_ptr<transfer>>{};
     auto cancelling = std::vector<std::uint64_t>{};
@@ -262,7 +269,7 @@ struct driver::state {
     }
   }
 
-  // Ends every transfer past its deadline or its stall timeout.
+  /// Ends every transfer past its deadline or its stall timeout.
   auto expire() -> void {
     auto const now = clock_type::now();
     for (auto it = running_.begin(); it != running_.end();) {
@@ -283,7 +290,7 @@ struct driver::state {
     }
   }
 
-  // Ends every transfer libcurl reports done.
+  /// Ends every transfer libcurl reports done.
   auto collect() -> void {
     auto left = 0;
     while (auto* message = curl_multi_info_read(multi_, &left)) {
@@ -313,7 +320,8 @@ struct driver::state {
     }
   }
 
-  // The time until the next deadline or stall, at most one idle poll.
+  /// The time until the next deadline or stall, at most one idle poll.
+  /// @return Milliseconds for `curl_multi_poll`.
   [[nodiscard]] auto wait() const -> int {
     auto until = clock_type::now() + idle_poll;
     for (auto const& [id, t] : running_) {
@@ -323,6 +331,7 @@ struct driver::state {
     return static_cast<int>(std::clamp<long long>(ms, 0, idle_poll.count()));
   }
 
+  /// The driver thread's loop: takes requests, runs and polls the multi handle, and ends transfers, until stopped.
   auto run() -> void {
     while (true) {
       {
