@@ -36,7 +36,8 @@ passes, and a blocking finding of scope `plan`, are results of the build, not fa
 ## Install it
 
 The manifests hold placeholders, so a bundle cannot be installed before they are replaced. One command replaces
-them and installs the seven stage bundles with `centurion-agent-call@2` (the child bundle `review` needs,
+them and installs the seven delivery bundles (the conductor and six stages) with
+`centurion-agent-call@2` (the child bundle `review` needs,
 `../skills/author-workflow/library/agent-call`) into the database:
 
 ```sh

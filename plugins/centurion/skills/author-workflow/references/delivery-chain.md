@@ -9,8 +9,8 @@ never pushes: its last gate presents the branch and the text, and a person pushe
 ## Install it
 
 The manifests hold three placeholders: the repository's `realpath` (it must hold a `.git`), the absolute path of `git`
-and one absolute path for each program a check may run. One command fills them in and installs the seven stage
-bundles with `centurion-agent-call@2` ([`library/agent-call`](../library/agent-call/bundle.json), which the review
+and one absolute path for each program a check may run. One command fills them in and installs the seven delivery
+bundles (the conductor and six stages) with `centurion-agent-call@2` ([`library/agent-call`](../library/agent-call/bundle.json), which the review
 stage needs) into the database:
 
 ```sh

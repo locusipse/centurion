@@ -72,7 +72,8 @@ party.
   `definition`, `run`, `interaction`) over Centurion's runtime options, so they
   run Centurion's activities, plus its own `version`. Its global defaults name
   `centuriond` (or `$CENTURIOND`) as the daemon `--daemon auto` starts, with a
-  five-minute cooldown, and `centurion <version>` as the server it requires;
+  cooldown of `[daemon] idle_exit` from the home's `config.toml`, else five
+  minutes, and `centurion <version>` as the server it requires;
   `--daemon auto` is its default (ADR-0100 section 4), where
   `centurion-workflow`'s is `join`.
 - `centurion.daemon` is `centuriond`'s composition

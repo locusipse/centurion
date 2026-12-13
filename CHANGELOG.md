@@ -19,7 +19,8 @@ Centurion rebuilt as a harness substrate on centurion-engine, from the tag
   `cmake --install` puts the marketplace file and `plugins/centurion` (without
   the translator's tests and fixtures) under `share/centurion/`;
   `centurion delivery install --repository PATH` fills in the delivery
-  bundles' placeholders and installs the seven stage bundles and
+  bundles' placeholders and installs the seven delivery bundles
+  (the conductor and six stages) and
   `centurion-agent-call@2`, replacing the `sed` loop; the skill's references
   name files by their path inside the plugin, and the plugin's README says how
   to load it into Claude Code and Codex
