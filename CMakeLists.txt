@@ -73,7 +73,12 @@ if(BUILD_TESTING)
   add_test(NAME centurion.docs.boundary.self-test
            COMMAND python3 "${PROJECT_SOURCE_DIR}/scripts/test-boundary.py"
            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-  set_tests_properties(centurion.docs.boundary centurion.docs.boundary.self-test PROPERTIES LABELS "docs")
+  # The Claude Code live check's comparison (proposal 0020, C2), with no model call.
+  add_test(NAME centurion.docs.live-check-claude.self-test
+           COMMAND python3 "${PROJECT_SOURCE_DIR}/scripts/live-check-claude/test_compare.py"
+           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+  set_tests_properties(centurion.docs.boundary centurion.docs.boundary.self-test
+                       centurion.docs.live-check-claude.self-test PROPERTIES LABELS "docs")
 endif()
 
 centurion_check_architecture()

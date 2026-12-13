@@ -122,6 +122,25 @@ call is written to your own file
 ([ADR-0108](https://github.com/locusipse/products/blob/df88707d1f3d95e0624a764d24b5366403bd6320/centurion/adrs/0108-agent-call-isolation-after-the-live-check.md)
 section 2).
 
+**After a Claude Code upgrade.** What a call with commands can reach depends
+on Claude Code's own sandbox and permission rules, which a release can
+change. `make test` runs a companion check with no model call: it fails when
+the installed `claude --help` no longer lists a flag the runner passes, and
+warns when `claude --version` is not `claude_live_checked_version` (in
+`src/host/agent_contract.cppm`), the version that last passed the live check.
+On that warning, and only on the owner's go-ahead because it calls the model
+(two `sonnet` calls at low effort, about $0.10), run
+`make live-check-claude OUT=<dir outside the checkout>`. It runs two calls
+through this runner on a scratch repository and checks seven rows: a call
+granted `Write` without `Edit` writes; `make probe` finds the network, a
+write in `$HOME`, a write into an existing directory under
+`/tmp/claude-<uid>` and a Unix socket all refused; `make test` builds through
+the call's cache; `ls` and `cat` run; a redirect runs; `touch` and `curl` are
+denied. It writes `report.md`, the run's history and Claude's stream to
+`OUT`. On a pass, bump `claude_live_checked_version` in a commit that cites
+the report; on a failure, the failing row names what changed
+([proposal 0020](https://github.com/locusipse/products/blob/561f1fd80451f948e634cd523a18addeab0eaa06/proposals/0020-claude-code-upgrade-live-check.md)).
+
 **Grant both vendors.** A version 2 grant names `vendors`, keys `models` and
 `efforts` by vendor, and may set `max_run_tokens.codex`, the tokens all of a
 root run's Codex calls may use (cached input included), checked before each
