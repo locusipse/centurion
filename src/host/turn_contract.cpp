@@ -413,7 +413,7 @@ auto reply_schema(input const& call) -> std::optional<std::string> {
     for (auto const& each : call.tools_) {
       branches += branches.empty() ? "" : ",";
       branches += std::format(
-          R"({{"type":"object","required":["name","input"],"additionalProperties":false,"properties":{{"name":{{"const":"{}"}},"input":{}}}}})",
+          R"({{"type":"object","required":["name","input"],"additionalProperties":false,"properties":{{"name":{{"type":"string","const":"{}"}},"input":{}}}}})",
           each.name_, each.input_schema_);
     }
     schema +=
