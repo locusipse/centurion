@@ -38,5 +38,5 @@ auto main(int argc, char** argv) -> int {
     std::cerr << "error: " << application.error() << '\n';
     return 1;
   }
-  return application->run(arguments, std::cout, std::cerr);
+  return centurion::cmd::centurion::run_command_line(*application, arguments, std::cout, std::cerr);
 }

@@ -33,36 +33,34 @@ did not complete, and ends the run with the stage's own code when the spec or th
 `spec_too_large`, `batch_missing`, `stale_version`, `invalid_batch`). The conductor's own end codes also include `store_unavailable`, `record_conflict`, `branch_exists`, `branch_unreadable`, the path codes and `workspace_unavailable` (see the [spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#the-delivery-chain)). A step that failed after its fix
 passes, and a blocking finding of scope `plan`, are results of the build, not failures: `decide` reads them.
 
-## Placeholders to fill in
+## Install it
 
-The manifests hold placeholders, so a bundle cannot be installed before they are replaced.
-
-| Placeholder | Replace it with |
-|---|---|
-| `/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH` | The absolute path of the repository, equal to its own `realpath`, with a `.git` |
-| `/REPLACE/WITH/ABSOLUTE/PATH/TO/git` | The absolute path of `git` (`command -v git`); `conductor` and `build` |
-| `/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM` | One entry per program a check may run, each an absolute path (`/bin/sh`, `/usr/bin/make`); `conductor` and `build`. A check names a program by its basename, and never git |
+The manifests hold placeholders, so a bundle cannot be installed before they are replaced. One command replaces
+them and installs the seven stage bundles with `centurion-agent-call@2` (the child bundle `review` needs,
+`../skills/author-workflow/library/agent-call`) into the database:
 
 ```sh
-repo=$(cd /path/to/repo && pwd -P)
-install_dir=$(mktemp -d)
-for stage in conductor spec plan build review decide revise; do
-  mkdir -p "$install_dir/centurion-delivery-$stage"
-  cp "$stage/main.lua" "$install_dir/centurion-delivery-$stage/"
-  sed -e "s#/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH#$repo#g" \
-      -e "s#/REPLACE/WITH/ABSOLUTE/PATH/TO/git#$(command -v git)#g" \
-      -e "s#\"/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM\"#\"/bin/sh\", \"/usr/bin/make\"#g" \
-      "$stage/bundle.json" > "$install_dir/centurion-delivery-$stage/bundle.json"
-done
-mkdir -p "$install_dir/centurion-agent-call"
-cp ../skills/author-workflow/library/agent-call/* "$install_dir/centurion-agent-call/"
-centurion bundle install "$install_dir"
+centurion delivery install --repository /path/to/repo [--git PATH] [--check PROGRAM ...] [--from DIR]
+centurion bundle list
 ```
 
-Run it from this directory; the `check_programs` the conductor's input names are a subset of those programs'
-basenames. `review` needs `centurion-agent-call@2` installed beside it. The manifests list the
-models `haiku` and `sonnet`, the efforts `low` and `medium`, 0.5 USD and 15 minutes per call: change them to what the
-person allows before installing. The bundle's grant is the most a run may use.
+| Placeholder | The command writes |
+|---|---|
+| `/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH` | `--repository`, as its `realpath` (it must be a directory with a `.git`) |
+| `/REPLACE/WITH/ABSOLUTE/PATH/TO/git` | `--git`, else `git` found on `PATH`, made absolute; `conductor` and `build` |
+| `"/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM"` | One JSON string for each `--check` (repeat the option), each made absolute; default `/bin/sh` and `/usr/bin/make`; `conductor` and `build`. A check names a program by its basename, and never git |
+
+It reads these bundles from the installed plugin, `../share/centurion/plugins/centurion` from the real path of the
+`centurion` executable (`<home>/share/centurion/plugins/centurion`), or from `--from DIR`, a plugin directory such as
+`plugins/centurion` in a checkout. The install goes through the call `bundle install` makes, so installing the same
+repository again changes nothing, and one database holds one repository's chain: an install for another repository
+conflicts with the installed bundles and fails, naming them. Use another database for another repository.
+
+The `check_programs` the conductor's input names are a subset of those programs'
+basenames. `review` needs `centurion-agent-call@2` installed beside it, which the command does. The manifests list the
+models `haiku` and `sonnet`, the efforts `low` and `medium`, 0.5 USD and 15 minutes per call: to change them to what the
+person allows, copy this directory, edit the manifests and install the copy with `bundle install`, filling the
+placeholders in yourself. The bundle's grant is the most a run may use.
 
 ## Start the chain
 

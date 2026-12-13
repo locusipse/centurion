@@ -247,6 +247,44 @@ export [[nodiscard]] auto delivery_budget() -> engine::runtime::run_budget;
 /// @return The exit code, as `run start` gives it.
 auto delivery_start(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
+/// What `centurion delivery install` writes into the delivery bundles' manifests.
+export struct delivery_placeholders {
+  std::string              repository_;     ///< The repository's real path: `/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH`.
+  std::string              git_;            ///< The absolute path of `git`: `/REPLACE/WITH/ABSOLUTE/PATH/TO/git`.
+  std::vector<std::string> check_programs_; ///< Absolute paths: the one entry `"/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM"`.
+};
+
+/// Fills the three placeholders of a delivery bundle's `bundle.json`. A value is escaped as the inside of a JSON string, and
+/// the check programs replace their quoted placeholder with one JSON string each.
+/// @param text A manifest's text.
+/// @param fill The values.
+/// @return The manifest with every occurrence replaced.
+export [[nodiscard]] auto fill_delivery_placeholders(std::string_view text, delivery_placeholders const& fill) -> std::string;
+
+/// The plugin an install carries: `../share/centurion/plugins/centurion` from the real path of this executable
+/// (ADR-0115 section 3).
+/// @return The directory, or none when the executable's own path is unknown. It may not exist.
+export [[nodiscard]] auto plugin_beside_executable() -> std::optional<std::filesystem::path>;
+
+/// Installs the delivery chain's seven stage bundles and `centurion-agent-call@2` into the database, with the placeholders
+/// filled in (`delivery install`, ADR-0115 section 3), through the engine call `bundle install` makes. It never starts a run.
+/// @param args `--repository`, and `--git`, `--check` (comma-separated programs; the command line joins a repeated option),
+///        `--from`.
+/// @param invocation The database, principal and output streams.
+/// @return 0, a usage code for a missing or unusable option, or the engine's code for an install that failed, such as a
+///         conflict with an installed bundle of another repository.
+auto delivery_install(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Runs @p application on @p argv, after joining a repeated `--check` of `delivery install` into one comma-separated value
+/// (the engine's options hold one value each).
+/// @param application The command tree.
+/// @param argv The command line, including the program name.
+/// @param out Standard output.
+/// @param err Standard error.
+/// @return The command's exit code.
+export auto run_command_line(engine::cli::application const& application, std::span<char const* const> argv, std::ostream& out,
+                             std::ostream& err) -> int;
+
 /// Shows a plan revision recorded in Centurion's store (`plan show`, ADR-0093 section 7). It reads the store alone: no
 /// daemon, no engine database.
 /// @param args The run, and `--revision` (default: the latest).

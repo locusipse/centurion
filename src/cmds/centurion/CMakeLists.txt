@@ -4,7 +4,7 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm
-  SOURCES actor.cpp annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp delivery_show.cpp delivery_start.cpp gates.cpp plan.cpp store_access.cpp terminal.cpp watch.cpp workspace.cpp
+  SOURCES actor.cpp annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp delivery_install.cpp delivery_show.cpp delivery_start.cpp gates.cpp plan.cpp store_access.cpp terminal.cpp watch.cpp workspace.cpp
   DEPS
     centurion::daemon
     centurion::host
@@ -44,6 +44,7 @@ if(TARGET centurion_tests)
     CENTURION_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-claude"
     CENTURION_FAKE_CODEX="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-codex"
     CENTURION_EXAMPLES="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples"
+    CENTURION_PLUGIN="${PROJECT_SOURCE_DIR}/plugins/centurion"
     CENTURION_DELIVERY_BUNDLES="${PROJECT_SOURCE_DIR}/plugins/centurion/delivery"
     CENTURION_AGENT_CALL="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/library/agent-call"
     CENTURION_WORKFLOW_LIBRARY="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-library"
