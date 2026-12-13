@@ -383,3 +383,29 @@ TEST_CASE("concurrent actor commands with no daemon start exactly one centuriond
   // `error: ` and the message are separate writes, so lines interleave, but each write is whole: count the pieces.
   CHECK(occurrences("error: ") == occurrences("conflict: another centuriond is starting or serving"));
 }
+
+TEST_CASE("an on-demand centuriond is started with [daemon] idle_exit from config.toml and retires when idle",
+          "[centurion][daemon-mode][home]") {
+  space const here;
+  auto const  home = fs::canonical(here.database().parent_path()) / "home";
+  fs::create_directories(home);
+  {
+    auto out = std::ofstream{home / "config.toml"};
+    out << "[daemon]\nidle_exit = \"1s\"\n";
+  }
+  environment const homed{"CENTURION_HOME", home.string()};
+  CHECK(centurion::daemon::global_defaults().daemon_idle_exit_ == std::chrono::seconds{1});
+
+  auto const listed = here.cli({"actor", "list"});
+  INFO(listed.out_ << listed.err_);
+  REQUIRE(listed.code_ == 0);
+  REQUIRE(engine::transport::served_by(here.database()).has_value());
+
+  // The default cooldown is five minutes; the configured one retires the daemon within seconds.
+  auto retired = false;
+  for (auto tries = 0; tries < 400 && !retired; ++tries) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    retired = !engine::transport::served_by(here.database()).has_value();
+  }
+  CHECK(retired);
+}

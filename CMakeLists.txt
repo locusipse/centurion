@@ -64,6 +64,19 @@ endif()
 
 add_subdirectory(src)
 
+# The plugin ships with the programs (ADR-0115): `cmake --install` puts the marketplace file and plugins/centurion under
+# share/centurion/, without the translator's tests and fixtures. The marketplace file's "./plugins/centurion" source is
+# relative to the directory that holds `.claude-plugin/`, which is share/centurion here as it is the repository root in a
+# checkout, so the file is installed as it is.
+install(DIRECTORY plugins/centurion/
+        DESTINATION share/centurion/plugins/centurion
+        PATTERN "test_*.py" EXCLUDE
+        PATTERN "fixtures" EXCLUDE
+        PATTERN "__pycache__" EXCLUDE
+        PATTERN "*.pyc" EXCLUDE)
+install(FILES .claude-plugin/marketplace.json
+        DESTINATION share/centurion/.claude-plugin)
+
 if(BUILD_TESTING)
   # The engine boundary (ADR-0084, ADR-0094): the store, the registrations the engine sees and the commands keep the
   # application's data and words out of the engine. The self-test plants each violation.

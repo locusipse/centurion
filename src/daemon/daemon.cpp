@@ -12,6 +12,7 @@ module;
 module centurion.daemon;
 
 import std;
+import centurion.config;
 import centurion.engine.async;
 import centurion.engine.cli;
 import centurion.engine.client;
@@ -359,18 +360,80 @@ auto server_name() -> std::string {
   return std::format("centurion {}", CENTURION_VERSION);
 }
 
+auto load_settings() -> std::expected<settings, std::string> {
+  auto const home     = config::home();
+  auto const path     = home / config::file_name;
+  auto       document = config::read(path);
+  if (!document) {
+    return std::unexpected(std::move(document.error()));
+  }
+  auto loaded = settings{.home_       = home,
+                         .database_   = (home / "data" / "centurion.db").string(),
+                         .configured_ = false,
+                         .idle_exit_  = on_demand_idle_exit};
+  // A `[daemon]` value of the wrong kind is reported with its line, like a construct the reader does not support.
+  auto const text = [&](std::string_view key) -> std::expected<config::value const*, std::string> {
+    auto const* found = document->find("daemon", key);
+    if (found != nullptr && found->kind_ != config::value_kind::string) {
+      return std::unexpected(std::format("{}:{}: [daemon] {} is a string", path.string(), found->line_, key));
+    }
+    return found;
+  };
+  auto database = text("database");
+  if (!database) {
+    return std::unexpected(std::move(database.error()));
+  }
+  if (*database != nullptr) {
+    if ((*database)->string_.empty()) {
+      return std::unexpected(std::format("{}:{}: [daemon] database is empty", path.string(), (*database)->line_));
+    }
+    loaded.database_   = (home / (*database)->string_).string();
+    loaded.configured_ = true;
+  }
+  auto idle = text("idle_exit");
+  if (!idle) {
+    return std::unexpected(std::move(idle.error()));
+  }
+  if (*idle != nullptr) {
+    auto const parsed = engine::commands::parse_duration((*idle)->string_);
+    if (!parsed) {
+      return std::unexpected(std::format("{}:{}: [daemon] idle_exit is not a duration such as 0, 500ms, 60s or 5m: {}",
+                                         path.string(), (*idle)->line_, (*idle)->string_));
+    }
+    loaded.idle_exit_ = *parsed;
+  }
+  return loaded;
+}
+
+namespace {
+
+// The settings, or the standard ones when `config.toml` cannot be read.
+auto settings_or_standard() -> settings {
+  if (auto loaded = load_settings()) {
+    return std::move(*loaded);
+  }
+  auto const home = config::home();
+  return settings{.home_       = home,
+                  .database_   = (home / "data" / "centurion.db").string(),
+                  .configured_ = false,
+                  .idle_exit_  = on_demand_idle_exit};
+}
+
+} // namespace
+
 auto global_defaults() -> engine::commands::global_defaults {
   auto const* named   = std::getenv(std::string{program_variable}.c_str());
   auto        command = std::string{named != nullptr && *named != '\0' ? std::string_view{named} : program};
+  auto        chosen  = settings_or_standard();
   return engine::commands::global_defaults{.database_variable_ = "CENTURION_DATABASE",
-                                           .database_file_     = "centurion.db",
+                                           .database_file_     = std::move(chosen.database_),
                                            .principal_         = "local",
                                            .daemon_command_    = {std::move(command)},
-                                           .daemon_idle_exit_  = on_demand_idle_exit,
+                                           .daemon_idle_exit_  = chosen.idle_exit_,
                                            .server_            = server_name()};
 }
 
-auto resolve_database(std::span<char const* const> argv) -> std::string {
+auto choose_database(std::span<char const* const> argv) -> database_choice {
   constexpr auto flag   = std::string_view{"--database"};
   auto           chosen = std::optional<std::string>{};
   for (std::size_t index = 1; index < argv.size(); ++index) {
@@ -386,11 +449,31 @@ auto resolve_database(std::span<char const* const> argv) -> std::string {
     }
   }
   if (chosen) {
-    return *chosen;
+    return {std::move(*chosen), database_source::flag};
   }
-  auto const  defaults    = global_defaults();
+  auto        defaults    = global_defaults();
   auto const* environment = std::getenv(defaults.database_variable_.c_str());
-  return environment != nullptr && *environment != '\0' ? std::string{environment} : defaults.database_file_;
+  if (environment != nullptr && *environment != '\0') {
+    return {std::string{environment}, database_source::environment};
+  }
+  auto const configured = settings_or_standard().configured_;
+  return {std::move(defaults.database_file_), configured ? database_source::config : database_source::standard};
+}
+
+auto resolve_database(std::span<char const* const> argv) -> std::string {
+  return choose_database(argv).path_;
+}
+
+auto select_database(std::span<char const* const> argv) -> std::expected<std::string, std::string> {
+  if (auto loaded = load_settings(); !loaded) {
+    return std::unexpected(std::move(loaded.error()));
+  }
+  auto choice = choose_database(argv);
+  if (choice.source_ == database_source::config || choice.source_ == database_source::standard) {
+    auto status = std::error_code{};
+    std::filesystem::create_directories(std::filesystem::path{choice.path_}.parent_path(), status);
+  }
+  return std::move(choice.path_);
 }
 
 auto compose(std::filesystem::path const& database) -> std::expected<composition, std::string> {

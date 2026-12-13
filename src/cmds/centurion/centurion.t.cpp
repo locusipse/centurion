@@ -99,6 +99,34 @@ struct scratch {
   }
 };
 
+// Sets or unsets one environment variable for one scope and restores it.
+class environment_variable {
+  std::string                _name;
+  std::optional<std::string> _previous;
+
+public:
+  environment_variable(std::string name, std::optional<std::string> const& value) : _name(std::move(name)) {
+    if (auto const* current = std::getenv(_name.c_str())) {
+      _previous = current;
+    }
+    assign(value);
+  }
+  environment_variable(environment_variable const&)                    = delete;
+  auto operator=(environment_variable const&) -> environment_variable& = delete;
+  ~environment_variable() {
+    assign(_previous);
+  }
+
+private:
+  void assign(std::optional<std::string> const& value) const {
+    if (value) {
+      ::setenv(_name.c_str(), value->c_str(), 1);
+    } else {
+      ::unsetenv(_name.c_str());
+    }
+  }
+};
+
 // The Colours workflow drives actual scratch-file effects through this test-only activity.
 struct colours_fixture {
   std::filesystem::path    root_;
@@ -347,13 +375,16 @@ TEST_CASE("Colours does not schedule blue when red fails", "[centurion][commands
   CHECK(std::filesystem::is_empty(notes_path));
 }
 
-TEST_CASE("the database defaults to centurion.db", "[centurion]") {
-  CHECK(app::defaults.database_variable_ == "CENTURION_DATABASE");
-  CHECK(app::defaults.database_file_ == "centurion.db");
+TEST_CASE("the database defaults to <home>/data/centurion.db", "[centurion]") {
+  auto const home     = scratch{};
+  auto const variable = environment_variable{"CENTURION_HOME", home.path_.string()};
+  auto const defaults = app::cli_defaults();
+  CHECK(defaults.database_variable_ == "CENTURION_DATABASE");
+  CHECK(defaults.database_file_ == (home.path_ / "data" / "centurion.db").string());
   // A daemon started on demand is centuriond, with the composition and server name `centurion serve` has (ADR-0100).
-  CHECK(app::defaults.daemon_command_.size() == 1);
-  CHECK(app::defaults.daemon_idle_exit_ == std::chrono::minutes{5});
-  CHECK(app::defaults.server_ == std::format("centurion {}", app::version()));
+  CHECK(defaults.daemon_command_.size() == 1);
+  CHECK(defaults.daemon_idle_exit_ == std::chrono::minutes{5});
+  CHECK(defaults.server_ == std::format("centurion {}", app::version()));
 }
 
 TEST_CASE("the terminal CLI lists and attaches to the local socket read-only", "[centurion][terminal]") {
@@ -3748,56 +3779,45 @@ return workflow.complete(json.encode({ parent = mine.workspace.path, child = kid
 
 namespace {
 
-/// Sets or unsets `CENTURION_DATABASE` for one case and restores it.
-class database_variable {
-  std::optional<std::string> _previous;
-
-public:
-  explicit database_variable(std::optional<std::string> const& value) {
-    if (auto const* current = std::getenv("CENTURION_DATABASE")) {
-      _previous = current;
-    }
-    assign(value);
-  }
-  database_variable(database_variable const&)                    = delete;
-  auto operator=(database_variable const&) -> database_variable& = delete;
-  ~database_variable() {
-    assign(_previous);
-  }
-
-private:
-  static void assign(std::optional<std::string> const& value) {
-    if (value) {
-      ::setenv("CENTURION_DATABASE", value->c_str(), 1);
-    } else {
-      ::unsetenv("CENTURION_DATABASE");
-    }
-  }
-};
-
 struct database_case {
   std::vector<std::string>   words_;       ///< The words before the probe command.
   std::optional<std::string> environment_; ///< `CENTURION_DATABASE`, when set.
-  std::string                expected_;    ///< The database both must name.
+  std::string                expected_;    ///< The database both must name; `@home@` is the case's home directory.
+  std::string                config_{};    ///< The home's `config.toml`, when not empty.
 };
 
 } // namespace
 
 TEST_CASE("the database main resolves before parsing is the one bind gives a handler", "[centurion][store]") {
-  auto const cases = std::vector<database_case>{
+  constexpr auto configured = std::string_view{"[daemon]\ndatabase = \"state/c.db\"\n"};
+  auto const     cases      = std::vector<database_case>{
       {{"--database", "a.db"}, std::nullopt, "a.db"},
       {{"--database=b.db"}, std::nullopt, "b.db"},
       {{}, "c.db", "c.db"},
-      {{}, std::nullopt, "centurion.db"},
-      {{}, "", "centurion.db"},
+      {{}, std::nullopt, "@home@/data/centurion.db"},
+      {{}, "", "@home@/data/centurion.db"},
+      {{}, std::nullopt, "@home@/state/c.db", std::string{configured}},
+      {{}, std::nullopt, "/abs/c.db", "[daemon]\ndatabase = \"/abs/c.db\"\n"},
+      {{}, "c.db", "c.db", std::string{configured}},
+      {{"--database", "a.db"}, "c.db", "a.db", std::string{configured}},
       {{"--database", "a.db"}, "c.db", "a.db"},
       {{"--database=b.db"}, "c.db", "b.db"},
       {{"--json", "--database", "/abs/dir/x.db", "--principal", "me"}, std::nullopt, "/abs/dir/x.db"},
       {{"--principal", "me", "--database=rel/y.db"}, "c.db", "rel/y.db"},
   };
   for (auto const& row : cases) {
-    CAPTURE(row.words_, row.environment_.value_or("<unset>"), row.expected_);
-    auto const environment = database_variable{row.environment_};
+    auto const home = scratch{};
+    auto const here = environment_variable{"CENTURION_HOME", home.path_.string()};
+    if (!row.config_.empty()) {
+      auto out = std::ofstream{home.path_ / "config.toml"};
+      out << row.config_;
+    }
+    auto expected = row.expected_;
+    if (auto const at = expected.find("@home@"); at != std::string::npos) {
+      expected.replace(at, 6, home.path_.string());
+    }
+    CAPTURE(row.words_, row.environment_.value_or("<unset>"), expected, row.config_);
+    auto const environment = environment_variable{"CENTURION_DATABASE", row.environment_};
     auto       base        = centurion::host::runtime_options(":memory:", nullptr);
     auto       application = app::make_application(base, centurion::engine::commands::daemon_mode::join);
     REQUIRE(application.has_value());
@@ -3832,7 +3852,7 @@ TEST_CASE("the database main resolves before parsing is the one bind gives a han
       auto code = application->run(pointers, out, err);
       INFO(err.str());
       REQUIRE(code == 0);
-      CHECK(bound == row.expected_);
+      CHECK(bound == expected);
       CHECK(app::resolve_database(pointers) == bound);
     }
   }

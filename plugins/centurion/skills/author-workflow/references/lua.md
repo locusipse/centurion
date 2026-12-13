@@ -844,9 +844,9 @@ message.
 | `delivery.schemas.revision`, `delivery.revise_input(input)`, `delivery.validate_revision(value, comments)`, `delivery.render_comments(comments)`, `delivery.render_answers(answers, comments, limit)`, `delivery.render_spec_change(before_text, after_text, limit)`, `delivery.revision_in_bounds(before, after, spec_path)` | The spec revision loop's data layer (ADR-0092 section 7; see the revision loop above): the agent's answer schema and the revise stage's input, a validator that wants exactly one answer for each comment (text cut to 1 KiB and cleaned), the comments as quoted untrusted text for a prompt, the answers and the changed lines as gate text, and the check that only the spec differs between two snapshots. |
 | `delivery.decide(state)` | `done`, `rework_build`, `rework_plan` or `escalate` from `{acceptance, steps, verdict, incomplete?, round, max_rounds, block_on_major?}`. Anything it cannot read, or a rework past the last round, is `escalate`; a failing acceptance check never gives `done`. |
 
-The six stage bundles are in
-[`plugins/centurion/delivery/`](../../../delivery/README.md) with the
-placeholders to fill in and the grant each stage needs. Read them as examples of
+The six stage bundles are in the plugin's
+[`delivery/`](../../../delivery/README.md) directory, which `centurion delivery install` fills in and installs, with the
+grant each stage needs. Read them as examples of
 a stage that fails closed: an input it refuses ends the run with
 `invalid_input`, and each stage names the code it fails with. The conductor, its
 input and its gates are in the [delivery chain reference](delivery-chain.md).
@@ -865,11 +865,14 @@ characters, so it is cheap on any text) and `delivery.note_text(note)`.
 
 ## Run the examples
 
-From the repository root, put the Centurion executable on your path and
-use the example bundles in a fresh database.
+Put the Centurion executable on your path and use the example bundles in a fresh
+database. `SKILL` is the skill's directory inside the plugin:
+`<home>/share/centurion/plugins/centurion/skills/author-workflow` for an install, and
+`plugins/centurion/skills/author-workflow` in a checkout. The fake `claude` and `codex` named below
+(`src/host/testdata/`) are in a checkout, not in the install.
 
 ```sh
-examples=plugins/centurion/skills/author-workflow/examples
+examples="$SKILL/examples"
 trial=$(mktemp -d)
 db="$trial/centurion.db"
 centurion --database "$db" db migrate

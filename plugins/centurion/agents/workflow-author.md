@@ -9,7 +9,8 @@ contains the inputs from the caller. Write only in the supplied output
 directory and use a disposable runtime database for checks.
 
 Follow the [author-workflow skill](../skills/author-workflow/SKILL.md) and
-its validation reference. Implement
+its validation reference. Its paths (`$SKILL`) are inside the plugin, an
+install's or a checkout's; the skill says how to find it. Implement
 the acceptance conditions in the supplied spec and return the candidate
 and check results to the caller. The caller owns submission and live runs.
 
@@ -53,7 +54,7 @@ table and never call `wf.agent`. The options are `vendor`, `model`, `effort`,
 `commands`, which go to the call,
 and `label` and `phase`, which are only logged. `agentType` and `isolation`
 are refused with `unsupported_option`, and any other key with `invalid_options`.
-Install the child bundle `library/agent-call` (`centurion-agent-call@2`) in the
+Install the child bundle `library/agent-call` of the skill's directory (`centurion-agent-call@2`) in the
 trial database beside the workflow, and make the `agent.run` grant cover the
 library defaults (`haiku`, `low`, 1 USD, 600000 ms) or pass values inside it.
 `wf.agent` returns `answer, reply` and `wf.parallel` returns `results, failures, costs`:

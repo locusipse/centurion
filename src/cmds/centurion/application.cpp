@@ -31,6 +31,44 @@ auto resolve_database(std::span<char const* const> argv) -> std::string {
   return daemon::resolve_database(argv);
 }
 
+auto select_database(std::span<char const* const> argv) -> std::expected<std::string, std::string> {
+  return daemon::select_database(argv);
+}
+
+auto run_command_line(engine::cli::application const& application, std::span<char const* const> argv, std::ostream& out,
+                      std::ostream& err) -> int {
+  // `delivery install --check A --check B` is `--check A,B`: the engine's options keep one value each.
+  auto installs = false;
+  for (std::size_t index = 1; index + 1 < argv.size(); ++index) {
+    installs = installs || (std::string_view{argv[index]} == "delivery" && std::string_view{argv[index + 1]} == "install");
+  }
+  if (!installs) {
+    return application.run(argv, out, err);
+  }
+  auto words  = std::vector<std::string>{};
+  auto joined = std::optional<std::size_t>{};
+  for (std::size_t index = 0; index < argv.size(); ++index) {
+    auto const word  = std::string_view{argv[index]};
+    auto const equal = word.starts_with("--check=");
+    if (index > 0 && (word == "--check" || equal) && (equal || index + 1 < argv.size())) {
+      auto const value = equal ? std::string{word.substr(8)} : std::string{argv[++index]};
+      if (joined) {
+        words[*joined] += "," + value;
+      } else {
+        joined = words.size();
+        words.emplace_back("--check=" + value);
+      }
+      continue;
+    }
+    words.emplace_back(word);
+  }
+  auto pointers = std::vector<char const*>{};
+  for (auto const& word : words) {
+    pointers.push_back(word.c_str());
+  }
+  return application.run(pointers, out, err);
+}
+
 auto version() -> std::string_view {
   return CENTURION_VERSION;
 }
@@ -377,7 +415,23 @@ auto make_application(engine::runtime::runtime_options const& base, engine::comm
       !added) {
     return std::unexpected(std::move(added.error()));
   }
-  application.describe({"delivery"}, "start runs of the delivery chain (ADR-0091)");
+  application.describe({"delivery"}, "install and start the delivery chain (ADR-0091, ADR-0115)");
+  if (auto added = application.add(engine::cli::command{
+          .path_ = {"delivery", "install"},
+          .help_ = "install the delivery chain's seven stage bundles and centurion-agent-call@2 for one repository, with their "
+                   "placeholders filled in",
+          .options_ =
+              {{.name_ = "repository", .help_ = "the repository the chain works in (required; its real path, with a .git)"},
+               {.name_ = "git", .help_ = "the git program (default: git on PATH)"},
+               {.name_ = "check",
+                .help_ = "a program a check may run, repeatable (default: /bin/sh and /usr/bin/make); a path without a comma"},
+               {.name_ = "from",
+                .help_ = "a plugin directory such as plugins/centurion (default: ../share/centurion/plugins/centurion "
+                         "from this program's real path)"}},
+          .handler_ = engine::commands::bind(base, globals, delivery_install)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   if (auto added = application.add(engine::cli::command{
           .path_        = {"delivery", "start"},
           .help_        = "start a run of an installed bundle with the delivery budget (24 h, 4096 attempts)",

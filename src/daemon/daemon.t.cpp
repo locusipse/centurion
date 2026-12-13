@@ -84,6 +84,48 @@ public:
   }
 };
 
+/// A home directory for one case: `CENTURION_HOME` names it, with no `CENTURION_DATABASE` or `CENTURION_STORE`, so nothing
+/// a test does reaches the real home (ADR-0114).
+class test_home {
+  fs::path    _root;
+  environment _home;
+  environment _no_database{"CENTURION_DATABASE", std::nullopt};
+  environment _no_store{"CENTURION_STORE", std::nullopt};
+
+  static auto make() -> fs::path {
+    auto pattern = std::string{"/tmp/cdh-XXXXXX"};
+    REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+    return fs::canonical(pattern);
+  }
+
+public:
+  test_home() : _root(make()), _home("CENTURION_HOME", _root.string()) {
+  }
+  test_home(test_home const&)                    = delete;
+  auto operator=(test_home const&) -> test_home& = delete;
+  ~test_home() {
+    auto error = std::error_code{};
+    fs::remove_all(_root, error);
+  }
+  [[nodiscard]] auto path() const -> fs::path const& {
+    return _root;
+  }
+  /// Writes the home's `config.toml`.
+  void write_config(std::string_view text) const {
+    auto out = std::ofstream{_root / "config.toml"};
+    out << text;
+  }
+};
+
+auto choose(std::vector<std::string> words) -> daemon::database_choice {
+  words.insert(words.begin(), "centurion");
+  auto pointers = std::vector<char const*>{};
+  for (auto const& word : words) {
+    pointers.push_back(word.c_str());
+  }
+  return daemon::choose_database(pointers);
+}
+
 auto versions_applied(fs::path const& file) -> std::int64_t {
   auto opened = store::database::open(sqlite::options{.path_ = file});
   REQUIRE(opened.has_value());
@@ -151,12 +193,13 @@ auto words(std::initializer_list<char const*> list) -> std::vector<std::string> 
 TEST_CASE("centurion and centuriond share defaults that start centuriond on demand", "[daemon]") {
   SECTION("by default the daemon is centuriond, looked up beside the binary") {
     environment const unset{std::string{daemon::program_variable}, std::nullopt};
+    auto const        home     = test_home{};
     auto const        defaults = daemon::global_defaults();
     CHECK(defaults.daemon_command_ == std::vector<std::string>{"centuriond"});
     CHECK(defaults.daemon_idle_exit_ == std::chrono::minutes{5});
     CHECK(defaults.server_ == daemon::server_name());
     CHECK(defaults.database_variable_ == "CENTURION_DATABASE");
-    CHECK(defaults.database_file_ == "centurion.db");
+    CHECK(defaults.database_file_ == (home.path() / "data" / "centurion.db").string());
     CHECK(defaults.principal_ == "local");
   }
   SECTION("$CENTURIOND names another") {
@@ -653,4 +696,149 @@ TEST_CASE("an open workspace watch keeps an on-demand centuriond up past its coo
   CHECK(served_out.code_ == 0);
   CHECK(served_out.err_.contains("retiring: idle"));
   CHECK(daemon::workspace_pollers() == 0);
+}
+
+TEST_CASE("the database is the flag, else the variable, else config.toml, else the home's data directory", "[daemon][home]") {
+  auto const home     = test_home{};
+  auto const standard = (home.path() / "data" / "centurion.db").string();
+  auto const variable = std::string{"CENTURION_DATABASE"};
+
+  SECTION("with nothing set it is <home>/data/centurion.db, as the engine defaults resolve it") {
+    auto const chosen = choose({});
+    CHECK(chosen.path_ == standard);
+    CHECK(chosen.source_ == daemon::database_source::standard);
+    CHECK(daemon::global_defaults().database_file_ == standard);
+    CHECK(daemon::resolve_database(std::vector<char const*>{"centurion"}) == standard);
+  }
+  SECTION("without CENTURION_HOME the home is ~/.centurion") {
+    environment const no_home{"CENTURION_HOME", std::nullopt};
+    environment const user{"HOME", "/home/someone"};
+    CHECK(choose({}).path_ == "/home/someone/.centurion/data/centurion.db");
+    environment const empty{"CENTURION_HOME", ""};
+    CHECK(choose({}).path_ == "/home/someone/.centurion/data/centurion.db");
+  }
+  SECTION("config.toml wins over the default, relative to the home or absolute") {
+    home.write_config("[daemon]\ndatabase = \"state/c.db\"\n");
+    auto chosen = choose({});
+    CHECK(chosen.path_ == (home.path() / "state" / "c.db").string());
+    CHECK(chosen.source_ == daemon::database_source::config);
+    CHECK(daemon::global_defaults().database_file_ == chosen.path_);
+
+    home.write_config("[daemon]\ndatabase = \"/elsewhere/c.db\"\n");
+    CHECK(choose({}).path_ == "/elsewhere/c.db");
+  }
+  SECTION("unknown tables and keys in config.toml change nothing") {
+    home.write_config("[explorer]\nport = 4317\n[daemon]\nfuture = true\n");
+    CHECK(choose({}).path_ == standard);
+    CHECK(choose({}).source_ == daemon::database_source::standard);
+  }
+  SECTION("CENTURION_DATABASE wins over config.toml") {
+    home.write_config("[daemon]\ndatabase = \"state/c.db\"\n");
+    environment const named{variable, "/env/e.db"};
+    auto const        chosen = choose({});
+    CHECK(chosen.path_ == "/env/e.db");
+    CHECK(chosen.source_ == daemon::database_source::environment);
+    CHECK(daemon::global_defaults().database_variable_ == variable);
+  }
+  SECTION("an empty CENTURION_DATABASE is not set") {
+    environment const named{variable, ""};
+    CHECK(choose({}).path_ == standard);
+  }
+  SECTION("--database wins over the variable and config.toml, in both spellings") {
+    home.write_config("[daemon]\ndatabase = \"state/c.db\"\n");
+    environment const named{variable, "/env/e.db"};
+    auto const        flag = choose({"--database", "/flag/f.db"});
+    CHECK(flag.path_ == "/flag/f.db");
+    CHECK(flag.source_ == daemon::database_source::flag);
+    CHECK(choose({"--database=g.db"}).path_ == "g.db");
+  }
+}
+
+TEST_CASE("select_database creates the directory of a default or configured database only", "[daemon][home]") {
+  auto const home   = test_home{};
+  auto const select = [](std::vector<std::string> words) {
+    words.insert(words.begin(), "centurion");
+    auto pointers = std::vector<char const*>{};
+    for (auto const& word : words) {
+      pointers.push_back(word.c_str());
+    }
+    return daemon::select_database(pointers);
+  };
+
+  SECTION("the default") {
+    auto const chosen = select({});
+    REQUIRE(chosen.has_value());
+    CHECK(*chosen == (home.path() / "data" / "centurion.db").string());
+    CHECK(fs::is_directory(home.path() / "data"));
+    CHECK_FALSE(fs::exists(*chosen));
+  }
+  SECTION("config.toml's database") {
+    home.write_config("[daemon]\ndatabase = \"deep/er/c.db\"\n");
+    REQUIRE(select({}).has_value());
+    CHECK(fs::is_directory(home.path() / "deep" / "er"));
+    CHECK_FALSE(fs::exists(home.path() / "data"));
+  }
+  SECTION("the variable and the flag name a directory the caller owns") {
+    environment const named{"CENTURION_DATABASE", (home.path() / "from-env" / "e.db").string()};
+    REQUIRE(select({}).has_value());
+    REQUIRE(select({"--database", (home.path() / "from-flag" / "f.db").string()}).has_value());
+    CHECK_FALSE(fs::exists(home.path() / "from-env"));
+    CHECK_FALSE(fs::exists(home.path() / "from-flag"));
+    CHECK_FALSE(fs::exists(home.path() / "data"));
+  }
+}
+
+TEST_CASE("the on-demand daemon's cooldown is [daemon] idle_exit, else five minutes", "[daemon][home]") {
+  auto const home = test_home{};
+  CHECK(daemon::global_defaults().daemon_idle_exit_ == std::chrono::minutes{5});
+  home.write_config("[daemon]\nidle_exit = \"90s\"\n");
+  CHECK(daemon::global_defaults().daemon_idle_exit_ == std::chrono::seconds{90});
+  auto const settings = daemon::load_settings();
+  REQUIRE(settings.has_value());
+  CHECK(settings->idle_exit_ == std::chrono::seconds{90});
+  CHECK_FALSE(settings->configured_);
+  home.write_config("[daemon]\nidle_exit = \"2h\"\n");
+  CHECK(daemon::global_defaults().daemon_idle_exit_ == std::chrono::hours{2});
+}
+
+TEST_CASE("a config.toml that cannot be used fails with its path and line", "[daemon][home]") {
+  auto const home   = test_home{};
+  auto const select = [] {
+    auto const words = std::vector<char const*>{"centurion"};
+    return daemon::select_database(words);
+  };
+  auto const path = (home.path() / "config.toml").string();
+
+  SECTION("a construct the reader does not support") {
+    home.write_config("[daemon]\ndatabase = \"data/c.db\"\nidle_exit = [\"5m\"]\n");
+    auto const failed = select();
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().starts_with(path + ":3: "));
+    CHECK(failed.error().contains("arrays are not supported"));
+    CHECK_FALSE(fs::exists(home.path() / "data"));
+  }
+  SECTION("a value of the wrong kind") {
+    home.write_config("# first\n[daemon]\nidle_exit = 300\n");
+    auto const failed = select();
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().starts_with(path + ":3: "));
+    CHECK(failed.error().contains("idle_exit is a string"));
+  }
+  SECTION("a cooldown that is not a duration") {
+    home.write_config("[daemon]\nidle_exit = \"soon\"\n");
+    auto const failed = select();
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().starts_with(path + ":2: "));
+    CHECK(failed.error().contains("not a duration"));
+  }
+  SECTION("an empty database") {
+    home.write_config("[daemon]\ndatabase = \"\"\n");
+    auto const failed = select();
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().contains("database is empty"));
+  }
+  SECTION("the defaults still resolve, as the standard ones") {
+    home.write_config("[daemon]\nidle_exit = [\n");
+    CHECK(daemon::global_defaults().daemon_idle_exit_ == std::chrono::minutes{5});
+  }
 }

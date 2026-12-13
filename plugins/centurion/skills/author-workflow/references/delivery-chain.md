@@ -1,24 +1,28 @@
 # The delivery chain
 
 The delivery chain turns a task into a branch of reviewed commits and a pull-request text, with a person at four gates.
-It is seven installed bundles in [`plugins/centurion/delivery/`](../../../delivery/README.md): the conductor (the root run)
+It is seven installed bundles, in the plugin's [`delivery/`](../../../delivery/README.md) directory: the conductor (the root run)
 and the stages spec, plan, build, review, decide and revise (the last answers a person's comments on the spec). The decisions and their reasons are in
 [ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md). The workflow
 never pushes: its last gate presents the branch and the text, and a person pushes.
 
 ## Install it
 
-The manifests hold three placeholders. Fill them in with the repository's `realpath` (it must hold a `.git`), the
-absolute path of `git` and one absolute path for each program a check may run.
+The manifests hold three placeholders: the repository's `realpath` (it must hold a `.git`), the absolute path of `git`
+and one absolute path for each program a check may run. One command fills them in and installs the seven delivery
+bundles (the conductor and six stages) with `centurion-agent-call@2` ([`library/agent-call`](../library/agent-call/bundle.json), which the review
+stage needs) into the database:
 
-| Placeholder | Fill in |
-|---|---|
-| `/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH` | `cd repo && pwd -P` |
-| `/REPLACE/WITH/ABSOLUTE/PATH/TO/git` | `command -v git` |
-| `/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM` | `"/bin/sh", "/usr/bin/make"`: one string per program, replacing the quoted placeholder |
+```sh
+centurion --database "$db" delivery install --repository /path/to/repo [--git PATH] [--check PROGRAM ...]
+```
 
-The [install guide](../../../delivery/README.md#placeholders-to-fill-in) has the loop. Install `centurion-agent-call@2`
-([`library/agent-call`](../library/agent-call/bundle.json)) beside the review stage. Then check what is installed:
+`--git` defaults to `git` on `PATH`; `--check`, repeatable, defaults to `/bin/sh` and `/usr/bin/make` (a check names a
+program by its basename, and never git). It reads the bundles from the installed plugin
+(`<home>/share/centurion/plugins/centurion`, found from the real path of the `centurion` executable), or from
+`--from DIR` for another plugin directory, such as `plugins/centurion` in a checkout. One database holds one
+repository's chain: an install for a second repository fails, naming the installed bundles. The
+[install guide](../../../delivery/README.md#install-it) has the details. Then check what is installed:
 
 ```sh
 centurion --database "$db" bundle list

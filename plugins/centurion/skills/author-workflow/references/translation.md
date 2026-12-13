@@ -8,8 +8,13 @@ The bundle uses the [workflow library](lua.md#the-workflow-library) (ADR-0088), 
 
 ## Run the translator
 
+`$SKILL` is the skill's directory inside the plugin: `<home>/share/centurion/plugins/centurion/skills/author-workflow`
+for an install (the home is `$CENTURION_HOME`, else `~/.centurion`), and
+`plugins/centurion/skills/author-workflow` in a checkout. The translator is Python with the standard library only, so
+translating needs `python3` and nothing else.
+
 ```sh
-python3 plugins/centurion/skills/author-workflow/translate/js2lua.py SCRIPT.js \
+python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   --out DIR --repository /abs/path/to/repository [--name NAME] [--version N] \
   [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex] \
   [--command-prefix "make test" ...] [--strict] [--json]
@@ -44,7 +49,7 @@ outside printable ASCII; and no path appears in `main.lua` (the grant's `reposit
 Install the child bundle first, because `parallel` runs its items through it:
 
 ```sh
-centurion --database DB bundle install plugins/centurion/skills/author-workflow/library/agent-call
+centurion --database DB bundle install "$SKILL/library/agent-call"
 centurion --database DB bundle install DIR
 centurion --database DB run start NAME@1 --input '{"repos":["a"]}' --wait --local
 ```

@@ -1,6 +1,8 @@
 # First-party targets. Libraries come before the domains and commands that use
 # them. Module names are centurion.<domain>[.<name>].
 
+add_subdirectory(libs/config)
+
 add_subdirectory(libs/supervisor)
 
 add_subdirectory(host)

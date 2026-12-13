@@ -36,8 +36,9 @@ gRPC.
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | The agent activity's two vendors (Claude Code, Codex) and commands under a grant: the version 2 input, grant and result, and a run that mixes them | [Lua reference: version 2](plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands), [the version 2 grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands), [build-then-review example](plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua), [agent activity guide](docs/guides/agent-activity.md), [ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md), [ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md) |
 | Model turns with no vendor tool, Centurion's tools and the tool loop: `centurion.turn@1`, `centurion.read_file@1`, `wf.model`, `wf.tool_loop` | [Lua reference: model turns and tools](plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools), [the grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-model-turns-and-file-reads), [read-and-answer example](plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua), [ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), [ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md), [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md) |
+| Loading the installed plugin into Claude Code and Codex, where it is in an install and a checkout, what the translator needs | [Plugin README](plugins/centurion/README.md), [ADR-0115](https://github.com/locusipse/products/blob/a43848b5ba564d245ee942a5741f184feefdb48c/centurion/adrs/0115-the-plugin-ships-with-the-install.md) |
 | Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py), [ADR-0090](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0090-the-workflow-translator.md) |
-| Installing and starting the delivery chain: placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md) |
+| Installing and starting the delivery chain: `delivery install` and its placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md) |
 | Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Architecture: Centurion's store](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md#centurions-store), [ADR-0084](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0084-centurion-keeps-its-own-store.md), [ADR-0093](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0093-centurions-store-and-the-plan-table.md), [ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md), [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
 | The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Spec: the workspace snapshot](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#the-workspace-snapshot), [ADR-0095](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0095-workspace-snapshots-in-the-store.md) |
 | The delivery conductor's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Spec: pull request and review show](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#pull-request-and-review-show), [ADR-0096](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0096-delivery-records-in-the-store.md) |
@@ -55,6 +56,13 @@ Register every new README or spec in this table or from a linked document.
 
 ## Layout
 
+- `src/libs/config/`: `centurion.config`, Centurion's home directory
+  (`$CENTURION_HOME`, else `~/.centurion`) and the reader of its `config.toml`:
+  `[table]` headers and string, integer and boolean values, comments; anything
+  else fails naming file and line, and unknown tables and keys are ignored
+  ([ADR-0114](https://github.com/locusipse/products/blob/a43848b5ba564d245ee942a5741f184feefdb48c/centurion/adrs/0114-centurions-home-and-config-toml.md)).
+  The test runner gives every unit test its own `CENTURION_HOME` under the build
+  directory, so no test writes the real home.
 - `src/libs/supervisor/`: `centurion.supervisor`, the library that runs one
   command in its own process group under a deadline (ADR-0087), and its test
   fixture tool.
@@ -129,7 +137,11 @@ Register every new README or spec in this table or from a linked document.
   ([ADR-0100](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0100-centuriond.md)): the
   activity registry and runtime options `centurion` and `centuriond` share,
   their global defaults (the daemon `--daemon auto` starts is `centuriond`,
-  with a five-minute cooldown), and `serve`, `serve status` and `serve stop`.
+  with the cooldown `[daemon] idle_exit` of `config.toml`, else five minutes;
+  the database is `--database`, else `$CENTURION_DATABASE`, else `[daemon]
+  database`, else `<home>/data/centurion.db`, and `select_database`, which
+  both `main`s call first, reports an unreadable `config.toml` and creates the
+  directory of a configured or default database), and `serve`, `serve status` and `serve stop`.
   `serve` takes the start lock (`<database>.centuriond.lock`, held until it
   exits) first, so a second `centuriond` for the database, starting or
   serving, exits at once with `conflict` (engine ADR-0026's losers of a start
@@ -195,12 +207,20 @@ Register every new README or spec in this table or from a linked document.
   `annotate` (spec comments, ADR-0092; every reader reads the store without
   migrating, `history --json` is `centurion.spec.v1`; `send` calls
   `centurion.spec.send`, and with `--local` the same handler in-process), `delivery start` (the
-  delivery budget, ADR-0091), `plan show` (reads the store alone, ADR-0093),
+  delivery budget, ADR-0091), `delivery install` (`delivery_install.cpp`: fills the
+  placeholders of the seven delivery bundles and installs them with
+  `centurion-agent-call@2` through the engine's `install_bundles`, from the plugin
+  beside the executable or `--from`; `run_command_line` joins a repeated
+  `--check`, ADR-0115), `plan show` (reads the store alone, ADR-0093),
   `pr show`, `review show` and `request show` (the delivery records,
   ADR-0096), `workspace history` (the recorded snapshots, ADR-0095),
   `open_store_writer` (a command's store open: it migrates only when no daemon
   serves the database, ADR-0094, and refuses an action, `store_write::action`,
   as `daemon_serves` while one does, ADR-0102 section 6) and `version`.
+- `plugins/centurion/` is installed by `cmake --install` under
+  `share/centurion/plugins/centurion` beside the marketplace file in
+  `share/centurion/.claude-plugin/`, without the translator's `test_*.py` and
+  `fixtures/` (the top-level `CMakeLists.txt`, ADR-0115).
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
   lint, as in impulsor. `extern/centurion-engine/`: the engine.
 
