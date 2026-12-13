@@ -1,0 +1,387 @@
+// The model turn of `centurion.turn@1` (ADR-0110, names from ADR-0112; proposal 0023, C1 and C2): the grant, the content
+// blocks and their pairing, the transcript byte for byte, the forced reply schema, the result, and one turn of each
+// vendor against the fake `claude` and `codex`. No model is called.
+#include <catch2/catch_test_macros.hpp>
+
+#include <stdlib.h>
+
+import std;
+import centurion.engine.crypto;
+import centurion.engine.json;
+import centurion.host.agent_contract;
+import centurion.host.agent_run;
+import centurion.host.turn_contract;
+
+namespace {
+
+namespace contract = centurion::host::agent_contract;
+namespace runner   = centurion::host::agent_run;
+namespace turn     = centurion::host::turn_contract;
+namespace json     = centurion::engine::json;
+
+constexpr auto grant =
+    R"({"vendors":["claude","codex"],"models":{"claude":["sonnet"],"codex":["gpt-6.2-astra"]},"efforts":{"claude":["low"],"codex":["low"]},"max_budget_usd":0.5,"max_deadline_ms":600000,"max_run_tokens":{"codex":100000}})";
+
+constexpr auto read_tool =
+    R"({"name":"read_file","description":"Read one file of the repository.","input_schema":{"type":"object","required":["path","offset","length"],"additionalProperties":false,"properties":{"path":{"type":"string"},"offset":{"anyOf":[{"type":"integer"},{"type":"null"}]},"length":{"anyOf":[{"type":"integer"},{"type":"null"}]}}}})";
+
+auto limits() -> turn::limits {
+  auto checked = turn::validate_limits(grant);
+  INFO((checked.has_value() ? std::string{} : checked.error()));
+  REQUIRE(checked.has_value());
+  return *checked;
+}
+
+auto user(std::string_view text) -> std::string {
+  return std::format(R"({{"role":"user","content":[{{"type":"text","text":"{}"}}]}})", text);
+}
+
+auto request(std::string_view vendor, std::string_view messages, std::string_view extra = "") -> std::string {
+  auto const model  = vendor == "claude" ? "sonnet" : "gpt-6.2-astra";
+  auto const budget = vendor == "claude" ? R"(,"max_budget_usd":0.2)" : "";
+  return std::format(R"({{"vendor":"{}","model":"{}","effort":"low","messages":[{}],"deadline_ms":60000{}{}}})", vendor, model,
+                     messages, budget, extra);
+}
+
+auto valid(std::string const& text) -> turn::input {
+  auto checked = turn::validate_input(text, limits());
+  INFO(text << "\n" << (checked.has_value() ? std::string{} : checked.error()));
+  REQUIRE(checked.has_value());
+  return *checked;
+}
+
+auto refused(std::string const& text) -> std::string {
+  auto checked = turn::validate_input(text, limits());
+  INFO(text);
+  REQUIRE_FALSE(checked.has_value());
+  return checked.error();
+}
+
+auto parse(std::string_view text) -> json::document {
+  auto document = json::document::parse(text);
+  INFO(text);
+  REQUIRE(document.has_value());
+  return std::move(*document);
+}
+
+auto at(json::document const& document, std::string_view pointer) -> std::string {
+  auto const value = document.root().at_pointer(pointer);
+  INFO(pointer);
+  REQUIRE(value.has_value());
+  if (auto text = value->get<std::string_view>()) {
+    return std::string{*text};
+  }
+  auto minified = json::minify(*value);
+  REQUIRE(minified.has_value());
+  return *minified;
+}
+
+auto read(std::filesystem::path const& path) -> std::string {
+  auto file = std::ifstream(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>{file}, {}};
+}
+
+/// Sets an environment variable for one scope.
+class env_guard {
+  std::string                _name;
+  std::optional<std::string> _old;
+
+public:
+  env_guard(std::string name, std::optional<std::string> value) : _name(std::move(name)) {
+    if (auto const* old = ::getenv(_name.c_str())) {
+      _old = old;
+    }
+    set(value);
+  }
+  ~env_guard() {
+    set(_old);
+  }
+  env_guard(env_guard const&)                    = delete;
+  auto operator=(env_guard const&) -> env_guard& = delete;
+
+private:
+  void set(std::optional<std::string> const& value) const {
+    if (value) {
+      ::setenv(_name.c_str(), value->c_str(), 1);
+    } else {
+      ::unsetenv(_name.c_str());
+    }
+  }
+};
+
+/// The fakes, a log, an evidence root and an owner's CODEX_HOME holding a login.
+class fixture {
+  std::filesystem::path _root;
+  mutable int           _runs{0};
+
+public:
+  std::filesystem::path log;
+  runner::options       settings;
+
+  fixture() {
+    auto error = std::error_code{};
+    _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
+                 ("centurion-turn-" + centurion::engine::crypto::random_hex_token());
+    REQUIRE(std::filesystem::create_directories(_root / "codex-home"));
+    std::ofstream(_root / "codex-home" / "auth.json") << R"({"tokens":"x"})";
+    log                      = _root / "fake.log";
+    settings.claude_         = CENTURION_FAKE_CLAUDE;
+    settings.codex_          = CENTURION_FAKE_CODEX;
+    settings.worktrees_root_ = _root / "state" / "worktrees";
+    settings.evidence_root_  = _root / "state" / "evidence";
+    settings.environment_    = {{"FAKE_CLAUDE_LOG", log.string()}, {"FAKE_CODEX_LOG", log.string()}};
+  }
+  ~fixture() {
+    auto error = std::error_code{};
+    std::filesystem::remove_all(_root, error);
+  }
+  fixture(fixture const&)                    = delete;
+  auto operator=(fixture const&) -> fixture& = delete;
+
+  [[nodiscard]] auto codex_home() const -> std::filesystem::path {
+    return _root / "codex-home";
+  }
+
+  [[nodiscard]] auto run(turn::input const& call) const -> json::document {
+    // Each turn is its own activity, with its own evidence; the first is act-1.
+    auto const where = runner::scope{.root_run_id_ = "00000000-0000-4000-8000-000000000001",
+                                     .run_id_      = "run-1",
+                                     .activity_id_ = "act-" + std::to_string(++_runs),
+                                     .origin_      = "file"};
+    auto       ran   = runner::run_turn(where, turn::agent_input(call), settings);
+    REQUIRE(ran.has_value());
+    auto const text = turn::to_result(call, ran->result_, {ran->backend_version_, ran->latency_ms_, "c0ffee"});
+    REQUIRE(text.has_value());
+    return parse(*text);
+  }
+
+  /// Each logged call's lines.
+  [[nodiscard]] auto calls() const -> std::vector<std::vector<std::string>> {
+    auto out  = std::vector<std::vector<std::string>>{};
+    auto file = std::ifstream(log);
+    auto line = std::string{};
+    while (std::getline(file, line)) {
+      if (line == "call") {
+        out.emplace_back();
+      } else if (!out.empty()) {
+        out.back().push_back(line);
+      }
+    }
+    return out;
+  }
+};
+
+auto has(std::vector<std::string> const& lines, std::string_view line) -> bool {
+  return std::ranges::find(lines, line) != lines.end();
+}
+
+auto value_after(std::vector<std::string> const& lines, std::string_view flag) -> std::optional<std::string> {
+  auto const it = std::ranges::find(lines, "arg=" + std::string{flag});
+  if (it == lines.end() || std::next(it) == lines.end()) {
+    return std::nullopt;
+  }
+  return std::next(it)->substr(4);
+}
+
+} // namespace
+
+TEST_CASE("a turn's grant names vendors, models and efforts, and no repository", "[turn]") {
+  CHECK(limits().codex_max_run_tokens_ == 100'000);
+  CHECK_FALSE(
+      turn::validate_limits(
+          R"({"vendors":["claude"],"models":{"claude":["sonnet"]},"efforts":{"claude":["low"]},"max_deadline_ms":600000})")
+          .has_value()); // claude needs a budget
+  CHECK_FALSE(
+      turn::validate_limits(
+          R"({"vendors":["codex"],"models":{"codex":["m"]},"efforts":{"codex":["low"]},"max_deadline_ms":600000,"repository":"/r"})")
+          .has_value());
+  CHECK_FALSE(
+      turn::validate_limits(
+          R"({"vendors":["codex"],"models":{"codex":["m"]},"efforts":{"codex":["low"]},"max_deadline_ms":600000,"tools":["Read"]})")
+          .has_value());
+  CHECK(turn::validate_limits(
+            R"({"vendors":["codex"],"models":{"codex":["m"]},"efforts":{"codex":["low"]},"max_deadline_ms":600000})")
+            .has_value());
+}
+
+TEST_CASE("a turn is refused before launch outside its grant or with malformed blocks", "[turn]") {
+  CHECK(valid(request("claude", user("hi"))).vendor_ == "claude");
+  refused(R"({"vendor":"claude","model":"opus","effort":"low","messages":[)" + user("hi") +
+          R"(],"deadline_ms":60000,"max_budget_usd":0.2})");
+  refused(request("claude", user("hi"), R"(,"extra":1)"));
+  refused(std::format(
+      R"({{"vendor":"claude","model":"sonnet","effort":"low","messages":[{}],"deadline_ms":60000,"max_budget_usd":0.9}})",
+      user("hi")));
+  refused(
+      std::format(R"({{"vendor":"claude","model":"sonnet","effort":"low","messages":[{}],"deadline_ms":60000}})", user("hi")));
+  refused(std::format(
+      R"({{"vendor":"codex","model":"gpt-6.2-astra","effort":"low","messages":[{}],"deadline_ms":60000,"max_budget_usd":0.1}})",
+      user("hi")));
+  refused(request("claude", R"({"role":"user","content":[{"type":"text"}]})"));
+  refused(request("claude", R"({"role":"system","content":[{"type":"text","text":"x"}]})"));
+  refused(request("claude", R"({"role":"user","content":[{"type":"json","value":1}]})"));
+  refused(request("claude", R"({"role":"user","content":[{"type":"image","text":"x"}]})"));
+  // The conversation ends with a user message.
+  refused(request("claude", user("hi") + R"(,{"role":"assistant","content":[{"type":"text","text":"x"}]})"));
+  refused(request("claude", user("hi"), std::format(R"(,"tools":[{},{}])", read_tool, read_tool)));
+}
+
+TEST_CASE("every tool_use is answered by exactly one tool_result in the next message", "[turn]") {
+  auto const use =
+      R"({"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read_file","input":{"path":"x"}},{"type":"tool_use","id":"b","name":"read_file","input":{"path":"y"}}]})";
+  auto const result = [](std::string_view id) {
+    return std::format(
+        R"({{"type":"tool_result","tool_use_id":"{}","content":[{{"type":"text","text":"ok"}}],"is_error":false}})", id);
+  };
+  valid(request("claude", user("q") + "," + use + R"(,{"role":"user","content":[)" + result("a") + "," + result("b") + "]}"));
+  refused(request("claude", user("q") + "," + use + R"(,{"role":"user","content":[)" + result("a") + "]}"));
+  refused(request("claude", user("q") + "," + use + R"(,{"role":"user","content":[)" + result("a") + "," + result("a") + "]}"));
+  refused(request("claude", user("q") + "," + use + R"(,{"role":"user","content":[)" + result("a") + "," + result("b") + "," +
+                                result("c") + "]}"));
+  refused(request("claude", R"({"role":"user","content":[)" + result("a") + "]}"));
+}
+
+TEST_CASE("the transcript renders every block in a fixed form, byte for byte", "[turn]") {
+  auto const call = valid(request(
+      "claude",
+      user("What colour?") +
+          R"(,{"role":"assistant","content":[{"type":"text","text":"Let me look."},{"type":"tool_use","id":"tu_1","name":"read_file","input":{"path":"README.md"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":[{"type":"text","text":"Teal."}],"is_error":false}]})"));
+  CHECK(call.transcript_ == "<message role=\"user\">\n"
+                            "What colour?\n"
+                            "</message>\n"
+                            "<message role=\"assistant\">\n"
+                            "Let me look.\n"
+                            "<block "
+                            "type=\"tool_use\">{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read_file\",\"input\":{\"path\":"
+                            "\"README.md\"}}</block>\n"
+                            "</message>\n"
+                            "<message role=\"user\">\n"
+                            "<block "
+                            "type=\"tool_result\">{\"type\":\"tool_result\",\"tool_use_id\":\"tu_1\",\"content\":[{\"type\":"
+                            "\"text\",\"text\":\"Teal.\"}],\"is_error\":false}</block>\n"
+                            "</message>\n");
+  // Both vendors take the same transcript as their prompt.
+  auto const codex = valid(request("codex", user("What colour?")));
+  CHECK(turn::agent_input(codex).prompt_ == "<message role=\"user\">\nWhat colour?\n</message>\n");
+}
+
+TEST_CASE("a conversation longer than 96 KiB once rendered is refused", "[turn]") {
+  refused(request("claude", user(std::string(100'000, 'a'))));
+}
+
+TEST_CASE("the reply schema offers an answer or the listed tools, in the strict subset", "[turn]") {
+  CHECK_FALSE(turn::reply_schema(valid(request("claude", user("hi")))).has_value());
+  auto const tools = valid(request("codex", user("hi"), std::format(R"(,"tools":[{}])", read_tool)));
+  auto const reply = turn::reply_schema(tools);
+  REQUIRE(reply.has_value());
+  CHECK_FALSE(contract::strict_schema_violation(*reply).has_value());
+  auto const schema = parse(*reply);
+  CHECK(at(schema, "/required") == R"(["answer","tool_calls"])");
+  CHECK(at(schema, "/properties/answer/anyOf/0/type") == "string");
+  CHECK(at(schema, "/properties/tool_calls/anyOf/0/items/anyOf/0/properties/name/const") == "read_file");
+  // A Codex turn whose response schema leaves the strict subset is refused; a Claude turn takes it.
+  auto const loose = R"(,"response_schema":{"type":"object","properties":{"x":{"type":"string"}}})";
+  CHECK(refused(request("codex", user("hi"), loose)).contains("strict subset"));
+  valid(request("claude", user("hi"), loose));
+  auto const agent = turn::agent_input(tools);
+  CHECK(agent.tools_.empty());
+  CHECK_FALSE(agent.commands_);
+  CHECK(agent.system_->ends_with(turn::turn_note));
+}
+
+TEST_CASE("a Claude turn runs with no tool in an empty directory and returns content blocks", "[turn]") {
+  auto const f = fixture{};
+  SECTION("a text answer") {
+    auto const result = f.run(valid(request("claude", user("@turn:turn-text"))));
+    CHECK(at(result, "/outcome") == "completed");
+    CHECK(at(result, "/content") == R"([{"type":"text","text":"hello"}])");
+    CHECK(at(result, "/stop_reason") == "end_turn");
+    CHECK(at(result, "/model_calls/0/kind") == "model");
+    CHECK(at(result, "/model_calls/0/cost_usd") == "0.0055");
+    CHECK(at(result, "/model_calls/0/backend_version").contains("Claude Code"));
+    auto const calls = f.calls();
+    REQUIRE(calls.size() == 1);
+    CHECK(value_after(calls.front(), "--tools") == "");
+    CHECK_FALSE(value_after(calls.front(), "--json-schema").has_value());
+    auto const cwd = calls.front().front();
+    CHECK(cwd.ends_with("/work"));
+    CHECK(cwd.contains("centurion-call-act-1-"));
+    // The directory is the call's, and it is gone after the call.
+    CHECK_FALSE(std::filesystem::exists(cwd.substr(4)));
+  }
+  SECTION("a reply asking for a tool becomes tool_use blocks with Centurion's ids") {
+    auto const result = f.run(valid(request("claude", user("@turn:turn-read"), std::format(R"(,"tools":[{}])", read_tool))));
+    CHECK(at(result, "/outcome") == "completed");
+    CHECK(at(result, "/stop_reason") == "tool_use");
+    CHECK(at(result, "/content/0/type") == "tool_use");
+    CHECK(at(result, "/content/0/id") == "tu_c0ffee_0");
+    CHECK(at(result, "/content/0/name") == "read_file");
+    CHECK(at(result, "/content/0/input/path") == "README.md");
+    auto const calls = f.calls();
+    REQUIRE(calls.size() == 1);
+    for (auto const& line : calls.front()) {
+      if (line.starts_with("arg=--json-schema=")) {
+        CHECK(line.contains(R"("const":"read_file")"));
+      }
+    }
+  }
+  SECTION("a structured answer becomes a json block and the result's structured value") {
+    auto const result = f.run(valid(request(
+        "claude", user("@turn:turn-answer"),
+        R"(,"response_schema":{"type":"object","required":["colour"],"additionalProperties":false,"properties":{"colour":{"type":"string"}}})")));
+    CHECK(at(result, "/content") == R"([{"type":"json","value":{"colour":"teal"}}])");
+    CHECK(at(result, "/structured/colour") == "teal");
+  }
+  SECTION("a reply with neither answer nor tool calls, or an unlisted tool, is invalid_output") {
+    auto const tools = std::format(R"(,"tools":[{}])", read_tool);
+    CHECK(at(f.run(valid(request("claude", user("@turn:turn-empty"), tools))), "/outcome") == "invalid_output");
+    CHECK(at(f.run(valid(request("claude", user("@turn:turn-unknown-tool"), tools))), "/outcome") == "invalid_output");
+  }
+  SECTION("a vendor that asks for a tool of its own is vendor_action_used") {
+    auto const result = f.run(valid(request("claude", user("denial"))));
+    CHECK(at(result, "/outcome") == "vendor_action_used");
+    CHECK(at(result, "/content") == "[]");
+  }
+}
+
+TEST_CASE("a Codex turn runs read-only in an empty directory, and one that ran a command fails", "[turn]") {
+  auto const f    = fixture{};
+  auto const home = env_guard{"CODEX_HOME", f.codex_home().string()};
+  auto const call = [&](std::string_view scenario) {
+    return f.run(valid(request(
+        "codex", user(scenario),
+        R"(,"response_schema":{"type":"object","required":["colour"],"additionalProperties":false,"properties":{"colour":{"type":"string"}}})")));
+  };
+  SECTION("an answer") {
+    auto const result = call("@turn:turn-answer");
+    CHECK(at(result, "/outcome") == "completed");
+    CHECK(at(result, "/structured/colour") == "teal");
+    CHECK(at(result, "/model_calls/0/vendor") == "codex");
+    CHECK(at(result, "/model_calls/0/cost_usd") == "null");
+    CHECK(at(result, "/model_calls/0/usage/input_tokens") == "300");
+    auto const calls = f.calls();
+    REQUIRE(calls.size() == 1);
+    CHECK(value_after(calls.front(), "--sandbox") == "read-only");
+    CHECK(calls.front().front().ends_with("/work"));
+    CHECK(std::ranges::any_of(calls.front(), [](std::string const& line) { return line.starts_with("schema="); }));
+  }
+  SECTION("a command") {
+    auto const result = call("@turn:turn-shell");
+    CHECK(at(result, "/outcome") == "vendor_action_used");
+    CHECK(at(result, "/content") == "[]");
+  }
+}
+
+TEST_CASE("a turn from a definition that was not installed is refused", "[turn]") {
+  auto const f   = fixture{};
+  auto const ran = runner::run_turn(runner::scope{.root_run_id_ = "00000000-0000-4000-8000-000000000001",
+                                                  .run_id_      = "run-1",
+                                                  .activity_id_ = "act-1",
+                                                  .origin_      = "generated"},
+                                    turn::agent_input(valid(request("claude", user("hi")))), f.settings);
+  REQUIRE_FALSE(ran.has_value());
+  CHECK(ran.error().code_ == "turn_admission_refused");
+  CHECK(f.calls().empty());
+  static_cast<void>(read);
+  static_cast<void>(has);
+}

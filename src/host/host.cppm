@@ -79,6 +79,14 @@ export [[nodiscard]] auto add_store_document_activity(engine::extension::registr
 export [[nodiscard]] auto add_read_file_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
+/// Registers and authorizes the turn activity `centurion.turn@1` (ADR-0110, ADR-0112): a Lua activity over the `turn.call`
+/// capability, which a runtime opened with `runtime_options` serves. It makes one model turn of headless Claude Code or
+/// Codex with no tool of the vendor's own, in an empty directory, and returns the reply in content blocks.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_turn_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
 /// The resolver of a root run's worktree, for `process.exec`'s root-run grant (ADR-0091 section 1): the directory
 /// `agent.run` makes or reuses for that root run, from the same settings. It names a path and checks nothing; the
 /// capability checks the path on every call. Pass it to `centurion::process::install` for every runtime that evaluates

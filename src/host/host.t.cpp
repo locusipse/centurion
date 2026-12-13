@@ -130,7 +130,7 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   // Registering it twice is refused: the contract is frozen.
   CHECK_FALSE(centurion::host::add_agent_activity(**extensions).has_value());
   auto const options = centurion::host::runtime_options(":memory:", *extensions);
-  REQUIRE(options.capabilities_.size() == 6);
+  REQUIRE(options.capabilities_.size() == 7);
   CHECK(options.capabilities_.front()->descriptor().name_ == "agent.run");
   CHECK(options.capabilities_.front()->descriptor().default_ == engine::capability::call_default::once);
   // The read-only workspace capability is served beside it, and a read repeats safely.
@@ -146,8 +146,11 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   CHECK(options.capabilities_[4]->descriptor().name_ == "store.read");
   CHECK(options.capabilities_[4]->descriptor().default_ == engine::capability::call_default::run_again);
   // The file read of `centurion.read_file@1` (ADR-0111) writes nothing, so it repeats safely.
-  CHECK(options.capabilities_.back()->descriptor().name_ == "workspace.read");
-  CHECK(options.capabilities_.back()->descriptor().default_ == engine::capability::call_default::run_again);
+  CHECK(options.capabilities_[5]->descriptor().name_ == "workspace.read");
+  CHECK(options.capabilities_[5]->descriptor().default_ == engine::capability::call_default::run_again);
+  // A model turn (ADR-0110) runs at most once, as an agent call does.
+  CHECK(options.capabilities_.back()->descriptor().name_ == "turn.call");
+  CHECK(options.capabilities_.back()->descriptor().default_ == engine::capability::call_default::once);
   auto host = engine::runtime::runtime::open(options);
   CHECK(host.has_value());
 }
