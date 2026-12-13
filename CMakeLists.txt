@@ -77,6 +77,19 @@ install(DIRECTORY plugins/centurion/
 install(FILES .claude-plugin/marketplace.json
         DESTINATION share/centurion/.claude-plugin)
 
+# A binary linked with the local session library carries Impulsor's licence notices (docs/impulsor.md). Impulsor is
+# added EXCLUDE_FROM_ALL, so CMake skips its install rules when installing this project. Run its install script for
+# the terminal-licenses component into share/impulsor, a directory of its own beside the plugin's share/centurion;
+# the notices land under share/impulsor/licenses/.
+if(CENTURION_IMPULSOR_SESSION)
+  install(CODE "
+    execute_process(
+      COMMAND \"${CMAKE_COMMAND}\" --install \"${CMAKE_BINARY_DIR}/extern/impulsor\"
+              --component terminal-licenses --prefix \"\${CMAKE_INSTALL_PREFIX}/share/impulsor\"
+      COMMAND_ERROR_IS_FATAL ANY)
+  ")
+endif()
+
 if(BUILD_TESTING)
   # The engine boundary (ADR-0084, ADR-0094): the store, the registrations the engine sees and the commands keep the
   # application's data and words out of the engine. The self-test plants each violation.

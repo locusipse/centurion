@@ -26,7 +26,10 @@ For a build of the generic Centurion CLI without this dependency, configure
 with `cmake --preset debug -DCENTURION_IMPULSOR_SESSION=OFF`. Unsupported
 target platforms default to this setting. A build that distributes a binary
 linked with the local session library must stage the Impulsor
-`terminal-licenses` component with it.
+`terminal-licenses` component with it. Impulsor is added `EXCLUDE_FROM_ALL`,
+so CMake skips its install rules; `cmake --install` therefore runs them for
+that component and puts the notices in `share/impulsor/licenses/`, beside the
+plugin's `share/centurion/`.
 
 `session_process::request` has an opt-in `stdout_sink_` for a caller that
 classifies its own stdout, which the agent runner
