@@ -2,6 +2,17 @@
 
 What changed in each tagged release of this repository, newest first.
 
+## v0.2.2 (2026-12-13)
+
+The first release built for Linux as well as macOS. v0.2.1 was tagged but
+never released, because its Linux build failed.
+
+- On Linux, the `dist` preset links the static C++ runtime (libc++, libc++abi
+  and libunwind) after the objects, and finds `libunwind.a` beside `libc++.a`
+  or under the LLVM root's `lib/`. Before, GNU ld resolved nothing from the
+  archives, which came before the objects.
+- `centurion annotate` compiles on Linux, where `std::int64_t` is `long`.
+
 ## v0.2.1 (2026-12-13)
 
 The Impulsor pin moved to `bb13e5f` so a release built from a tag builds.
