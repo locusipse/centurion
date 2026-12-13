@@ -289,6 +289,11 @@ TEST_CASE("the reply schema offers an answer or the listed tools, in the strict 
   auto const loose = R"(,"response_schema":{"type":"object","properties":{"x":{"type":"string"}}})";
   CHECK(refused(request("codex", user("hi"), loose)).contains("strict subset"));
   valid(request("claude", user("hi"), loose));
+  // A tool input schema with a `const` but no `type` is refused for Codex before launch, not by the vendor after it.
+  auto const bare_const =
+      R"(,"tools":[{"name":"pick","description":"Pick a mode.","input_schema":{"type":"object","properties":{"mode":{"const":"fast"}},"required":["mode"],"additionalProperties":false}}])";
+  CHECK(refused(request("codex", user("hi"), bare_const)).contains("strict subset"));
+  valid(request("claude", user("hi"), bare_const));
   auto const agent = turn::agent_input(tools);
   CHECK(agent.tools_.empty());
   CHECK_FALSE(agent.commands_);

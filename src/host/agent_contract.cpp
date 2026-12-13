@@ -620,6 +620,10 @@ auto strict_violation(json::value node, std::string const& at, bool root) -> std
       return pointer_step(at, entry.key_);
     }
   }
+  // OpenAI's strict mode wants a `type` beside every `const` (proposal 0023's check C7).
+  if (node.at_key("const") && !node.at_key("type")) {
+    return pointer_step(at, "type");
+  }
   auto const is_object = names_object(node);
   if (root && (!is_object || node.at_key("type").and_then([](json::value v) { return v.get<std::string_view>(); }) !=
                                  std::string_view{"object"})) {

@@ -308,6 +308,12 @@ TEST_CASE("A Codex schema must be within the strict subset (D14 a)", "[host][age
           "/properties/v/anyOf/1/oneOf"},
       case_t{R"({"type":"object","properties":{},"additionalProperties":false,"$defs":{"d":{"type":"object","properties":{}}}})",
              "/$defs/d/additionalProperties"},
+      // OpenAI's strict mode wants a `type` beside every `const` (seen live, proposal 0023 check C7).
+      case_t{R"({"type":"object","properties":{"mode":{"const":"fast"}},"required":["mode"],"additionalProperties":false})",
+             "/properties/mode/type"},
+      case_t{
+          R"({"type":"object","properties":{"v":{"anyOf":[{"type":"string","const":"a"},{"const":"b"}]}},"required":["v"],"additionalProperties":false})",
+          "/properties/v/anyOf/1/type"},
       // The root is an object schema.
       case_t{R"({"type":"string"})", "/type"},
       case_t{R"({"properties":{},"additionalProperties":false})", "/type"},
