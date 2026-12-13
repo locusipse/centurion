@@ -26,6 +26,17 @@ export inline constexpr std::string_view codex_implementation = "agent.run/codex
 export inline constexpr std::uint32_t capability_version = 2;
 /// The lowest Claude Code version whose flags this contract uses.
 export inline constexpr std::string_view minimum_claude_version = "2.1.337";
+/// The Claude Code version that last passed the live check of proposal 0020 (`make live-check-claude`): how a call with
+/// commands is sandboxed and which commands Claude Code allows by itself were confirmed on it (ADR-0107 to ADR-0109).
+/// The companion check warns when the installed version differs; it is bumped in a commit after a passing live check.
+export inline constexpr std::string_view claude_live_checked_version = "2.1.341";
+/// Every flag the Claude runner can pass, by name (`--flag` or the name before `=`). The companion check fails when
+/// the installed `claude --help` lists one no more.
+export inline constexpr auto claude_runner_flags = std::to_array<std::string_view>(
+    {"--input-format", "--output-format", "--verbose", "--model", "--effort", "--permission-mode", "--permission-prompts",
+     "--restricted", "--strict-mcp-config", "--mcp-config", "--setting-sources", "--disable-slash-commands",
+     "--no-session-persistence", "--max-budget-usd", "--tools", "--allowedTools", "--settings", "--append-system-prompt",
+     "--json-schema"});
 /// The lowest Codex CLI version whose flags the Codex runner uses (ADR-0106 section 5, decision D10): a floor, not a pin.
 export inline constexpr std::string_view minimum_codex_version = "0.175.0";
 /// The Codex features on by default in 0.175.0 that every Codex call turns off by name with `--disable`, in argv order
@@ -245,6 +256,17 @@ export struct claude_sandbox_paths {
 /// @param paths The call's directory and the directories to deny.
 /// @return The settings JSON, compact.
 export [[nodiscard]] auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string;
+
+/// The runner flags (`claude_runner_flags`) that @p help, the output of `claude --help`, does not list, in that order.
+/// @param help The help text.
+/// @return The missing flags; empty when every flag is listed.
+export [[nodiscard]] auto missing_claude_flags(std::string_view help) -> std::vector<std::string_view>;
+
+/// Whether @p version, the output of `claude --version` (`2.1.341 (Claude Code)`), is the version that last passed
+/// the live check, `claude_live_checked_version`.
+/// @param version The version text.
+/// @return True for exactly that version.
+export [[nodiscard]] auto claude_version_live_checked(std::string_view version) -> bool;
 
 /// Builds the exact argv for one headless call, in the order of ADR-0085 section 4. No element goes through a shell.
 /// A value that can begin with '-' uses the single-element `--flag=value` form, and `--` precedes the prompt. A version 2
