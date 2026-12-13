@@ -31,6 +31,10 @@ auto resolve_database(std::span<char const* const> argv) -> std::string {
   return daemon::resolve_database(argv);
 }
 
+auto select_database(std::span<char const* const> argv) -> std::expected<std::string, std::string> {
+  return daemon::select_database(argv);
+}
+
 auto version() -> std::string_view {
   return CENTURION_VERSION;
 }

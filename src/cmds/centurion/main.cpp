@@ -23,7 +23,12 @@ auto main(int argc, char** argv) -> int {
   auto const telemetry = centurion::host::telemetry::install(centurion::engine::telemetry::process_environment(),
                                                              centurion::host::telemetry::command_service,
                                                              centurion::host::telemetry::stderr_logs::centurion_warn);
-  auto       composed  = centurion::daemon::compose(centurion::cmd::centurion::resolve_database(arguments));
+  auto const database  = centurion::cmd::centurion::select_database(arguments);
+  if (!database) {
+    std::cerr << "error: " << database.error() << '\n';
+    return 1;
+  }
+  auto composed = centurion::daemon::compose(*database);
   if (!composed) {
     std::cerr << "error: " << composed.error() << '\n';
     return 1;

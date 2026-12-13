@@ -16,14 +16,19 @@ auto main(int argc, char** argv) -> int {
     pointers.push_back(word.c_str());
   }
   auto const arguments = std::span<char const* const>(pointers);
-  // The runtime options are built before the command line is parsed, so the database is resolved here by the engine's rule.
-  // Telemetry (ADR-0105 section 1): exported only when OTEL_EXPORTER_OTLP_ENDPOINT names a loopback collector, or a remote
-  // one with CENTURION_OTLP_ALLOW_REMOTE=1; a refused endpoint is reported once on stderr and nothing is sent. Installed first,
-  // so the store's open and migration are logged too, and kept until the command returns.
+  // The runtime options are built before the command line is parsed, so the database is resolved here by the engine's rule, over
+  // the home's `config.toml` (ADR-0114). Telemetry (ADR-0105 section 1): exported only when OTEL_EXPORTER_OTLP_ENDPOINT names a
+  // loopback collector, or a remote one with CENTURION_OTLP_ALLOW_REMOTE=1; a refused endpoint is reported once on stderr and
+  // nothing is sent. Installed first, so the store's open and migration are logged too, and kept until the command returns.
   auto const telemetry = centurion::host::telemetry::install(centurion::engine::telemetry::process_environment(),
                                                              centurion::host::telemetry::daemon_service,
                                                              centurion::host::telemetry::stderr_logs::all);
-  auto       composed  = centurion::daemon::compose(centurion::daemon::resolve_database(arguments));
+  auto const database  = centurion::daemon::select_database(arguments);
+  if (!database) {
+    std::cerr << "error: " << database.error() << '\n';
+    return 1;
+  }
+  auto composed = centurion::daemon::compose(*database);
   if (!composed) {
     std::cerr << "error: " << composed.error() << '\n';
     return 1;

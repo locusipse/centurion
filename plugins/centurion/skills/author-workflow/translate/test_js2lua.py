@@ -1039,7 +1039,8 @@ class RunTest(unittest.TestCase):
         raise unittest.SkipTest("needs the centurion binary and the fake claude: " + ", ".join(missing))
 
     def centurion(self, database, *args, **env):
-        environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), **env)
+        # The home is the database's directory, so nothing here reads or writes the real ~/.centurion (ADR-0114).
+        environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(database).parent), **env)
         return subprocess.run([str(CENTURION), "--database", database, *args], capture_output=True, text=True,
                               env=environ, check=False)
 

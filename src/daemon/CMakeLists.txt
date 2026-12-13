@@ -17,6 +17,7 @@ centurion_add_module(daemon
     centurion_engine::wire
     centurion::store
   PRIVATE_DEPS
+    centurion::config
     centurion::host
     centurion::process
     centurion_engine::capability

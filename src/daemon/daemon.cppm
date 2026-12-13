@@ -25,8 +25,8 @@ export inline constexpr std::string_view program = "centuriond";
 /// The environment variable that names the daemon's program in place of `centuriond` beside the running binary.
 export inline constexpr std::string_view program_variable = "CENTURIOND";
 
-/// The cooldown of a daemon a client starts on demand: five minutes, the one Centurion's owner chose (ADR-0026,
-/// Consequences; ADR-0100 section 3).
+/// The cooldown of a daemon a client starts on demand when `config.toml` names none: five minutes, the one Centurion's
+/// owner chose (ADR-0026, Consequences; ADR-0100 section 3).
 export inline constexpr std::chrono::milliseconds on_demand_idle_exit{std::chrono::minutes{5}};
 
 /// Returns the name and version a Centurion daemon reports in `welcome.server`, and what a client started from the
@@ -34,19 +34,60 @@ export inline constexpr std::chrono::milliseconds on_demand_idle_exit{std::chron
 /// @return `centurion <version>`.
 export [[nodiscard]] auto server_name() -> std::string;
 
+/// What Centurion's home directory and its `config.toml` say about the daemon (ADR-0114).
+export struct settings {
+  std::filesystem::path     home_;              ///< `$CENTURION_HOME`, else `~/.centurion`.
+  std::string               database_;          ///< `[daemon] database` against the home, else `<home>/data/centurion.db`.
+  bool                      configured_{false}; ///< Whether `database_` came from `config.toml`.
+  std::chrono::milliseconds idle_exit_;         ///< `[daemon] idle_exit`, else `on_demand_idle_exit`.
+};
+
+/// Reads the home's `config.toml` (a missing file is an empty one).
+/// @return The settings, or an error that names the file and the line of what the reader cannot read, or of a
+///         `[daemon]` value of the wrong kind (`database` and `idle_exit` are strings, `idle_exit` a duration such as `5m`).
+export [[nodiscard]] auto load_settings() -> std::expected<settings, std::string>;
+
+/// Where the engine database of a command line came from, in the order of the rule (ADR-0114 section 2).
+export enum class database_source : std::uint8_t {
+  flag,        ///< `--database`.
+  environment, ///< `$CENTURION_DATABASE`.
+  config,      ///< `[daemon] database` in `config.toml`.
+  standard,    ///< `<home>/data/centurion.db`.
+};
+
+/// The engine database a command line selects, and where it came from.
+export struct database_choice {
+  std::string     path_;   ///< The path as given, or against the home.
+  database_source source_; ///< The step of the rule that chose it.
+};
+
 /// Returns Centurion's defaults for the engine's global options, the same for `centurion` and `centuriond`: the database
-/// `$CENTURION_DATABASE`, else `centurion.db`, as principal `local`; the daemon command `$CENTURIOND`, else `centuriond`
-/// (looked up beside the running binary, then on `PATH`); the on-demand cooldown; and `server_name`.
+/// `$CENTURION_DATABASE`, else `[daemon] database` of the home's `config.toml`, else `<home>/data/centurion.db`, as
+/// principal `local`; the daemon command `$CENTURIOND`, else `centuriond` (looked up beside the running binary, then on
+/// `PATH`); the on-demand cooldown, `[daemon] idle_exit` else five minutes; and `server_name`. A `config.toml` that cannot
+/// be read counts as absent here: `select_database` is where it is reported.
 /// @return The defaults.
 export [[nodiscard]] auto global_defaults() -> engine::commands::global_defaults;
 
 /// The engine database a command line selects, resolved as the engine resolves it for `bind`: `--database X` or
 /// `--database=X` among the words (the last before any `--`), else `$CENTURION_DATABASE` when it is not empty, else
-/// `centurion.db`. The runtime options are built before the command line is parsed, so the store's file is derived from
-/// this.
+/// the home's `config.toml`, else `<home>/data/centurion.db`. The runtime options are built before the command line is
+/// parsed, so the store's file is derived from this.
+/// @param argv The arguments, including the program name.
+/// @return The database and the step that chose it.
+export [[nodiscard]] auto choose_database(std::span<char const* const> argv) -> database_choice;
+
+/// The engine database a command line selects, as `choose_database` gives it.
 /// @param argv The arguments, including the program name.
 /// @return The database path as given.
 export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) -> std::string;
+
+/// What each binary's `main` does first: reads the home's `config.toml`, resolves the database and, when it came from
+/// `config.toml` or is the default, creates its directory (ADR-0114 section 2). A directory that cannot be created is not
+/// an error here: opening the database reports it.
+/// @param argv The arguments, including the program name.
+/// @return The database path as given, or the `config.toml` error that names the file and line.
+export [[nodiscard]] auto select_database(std::span<char const* const> argv) -> std::expected<std::string, std::string>;
 
 /// The activities, runtime options and the executor they run on, as one Centurion process composes them: the registry
 /// of Centurion's activities (agent, workspace, store, store-read, store-document), the runtime options over that

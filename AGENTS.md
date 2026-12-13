@@ -55,6 +55,13 @@ Register every new README or spec in this table or from a linked document.
 
 ## Layout
 
+- `src/libs/config/`: `centurion.config`, Centurion's home directory
+  (`$CENTURION_HOME`, else `~/.centurion`) and the reader of its `config.toml`:
+  `[table]` headers and string, integer and boolean values, comments; anything
+  else fails naming file and line, and unknown tables and keys are ignored
+  ([ADR-0114](https://github.com/locusipse/products/blob/a43848b5ba564d245ee942a5741f184feefdb48c/centurion/adrs/0114-centurions-home-and-config-toml.md)).
+  The test runner gives every unit test its own `CENTURION_HOME` under the build
+  directory, so no test writes the real home.
 - `src/libs/supervisor/`: `centurion.supervisor`, the library that runs one
   command in its own process group under a deadline (ADR-0087), and its test
   fixture tool.
@@ -129,7 +136,11 @@ Register every new README or spec in this table or from a linked document.
   ([ADR-0100](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0100-centuriond.md)): the
   activity registry and runtime options `centurion` and `centuriond` share,
   their global defaults (the daemon `--daemon auto` starts is `centuriond`,
-  with a five-minute cooldown), and `serve`, `serve status` and `serve stop`.
+  with the cooldown `[daemon] idle_exit` of `config.toml`, else five minutes;
+  the database is `--database`, else `$CENTURION_DATABASE`, else `[daemon]
+  database`, else `<home>/data/centurion.db`, and `select_database`, which
+  both `main`s call first, reports an unreadable `config.toml` and creates the
+  directory of a configured or default database), and `serve`, `serve status` and `serve stop`.
   `serve` takes the start lock (`<database>.centuriond.lock`, held until it
   exits) first, so a second `centuriond` for the database, starting or
   serving, exits at once with `conflict` (engine ADR-0026's losers of a start

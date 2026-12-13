@@ -6,7 +6,8 @@
 /// The engine's families (`db`, `bundle`, `script`, `definition`, `run`, `interaction`; engine ADR-0025 and its
 /// docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this binary. `serve`,
 /// `serve status` and `serve stop` are `centuriond`'s (ADR-0100 section 5): `centurion serve` runs the same composition in
-/// the foreground. The database is `--database`, else `$CENTURION_DATABASE`, else `centurion.db`.
+/// the foreground. The database is `--database`, else `$CENTURION_DATABASE`, else the home's `config.toml`, else
+/// `<home>/data/centurion.db` (ADR-0114).
 export module centurion.cmd.centurion.application;
 
 import std;
@@ -33,11 +34,18 @@ export inline engine::commands::global_defaults const defaults = cli_defaults();
 
 /// The engine database a command line selects, resolved as the engine resolves it for `bind`: `--database X` or
 /// `--database=X` among the words (the last before any `--`), else `$CENTURION_DATABASE` when it is not empty, else
-/// `centurion.db`. The store's file is derived from it before the runtime options are built (ADR-0093 section 3), and the
-/// options are built before the command line is parsed. A test runs a real handler to check that the two agree.
+/// `[daemon] database` of the home's `config.toml`, else `<home>/data/centurion.db` (ADR-0114). The store's file is derived
+/// from it before the runtime options are built (ADR-0093 section 3), and the options are built before the command line is
+/// parsed. A test runs a real handler to check that the two agree.
 /// @param argv The command line, including the program name.
 /// @return The database path as given, not made absolute.
 export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) -> std::string;
+
+/// What `main` calls first: `resolve_database`, after reading the home's `config.toml`, and with the database's
+/// directory created when the path came from `config.toml` or is the default.
+/// @param argv The command line, including the program name.
+/// @return The database path as given, or the error of a `config.toml` that cannot be read, naming its file and line.
+export [[nodiscard]] auto select_database(std::span<char const* const> argv) -> std::expected<std::string, std::string>;
 
 /// Returns Centurion's release version.
 /// @return `major.minor.patch`, from the top-level `project(VERSION)`.

@@ -111,7 +111,9 @@ function(_hp_add_colocated_tests owner)
     DISCOVERY_MODE PRE_TEST
     PROPERTIES
       LABELS "unit;${owner}"
-      TIMEOUT "${CENTURION_TEST_TIMEOUT}")
+      TIMEOUT "${CENTURION_TEST_TIMEOUT}"
+      # A test never writes to the real home (ADR-0114): the default database is under this directory.
+      ENVIRONMENT "CENTURION_HOME=${PROJECT_BINARY_DIR}/test-home")
 endfunction()
 
 function(centurion_add_module name)

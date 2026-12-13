@@ -2,7 +2,8 @@
 
 Centurion keeps what it records about a delivery run in a SQLite file of its own,
 beside the engine's database: `$CENTURION_STORE` when that is set, otherwise
-`<database stem>-store.db` (`centurion-store.db` for the default `centurion.db`).
+`<database stem>-store.db` (`centurion-store.db` for the default `<home>/data/centurion.db`, where the home is
+`$CENTURION_HOME`, else `~/.centurion`).
 The file is created with mode 0600 on the first write, under its own version
 table, `_centurion_migrations`. A writer migrates it, except a command while a
 daemon serves the database (it asks you to restart `centurion serve`); a reader
