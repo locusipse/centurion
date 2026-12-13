@@ -792,9 +792,9 @@ local result = wf.tool_loop({
   tool_calls}`, each tool call with its `name`, `id`, `key`, `outcome` (the
   tool's own, such as `read`; `unknown_tool`; `activity_failed`) and
   `failed`; `outcome` is `completed`, `turn_limit` (after
-  `opts.max_turns`, default 8, at most 32), `budget_exceeded` (a Claude
-  loop's `max_budget_usd` is spent across its turns) or the outcome of a turn
-  that did not complete. `opts.parallel` is refused until it is built.
+  `opts.max_turns`, default 8, at most 32), `budget_exceeded` (a Claude or
+  anthropic loop's `max_budget_usd` is spent across its turns) or the outcome
+  of a turn that did not complete. `opts.parallel` is refused until it is built.
 - **A turn's outcomes**: `completed`; `vendor_action_used` (the vendor tried a
   tool or a command of its own: its answer is dropped); `invalid_output` (a
   reply with neither an answer nor tool calls); `vendor_failed`,
@@ -819,6 +819,25 @@ local result = wf.tool_loop({
   sets `additionalProperties` to false, and every `const` has a `type` beside
   it). The grant's `max_run_tokens` bounds
   its turns across the run tree.
+- **The Anthropic API** takes the same request with `vendor = "anthropic"`
+  and a full model id, such as `claude-opus-5-5`
+  ([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)): Centurion calls the Messages API itself, streaming,
+  with the key from `ANTHROPIC_API_KEY` in the environment of `centurion`
+  or `centuriond` (never in Lua, the bundle or the history). The effort is
+  `low`, `medium`, `high`, `xhigh` or `max`; `max_budget_usd` is optional
+  and at most the grant's, and the turn stops at it with the outcome
+  `budget_exceeded`. A thinking block comes back as
+  `{type="opaque", vendor="anthropic", value}` in the assistant's content:
+  keep it where it is, unchanged, and the next turn sends it back. Tool call
+  ids are the API's own. Its `model_calls` entry has `billing`
+  `api_list_price` with `cost_usd` from Centurion's dated price table, or
+  `api_unpriced` with a null cost for a model the table does not list (a
+  budget on such a model is refused before any request). More outcomes:
+  `rate_limited` (with `retry_after_ms`, after two retries) and
+  `backend_unavailable` with a reason (`no ANTHROPIC_API_KEY`, `libcurl`,
+  `base_url`, `unpriced_model`). Check a loop against a fake server on
+  127.0.0.1 named by `config.toml`'s `[anthropic] base_url`; never the real
+  API without the owner's go-ahead.
 - **Replay** reads every turn and every read from history: the vendor runs
   once per turn however often the workflow replays.
 

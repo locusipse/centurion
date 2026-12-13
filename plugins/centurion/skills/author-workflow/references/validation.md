@@ -170,7 +170,13 @@ deadline and Codex token limits, and no `repository`, `tools` or `commands`:
 a turn has no tool of the vendor's own and runs in an empty directory.
 `workspace.read` names one absolute repository; `max_read_bytes` (at most
 262144) and `max_result_bytes` are optional. Both admit only a run of a bundle
-installed from a file. Check the loop against the fake `claude`, whose
+installed from a file. For the `anthropic` vendor
+([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)) the grant lists `"anthropic"` in `vendors` with full
+model ids and its efforts, such as
+`"models": {"anthropic": ["claude-opus-5-5"]}, "efforts": {"anthropic": ["low"]}`;
+`max_budget_usd` bounds each turn's optional budget and `max_run_tokens`
+does not apply. The key comes from `ANTHROPIC_API_KEY` where `centurion` or
+`centuriond` runs, never from the bundle. Check the loop against the fake `claude`, whose
 `@turn:` scenarios answer, ask for reads and misbehave; never a real one
 without the owner's go-ahead.
 
