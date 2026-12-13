@@ -25,6 +25,7 @@ endif()
 
 include(CTest)
 include(cmake/dependencies.cmake)
+include(cmake/libcurl.cmake)
 include(cmake/architecture.cmake)
 include(cmake/targets.cmake)
 include(cmake/lint.cmake)

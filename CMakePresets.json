@@ -108,9 +108,10 @@
       "inherits": "base",
       "configurePreset": "asan",
       "environment": {
-        "ASAN_OPTIONS": "detect_leaks=1"
+        "ASAN_OPTIONS": "detect_leaks=1",
+        "LSAN_OPTIONS": "suppressions=${sourceDir}/cmake/lsan.supp:print_suppressions=0"
       },
-      "description": "Leak detection is on by default on Linux but not on macOS; enable it everywhere."
+      "description": "Leak detection is on by default on Linux but not on macOS; enable it everywhere. cmake/lsan.supp holds the system's own leaks."
     },
     {
       "name": "tsan",

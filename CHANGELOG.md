@@ -2,6 +2,20 @@
 
 What changed in each tagged release of this repository, newest first.
 
+## Unreleased
+
+- The Anthropic API as a third vendor of `turn.call` (change P-110,
+  [ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)): `vendor = "anthropic"` calls the Messages API over the
+  system's libcurl (7.85.0 or later with HTTPS, now a build requirement),
+  streamed on one driver thread, with the key from `ANTHROPIC_API_KEY`.
+  Thinking blocks travel as `opaque` content blocks; usage is priced from a
+  dated table (`api_list_price`) or left unpriced (`api_unpriced`); new
+  outcomes `rate_limited` and `budget_exceeded`. `config.toml` gains
+  `[anthropic] base_url` and `ca_bundle`. The store's migration
+  `0012_turn_progress` keeps a progress row for each running turn, and
+  `centurion turn progress ROOT` (`--json` for `centurion.turn_progress.v1`)
+  lists a root run's rows.
+
 ## v0.2.2 (2026-12-13)
 
 The first release built for Linux as well as macOS. v0.2.1 was tagged but

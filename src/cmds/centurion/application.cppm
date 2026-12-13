@@ -317,6 +317,15 @@ auto engine_run_visibility(engine::commands::context& invocation, std::string_vi
 ///         a store written by a newer Centurion.
 auto workspace_history(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
+/// Lists the anthropic turns of a run tree that are streaming now (`turn progress`, ADR-0116 section 10; `--json` is
+/// `centurion.turn_progress.v1`): the store's progress rows, which hold ids, the model, the output tokens so far, the block
+/// being written and two times. It asks the engine only whether the principal owns the run, when an engine is reachable.
+/// @param args The root run.
+/// @param invocation The database (which locates the store), the principal, `--json` and the output streams.
+/// @return 0 with the list, empty when no turn is streaming; 1 when no store is configured or the run is not the
+///         principal's; 2 for a store written by a newer Centurion.
+auto turn_progress(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
 /// Shows the pull request a delivery run recorded in Centurion's store (`pr show`, ADR-0096 section 3; `--json` is
 /// `centurion.pull_request.v1`). It reads the store alone: no daemon, no engine database. When the root run has pull
 /// requests from more than one conductor run and `--writer` names none, it lists the writers and fails.

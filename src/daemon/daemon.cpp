@@ -25,6 +25,7 @@ import centurion.engine.transport;
 import centurion.engine.wire;
 import centurion.host;
 import centurion.host.agent_run;
+import centurion.host.anthropic_turn;
 import centurion.host.telemetry;
 import centurion.process.install;
 
@@ -402,6 +403,25 @@ auto load_settings() -> std::expected<settings, std::string> {
     }
     loaded.idle_exit_ = *parsed;
   }
+  // `[anthropic]`: where the vendor of `turn.call` sends its requests, for tests, and the CA bundle it trusts.
+  for (auto const key : {std::string_view{"base_url"}, std::string_view{"ca_bundle"}}) {
+    auto const* found = document->find("anthropic", key);
+    if (found == nullptr) {
+      continue;
+    }
+    if (found->kind_ != config::value_kind::string || found->string_.empty()) {
+      return std::unexpected(std::format("{}:{}: [anthropic] {} is a non-empty string", path.string(), found->line_, key));
+    }
+    if (key == "base_url") {
+      if (!host::anthropic_turn::base_url_allowed(found->string_)) {
+        return std::unexpected(std::format("{}:{}: [anthropic] base_url is {} or a loopback http:// server", path.string(),
+                                           found->line_, host::anthropic_turn::default_base_url));
+      }
+      loaded.anthropic_base_url_ = found->string_;
+    } else {
+      loaded.anthropic_ca_bundle_ = (home / found->string_).string();
+    }
+  }
   return loaded;
 }
 
@@ -476,6 +496,25 @@ auto select_database(std::span<char const* const> argv) -> std::expected<std::st
   return std::move(choice.path_);
 }
 
+namespace {
+
+// The `anthropic` vendor's settings: the key from the environment, read once here and never logged (ADR-0116 section 5),
+// and `[anthropic]` of `config.toml`, whose errors `select_database` has already reported.
+auto anthropic_settings() -> host::anthropic_turn::settings {
+  auto out = host::anthropic_turn::settings{};
+  if (auto const* key = std::getenv("ANTHROPIC_API_KEY"); key != nullptr && *key != '\0') {
+    out.api_key_ = std::string{key};
+  }
+  auto const loaded = settings_or_standard();
+  if (loaded.anthropic_base_url_) {
+    out.base_url_ = *loaded.anthropic_base_url_;
+  }
+  out.ca_bundle_ = loaded.anthropic_ca_bundle_;
+  return out;
+}
+
+} // namespace
+
 auto compose(std::filesystem::path const& database) -> std::expected<composition, std::string> {
   auto composed      = composition{};
   composed.executor_ = std::make_unique<engine::async::thread_executor>();
@@ -494,7 +533,7 @@ auto compose(std::filesystem::path const& database) -> std::expected<composition
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the three
   // name one directory (ADR-0091 section 1). The store's file is derived from @p database (ADR-0093 section 3).
   auto const agent  = host::agent_run::options{};
-  composed.options_ = host::runtime_options(database, composed.extensions_, agent);
+  composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
   // ADR-0087: `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
   if (auto installed =
           process::install(*composed.extensions_, composed.options_, {.worktree_for_root_run_ = host::worktree_resolver(agent)});
