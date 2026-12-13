@@ -844,6 +844,41 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
 
 // The store is the record of a gate and of the plan: when it cannot be written the run ends by name before anything is spent
 // (ADR-0096 section 4: the request is the first record). Nothing is committed or built.
+// What a check writes stays out of the step's commit, the gates and the pull request text (ADR-0117): each check removes the
+// untracked paths that appeared while it ran. The agent's own file is committed, and a file the repository ignores is left
+// alone.
+TEST_CASE("files a check writes are removed before the commit, and no gate or pull request text names them",
+          "[delivery][chain][checks]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  write(space.repository() / ".git" / "info" / "exclude", "ignored.log\n");
+  auto const started = space.start(conductor_input(
+      "check-writes", "",
+      R"([{"name":"files-exist","argv":["sh","-c","test -f one.txt && test -f two.txt && echo done > acceptance.out"]}])"));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run = string_at(started, "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const effects = space.effects();
+  INFO(effects);
+
+  CHECK(space.git("ls-tree -r --name-only feat/chain") == "NOTES.md\ndocs/spec.md\none.txt\ntwo.txt");
+  auto const pr_gate = space.only_gate(run, "pr");
+  CHECK(pr_gate.summary_.contains("Verdict: done"));
+  CHECK(pr_gate.summary_.contains("one.txt"));
+  for (auto const* written : {"cache/", "one.out", "two.out", "acceptance.out", "ignored.log"}) {
+    CAPTURE(written);
+    CHECK_FALSE(pr_gate.summary_.contains(written));
+  }
+  // Each check removed what it wrote, by literal path, and left the ignored file alone.
+  CHECK(effects.contains(R"("clean","-f","-q","--",":(literal)cache/one.out"])"));
+  CHECK(effects.contains(R"("clean","-f","-q","--",":(literal)cache/two.out"])"));
+  CHECK(effects.contains(R"("clean","-f","-q","--",":(literal)acceptance.out"])"));
+  CHECK_FALSE(effects.contains(":(literal)ignored.log"));
+  check_no_network_git(effects);
+#endif
+}
+
 TEST_CASE("a conductor that cannot use the store ends the run store_unavailable before its first agent call",
           "[delivery][chain][store]") {
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -1200,21 +1235,21 @@ TEST_CASE("the attempt bound escalates before the round that would pass it", "[d
 
 // The conductor reads the worktree before the escalate and pr gates. A reply of git_failed or no_worktree is no snapshot: after
 // the specification was committed it must end the run by name, not render "No worktree yet" and ask a gate that names no path.
+// An acceptance check that removes the worktree's `.git` is now caught one step earlier (ADR-0117): the check lists the
+// untracked paths again after its command, which no longer runs in a worktree, and the run ends there without a gate.
 constexpr auto remove_git_then_fail =
     std::string_view{R"([{"name":"files-exist","argv":["sh","-c","rm -f .git; test -f one.txt"]}])"};
 
-TEST_CASE("a worktree git cannot read before the escalate gate ends the run by name once the spec is committed",
+TEST_CASE("a worktree git cannot read after an acceptance check ends the run by name once the spec is committed",
           "[delivery][chain][paths]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
-  // The acceptance check removes the worktree's `.git`: the snapshot before the escalate gate replies git_failed.
+  // The acceptance check removes the worktree's `.git`: the check's own listing afterwards is refused.
   auto const run = string_at(space.start(conductor_input("broken-forever", R"(,"max_rounds":1)", remove_git_then_fail)), "/id");
   REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
   auto const ended = space.answer(run, "plan", true);
   REQUIRE(status_of(ended) == "failed");
-  CHECK(string_at(ended, "/error/code") == "workspace_unavailable");
-  CHECK(string_at(ended, "/error/message").contains("git_failed"));
-  CHECK(string_at(ended, "/error/message").contains("feat/chain"));
+  CHECK(string_at(ended, "/error/code") == "worktree_mismatch");
   CHECK(space.pending(run).empty());
   CHECK(space.git("log --format=%s feat/chain") == "docs: add the specification\ninit");
 #endif

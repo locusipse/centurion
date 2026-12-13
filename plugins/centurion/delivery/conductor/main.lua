@@ -262,7 +262,8 @@ end
 local function run_acceptance()
   local results = {}
   for index, check in ipairs(input.acceptance_checks) do
-    local result = call("acceptance.r" .. round .. "." .. index, CHECK_ACTIVITY, { name = check.name, argv = check.argv }, 1)
+    local result = call("acceptance.r" .. round .. "." .. index, CHECK_ACTIVITY,
+      { name = check.name, argv = check.argv, remove_new_files = true }, 1)
     local entry = { name = check.name, passed = result.passed == true }
     if not entry.passed then
       local output = delivery.clean_text((result.stderr.text or "") .. (result.stdout.text or ""), 600, "")

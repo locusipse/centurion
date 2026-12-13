@@ -86,7 +86,8 @@ local function run_checks(step, label)
   local results = {}
   local failing = {}
   for index, check in ipairs(step.checks) do
-    local result = call(label .. ".check-" .. index, CHECK_ACTIVITY, { name = check.name, argv = check.argv }, 1)
+    local result = call(label .. ".check-" .. index, CHECK_ACTIVITY,
+      { name = check.name, argv = check.argv, remove_new_files = true }, 1)
     local entry = { name = check.name, passed = result.passed == true, exit_status = result.exit_status, timed_out = result.timed_out }
     if not entry.passed then
       local output = delivery.cut((result.stderr.text or "") .. (result.stdout.text or ""), 1500)

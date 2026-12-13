@@ -15,6 +15,12 @@ What changed in each tagged release of this repository, newest first.
   `0012_turn_progress` keeps a progress row for each running turn, and
   `centurion turn progress ROOT` (`--json` for `centurion.turn_progress.v1`)
   lists a root run's rows.
+- `centurion.check@1` takes `remove_new_files`. When it is true, the check
+  removes the untracked, unignored paths that appeared while its command ran,
+  and names them in `removed` (ADR-0117). The delivery chain's build stage and
+  conductor pass it for every check, so test caches and build outputs no
+  longer reach a step's commit, the gates or the pull request text. Before,
+  the first live run committed `__pycache__/*.pyc` (P-118).
 
 ## v0.2.2 (2026-12-13)
 

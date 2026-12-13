@@ -217,7 +217,10 @@ answer` can settle a gate too (ADR-0089), without a reason (ADR-0094).
 
 - A child holds the capabilities of its stage and the limits of the conductor: narrowing drops capabilities and not
   limits. That the review and the plan only read, and that git runs only through `centurion.commit@1` (fixed argv, no
-  fetch, push or remote, hooks and fsmonitor off, no sign-off), are rules of the reviewed Lua, not of the engine.
+  fetch, push or remote, hooks and fsmonitor off, no sign-off) and the cleanup of `centurion.check@1`, are rules of the
+  reviewed Lua, not of the engine.
+- Every check runs with `remove_new_files` (ADR-0117): an untracked file a check writes, such as a test cache, is removed
+  before anything is committed or shown at a gate. A file the repository ignores is left alone.
 - Checks run code the agent wrote, on the host, as Centurion's user, with the network on and `HOME` passed. This is not a
   sandbox, and "never pushes" holds for the workflow's own code only.
 - The branch and its commits land in the shared repository's refs through the worktree's git common directory. The work

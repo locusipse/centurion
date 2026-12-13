@@ -85,6 +85,8 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 #   build-wide          as happy, with each step's edit writing 40 more files (bulk/<id>-01.txt ...)
 #   build-drop          as happy, with the second step's edit also deleting the file the first step added (one.txt)
 #   spec-other          as happy, with the spec stage also writing extra.txt (a file besides the spec that is in the diff)
+#   check-writes        as happy, with each step's check also writing cache/<id>.out (untracked) and ignored.log (which
+#                       the test's repository ignores)
 #   revise              as happy; the revise stage (ADR-0092) appends a line to the spec and answers every comment `applied`
 #   revise-decline      as revise, without the edit: every comment is answered `declined`
 #   revise-missing      as revise, with no answer for the last comment
@@ -122,6 +124,7 @@ line_value() {
 }
 
 PLAN_HAPPY='{"summary":"Add two files.","steps":[{"id":"one","title":"Add the first file","instructions":"Create one.txt.","commit":"feat: add the first file","paths":["one.txt"],"checks":[{"name":"one-exists","argv":["sh","-c","test -f one.txt"]}]},{"id":"two","title":"Add the second file","instructions":"Create two.txt.","commit":"feat: add the second file","paths":["two.txt"],"checks":[{"name":"two-exists","argv":["sh","-c","test -f two.txt"]}]}]}'
+PLAN_CHECK_WRITES='{"summary":"Add two files.","steps":[{"id":"one","title":"Add the first file","instructions":"Create one.txt.","commit":"feat: add the first file","paths":["one.txt"],"checks":[{"name":"one-exists","argv":["sh","-c","test -f one.txt && mkdir -p cache && echo one > cache/one.out && echo log > ignored.log"]}]},{"id":"two","title":"Add the second file","instructions":"Create two.txt.","commit":"feat: add the second file","paths":["two.txt"],"checks":[{"name":"two-exists","argv":["sh","-c","test -f two.txt && mkdir -p cache && echo two > cache/two.out"]}]}]}'
 PLAN_GIT='{"summary":"Bad.","steps":[{"id":"one","title":"Use git","instructions":"Run git.","commit":"feat: use git","paths":[],"checks":[{"name":"git-status","argv":["git","status"]}]}]}'
 PLAN_PATH='{"summary":"Bad.","steps":[{"id":"one","title":"Escape","instructions":"Leave the repository.","commit":"feat: escape","paths":["../outside.txt"],"checks":[]}]}'
 FINDINGS_CLEAN='{"summary":"Nothing blocks.","findings":[]}'
@@ -217,6 +220,7 @@ case "$last" in
     case "$scenario" in
     bad-plan) emit_structured "$PLAN_GIT" ;;
     bad-plan-path) emit_structured "$PLAN_PATH" ;;
+    check-writes) emit_structured "$PLAN_CHECK_WRITES" ;;
     *) emit_structured "$PLAN_HAPPY" ;;
     esac
     ;;
