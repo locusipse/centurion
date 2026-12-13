@@ -53,14 +53,26 @@ cmake_path(GET _hp_modules_json PARENT_PATH _hp_libcxx_dir)
 set(CMAKE_CXX_FLAGS_INIT "-stdlib=libc++ -Wno-reserved-module-identifier")
 # A distributed binary must not need this LLVM installed (the `dist` preset). On Linux it links libc++, libc++abi
 # and libunwind statically. On macOS that's unsafe: CoreFoundation loads the system's libc++, and two copies of the
-# runtime in one process free each other's objects (a dist build aborted in ~ios_base). There, scripts/release.sh
+# runtime in one process free each other's objects (a dist build aborted in ~ios_base). There, the release build
 # ships this LLVM's dylibs beside the binary instead.
+#
+# The archives go in the standard libraries, which CMake puts after the objects and libraries of every link line:
+# GNU ld takes from an archive only what the inputs before it need, so in the linker flags (placed before the
+# objects) they would add nothing. libunwind.a sits beside libc++.a or in lib/ (apt.llvm.org), or in lib/unwind/
+# (Homebrew). With it, --unwindlib=none keeps clang from adding libgcc_s, so the process has one unwinder.
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CENTURION_STATIC_RUNTIME)
+set(_hp_runtime_libs "")
 if(CENTURION_STATIC_RUNTIME AND NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
-  set(_hp_link_flags "-stdlib=libc++ -nostdlib++ ${_hp_libcxx_dir}/libc++.a ${_hp_libcxx_dir}/libc++abi.a")
-  if(EXISTS "${CENTURION_LLVM_ROOT}/lib/unwind/libunwind.a")
-    string(APPEND _hp_link_flags " ${CENTURION_LLVM_ROOT}/lib/unwind/libunwind.a")
-  endif()
+  set(_hp_link_flags "-stdlib=libc++ -nostdlib++")
+  set(_hp_runtime_libs "${_hp_libcxx_dir}/libc++.a ${_hp_libcxx_dir}/libc++abi.a")
+  foreach(_hp_unwind_dir IN ITEMS "${_hp_libcxx_dir}" "${CENTURION_LLVM_ROOT}/lib" "${CENTURION_LLVM_ROOT}/lib/unwind")
+    if(EXISTS "${_hp_unwind_dir}/libunwind.a")
+      string(APPEND _hp_link_flags " --unwindlib=none")
+      string(APPEND _hp_runtime_libs " ${_hp_unwind_dir}/libunwind.a")
+      break()
+    endif()
+  endforeach()
+  set(_hp_runtime_libs "-Wl,--start-group ${_hp_runtime_libs} -Wl,--end-group")
 else()
   set(_hp_link_flags "-stdlib=libc++ -L${_hp_libcxx_dir} -Wl,-rpath,${_hp_libcxx_dir}")
   if(EXISTS "${CENTURION_LLVM_ROOT}/lib/unwind")
@@ -71,3 +83,5 @@ endif()
 set(CMAKE_EXE_LINKER_FLAGS_INIT "${_hp_link_flags}")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "${_hp_link_flags}")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "${_hp_link_flags}")
+set(CMAKE_C_STANDARD_LIBRARIES_INIT "${_hp_runtime_libs}")
+set(CMAKE_CXX_STANDARD_LIBRARIES_INIT "${_hp_runtime_libs}")

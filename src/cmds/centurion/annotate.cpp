@@ -1146,7 +1146,7 @@ auto annotate_add(engine::cli::arguments const& args, engine::commands::context&
   for (auto const& item : file->drafts_) {
     if (item.id_.size() > 1 && item.id_.front() == 'c' &&
         std::ranges::all_of(item.id_.substr(1), [](char c) { return c >= '0' && c <= '9'; }) && item.id_.size() < 12) {
-      next = std::max(next, std::stoll(item.id_.substr(1)) + 1);
+      next = std::max(next, static_cast<std::int64_t>(std::stoll(item.id_.substr(1))) + 1);
     }
   }
   auto item         = draft{};
