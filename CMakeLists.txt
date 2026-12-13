@@ -8,7 +8,7 @@ endif()
 include(cmake/import-std-gate.cmake)
 
 project(centurion
-  VERSION 0.2.0
+  VERSION 0.2.2
   DESCRIPTION "Agent-facing harness substrate: agent loops as Lua workflows on centurion-engine"
   LANGUAGES C CXX)
 
@@ -78,6 +78,19 @@ install(DIRECTORY plugins/centurion/
 install(FILES .claude-plugin/marketplace.json
         DESTINATION share/centurion/.claude-plugin)
 
+# A binary linked with the local session library carries Impulsor's licence notices (docs/impulsor.md). Impulsor is
+# added EXCLUDE_FROM_ALL, so CMake skips its install rules when installing this project. Run its install script for
+# the terminal-licenses component into share/impulsor, a directory of its own beside the plugin's share/centurion;
+# the notices land under share/impulsor/licenses/.
+if(CENTURION_IMPULSOR_SESSION)
+  install(CODE "
+    execute_process(
+      COMMAND \"${CMAKE_COMMAND}\" --install \"${CMAKE_BINARY_DIR}/extern/impulsor\"
+              --component terminal-licenses --prefix \"\${CMAKE_INSTALL_PREFIX}/share/impulsor\"
+      COMMAND_ERROR_IS_FATAL ANY)
+  ")
+endif()
+
 if(BUILD_TESTING)
   # The engine boundary (ADR-0084, ADR-0094): the store, the registrations the engine sees and the commands keep the
   # application's data and words out of the engine. The self-test plants each violation.
@@ -91,8 +104,13 @@ if(BUILD_TESTING)
   add_test(NAME centurion.docs.live-check-claude.self-test
            COMMAND python3 "${PROJECT_SOURCE_DIR}/scripts/live-check-claude/test_compare.py"
            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+  # The toolchain's link flags for a Linux static runtime and for macOS, against a fake LLVM installation.
+  add_test(NAME centurion.docs.llvm-toolchain
+           COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${PROJECT_BINARY_DIR}/llvm-toolchain-test"
+                   -P "${PROJECT_SOURCE_DIR}/scripts/test-llvm-toolchain.cmake")
   set_tests_properties(centurion.docs.boundary centurion.docs.boundary.self-test
-                       centurion.docs.live-check-claude.self-test PROPERTIES LABELS "docs")
+                       centurion.docs.live-check-claude.self-test centurion.docs.llvm-toolchain
+                       PROPERTIES LABELS "docs")
 endif()
 
 centurion_check_architecture()

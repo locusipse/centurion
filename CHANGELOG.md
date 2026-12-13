@@ -14,6 +14,27 @@ What changed in each tagged release of this repository, newest first.
   `[anthropic] base_url` and `ca_bundle`. The store's migration
   `0012_turn_progress` keeps a progress row for each running turn.
 
+## v0.2.2 (2026-12-13)
+
+The first release built for Linux as well as macOS. v0.2.1 was tagged but
+never released, because its Linux build failed.
+
+- On Linux, the `dist` preset links the static C++ runtime (libc++, libc++abi
+  and libunwind) after the objects, and finds `libunwind.a` beside `libc++.a`
+  or under the LLVM root's `lib/`. Before, GNU ld resolved nothing from the
+  archives, which came before the objects.
+- `centurion annotate` compiles on Linux, where `std::int64_t` is `long`.
+
+## v0.2.1 (2026-12-13)
+
+The Impulsor pin moved to `bb13e5f` so a release built from a tag builds.
+v0.2.0 was tagged but never released, because its release build failed:
+libghostty-vt refused to build from a tagged checkout.
+
+- `cmake --install` now installs Impulsor's `terminal-licenses` component, the
+  licence notices of libghostty-vt and its dependencies, under
+  `share/impulsor/licenses/`; the distributed binary links that library.
+
 ## v0.2.0 (2026-12-13)
 
 Centurion rebuilt as a harness substrate on centurion-engine, from the tag
