@@ -1,0 +1,8 @@
+# LeakSanitizer suppressions for the asan test preset.
+#
+# curl_global_init on macOS reads the system proxy settings (Curl_macos_init,
+# SCDynamicStoreCopyProxiesWithOptions), and libdispatch keeps one 64-byte
+# continuation from that call for the life of the process. It is the system's
+# one-time allocation, not Centurion's; the HTTPS driver calls
+# curl_global_init once.
+leak:Curl_macos_init
