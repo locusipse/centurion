@@ -231,7 +231,7 @@ void write_store_without_spec_tables(fs::path const& path) {
   auto files = std::vector<sqlite::migration_file>{};
   for (auto const& file : store::migration_files()) {
     if (!file.name_.starts_with("0008") && !file.name_.starts_with("0009") && !file.name_.starts_with("0010") &&
-        !file.name_.starts_with("0011")) {
+        !file.name_.starts_with("0011") && !file.name_.starts_with("0012")) {
       files.push_back(file);
     }
   }

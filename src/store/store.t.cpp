@@ -20,8 +20,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0011_codex_calls).
-constexpr auto migration_count = 11;
+/// How many migrations the store has (0001_plan to 0012_turn_progress).
+constexpr auto migration_count = 12;
 
 /// A directory that exists for one test.
 class directory {
@@ -504,8 +504,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0012_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0012_later.down.sql", "drop table later;");
+    scripts.emplace_back("0013_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0013_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -955,8 +955,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0012_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0012_later.down.sql", "drop table later;");
+      scripts.emplace_back("0013_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0013_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2978,7 +2978,8 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
   {
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
-      return script.first.starts_with("0009") || script.first.starts_with("0010") || script.first.starts_with("0011");
+      return script.first.starts_with("0009") || script.first.starts_with("0010") || script.first.starts_with("0011") ||
+             script.first.starts_with("0012");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3172,7 +3173,8 @@ TEST_CASE("a store that predates the Codex call table has recorded no tokens", "
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0011"); });
+    std::erase_if(scripts,
+                  [](auto const& script) { return script.first.starts_with("0011") || script.first.starts_with("0012"); });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -3181,4 +3183,43 @@ TEST_CASE("a store that predates the Codex call table has recorded no tokens", "
   REQUIRE(opened.has_value());
   REQUIRE(opened->has_value());
   CHECK(store::codex_tokens((*opened)->connection_, "root-1") == std::uint64_t{0});
+}
+
+TEST_CASE("a running turn's progress row is written, updated and removed", "[store][turn]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto row = store::turn_progress_row{.run_id_           = "root-1",
+                                      .caller_run_id_    = "run-2",
+                                      .activity_id_      = "act-3",
+                                      .attempt_id_       = "att-1",
+                                      .model_            = "claude-opus-5-5",
+                                      .output_tokens_    = 5,
+                                      .block_type_       = "thinking",
+                                      .started_at_ms_    = 1000,
+                                      .last_event_at_ms_ = 1000};
+  REQUIRE(store::put_turn_progress(*db, row).has_value());
+  row.output_tokens_    = 40;
+  row.block_type_       = "text";
+  row.started_at_ms_    = 9999;
+  row.last_event_at_ms_ = 2000;
+  REQUIRE(store::put_turn_progress(*db, row).has_value());
+  auto rows = store::turn_progress(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 1);
+  CHECK(rows->front().output_tokens_ == 40);
+  CHECK(rows->front().block_type_ == "text");
+  CHECK(rows->front().started_at_ms_ == 1000);
+  CHECK(rows->front().last_event_at_ms_ == 2000);
+
+  row.block_type_ = "server_tool_use";
+  CHECK(store::put_turn_progress(*db, row).error().code() == store::error_code::invalid_input);
+
+  auto const key =
+      store::turn_progress_key{.run_id_ = "root-1", .caller_run_id_ = "run-2", .activity_id_ = "act-3", .attempt_id_ = "att-1"};
+  REQUIRE(store::end_turn_progress(*db, key).has_value());
+  REQUIRE(store::end_turn_progress(*db, key).has_value());
+  rows = store::turn_progress(*db, "root-1");
+  REQUIRE(rows.has_value());
+  CHECK(rows->empty());
 }

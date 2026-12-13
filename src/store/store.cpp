@@ -2073,6 +2073,104 @@ auto codex_tokens(database& source, std::string_view run_id) -> std::expected<st
 }
 
 // ---------------------------------------------------------------------------
+// The progress of running model turns (ADR-0116 section 10)
+
+namespace {
+
+constexpr auto block_types = std::array<std::string_view, 5>{"", "text", "thinking", "redacted_thinking", "tool_use"};
+
+} // namespace
+
+auto put_turn_progress(database& target, turn_progress_row const& row) -> std::expected<void, error> {
+  auto const key = codex_call_key{.run_id_        = row.run_id_,
+                                  .caller_run_id_ = row.caller_run_id_,
+                                  .activity_id_   = row.activity_id_,
+                                  .attempt_id_    = row.attempt_id_};
+  if (auto checked = check_codex_key(key); !checked) {
+    return checked;
+  }
+  if (auto problem = token_problem(row.model_, 64)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("model {}", *problem)));
+  }
+  if (std::ranges::find(block_types, std::string_view{row.block_type_}) == block_types.end()) {
+    return std::unexpected(error(error_code::invalid_input, "block type is not text, thinking, redacted_thinking or tool_use"));
+  }
+  auto const tokens = as_count(row.output_tokens_);
+  if (!tokens) {
+    return std::unexpected(tokens.error());
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a turn's progress"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  if (auto written = execute(*connection,
+                             "insert into turn_progress (run_id, caller_run_id, activity_id, attempt_id, model, output_tokens, "
+                             "block_type, started_at_ms, last_event_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) "
+                             "on conflict (run_id, caller_run_id, activity_id, attempt_id) do update set "
+                             "output_tokens = excluded.output_tokens, block_type = excluded.block_type, "
+                             "last_event_at_ms = excluded.last_event_at_ms",
+                             {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, std::string_view{row.model_},
+                              *tokens, std::string_view{row.block_type_}, row.started_at_ms_, row.last_event_at_ms_},
+                             "record a turn's progress");
+      !written) {
+    return std::unexpected(storage(written.error()));
+  }
+  return commit_write(transaction, "record a turn's progress");
+}
+
+auto end_turn_progress(database& target, turn_progress_key const& key) -> std::expected<void, error> {
+  if (auto checked = check_codex_key(key); !checked) {
+    return checked;
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "end a turn's progress"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  if (auto removed = execute(*connection,
+                             "delete from turn_progress where run_id = ?1 and caller_run_id = ?2 and activity_id = ?3 and "
+                             "attempt_id = ?4",
+                             {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_}, "end a turn's progress");
+      !removed) {
+    return std::unexpected(storage(removed.error()));
+  }
+  return commit_write(transaction, "end a turn's progress");
+}
+
+auto turn_progress(database& source, std::string_view run_id) -> std::expected<std::vector<turn_progress_row>, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("run id {}", *problem)));
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<turn_progress_row>(
+      *connection, "turn_progress",
+      "select run_id, caller_run_id, activity_id, attempt_id, model, output_tokens, block_type, started_at_ms, "
+      "last_event_at_ms from turn_progress where run_id = ?1 order by started_at_ms, caller_run_id, activity_id, attempt_id",
+      {run_id}, "read the progress of a run's turns", [](sqlite3_stmt* row) -> std::expected<turn_progress_row, error> {
+        return turn_progress_row{.run_id_        = column_text(row, 0),
+                                 .caller_run_id_ = column_text(row, 1),
+                                 .activity_id_   = column_text(row, 2),
+                                 .attempt_id_    = column_text(row, 3),
+                                 .model_         = column_text(row, 4),
+                                 .output_tokens_ =
+                                     static_cast<std::uint64_t>(std::max<std::int64_t>(0, sqlite3_column_int64(row, 5))),
+                                 .block_type_       = column_text(row, 6),
+                                 .started_at_ms_    = sqlite3_column_int64(row, 7),
+                                 .last_event_at_ms_ = sqlite3_column_int64(row, 8)};
+      });
+}
+
+// ---------------------------------------------------------------------------
 // The delivery records (ADR-0096)
 
 namespace {

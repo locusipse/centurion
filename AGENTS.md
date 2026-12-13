@@ -93,7 +93,11 @@ Register every new README or spec in this table or from a linked document.
   migration `0010_action_records`), the Codex calls of a run tree and their
   tokens, for the per-run Codex token ceiling
   ([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md)
-  section 6: migration `0011_codex_calls`), and the writer and reader open rules (a
+  section 6: migration `0011_codex_calls`), the progress row of each
+  running `anthropic` turn, written at most once a second and deleted when
+  the turn ends
+  ([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)
+  section 10: migration `0012_turn_progress`), and the writer and reader open rules (a
   reader never migrates). It never names an engine table or calls the
   engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
