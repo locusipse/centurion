@@ -8,7 +8,7 @@ endif()
 include(cmake/import-std-gate.cmake)
 
 project(centurion
-  VERSION 0.2.0
+  VERSION 0.2.1
   DESCRIPTION "Agent-facing harness substrate: agent loops as Lua workflows on centurion-engine"
   LANGUAGES C CXX)
 
