@@ -23,3 +23,54 @@ doxygen-lint-output/
 
 # Python bytecode of the translator tests
 plugins/centurion/skills/author-workflow/translate/__pycache__/
+
+# Operating system and editor files (git:no-generated-files)
+*.swo
+
+# Python (python:gitignore)
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+
+# C++ (cpp:gitignore)
+*.d
+*.slo
+*.lo
+*.o
+*.obj
+*.gch
+*.pch
+*.ilk
+*.pdb
+*.so
+*.dylib
+*.dll
+*.so.*
+*.mod
+*.smod
+*.lai
+*.la
+*.a
+*.lib
+*.exe
+*.out
+*.app
+/build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+install_manifest.txt
+external/
+*.tmp
+*.bak
+*.dwo
