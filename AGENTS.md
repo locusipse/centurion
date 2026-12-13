@@ -225,7 +225,10 @@ Register every new README or spec in this table or from a linked document.
   beside the executable or `--from`; `run_command_line` joins a repeated
   `--check`, ADR-0115), `plan show` (reads the store alone, ADR-0093),
   `pr show`, `review show` and `request show` (the delivery records,
-  ADR-0096), `workspace history` (the recorded snapshots, ADR-0095),
+  ADR-0096), `workspace history` (the recorded snapshots, ADR-0095), `turn
+  progress` (the progress rows of a root run's streaming `anthropic` turns,
+  `centurion.turn_progress.v1`, which Explorer's live view polls;
+  [ADR-0116](https://github.com/locusipse/products/blob/9f82e4847c73b16e9601557dffaf3e4859117dd5/centurion/adrs/0116-the-anthropic-api-vendor.md) section 10),
   `open_store_writer` (a command's store open: it migrates only when no daemon
   serves the database, ADR-0094, and refuses an action, `store_write::action`,
   as `daemon_serves` while one does, ADR-0102 section 6) and `version`.

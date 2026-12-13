@@ -12,7 +12,9 @@ What changed in each tagged release of this repository, newest first.
   dated table (`api_list_price`) or left unpriced (`api_unpriced`); new
   outcomes `rate_limited` and `budget_exceeded`. `config.toml` gains
   `[anthropic] base_url` and `ca_bundle`. The store's migration
-  `0012_turn_progress` keeps a progress row for each running turn.
+  `0012_turn_progress` keeps a progress row for each running turn, and
+  `centurion turn progress ROOT` (`--json` for `centurion.turn_progress.v1`)
+  lists a root run's rows.
 
 ## v0.2.2 (2026-12-13)
 
