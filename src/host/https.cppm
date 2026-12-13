@@ -69,6 +69,10 @@ using sink = std::function<bool(std::string_view)>;
 /// @return `true` when it is.
 [[nodiscard]] auto libcurl_usable() -> bool;
 
+/// The version of the libcurl loaded at run time, such as `8.7.1`.
+/// @return Its version string.
+[[nodiscard]] auto libcurl_version() -> std::string;
+
 /// The driver: one thread and one curl multi handle that run every transfer given to it.
 class driver {
   struct state;

@@ -152,6 +152,11 @@ auto libcurl_usable() -> bool {
   return info != nullptr && info->version_num >= 0x075500;
 }
 
+auto libcurl_version() -> std::string {
+  auto const* info = curl_version_info(CURLVERSION_NOW);
+  return info != nullptr && info->version != nullptr ? std::string{info->version} : std::string{"unknown"};
+}
+
 struct driver::state {
   std::mutex                                         mutex_;
   std::vector<std::unique_ptr<transfer>>             starting_;
