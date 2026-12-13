@@ -36,15 +36,19 @@ export [[nodiscard]] auto server_name() -> std::string;
 
 /// What Centurion's home directory and its `config.toml` say about the daemon (ADR-0114).
 export struct settings {
-  std::filesystem::path     home_;              ///< `$CENTURION_HOME`, else `~/.centurion`.
-  std::string               database_;          ///< `[daemon] database` against the home, else `<home>/data/centurion.db`.
-  bool                      configured_{false}; ///< Whether `database_` came from `config.toml`.
-  std::chrono::milliseconds idle_exit_;         ///< `[daemon] idle_exit`, else `on_demand_idle_exit`.
+  std::filesystem::path      home_;                  ///< `$CENTURION_HOME`, else `~/.centurion`.
+  std::string                database_;              ///< `[daemon] database` against the home, else `<home>/data/centurion.db`.
+  bool                       configured_{false};     ///< Whether `database_` came from `config.toml`.
+  std::chrono::milliseconds  idle_exit_;             ///< `[daemon] idle_exit`, else `on_demand_idle_exit`.
+  std::optional<std::string> anthropic_base_url_{};  ///< `[anthropic] base_url`: the API's own, or a loopback `http://` server.
+  std::optional<std::string> anthropic_ca_bundle_{}; ///< `[anthropic] ca_bundle`, against the home: a CA bundle file.
 };
 
 /// Reads the home's `config.toml` (a missing file is an empty one).
 /// @return The settings, or an error that names the file and the line of what the reader cannot read, or of a
-///         `[daemon]` value of the wrong kind (`database` and `idle_exit` are strings, `idle_exit` a duration such as `5m`).
+///         `[daemon]` value of the wrong kind (`database` and `idle_exit` are strings, `idle_exit` a duration such as `5m`),
+///         or of an `[anthropic]` value that is not allowed (`base_url` is `https://api.anthropic.com` or a loopback
+///         `http://` server, `ca_bundle` a non-empty path; ADR-0116 sections 5 and 6).
 export [[nodiscard]] auto load_settings() -> std::expected<settings, std::string>;
 
 /// Where the engine database of a command line came from, in the order of the rule (ADR-0114 section 2).
@@ -100,7 +104,8 @@ export struct composition {
   engine::runtime::runtime_options                options_;    ///< The base every command opens its runtime from.
 };
 
-/// Composes Centurion for @p database, the one composition `centurion` and `centuriond` share.
+/// Composes Centurion for @p database, the one composition `centurion` and `centuriond` share. `ANTHROPIC_API_KEY` is
+/// read from the environment here, once, for the `anthropic` vendor of `turn.call` (ADR-0116 section 5).
 /// @param database The engine database the command line selects (`resolve_database`), or `:memory:`.
 /// @return The composition, or the first registration's error.
 export [[nodiscard]] auto compose(std::filesystem::path const& database) -> std::expected<composition, std::string>;

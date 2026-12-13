@@ -11,6 +11,7 @@ import centurion.engine.store;
 import centurion.host.agent_capability;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.anthropic_turn;
 import centurion.host.store_capability;
 import centurion.host.store_read_capability;
 import centurion.host.spec_annotations;
@@ -257,7 +258,8 @@ auto migrate_store(std::filesystem::path const& database, store_capability::opti
 }
 
 auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
-                     agent_run::options agent, store_capability::options store) -> engine::runtime::runtime_options {
+                     agent_run::options agent, store_capability::options store, anthropic_turn::settings anthropic)
+    -> engine::runtime::runtime_options {
   // The store sits beside the engine's database unless a file is given (ADR-0093 section 3). The capability is built from
   // the path the caller passes, so a fixture and the binary, which pre-resolves `--database`, name the same file.
   if (!store.file_) {
@@ -277,7 +279,7 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
                                        .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)}},
       .capabilities_ = {agent_capability::make(agent, store), workspace_capability::make(agent, store),
                         spec_capability::make(agent, store), store_capability::make(store), store_read_capability::make(store),
-                        workspace_read::make(), turn_capability::make(agent, std::move(store))},
+                        workspace_read::make(), turn_capability::make(agent, std::move(store), std::move(anthropic))},
       .grant_policy_ = [](std::string_view,
                           std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
         for (auto const& grant : grants) {

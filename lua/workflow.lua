@@ -1039,8 +1039,9 @@ function wf.finish(value)
 end
 
 -- Model turns and Centurion's tools (ADR-0110, ADR-0111, names from ADR-0112). A model turn is one call of
--- `centurion.turn@1`: one turn of Claude Code or Codex with no tool of the vendor's own; the workflow holds the
--- conversation in content blocks (`text`, `json`, `tool_use`, `tool_result`). A tool is a definition the turn carries to
+-- `centurion.turn@1`: one turn of Claude Code or Codex with no tool of the vendor's own, or of the Anthropic API (vendor
+-- `anthropic`, ADR-0116); the workflow holds the conversation in content blocks (`text`, `json`, `tool_use`,
+-- `tool_result`, and `opaque` for an anthropic thinking block, kept in place and sent back as it came). A tool is a definition the turn carries to
 -- the model and the activity that runs it. A bundle that makes turns holds a `turn.call` grant, and one that reads files a
 -- `workspace.read` grant naming the repository.
 
@@ -1150,7 +1151,8 @@ local function check_turn_request(request, name)
 end
 
 -- One model turn (ADR-0110). @p request: vendor, model, effort, system, messages, tools (definitions from wf.tool or
--- wf.tools), response_schema, max_budget_usd (Claude only) and deadline_ms. Returns the reply: `outcome`, `content`,
+-- wf.tools), response_schema, max_budget_usd (required for Claude, optional for anthropic, refused for Codex) and
+-- deadline_ms. Returns the reply: `outcome`, `content`,
 -- `stop_reason`, `structured` (the answer when a response_schema was given) and `model_calls` (usage, cost, latency).
 -- An outcome that is not `completed` is a value; an activity failure ends the run.
 function wf.model(request)
@@ -1179,8 +1181,9 @@ end
 -- The loop of ADR-0111 section 4. Each turn is a `centurion.turn@1` activity; each tool call the model asks for is its own
 -- activity, run one after another in the order asked, keyed by the turn's key and the tool call's id; the results go back
 -- in one user message. An unknown tool, or a tool activity that failed, becomes an error result the model sees. The loop
--- stops at an answer (`completed`), at `opts.max_turns` turns (`turn_limit`, default 8, at most 32), when a Claude loop's
--- `max_budget_usd` is spent (`budget_exceeded`), or at a turn that did not complete (its outcome).
+-- stops at an answer (`completed`), at `opts.max_turns` turns (`turn_limit`, default 8, at most 32), when the loop's
+-- `max_budget_usd` is spent (`budget_exceeded`; Claude and anthropic turns report dollars), or at a turn that did not
+-- complete (its outcome, such as an anthropic turn's `rate_limited` or `budget_exceeded`).
 -- Returns {outcome, reason, content, structured, messages, model_calls, tool_calls}: the final content, the parsed answer
 -- when a response_schema was given, the whole conversation, every turn's metrics, and each tool call's name, id, key,
 -- outcome (the tool's own, such as `read` or `not_found`; `unknown_tool`; `activity_failed`) and whether it failed. Replay reads every turn and tool call from history.

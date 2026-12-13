@@ -842,3 +842,29 @@ TEST_CASE("a config.toml that cannot be used fails with its path and line", "[da
     CHECK(daemon::global_defaults().daemon_idle_exit_ == std::chrono::minutes{5});
   }
 }
+
+TEST_CASE("[anthropic] names the API's address, for tests only a loopback one, and a CA bundle", "[daemon][home][anthropic]") {
+  auto const home = test_home{};
+  auto const path = (home.path() / "config.toml").string();
+  auto       none = daemon::load_settings();
+  REQUIRE(none.has_value());
+  CHECK_FALSE(none->anthropic_base_url_);
+  CHECK_FALSE(none->anthropic_ca_bundle_);
+
+  home.write_config("[anthropic]\nbase_url = \"http://127.0.0.1:8080\"\nca_bundle = \"certs/ca.pem\"\n");
+  auto const loaded = daemon::load_settings();
+  REQUIRE(loaded.has_value());
+  CHECK(loaded->anthropic_base_url_ == "http://127.0.0.1:8080");
+  CHECK(loaded->anthropic_ca_bundle_ == (home.path() / "certs" / "ca.pem").string());
+
+  home.write_config("[anthropic]\nbase_url = \"https://proxy.example.com\"\n");
+  auto const remote = daemon::load_settings();
+  REQUIRE_FALSE(remote.has_value());
+  CHECK(remote.error().starts_with(path + ":2: "));
+  CHECK(remote.error().contains("base_url is https://api.anthropic.com or a loopback http:// server"));
+
+  home.write_config("[anthropic]\nca_bundle = 3\n");
+  auto const wrong = daemon::load_settings();
+  REQUIRE_FALSE(wrong.has_value());
+  CHECK(wrong.error().contains("ca_bundle is a non-empty string"));
+}

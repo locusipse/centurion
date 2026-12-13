@@ -14,6 +14,7 @@ import centurion.engine.async;
 import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.host.agent_run;
+import centurion.host.anthropic_turn;
 import centurion.host.store_capability;
 import centurion.host.store_read_capability;
 
@@ -115,12 +116,15 @@ export [[nodiscard]] auto migrate_store(std::filesystem::path const& database, s
 ///        and the worktrees and evidence roots; an empty setting resolves from the environment.
 /// @param store Where `store.put` writes and `store.document` writes versions and reads batches. By default the file is `store::environment_location(database)`: `$CENTURION_STORE`,
 ///        else `<stem>-store.db` beside @p database, and none for `:memory:`. A given file replaces it.
+/// @param anthropic The `turn.call` vendor `anthropic`'s settings (ADR-0116): the API key read once at start, the base URL
+///        and a CA bundle; by default there is no key, so an `anthropic` turn is `backend_unavailable`.
 /// @return The database, registry, worker identity, the `agent.run`, `workspace.changes`, `store.document`, `store.put` and
 ///         `store.read` capabilities, and a grant policy that reserves `session.run` for the controlled workflow and checks the
 ///         limits of `agent.run`, `workspace.changes`, `store.document`, `store.put` and `store.read` against their closed
 ///         schemas.
 export [[nodiscard]] auto runtime_options(std::filesystem::path const&                 database,
                                           std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {},
-                                          store_capability::options store = {}) -> engine::runtime::runtime_options;
+                                          store_capability::options store = {}, anthropic_turn::settings anthropic = {})
+    -> engine::runtime::runtime_options;
 
 } // namespace centurion::host
