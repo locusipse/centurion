@@ -1,6 +1,6 @@
 # Centurion
 
-![A Roman aqueduct spans a river valley above a marching column.](images/banner.png)
+![A Roman aqueduct spans a river valley above a marching column.](images/banner.webp)
 
 An agent-facing harness substrate: the building blocks a person or an agent
 uses to construct, run, watch and evaluate agent loops. Loops are Lua workflows
