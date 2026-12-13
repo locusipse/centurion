@@ -342,7 +342,7 @@ auto validate_input(std::string_view text, limits const& granted) -> std::expect
     if (auto const reply = reply_schema(call)) {
       if (auto const where = agent_contract::strict_schema_violation(*reply)) {
         return fixed("a Codex turn's response_schema and tool input schemas must be in the strict subset: every object "
-                     "lists all its properties in required and sets additionalProperties to false");
+                     "lists all its properties in required and sets additionalProperties to false, and every const has a type");
       }
     }
   }

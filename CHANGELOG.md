@@ -11,7 +11,7 @@ Centurion rebuilt as a harness substrate on centurion-engine, from the tag
   one turn of Claude Code or Codex with no vendor tool, in content blocks
   ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), names from [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md)); `centurion.read_file@1` over
   `workspace.read`; `wf.model` and `wf.tool_loop` in the workflow library
-  ([ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md)); the read-and-answer example.
+  ([ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md)); the read-and-answer example. The strict-subset check refuses a `const` without a `type` beside it, which Codex's strict mode rejects, before a Codex turn or agent call launches.
 - The agent activity `centurion.agent@1` over the `agent.run` capability
   ([ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md), #83).
 - `process.exec`, `clock` and the `centurion.check@1` activity (ADR-0060,
