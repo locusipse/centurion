@@ -138,6 +138,9 @@ public:
   fixture(fixture const&)                    = delete;
   auto operator=(fixture const&) -> fixture& = delete;
 
+  [[nodiscard]] auto evidence() const -> std::filesystem::path {
+    return settings.evidence_root_;
+  }
   [[nodiscard]] auto codex_home() const -> std::filesystem::path {
     return _root / "codex-home";
   }
@@ -265,8 +268,9 @@ TEST_CASE("the transcript renders every block in a fixed form, byte for byte", "
   CHECK(turn::agent_input(codex).prompt_ == "<message role=\"user\">\nWhat colour?\n</message>\n");
 }
 
-TEST_CASE("a conversation longer than 96 KiB once rendered is refused", "[turn]") {
-  refused(request("claude", user(std::string(100'000, 'a'))));
+TEST_CASE("a conversation of up to 256 KiB is sent whole; a longer request is refused", "[turn]") {
+  CHECK(valid(request("claude", user(std::string(200'000, 'a')))).transcript_.size() > 200'000);
+  refused(request("claude", user(std::string(270'000, 'a'))));
 }
 
 TEST_CASE("the reply schema offers an answer or the listed tools, in the strict subset", "[turn]") {
@@ -303,9 +307,15 @@ TEST_CASE("a Claude turn runs with no tool in an empty directory and returns con
     REQUIRE(calls.size() == 1);
     CHECK(value_after(calls.front(), "--tools") == "");
     CHECK_FALSE(value_after(calls.front(), "--json-schema").has_value());
+    // The transcript went on stdin: no argument holds it.
+    CHECK(has(calls.front(), "prompt-from=stdin"));
+    CHECK(std::ranges::none_of(calls.front(), [](std::string const& line) { return line.contains("<message role="); }));
+    CHECK(std::ranges::find(calls.front(), "arg=--") == calls.front().end());
     auto const cwd = calls.front().front();
     CHECK(cwd.ends_with("/work"));
     CHECK(cwd.contains("centurion-call-act-1-"));
+    // stderr is kept as evidence beside the call's files.
+    CHECK(read(f.evidence() / "run-1" / "act-1.stderr") == "fake claude: a turn on stdin\n");
     // The directory is the call's, and it is gone after the call.
     CHECK_FALSE(std::filesystem::exists(cwd.substr(4)));
   }
@@ -364,6 +374,9 @@ TEST_CASE("a Codex turn runs read-only in an empty directory, and one that ran a
     auto const calls = f.calls();
     REQUIRE(calls.size() == 1);
     CHECK(value_after(calls.front(), "--sandbox") == "read-only");
+    CHECK(has(calls.front(), "prompt-from=stdin"));
+    CHECK(std::ranges::none_of(calls.front(), [](std::string const& line) { return line.contains("<message role="); }));
+    CHECK(value_after(calls.front(), "--") == "-");
     CHECK(calls.front().front().ends_with("/work"));
     CHECK(std::ranges::any_of(calls.front(), [](std::string const& line) { return line.starts_with("schema="); }));
   }
@@ -384,6 +397,4 @@ TEST_CASE("a turn from a definition that was not installed is refused", "[turn]"
   REQUIRE_FALSE(ran.has_value());
   CHECK(ran.error().code_ == "turn_admission_refused");
   CHECK(f.calls().empty());
-  static_cast<void>(read);
-  static_cast<void>(has);
 }

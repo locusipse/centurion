@@ -352,7 +352,7 @@ auto validate_input(std::string_view text, limits const& granted) -> std::expect
     return fixed("messages could not be rendered");
   }
   if (transcript->size() > max_transcript_bytes) {
-    return fixed("the conversation is longer than 96 KiB once rendered");
+    return fixed("the conversation is longer than 384 KiB once rendered");
   }
   call.transcript_ = std::move(*transcript);
   return call;

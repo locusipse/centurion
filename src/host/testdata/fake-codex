@@ -38,6 +38,12 @@ if [ "$1" = "--version" ]; then
 fi
 
 for last in "$@"; do :; done
+# Like `codex exec`, a prompt of `-` is read from stdin, as a model turn sends it (ADR-0110 section 4).
+from=argv
+if [ "$last" = "-" ]; then
+  last=$(cat)
+  from=stdin
+fi
 
 schema_file=
 previous=
@@ -67,6 +73,7 @@ if [ -n "$FAKE_CODEX_LOG" ]; then
     if [ -n "$schema_file" ]; then
       printf 'schema=%s\n' "$(cat "$schema_file")"
     fi
+    printf 'prompt-from=%s\n' "$from"
   } >>"$FAKE_CODEX_LOG"
 fi
 

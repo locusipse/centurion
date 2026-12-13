@@ -18,8 +18,10 @@ namespace centurion::host::turn_contract {
 export inline constexpr std::string_view capability_name = "turn.call";
 /// The implementation label recorded with every call.
 export inline constexpr std::string_view implementation = "turn.call/headless@1";
-/// Bytes of the rendered transcript, at most. The transcript is one argv string, and Linux bounds one at 128 KiB.
-export inline constexpr std::size_t max_transcript_bytes = 98'304;
+/// Bytes of the rendered transcript, at most. It goes on the CLI's stdin (ADR-0110 section 4), so no argument limit
+/// bounds it; this bound holds the rendering of any input within `max_input_bytes`, whose escaping it can only shrink,
+/// with room for the elements around each message.
+export inline constexpr std::size_t max_transcript_bytes = 393'216;
 /// Bytes of the input, at most.
 export inline constexpr std::size_t max_input_bytes = 262'144;
 /// Messages in one conversation, at most.

@@ -36,6 +36,16 @@ if [ "$1" = "--version" ]; then
 fi
 
 for last in "$@"; do :; done
+# Like `claude -p`, with no `--` and no prompt argument it reads the prompt from stdin, as a model turn sends it (ADR-0110
+# section 4). An agent call always ends with `-- <prompt>`, and its stdin is a terminal that must not be read.
+from=argv
+case " $* " in
+*" -- "*) ;;
+*)
+  last=$(cat)
+  from=stdin
+  ;;
+esac
 
 if [ -n "$FAKE_CLAUDE_LOG" ]; then
   {
@@ -48,6 +58,7 @@ if [ -n "$FAKE_CLAUDE_LOG" ]; then
       printf 'arg=%s\n' "$arg"
     done
     env | LC_ALL=C sort | sed 's/^/env=/'
+    printf 'prompt-from=%s\n' "$from"
   } >>"$FAKE_CLAUDE_LOG"
 fi
 
@@ -125,7 +136,10 @@ case "$last" in
   scenario=${scenario%%[!A-Za-z0-9_-]*}
   results=$(printf '%s' "$last" | grep -o '<block type="tool_result">' | wc -l | tr -d ' ')
   case "$scenario" in
-  turn-text) emit_text "hello" ;;
+  turn-text)
+    printf 'fake claude: a turn on stdin\n' >&2
+    emit_text "hello"
+    ;;
   turn-answer) emit_structured '{"answer":{"colour":"teal"},"tool_calls":null}' ;;
   turn-read) emit_structured '{"answer":null,"tool_calls":[{"name":"read_file","input":{"path":"README.md","offset":null,"length":null}}]}' ;;
   turn-loop)

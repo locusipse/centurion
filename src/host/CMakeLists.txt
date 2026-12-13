@@ -54,6 +54,7 @@ centurion_add_module(host
     centurion_engine::scheduler
     centurion_engine::transport
     centurion_engine::workflow
+    centurion::supervisor
     ${_centurion_host_session_deps}
   TEST_DEPS
     centurion_engine::activity
