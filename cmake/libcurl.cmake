@@ -3,7 +3,8 @@
 # its certificate store and its security updates. It must be 7.85.0 or later, the first with CURLOPT_PROTOCOLS_STR, and
 # built with HTTPS. Anything else fails the configure with one line naming what to install.
 #
-# Only the module `centurion.host.https` includes curl's headers; `CURL::libcurl` is linked by the host library alone.
+# Only the module `centurion.host.https` includes curl's headers; `centurion_system::libcurl` is linked by the host library
+# alone.
 
 include_guard(GLOBAL)
 
@@ -60,3 +61,11 @@ int main(void) {
   set(CENTURION_LIBCURL_HTTPS_LIBRARY "${CURL_LIBRARIES}" CACHE INTERNAL "The library the HTTPS check ran against")
 endif()
 message(STATUS "libcurl: ${CENTURION_LIBCURL_HTTPS} (${CURL_LIBRARIES}), HTTPS")
+
+# The library, and its headers only when they are not in a system include directory: FindCURL's `CURL::libcurl` names
+# the SDK's or the distribution's `usr/include`, and an explicit `-isystem` there puts the C headers ahead of libc++'s.
+add_library(centurion_system::libcurl INTERFACE IMPORTED GLOBAL)
+target_link_libraries(centurion_system::libcurl INTERFACE ${CURL_LIBRARIES})
+if(NOT CURL_INCLUDE_DIRS MATCHES "/usr/include/?$")
+  target_include_directories(centurion_system::libcurl SYSTEM INTERFACE ${CURL_INCLUDE_DIRS})
+endif()
