@@ -2,6 +2,15 @@
 
 What changed in each tagged release of this repository, newest first.
 
+## Unreleased
+
+- `centurion.check@1` takes `remove_new_files`. When it is true, the check
+  removes the untracked, unignored paths that appeared while its command ran,
+  and names them in `removed` (ADR-0117). The delivery chain's build stage and
+  conductor pass it for every check, so test caches and build outputs no
+  longer reach a step's commit, the gates or the pull request text. Before,
+  the first live run committed `__pycache__/*.pyc` (P-118).
+
 ## v0.2.2 (2026-12-13)
 
 The first release built for Linux as well as macOS. v0.2.1 was tagged but

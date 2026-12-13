@@ -78,6 +78,7 @@ Input is a JSON object. Unknown keys are refused with `invalid_input`.
 | `stdin` | Optional. UTF-8, at most 1 MiB. Absent, the program reads `/dev/null`. |
 | `deadline_ms` | Optional. At most the grant's `max_deadline_ms`, which is also the default. |
 | `name` | Optional. A string of at most 128 bytes, returned unchanged as `name`. Use it to label the check in results. |
+| `remove_new_files` | Optional boolean, default `false` ([ADR-0117](https://github.com/locusipse/products/blob/main/centurion/adrs/0117-check-outputs-stay-out-of-commits.md)). When `true`, the check lists the worktree's untracked paths that git does not ignore before and after the command, removes the ones that appeared, and names them, sorted, in `removed`. A tracked file the command changed, an ignored file and an untracked file that was already there are left alone. The grant must also hold `git`. A listing cut short raises `untracked_unreadable`, and a failed git call raises `git_failed`. Use it when a commit follows, so test caches and build outputs stay out of it. |
 
 Output is a JSON object with `name` (the input's, or `null`), `passed`,
 `exit_status`, `signal`, `timed_out`, `stdout` and `stderr`. `passed` is
@@ -85,7 +86,8 @@ Output is a JSON object with `name` (the input's, or `null`), `passed`,
 when a signal ended the command, and `signal` is the number or `null`. Each
 stream is `{text, truncated, lossy, bytes}`: `text` is valid UTF-8 bounded by
 the grant's `max_output_bytes`, `lossy` says invalid bytes were replaced, and
-`bytes` counts everything the command wrote.
+`bytes` counts everything the command wrote. With `remove_new_files`, the
+output also has `removed`, the list of paths the check removed.
 
 ```lua
 local build = json.decode(workflow.activity("build", "centurion.check@1",
