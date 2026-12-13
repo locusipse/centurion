@@ -283,6 +283,8 @@ TEST_CASE("the reply schema offers an answer or the listed tools, in the strict 
   CHECK(at(schema, "/required") == R"(["answer","tool_calls"])");
   CHECK(at(schema, "/properties/answer/anyOf/0/type") == "string");
   CHECK(at(schema, "/properties/tool_calls/anyOf/0/items/anyOf/0/properties/name/const") == "read_file");
+  // OpenAI's strict mode wants a type beside every const (seen live, proposal 0023 check C7).
+  CHECK(at(schema, "/properties/tool_calls/anyOf/0/items/anyOf/0/properties/name/type") == "string");
   // A Codex turn whose response schema leaves the strict subset is refused; a Claude turn takes it.
   auto const loose = R"(,"response_schema":{"type":"object","properties":{"x":{"type":"string"}}})";
   CHECK(refused(request("codex", user("hi"), loose)).contains("strict subset"));
