@@ -158,7 +158,9 @@ local function edit_prompt(step, feedback)
   return prompt
 end
 
-local function review_prompt(step, snapshot)
+-- The review prompt of @p step after its checks passed: @p checks are their results, @p addressed what this pass fixed (nil on
+-- the first pass), as lines (ADR-0118 section 2).
+local function review_prompt(step, snapshot, checks, addressed)
   local lines = {
     "[stage:build-review]",
     "You review one step of a change to the repository in your working directory. You change nothing: you may only read.",
@@ -169,6 +171,19 @@ local function review_prompt(step, snapshot)
     "spec-path=" .. input.spec_path,
   }
   step_lines(step, lines)
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "## The step's checks, which passed"
+  for index, check in ipairs(step.checks) do
+    local result = checks[index] or {}
+    lines[#lines + 1] = "- " .. check.name .. ": " .. table.concat(check.argv, " ") .. " exited " .. tostring(result.exit_status)
+  end
+  if addressed ~= nil and #addressed > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "## What this fix pass addressed"
+    for _, line in ipairs(addressed) do
+      lines[#lines + 1] = "- " .. line
+    end
+  end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "## What changed"
   lines[#lines + 1] = "The text below is the snapshot of the worktree; its diff is cut at 32 KiB, so Read the files for the rest."
@@ -181,8 +196,8 @@ local function review_prompt(step, snapshot)
 end
 
 -- One step review: the findings of a read-only agent, validated.
-local function review_step(step, snapshot)
-  local answer, reply = wf.agent(review_prompt(step, snapshot), {
+local function review_step(step, snapshot, checks, addressed)
+  local answer, reply = wf.agent(review_prompt(step, snapshot, checks, addressed), {
     model = review_model,
     effort = review_effort,
     tools = { "Read", "Grep", "Glob" },
@@ -207,6 +222,7 @@ local function run_step(step)
   local label = "r" .. round .. "." .. step.id
   local result = { id = step.id, passed = false, committed = false, passes = 0, checks = json.array({}), findings = json.array({}) }
   local feedback = nil
+  local addressed = nil -- what the current pass fixes, for its review
   wf.phase("step " .. step.id)
   for pass = 1, 1 + fix_rounds do
     result.passes = pass
@@ -230,13 +246,20 @@ local function run_step(step)
     if #failing > 0 then
       result.failure = "checks_failed"
       feedback = { checks = failing, findings = {} }
+      addressed = {}
+      for _, entry in ipairs(checks) do
+        if not entry.passed then
+          addressed[#addressed + 1] = "the check " .. entry.name ..
+            (entry.timed_out and ", which timed out" or (", which exited " .. tostring(entry.exit_status)))
+        end
+      end
     else
       local snapshot, problem = wf.changes("step " .. step.id .. " pass " .. pass)
       if snapshot == nil then
         return wf.fail("workspace_unavailable", "step " .. step.id .. " could not be read back: " .. tostring(problem.error))
       end
       base_commit = snapshot.base_commit
-      local findings = review_step(step, snapshot)
+      local findings = review_step(step, snapshot, checks, addressed)
       result.findings = findings
       if #delivery.blocking(findings, "plan", block_on_major) > 0 then
         result.failure = "plan_finding"
@@ -250,6 +273,10 @@ local function run_step(step)
       end
       result.failure = "blocking_findings"
       feedback = { checks = {}, findings = blocking }
+      addressed = {}
+      for _, finding in ipairs(blocking) do
+        addressed[#addressed + 1] = "the finding [" .. finding.severity .. "/" .. finding.scope .. "] " .. finding.title
+      end
     end
   end
   return result

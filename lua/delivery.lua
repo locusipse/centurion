@@ -1013,9 +1013,15 @@ FIELDS.model = model_field
 FIELDS.effort = effort_field
 FIELDS.review_model = model_field
 FIELDS.review_effort = effort_field
+-- The per-call limit of every delivery bundle's agent.run grant (`max_budget_usd` in plugins/centurion/delivery/*/bundle.json):
+-- a call above it is refused at the grant, so an input above it is refused here, before any stage runs (ADR-0118 section 3). A
+-- test holds this number and the bundles' grants together.
+delivery.MAX_CALL_USD = 0.5
+
 FIELDS.max_call_usd = function(value)
-  if (math.type(value) ~= "integer" and math.type(value) ~= "float") or not (value > 0 and value <= 20) then
-    return nil, "must be a number above 0 and at most 20"
+  if (math.type(value) ~= "integer" and math.type(value) ~= "float") or not (value > 0 and value <= delivery.MAX_CALL_USD) then
+    return nil, "must be a number above 0 and at most " .. tostring(delivery.MAX_CALL_USD) ..
+      ", the per-call limit of the delivery bundles' agent grants"
   end
   return value
 end
