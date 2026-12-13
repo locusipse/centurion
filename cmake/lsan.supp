@@ -6,3 +6,9 @@
 # one-time allocation, not Centurion's; the HTTPS driver calls
 # curl_global_init once.
 leak:Curl_macos_init
+
+# macOS's LibreSSL (libcrypto.46) leaks the DER encoding of an ECDSA signature
+# in ECDSA_do_verify_new when it verifies a TLS 1.3 server's certificate
+# signature (71 bytes, once a handshake). The self-signed TLS test's handshake
+# reaches it; it is the system library's, not Centurion's or curl's.
+leak:ECDSA_do_verify_new
