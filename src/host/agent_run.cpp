@@ -18,6 +18,7 @@ import centurion.host.agent_contract;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.crypto;
 import centurion.host.session_process;
+import centurion.supervisor;
 #endif
 
 namespace centurion::host::agent_run {
@@ -773,9 +774,170 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   }
   return out;
 }
+
+// One model turn: the vendor's CLI with no tool, in an empty directory of the call, under the supervisor with the
+// transcript on stdin (ADR-0110 sections 2 and 4). A turn needs no terminal, so it has no cast.
+auto launch_turn(scope const& where, agent_contract::input const& call, options const& settings) -> turn_run {
+  using agent_contract::outcome;
+  auto out = turn_run{};
+  if (where.stop_.stop_requested()) {
+    out.result_.outcome_ = outcome::cancelled;
+    return out;
+  }
+  if (!path_safe(where.run_id_) || !path_safe(where.activity_id_)) {
+    out.result_.outcome_ = outcome::evidence_failure;
+    return out;
+  }
+  auto const codex   = call.vendor_ == "codex";
+  auto const place   = resolve_roots(settings);
+  auto const program = codex ? resolve_codex(settings) : resolve_claude(settings);
+  if (!program) {
+    out.result_ = early(codex ? reason::codex_not_found : reason::claude_not_found);
+    return out;
+  }
+  auto const scratch = call_directory{where};
+  auto const work    = scratch.path() / "work";
+  auto       error   = std::error_code{};
+  if (scratch.path().empty() || !std::filesystem::create_directory(work, error) || error || !place) {
+    out.result_.outcome_ = outcome::launch_failure;
+    return out;
+  }
+  auto home = std::optional<std::filesystem::path>{};
+  if (codex) {
+    home = private_codex_home(scratch.path());
+    if (!home) {
+      out.result_.outcome_ = outcome::launch_failure;
+      return out;
+    }
+  }
+  auto const env     = codex ? codex_environment(settings, scratch.path(), *home) : claude_environment(settings);
+  auto const version = capture({program->string(), "--version"}, env, 15s);
+  auto const fresh =
+      version && version->code_ == 0 &&
+      (codex ? codex_version_ok(version->out_) : version_at_least(version->out_, agent_contract::minimum_claude_version));
+  if (!fresh) {
+    out.result_ = early(codex ? reason::codex_version : reason::claude_version);
+    return out;
+  }
+  out.backend_version_ = trimmed(version->out_);
+
+  auto const dir    = place->evidence_ / where.run_id_;
+  auto const jsonl  = dir / (where.activity_id_ + ".jsonl");
+  auto const errors = dir / (where.activity_id_ + ".stderr");
+  auto const schema = codex && call.schema_ ? dir / (where.activity_id_ + ".schema.json") : std::filesystem::path{};
+  if (!make_private(dir) || (!schema.empty() && !write_private(schema, *call.schema_))) {
+    out.result_.outcome_ = outcome::evidence_failure;
+    return out;
+  }
+  // The transcript goes on stdin (ADR-0110 section 4): the argument vector ends at `--` for Claude, which then reads its
+  // prompt from stdin, and at `-` for Codex, which reads stdin when its prompt is `-`. It never appears in the process
+  // list, and no limit on one argument bounds it.
+  auto argv =
+      codex ? agent_contract::codex_argv(program->string(), call, work, schema) : agent_contract::argv(program->string(), call);
+  if (argv.size() < 2 || argv.back() != call.prompt_ || argv[argv.size() - 2] != "--") {
+    out.result_.outcome_ = outcome::launch_failure;
+    return out;
+  }
+  if (codex) {
+    argv.back() = "-";
+    // The call's directory is empty and not a repository, and `codex exec` refuses to run outside one without this
+    // flag (seen live, proposal 0023 check C7). It changes nothing else: the sandbox stays read-only.
+    argv.insert(argv.begin() + 2, "--skip-git-repo-check");
+  } else {
+    argv.pop_back();
+    argv.pop_back();
+  }
+  auto const directory = ::open(work.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (directory < 0) {
+    out.result_.outcome_ = outcome::launch_failure;
+    return out;
+  }
+  auto variables = std::vector<supervisor::environment_entry>{};
+  variables.reserve(env.size());
+  for (auto const& [name, value] : env) {
+    variables.push_back({.name_ = name, .value_ = value});
+  }
+  auto const remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_) -
+      std::chrono::steady_clock::now());
+  if (remaining <= std::chrono::milliseconds::zero()) {
+    ::close(directory);
+    out.result_.outcome_ = outcome::timed_out;
+    return out;
+  }
+  auto const limit   = codex ? agent_contract::max_stream_bytes : agent_contract::max_stdout_bytes;
+  auto const started = std::chrono::steady_clock::now();
+  auto const ended   = supervisor::run({.executable_   = *program,
+                                        .argv_         = std::move(argv),
+                                        .cwd_          = directory,
+                                        .environment_  = std::move(variables),
+                                        .stdin_        = call.prompt_,
+                                        .deadline_     = remaining,
+                                        .grace_        = 5s,
+                                        .output_limit_ = limit,
+                                        .stop_         = where.stop_,
+                                        .secrets_      = {}});
+  ::close(directory);
+  out.latency_ms_ = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
+
+  if (!ended) {
+    out.result_.outcome_ = outcome::launch_failure;
+    return out;
+  }
+  auto const& bytes = ended->stdout_.text_;
+  if (ended->group_ == supervisor::confirmation::unconfirmed) {
+    // A member of the call's group may still be running: nothing it wrote is trusted.
+    out.result_.outcome_ = outcome::evidence_failure;
+  } else if (ended->stopped_) {
+    out.result_.outcome_ = outcome::cancelled;
+  } else if (ended->timed_out_) {
+    out.result_.outcome_ = outcome::timed_out;
+  } else if (ended->stdout_.truncated_) {
+    out.result_.outcome_ = outcome::output_limit;
+  } else if (ended->stdout_.lossy_) {
+    out.result_.outcome_ = outcome::invalid_stdout;
+  } else {
+    out.result_ = codex ? agent_contract::parse_codex(bytes, call.schema_.has_value(), ended->exit_status_)
+                        : agent_contract::parse(bytes, call.schema_.has_value(), ended->exit_status_);
+  }
+  out.result_.exit_code_ = ended->exit_status_;
+  // stderr is the CLI's diagnostics, kept as evidence beside the call's other files, bounded and encoded by the
+  // supervisor. A turn that cannot keep it has no trusted evidence.
+  if (!write_private(errors, ended->stderr_.text_)) {
+    out.result_.outcome_ = outcome::evidence_failure;
+    out.result_.answer_.reset();
+    out.result_.structured_.reset();
+    return out;
+  }
+  if (codex && !ended->stdout_.truncated_) {
+    if (write_private(jsonl, bytes)) {
+      out.result_.stream_ = agent_contract::stream_info{jsonl.string(), engine::crypto::sha256_hex(bytes)};
+    } else {
+      out.result_.outcome_ = outcome::evidence_failure;
+      out.result_.answer_.reset();
+      out.result_.structured_.reset();
+    }
+  }
+  return out;
+}
 #endif
 
 } // namespace
+
+auto run_turn(scope const& where, agent_contract::input const& call, options const& settings)
+    -> std::expected<turn_run, refusal> {
+  if (where.origin_ != "file") {
+    return std::unexpected(refusal{"turn_admission_refused", "only an installed bundle may run a model turn"});
+  }
+#ifdef CENTURION_IMPULSOR_SESSION
+  return launch_turn(where, call, settings);
+#else
+  static_cast<void>(call);
+  static_cast<void>(settings);
+  return turn_run{.result_ = early(reason::profile_unavailable)};
+#endif
+}
 
 auto worktree_path(std::string_view root_run_id, options const& settings) -> std::optional<std::filesystem::path> {
   auto const place = resolve_roots(settings);

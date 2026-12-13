@@ -207,3 +207,19 @@ Expect a completed run whose result is `{"summary": ...}`. Then
 whose `outcome` is `completed` and which has `structured.summary`, and the
 worktree is under `$work/worktrees`.
 
+## Model calls and tools
+
+`centurion.turn@1` is the other way to call a model ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md)): one
+turn with no tool of the vendor's own, in an empty private directory, over
+the `turn.call` capability. Claude Code runs as `claude -p` with `--tools ""`
+and a forced reply schema; Codex as `codex exec` in a read-only sandbox with a
+private `CODEX_HOME`, and a turn in which Codex ran a command is
+`vendor_action_used`. The conversation is rendered as one transcript and sent
+on the CLI's stdin, so it never appears in the process list. The turn runs
+under Centurion's supervisor, not in a terminal, and so has no cast. Centurion's tools, starting with
+`centurion.read_file@1` over `workspace.read`, are activities the workflow
+runs when the model asks ([ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md)). Use the workflow library's `wf.model` and
+`wf.tool_loop`, as the
+[Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools)
+says, and the
+[read-and-answer example](../../plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua).

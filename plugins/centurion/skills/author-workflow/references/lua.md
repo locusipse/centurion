@@ -35,7 +35,9 @@ under the run's grants. Before authoring an activity call, get the exact
 grants from the target host's activity definitions or its maintainer.
 Centurion's default CLI registers, among others, the agent activity in two
 versions over the one `agent.run` capability, `centurion.agent@1` (ADR-0085)
-and `centurion.agent@2` (ADR-0106), and `centurion.check@1`
+and `centurion.agent@2` (ADR-0106), the model turn `centurion.turn@1` over
+`turn.call` and the read tool `centurion.read_file@1` over `workspace.read`
+([below](#model-turns-and-tools)), and `centurion.check@1`
 ([below](#run-a-build-or-test-with-centurioncheck1)). A fixture activity or
 a capability name alone does not establish an activity contract.
 
@@ -745,6 +747,79 @@ local reply = json.decode(body)   -- the operation's result, or {error, reason, 
 - **A retry replays.** The request key derives from the activity and the call,
   so a retried activity sends the same request, and the engine and the store
   replay it.
+
+## Model turns and tools
+
+A model turn is one call of `centurion.turn@1` over the `turn.call`
+capability ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), names from [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md)): one turn of Claude Code or Codex
+with no tool of the vendor's own, in an empty private directory. The workflow
+holds the conversation; Centurion's tools are activities the workflow runs
+when the model asks for them ([ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md)). The
+[read-and-answer example](../examples/read-and-answer/main.lua) is a loop
+with the read tool.
+
+```lua
+local wf = require("centurion.workflow")
+local result = wf.tool_loop({
+  vendor = "claude", model = "sonnet", effort = "low",
+  system = "Answer from the repository's files.",
+  messages = { { role = "user", content = { { type = "text", text = "What colour is the sky?" } } } },
+  tools = { wf.tools.read_file },
+  response_schema = { ... },
+  max_budget_usd = 0.4, deadline_ms = 120000,
+}, { max_turns = 6 })
+```
+
+- **Messages** are `{role, content}` with role `user` or `assistant`, and
+  content a list of blocks: `{type="text", text}`, `{type="json", value}`,
+  `{type="tool_use", id, name, input}` (assistant only) and
+  `{type="tool_result", tool_use_id, content, is_error}` (user only). Every
+  `tool_use` is answered by exactly one `tool_result` in the next message, and
+  the conversation ends with a user message. The turn renders them as one
+  transcript and sends it on the CLI's stdin; a request is at most 256 KiB.
+- **`wf.model(request)`** makes one turn under the key `phase-<n>.turn-<m>`
+  and returns its reply: `outcome`, `content`, `stop_reason` (`end_turn` or
+  `tool_use`), `structured` (the answer when `response_schema` is given) and
+  `model_calls`, a list of `{kind="model", vendor, model, usage, cost_usd,
+  billing, latency_ms, backend_version}`. Codex reports no cost: its
+  `cost_usd` is null and `billing` is `tokens_only`.
+- **`wf.tool_loop(request, opts)`** repeats turns: each tool call the model
+  asks for runs as its own activity, one after another, under
+  `phase-<n>.loop-<k>.turn-<m>.call-<id>`, and the results go back in one user
+  message. An unknown tool, or a tool activity that failed, becomes a
+  `tool_result` with `is_error = true` that the model sees; the run goes on.
+  It returns `{outcome, reason, content, structured, messages, model_calls,
+  tool_calls}`, each tool call with its `name`, `id`, `key`, `outcome` (the
+  tool's own, such as `read`; `unknown_tool`; `activity_failed`) and
+  `failed`; `outcome` is `completed`, `turn_limit` (after
+  `opts.max_turns`, default 8, at most 32), `budget_exceeded` (a Claude
+  loop's `max_budget_usd` is spent across its turns) or the outcome of a turn
+  that did not complete. `opts.parallel` is refused until it is built.
+- **A turn's outcomes**: `completed`; `vendor_action_used` (the vendor tried a
+  tool or a command of its own: its answer is dropped); `invalid_output` (a
+  reply with neither an answer nor tool calls); `vendor_failed`,
+  `deadline_exceeded`, `cancelled`, `evidence_failure` and
+  `backend_unavailable`. They are values. A request outside the grant fails
+  the activity `turn_input_refused`, and a run whose bundle was not installed
+  from a file `turn_admission_refused`; both end the run.
+- **Tools**: `wf.tool({name, description, input_schema, activity})` defines
+  one; `wf.tools.read_file` is Centurion's read tool. A member of a tool's
+  input that is JSON null is dropped before its activity runs, so an
+  optional member can be written as nullable in the strict subset.
+- **`centurion.read_file@1`** takes `{path, offset?, length?}`, a path
+  relative to the granted repository, and reads one regular file, following
+  no symbolic link on the way. It returns `{outcome, content, encoding
+  (utf8 or base64), size, offset, truncated, sha256}`; `outcome` is `read`,
+  `refused` (a path outside the repository), `not_found`, `not_a_file`,
+  `symlink`, `too_large` or `io_error`. Reads are capped by the grant's
+  `max_read_bytes`.
+- **Codex** takes the same request with `vendor = "codex"`: no
+  `max_budget_usd`, and the response schema and every tool's input schema in
+  the strict subset (every object lists all its properties in `required` and
+  sets `additionalProperties` to false). The grant's `max_run_tokens` bounds
+  its turns across the run tree.
+- **Replay** reads every turn and every read from history: the vendor runs
+  once per turn however often the workflow replays.
 
 ## The delivery chain's module and stage bundles
 

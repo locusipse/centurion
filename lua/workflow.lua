@@ -1038,4 +1038,244 @@ function wf.finish(value)
   return workflow.complete(json.encode({ result = value, logs = wf.logs(), phase = phase_title }))
 end
 
+-- Model turns and Centurion's tools (ADR-0110, ADR-0111, names from ADR-0112). A model turn is one call of
+-- `centurion.turn@1`: one turn of Claude Code or Codex with no tool of the vendor's own; the workflow holds the
+-- conversation in content blocks (`text`, `json`, `tool_use`, `tool_result`). A tool is a definition the turn carries to
+-- the model and the activity that runs it. A bundle that makes turns holds a `turn.call` grant, and one that reads files a
+-- `workspace.read` grant naming the repository.
+
+-- The activity of a model turn, and the activity of the read tool.
+wf.TURN_ACTIVITY = "centurion.turn@1"
+wf.READ_FILE_ACTIVITY = "centurion.read_file@1"
+
+-- The loop's turn limit when the caller names none, and its greatest.
+local DEFAULT_MAX_TURNS = 8
+local MAX_TURNS = 32
+-- Loops started by this run so far: each loop's keys carry its number, so two loops in one phase never share a key.
+local loops = 0
+
+-- A tool definition: `name` ([a-z][a-z0-9_]*), `description`, `input_schema` (a JSON schema object; for a Codex turn in
+-- the strict subset: every object lists all its properties in `required` and sets additionalProperties to false) and
+-- `activity`, the `<namespace>.<name>@<version>` that runs it with the tool's input. A member of the input that is
+-- JSON null is dropped before the activity runs, so an optional member can be written as nullable.
+function wf.tool(definition)
+  if type(definition) ~= "table" or type(definition.name) ~= "string" or regex.find(definition.name, [[^[a-z][a-z0-9_]{0,63}$]]) == nil then
+    refuse("invalid_tool", "a tool needs a name of [a-z][a-z0-9_]*")
+  end
+  if type(definition.description) ~= "string" or definition.description == "" then
+    refuse("invalid_tool", "tool " .. definition.name .. " needs a description")
+  end
+  if type(definition.input_schema) ~= "table" then
+    refuse("invalid_tool", "tool " .. definition.name .. " needs an input_schema table")
+  end
+  if type(definition.activity) ~= "string" or regex.find(definition.activity, [[^[a-z0-9_.-]+@[0-9]+$]]) == nil then
+    refuse("invalid_tool", "tool " .. definition.name .. " needs an activity such as centurion.read_file@1")
+  end
+  return {
+    name = definition.name,
+    description = definition.description,
+    input_schema = definition.input_schema,
+    activity = definition.activity,
+  }
+end
+
+-- Centurion's own tools. read_file reads one regular file of the repository the `workspace.read` grant names, never
+-- following a symbolic link (ADR-0111 section 2).
+wf.tools = {
+  read_file = wf.tool({
+    name = "read_file",
+    description = "Read one file of the repository by its path relative to the repository's root, such as src/main.c. "
+      .. "Returns the content (encoding utf8, or base64 for binary), the file's size, and truncated = true when the file "
+      .. "goes on past what was read; read a range with offset and length (bytes), or pass null for both.",
+    input_schema = {
+      type = "object",
+      required = json.array({ "path", "offset", "length" }),
+      additionalProperties = false,
+      properties = {
+        path = { type = "string" },
+        offset = { anyOf = json.array({ { type = "integer" }, { type = "null" } }) },
+        length = { anyOf = json.array({ { type = "integer" }, { type = "null" } }) },
+      },
+    },
+    activity = wf.READ_FILE_ACTIVITY,
+  }),
+}
+
+-- One model turn under @p key: the turn's reply, decoded. An activity that failed, as a turn outside the grant does
+-- (`turn_input_refused`), ends the run.
+local function call_turn(key, request)
+  local body, error_json = workflow.try_activity(key, wf.TURN_ACTIVITY, json.encode(request), {
+    attempt_timeout_ms = request.deadline_ms + ATTEMPT_MARGIN_MS,
+    retry = { max_attempts = 1 },
+  })
+  if body == nil then
+    local cause = decode_cause(error_json)
+    end_run(failure_code(cause), "model turn " .. key .. " failed: " .. tostring(cause.message), { key = key, cause = cause })
+  end
+  return json.decode(body)
+end
+
+-- The request a turn sends: the caller's fields, with each tool's definition and without its activity.
+local function turn_request(request, messages, tools, budget)
+  local out = {
+    vendor = request.vendor,
+    model = request.model,
+    effort = request.effort,
+    system = request.system,
+    messages = messages,
+    response_schema = request.response_schema,
+    max_budget_usd = budget,
+    deadline_ms = request.deadline_ms,
+  }
+  if tools ~= nil and #tools > 0 then
+    local definitions = {}
+    for index, each in ipairs(tools) do
+      definitions[index] = { name = each.name, description = each.description, input_schema = each.input_schema }
+    end
+    out.tools = json.array(definitions)
+  end
+  return out
+end
+
+local function check_turn_request(request, name)
+  if collecting then
+    refuse("turn_in_thunk", name .. "() cannot run inside a parallel thunk")
+  end
+  if type(request) ~= "table" or type(request.messages) ~= "table" or #request.messages == 0 then
+    refuse("invalid_turn", name .. " takes a request table with messages")
+  end
+  if type(request.deadline_ms) ~= "number" then
+    refuse("invalid_turn", name .. " needs deadline_ms")
+  end
+end
+
+-- One model turn (ADR-0110). @p request: vendor, model, effort, system, messages, tools (definitions from wf.tool or
+-- wf.tools), response_schema, max_budget_usd (Claude only) and deadline_ms. Returns the reply: `outcome`, `content`,
+-- `stop_reason`, `structured` (the answer when a response_schema was given) and `model_calls` (usage, cost, latency).
+-- An outcome that is not `completed` is a value; an activity failure ends the run.
+function wf.model(request)
+  check_turn_request(request, "model")
+  sequence = sequence + 1
+  local key = "phase-" .. phase_index .. ".turn-" .. sequence
+  return call_turn(key, turn_request(request, request.messages, request.tools, request.max_budget_usd))
+end
+
+-- Drops the members of a tool's input that are JSON null.
+local function without_nulls(input)
+  local out = {}
+  for name, value in pairs(input) do
+    if value ~= json.null then
+      out[name] = value
+    end
+  end
+  return json.object(out)
+end
+
+-- True when a tool's result reports a failure: a table whose `outcome` is set and is neither `read` nor `completed`.
+local function tool_failed(result)
+  return type(result) == "table" and result.outcome ~= nil and result.outcome ~= "read" and result.outcome ~= "completed"
+end
+
+-- The loop of ADR-0111 section 4. Each turn is a `centurion.turn@1` activity; each tool call the model asks for is its own
+-- activity, run one after another in the order asked, keyed by the turn's key and the tool call's id; the results go back
+-- in one user message. An unknown tool, or a tool activity that failed, becomes an error result the model sees. The loop
+-- stops at an answer (`completed`), at `opts.max_turns` turns (`turn_limit`, default 8, at most 32), when a Claude loop's
+-- `max_budget_usd` is spent (`budget_exceeded`), or at a turn that did not complete (its outcome).
+-- Returns {outcome, reason, content, structured, messages, model_calls, tool_calls}: the final content, the parsed answer
+-- when a response_schema was given, the whole conversation, every turn's metrics, and each tool call's name, id, key,
+-- outcome (the tool's own, such as `read` or `not_found`; `unknown_tool`; `activity_failed`) and whether it failed. Replay reads every turn and tool call from history.
+-- @param opts max_turns; parallel is reserved and refused until it is built.
+function wf.tool_loop(request, opts)
+  check_turn_request(request, "tool_loop")
+  opts = opts or {}
+  if opts.parallel then
+    refuse("unsupported_option", "tool_loop's parallel option is not built yet: tool calls run one after another")
+  end
+  local max_turns = opts.max_turns or DEFAULT_MAX_TURNS
+  if type(max_turns) ~= "number" or max_turns < 1 or max_turns > MAX_TURNS or max_turns ~= math.floor(max_turns) then
+    refuse("invalid_turn", "max_turns must be a whole number from 1 to " .. MAX_TURNS)
+  end
+  local tools = request.tools or {}
+  local by_name = {}
+  for _, each in ipairs(tools) do
+    by_name[each.name] = each
+  end
+  loops = loops + 1
+  local prefix = "phase-" .. phase_index .. ".loop-" .. loops
+  local messages = {}
+  for index, message in ipairs(request.messages) do
+    messages[index] = message
+  end
+  local model_calls = {}
+  local tool_calls = {}
+  local budget = request.max_budget_usd
+  local function finish(outcome, extra)
+    local out = {
+      outcome = outcome,
+      messages = json.array(messages),
+      model_calls = json.array(model_calls),
+      tool_calls = json.array(tool_calls),
+    }
+    for name, value in pairs(extra or {}) do
+      out[name] = value
+    end
+    return out
+  end
+
+  for turn = 1, max_turns do
+    if budget ~= nil and budget <= 0 then
+      return finish("budget_exceeded")
+    end
+    local key = prefix .. ".turn-" .. turn
+    local reply = call_turn(key, turn_request(request, json.array(messages), tools, budget))
+    for _, each in ipairs(reply.model_calls or {}) do
+      model_calls[#model_calls + 1] = each
+      if budget ~= nil and type(each.cost_usd) == "number" then
+        budget = budget - each.cost_usd
+      end
+    end
+    if reply.outcome ~= "completed" then
+      return finish(reply.outcome, { reason = reply.reason })
+    end
+    messages[#messages + 1] = { role = "assistant", content = reply.content }
+    if reply.stop_reason ~= "tool_use" then
+      return finish("completed", { content = reply.content, structured = reply.structured })
+    end
+    local results = {}
+    for _, block in ipairs(reply.content) do
+      if block.type == "tool_use" then
+        local definition = by_name[block.name]
+        local call_key = key .. ".call-" .. block.id
+        local content
+        local failed
+        local outcome
+        if definition == nil then
+          content = { { type = "text", text = "There is no tool named " .. tostring(block.name) .. "." } }
+          failed = true
+          outcome = "unknown_tool"
+        else
+          local body, error_json = workflow.try_activity(call_key, definition.activity, json.encode(without_nulls(block.input)), {
+            retry = { max_attempts = 1 },
+          })
+          if body == nil then
+            local cause = decode_cause(error_json)
+            content = { { type = "text", text = "The tool failed: " .. tostring(cause.code) .. ": " .. tostring(cause.message) } }
+            failed = true
+            outcome = "activity_failed"
+          else
+            local value = json.decode(body)
+            content = { { type = "json", value = value } }
+            failed = tool_failed(value)
+            outcome = type(value) == "table" and type(value.outcome) == "string" and value.outcome or "completed"
+          end
+        end
+        results[#results + 1] = { type = "tool_result", tool_use_id = block.id, content = json.array(content), is_error = failed }
+        tool_calls[#tool_calls + 1] = { name = block.name, id = block.id, key = call_key, outcome = outcome, failed = failed }
+      end
+    end
+    messages[#messages + 1] = { role = "user", content = json.array(results) }
+  end
+  return finish("turn_limit")
+end
+
 return wf

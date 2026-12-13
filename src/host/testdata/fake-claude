@@ -18,6 +18,17 @@
 #   stream-two-results  two result lines
 #   stream-big          an assistant text block of 2 MiB, then as stream-commands
 #   stream-huge         over 8 MiB of assistant text
+#
+# The model-turn scenarios of `centurion.turn@1` (ADR-0110; proposal 0023, C1 and C4) are `@turn:<name>` in the transcript,
+# which is the prompt:
+#   turn-text           a plain text answer "hello"
+#   turn-answer         a structured reply whose answer is {"colour":"teal"}
+#   turn-read           a structured reply asking for read_file README.md
+#   turn-loop           by the tool results in the transcript: none, one read; one, two reads (README.md, src/main.c);
+#                       three, the answer {"answer":"teal","files":[...]}
+#   turn-empty          a structured reply with neither an answer nor tool calls
+#   turn-unknown-tool   a structured reply asking for write_file, which the turn did not list
+#   turn-loop-unknown   with no tool result in the transcript, asks for write_file; then answers {"answer":"told","files":[]}
 
 if [ "$1" = "--version" ]; then
   printf '%s (Claude Code)\n' "${FAKE_CLAUDE_VERSION:-2.1.339}"
@@ -25,6 +36,16 @@ if [ "$1" = "--version" ]; then
 fi
 
 for last in "$@"; do :; done
+# Like `claude -p`, with no `--` and no prompt argument it reads the prompt from stdin, as a model turn sends it (ADR-0110
+# section 4). An agent call always ends with `-- <prompt>`, and its stdin is a terminal that must not be read.
+from=argv
+case " $* " in
+*" -- "*) ;;
+*)
+  last=$(cat)
+  from=stdin
+  ;;
+esac
 
 if [ -n "$FAKE_CLAUDE_LOG" ]; then
   {
@@ -37,6 +58,7 @@ if [ -n "$FAKE_CLAUDE_LOG" ]; then
       printf 'arg=%s\n' "$arg"
     done
     env | LC_ALL=C sort | sed 's/^/env=/'
+    printf 'prompt-from=%s\n' "$from"
   } >>"$FAKE_CLAUDE_LOG"
 fi
 
@@ -107,6 +129,42 @@ FINDINGS_MINOR='{"summary":"One small thing.","findings":[{"severity":"minor","s
 FINDINGS_BLOCK='{"summary":"One problem.","findings":[{"severity":"blocking","scope":"build","title":"The file is wrong","detail":"The content does not meet the specification.","path":"one.txt","line":1}]}'
 FINDINGS_PLAN='{"summary":"The plan is wrong.","findings":[{"severity":"blocking","scope":"plan","title":"The plan misses a requirement","detail":"No step covers the second requirement."}]}'
 FINDINGS_BAD='{"summary":"Bad.","findings":[{"severity":"catastrophic","scope":"build","title":"Unknown severity","detail":"The severity is not in the schema."}]}'
+
+case "$last" in
+*@turn:*)
+  scenario=${last#*@turn:}
+  scenario=${scenario%%[!A-Za-z0-9_-]*}
+  results=$(printf '%s' "$last" | grep -o '<block type="tool_result">' | wc -l | tr -d ' ')
+  case "$scenario" in
+  turn-text)
+    printf 'fake claude: a turn on stdin\n' >&2
+    emit_text "hello"
+    ;;
+  turn-answer) emit_structured '{"answer":{"colour":"teal"},"tool_calls":null}' ;;
+  turn-read) emit_structured '{"answer":null,"tool_calls":[{"name":"read_file","input":{"path":"README.md","offset":null,"length":null}}]}' ;;
+  turn-loop)
+    if [ "$results" = 0 ]; then
+      emit_structured '{"answer":null,"tool_calls":[{"name":"read_file","input":{"path":"README.md","offset":null,"length":null}}]}'
+    elif [ "$results" = 1 ]; then
+      emit_structured '{"answer":null,"tool_calls":[{"name":"read_file","input":{"path":"README.md","offset":0,"length":4}},{"name":"read_file","input":{"path":"src/main.c","offset":null,"length":null}}]}'
+    else
+      emit_structured '{"answer":{"answer":"teal","files":["README.md","src/main.c"]},"tool_calls":null}'
+    fi
+    ;;
+  turn-empty) emit_structured '{"answer":null,"tool_calls":null}' ;;
+  turn-unknown-tool) emit_structured '{"answer":null,"tool_calls":[{"name":"write_file","input":{"path":"x"}}]}' ;;
+  turn-loop-unknown)
+    if [ "$results" = 0 ]; then
+      emit_structured '{"answer":null,"tool_calls":[{"name":"write_file","input":{"path":"x"}}]}'
+    else
+      emit_structured '{"answer":{"answer":"told","files":[]},"tool_calls":null}'
+    fi
+    ;;
+  *) emit_text "unknown turn scenario" ;;
+  esac
+  exit 0
+  ;;
+esac
 
 case "$last" in
 *@fake:*)
