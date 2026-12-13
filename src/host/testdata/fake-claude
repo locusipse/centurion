@@ -28,6 +28,7 @@
 #                       three, the answer {"answer":"teal","files":[...]}
 #   turn-empty          a structured reply with neither an answer nor tool calls
 #   turn-unknown-tool   a structured reply asking for write_file, which the turn did not list
+#   turn-loop-unknown   with no tool result in the transcript, asks for write_file; then answers {"answer":"told","files":[]}
 
 if [ "$1" = "--version" ]; then
   printf '%s (Claude Code)\n' "${FAKE_CLAUDE_VERSION:-2.1.339}"
@@ -138,6 +139,13 @@ case "$last" in
     ;;
   turn-empty) emit_structured '{"answer":null,"tool_calls":null}' ;;
   turn-unknown-tool) emit_structured '{"answer":null,"tool_calls":[{"name":"write_file","input":{"path":"x"}}]}' ;;
+  turn-loop-unknown)
+    if [ "$results" = 0 ]; then
+      emit_structured '{"answer":null,"tool_calls":[{"name":"write_file","input":{"path":"x"}}]}'
+    else
+      emit_structured '{"answer":{"answer":"told","files":[]},"tool_calls":null}'
+    fi
+    ;;
   *) emit_text "unknown turn scenario" ;;
   esac
   exit 0

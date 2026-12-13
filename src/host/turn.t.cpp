@@ -332,10 +332,12 @@ TEST_CASE("a Claude turn runs with no tool in an empty directory and returns con
     CHECK(at(result, "/content") == R"([{"type":"json","value":{"colour":"teal"}}])");
     CHECK(at(result, "/structured/colour") == "teal");
   }
-  SECTION("a reply with neither answer nor tool calls, or an unlisted tool, is invalid_output") {
+  SECTION("a reply with neither answer nor tool calls is invalid_output; an unlisted tool is left to the loop") {
     auto const tools = std::format(R"(,"tools":[{}])", read_tool);
     CHECK(at(f.run(valid(request("claude", user("@turn:turn-empty"), tools))), "/outcome") == "invalid_output");
-    CHECK(at(f.run(valid(request("claude", user("@turn:turn-unknown-tool"), tools))), "/outcome") == "invalid_output");
+    auto const unknown = f.run(valid(request("claude", user("@turn:turn-unknown-tool"), tools)));
+    CHECK(at(unknown, "/outcome") == "completed");
+    CHECK(at(unknown, "/content/0/name") == "write_file");
   }
   SECTION("a vendor that asks for a tool of its own is vendor_action_used") {
     auto const result = f.run(valid(request("claude", user("denial"))));

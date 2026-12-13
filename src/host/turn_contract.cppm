@@ -124,7 +124,9 @@ export [[nodiscard]] auto agent_input(input const& call) -> agent_contract::inpu
 
 /// The turn's result from the runner's: content blocks and the stop reason from the forced reply, and one `model_calls`
 /// entry. A Claude call that asked for a tool (`blocked`) or a Codex call that ran a command is `vendor_action_used`, a
-/// reply outside the reply schema `invalid_output`. The result never holds the raw stdout.
+/// reply with neither an answer nor tool calls, or a tool call without a valid name or input object, `invalid_output`.
+/// A tool call naming a tool the turn did not list is still a `tool_use`: the loop answers it. The result never holds the raw
+/// stdout.
 /// @param call The validated input.
 /// @param ran The runner's result.
 /// @param facts The runner's version, latency and call id.

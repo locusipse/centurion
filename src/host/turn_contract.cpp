@@ -525,9 +525,11 @@ auto to_result(input const& call, agent_contract::result const& ran, run_facts c
         for (auto const each : *calls) {
           auto const name = each.at_key("name").and_then([](json::value v) { return v.get<std::string_view>(); });
           auto const args = each.at_key("input");
-          if (!name || !args || !args->get_object() || std::ranges::find(call.tools_, *name, &tool::name_) == call.tools_.end()) {
+          // A name the turn did not list still becomes a tool_use: the loop answers it with an error result the model
+          // can correct (ADR-0111 section 4).
+          if (!name || !tool_name_valid(*name) || !args || !args->get_object()) {
             status = "invalid_output";
-            reason = "a tool call names no listed tool or has no input object";
+            reason = "a tool call has no valid tool name or no input object";
             break;
           }
           w.begin_object()
