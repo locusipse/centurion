@@ -2,7 +2,7 @@
 
 What changed in each tagged release of this repository, newest first.
 
-## Unreleased
+## v0.2.0 (2026-12-13)
 
 Centurion rebuilt as a harness substrate on centurion-engine, from the tag
 `legacy/daemon-final` onward.
