@@ -844,6 +844,40 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
 
 // The store is the record of a gate and of the plan: when it cannot be written the run ends by name before anything is spent
 // (ADR-0096 section 4: the request is the first record). Nothing is committed or built.
+// What a check writes stays out of the step's commit, the gates and the pull request text (ADR-0117): each check removes the
+// untracked paths that appeared while it ran. The agent's own file is committed, and a file the repository ignores is left
+// alone.
+TEST_CASE("files a check writes are removed before the commit, and no gate or pull request text names them",
+          "[delivery][chain][checks]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = chain_bench{};
+  write(space.repository() / ".git" / "info" / "exclude", "ignored.log\n");
+  auto const started = space.start(conductor_input(
+      "check-writes", "",
+      R"([{"name":"files-exist","argv":["sh","-c","test -f one.txt && test -f two.txt && echo done > acceptance.out"]}])"));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run = string_at(started, "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+
+  CHECK(space.git("ls-tree -r --name-only feat/chain") == "NOTES.md\ndocs/spec.md\none.txt\ntwo.txt");
+  auto const pr_gate = space.only_gate(run, "pr");
+  CHECK(pr_gate.summary_.contains("Verdict: done"));
+  CHECK(pr_gate.summary_.contains("one.txt"));
+  for (auto const* written : {"cache/", "one.out", "two.out", "acceptance.out", "ignored.log"}) {
+    CAPTURE(written);
+    CHECK_FALSE(pr_gate.summary_.contains(written));
+  }
+  // Each check names what it removed; the ignored file is not among them.
+  auto const effects = space.effects();
+  CHECK(effects.contains(R"("removed":["cache/one.out"])"));
+  CHECK(effects.contains(R"("removed":["cache/two.out"])"));
+  CHECK(effects.contains(R"("removed":["acceptance.out"])"));
+  CHECK_FALSE(effects.contains(R"(":(literal)ignored.log")"));
+  check_no_network_git(effects);
+#endif
+}
+
 TEST_CASE("a conductor that cannot use the store ends the run store_unavailable before its first agent call",
           "[delivery][chain][store]") {
 #ifdef CENTURION_IMPULSOR_SESSION
