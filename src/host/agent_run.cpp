@@ -840,6 +840,9 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
   }
   if (codex) {
     argv.back() = "-";
+    // The call's directory is empty and not a repository, and `codex exec` refuses to run outside one without this
+    // flag (seen live, proposal 0023 check C7). It changes nothing else: the sandbox stays read-only.
+    argv.insert(argv.begin() + 2, "--skip-git-repo-check");
   } else {
     argv.pop_back();
     argv.pop_back();
