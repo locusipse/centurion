@@ -103,8 +103,13 @@ if(BUILD_TESTING)
   add_test(NAME centurion.docs.live-check-claude.self-test
            COMMAND python3 "${PROJECT_SOURCE_DIR}/scripts/live-check-claude/test_compare.py"
            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+  # The toolchain's link flags for a Linux static runtime and for macOS, against a fake LLVM installation.
+  add_test(NAME centurion.docs.llvm-toolchain
+           COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${PROJECT_BINARY_DIR}/llvm-toolchain-test"
+                   -P "${PROJECT_SOURCE_DIR}/scripts/test-llvm-toolchain.cmake")
   set_tests_properties(centurion.docs.boundary centurion.docs.boundary.self-test
-                       centurion.docs.live-check-claude.self-test PROPERTIES LABELS "docs")
+                       centurion.docs.live-check-claude.self-test centurion.docs.llvm-toolchain
+                       PROPERTIES LABELS "docs")
 endif()
 
 centurion_check_architecture()
