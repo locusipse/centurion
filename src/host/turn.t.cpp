@@ -407,3 +407,87 @@ TEST_CASE("a turn from a definition that was not installed is refused", "[turn]"
   CHECK(ran.error().code_ == "turn_admission_refused");
   CHECK(f.calls().empty());
 }
+
+TEST_CASE("a turn's grant may name anthropic, alone or with the CLI vendors (ADR-0116)", "[turn][anthropic]") {
+  auto const alone = turn::validate_limits(
+      R"({"vendors":["anthropic"],"models":{"anthropic":["claude-opus-5-5"]},"efforts":{"anthropic":["low","high"]},"max_deadline_ms":600000})");
+  REQUIRE(alone);
+  CHECK(alone->vendors_ == std::vector<std::string>{"anthropic"});
+  CHECK(contract::for_vendor(alone->models_, "anthropic") == std::vector<std::string>{"claude-opus-5-5"});
+  CHECK_FALSE(alone->max_budget_usd_);
+
+  auto const mixed = turn::validate_limits(
+      R"({"vendors":["claude","anthropic"],"models":{"claude":["sonnet"],"anthropic":["claude-opus-5-5"]},"efforts":{"claude":["low"],"anthropic":["low"]},"max_budget_usd":0.5,"max_deadline_ms":600000})");
+  REQUIRE(mixed);
+  CHECK(mixed->vendors_ == std::vector<std::string>{"claude", "anthropic"});
+  CHECK(mixed->max_budget_usd_ == 0.5);
+
+  auto const budgeted = turn::validate_limits(
+      R"({"vendors":["anthropic"],"models":{"anthropic":["claude-opus-5-5"]},"efforts":{"anthropic":["low"]},"max_budget_usd":2,"max_deadline_ms":600000})");
+  REQUIRE(budgeted);
+  CHECK(budgeted->max_budget_usd_ == 2.0);
+
+  for (
+      auto const* refused : {
+          R"({"vendors":["anthropic"],"models":{},"efforts":{"anthropic":["low"]},"max_deadline_ms":600000})",
+          R"({"vendors":["anthropic"],"models":{"anthropic":["claude-opus-5-5"],"claude":["sonnet"]},"efforts":{"anthropic":["low"]},"max_deadline_ms":600000})",
+          R"({"vendors":["anthropic","anthropic"],"models":{"anthropic":["claude-opus-5-5"]},"efforts":{"anthropic":["low"]},"max_deadline_ms":600000})",
+          R"({"vendors":["anthropic"],"models":{"anthropic":["bad model"]},"efforts":{"anthropic":["low"]},"max_deadline_ms":600000})",
+          R"({"vendors":["anthropic"],"models":{"anthropic":["claude-opus-5-5"]},"efforts":{"anthropic":["fast"]},"max_deadline_ms":600000})",
+          R"({"vendors":["anthropic"],"models":{"anthropic":["claude-opus-5-5"]},"efforts":{"anthropic":["low"]},"max_deadline_ms":600000,"max_run_tokens":{"codex":5}})",
+          R"({"vendors":["codex","anthropic"],"models":{"codex":["gpt-6.2-astra"]},"efforts":{"codex":["low"],"anthropic":["low"]},"max_deadline_ms":600000})",
+      }) {
+    INFO(refused);
+    CHECK_FALSE(turn::validate_limits(refused));
+  }
+}
+
+TEST_CASE("an anthropic turn's budget is optional and within the grant's; opaque blocks stay with anthropic",
+          "[turn][anthropic]") {
+  auto const granted = turn::validate_limits(
+      R"({"vendors":["claude","anthropic"],"models":{"claude":["sonnet"],"anthropic":["claude-opus-5-5"]},"efforts":{"claude":["low"],"anthropic":["low"]},"max_budget_usd":0.5,"max_deadline_ms":600000})");
+  REQUIRE(granted);
+  auto const ask = [&](std::string_view vendor, std::string_view extra, std::string_view messages) {
+    return turn::validate_input(
+        std::format(R"({{"vendor":"{}","model":"{}","effort":"low","messages":{},"deadline_ms":60000{}}})", vendor,
+                    vendor == "claude" ? "sonnet" : "claude-opus-5-5", messages, extra),
+        *granted);
+  };
+  constexpr auto hello = R"([{"role":"user","content":[{"type":"text","text":"Hi"}]}])";
+  CHECK(ask("anthropic", "", hello));
+  CHECK(ask("anthropic", R"(,"max_budget_usd":0.5)", hello));
+  CHECK_FALSE(ask("anthropic", R"(,"max_budget_usd":0.6)", hello));
+
+  constexpr auto thought =
+      R"([{"role":"user","content":[{"type":"text","text":"Hi"}]},{"role":"assistant","content":[{"type":"opaque","vendor":"anthropic","block":{"type":"thinking","thinking":"","signature":"c2ln"}},{"type":"text","text":"Hello"}]},{"role":"user","content":[{"type":"text","text":"And?"}]}])";
+  auto const claude = ask("claude", R"(,"max_budget_usd":0.5)", thought);
+  REQUIRE(claude);
+  // The CLI vendors never see another vendor's data.
+  CHECK_FALSE(claude->transcript_.contains("c2ln"));
+  CHECK(claude->transcript_ == "<message role=\"user\">\nHi\n</message>\n<message role=\"assistant\">\nHello\n</message>\n"
+                               "<message role=\"user\">\nAnd?\n</message>\n");
+
+  for (
+      auto const* bad : {
+          R"([{"role":"user","content":[{"type":"opaque","vendor":"anthropic","block":{"type":"thinking"}}]}])",
+          R"([{"role":"user","content":[{"type":"text","text":"Hi"}]},{"role":"assistant","content":[{"type":"opaque","vendor":"other","block":{"type":"thinking"}}]},{"role":"user","content":[{"type":"text","text":"x"}]}])",
+          R"([{"role":"user","content":[{"type":"text","text":"Hi"}]},{"role":"assistant","content":[{"type":"opaque","vendor":"anthropic","block":{"type":"text"}}]},{"role":"user","content":[{"type":"text","text":"x"}]}])",
+      }) {
+    INFO(bad);
+    CHECK_FALSE(ask("anthropic", "", bad));
+  }
+}
+
+TEST_CASE("an opaque block reaches no CLI vendor's transcript", "[turn][anthropic]") {
+  auto const messages =
+      R"([{"role":"user","content":[{"type":"text","text":"Hi"}]},)"
+      R"({"role":"assistant","content":[{"type":"opaque","vendor":"anthropic","block":{"type":"thinking","thinking":"secret","signature":"c2ln"}},{"type":"text","text":"Hello"}]},)"
+      R"({"role":"user","content":[{"type":"text","text":"And?"}]}])";
+  auto const transcript = turn::render_transcript(messages);
+  REQUIRE(transcript);
+  CHECK(transcript->contains("Hello"));
+  CHECK(transcript->contains("And?"));
+  CHECK_FALSE(transcript->contains("opaque"));
+  CHECK_FALSE(transcript->contains("c2ln"));
+  CHECK_FALSE(transcript->contains("secret"));
+}

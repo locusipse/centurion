@@ -35,7 +35,7 @@ gRPC.
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | The agent activity's two vendors (Claude Code, Codex) and commands under a grant: the version 2 input, grant and result, and a run that mixes them | [Lua reference: version 2](plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands), [the version 2 grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands), [build-then-review example](plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua), [agent activity guide](docs/guides/agent-activity.md), [ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md), [ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md) |
-| Model turns with no vendor tool, Centurion's tools and the tool loop: `centurion.turn@1`, `centurion.read_file@1`, `wf.model`, `wf.tool_loop` | [Lua reference: model turns and tools](plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools), [the grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-model-turns-and-file-reads), [read-and-answer example](plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua), [ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), [ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md), [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md) |
+| Model turns with no vendor tool (Claude Code, Codex, or the Anthropic API as vendor `anthropic`), Centurion's tools and the tool loop: `centurion.turn@1`, `centurion.read_file@1`, `wf.model`, `wf.tool_loop` | [Lua reference: model turns and tools](plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools), [the grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-model-turns-and-file-reads), [read-and-answer example](plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua), [ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), [ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md), [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md), [ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md) |
 | Loading the installed plugin into Claude Code and Codex, where it is in an install and a checkout, what the translator needs | [Plugin README](plugins/centurion/README.md), [ADR-0115](https://github.com/locusipse/products/blob/a43848b5ba564d245ee942a5741f184feefdb48c/centurion/adrs/0115-the-plugin-ships-with-the-install.md) |
 | Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py), [ADR-0090](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0090-the-workflow-translator.md) |
 | Installing and starting the delivery chain: `delivery install` and its placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md) |
@@ -93,7 +93,11 @@ Register every new README or spec in this table or from a linked document.
   migration `0010_action_records`), the Codex calls of a run tree and their
   tokens, for the per-run Codex token ceiling
   ([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md)
-  section 6: migration `0011_codex_calls`), and the writer and reader open rules (a
+  section 6: migration `0011_codex_calls`), the progress row of each
+  running `anthropic` turn, written at most once a second and deleted when
+  the turn ends
+  ([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)
+  section 10: migration `0012_turn_progress`), and the writer and reader open rules (a
   reader never migrates). It never names an engine table or calls the
   engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
@@ -120,7 +124,13 @@ Register every new README or spec in this table or from a linked document.
   behind `centurion.turn@1` ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md)): one turn with no vendor tool, run by
   `agent_run::run_turn` in an empty directory under `centurion.supervisor`,
   not a terminal, with the transcript on stdin and stderr kept as evidence,
-  and with the same Codex token ceiling. `workspace_read` is `workspace.read` behind
+  and with the same Codex token ceiling. For the vendor `anthropic`
+  ([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)) `turn_capability` awaits `anthropic_turn::run` instead:
+  the Messages API, streamed, over `https`, whose one driver thread runs
+  every transfer on a curl multi handle and resumes the turn's coroutine on
+  an executor; `json_check` checks tool inputs and answers against their
+  schemas' structural keywords, and the turn's progress row is written on
+  the capability's pool. `workspace_read` is `workspace.read` behind
   `centurion.read_file@1` ([ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md)): one regular file of the granted
   repository, opened one component at a time without following a link.
   `telemetry` is Centurion's side of
@@ -138,6 +148,8 @@ Register every new README or spec in this table or from a linked document.
   activity registry and runtime options `centurion` and `centuriond` share,
   their global defaults (the daemon `--daemon auto` starts is `centuriond`,
   with the cooldown `[daemon] idle_exit` of `config.toml`, else five minutes;
+  `compose` reads `ANTHROPIC_API_KEY` once and `[anthropic] base_url` (the
+  API's own or a loopback `http://` server) and `ca_bundle`;
   the database is `--database`, else `$CENTURION_DATABASE`, else `[daemon]
   database`, else `<home>/data/centurion.db`, and `select_database`, which
   both `main`s call first, reports an unreadable `config.toml` and creates the
@@ -213,7 +225,10 @@ Register every new README or spec in this table or from a linked document.
   beside the executable or `--from`; `run_command_line` joins a repeated
   `--check`, ADR-0115), `plan show` (reads the store alone, ADR-0093),
   `pr show`, `review show` and `request show` (the delivery records,
-  ADR-0096), `workspace history` (the recorded snapshots, ADR-0095),
+  ADR-0096), `workspace history` (the recorded snapshots, ADR-0095), `turn
+  progress` (the progress rows of a root run's streaming `anthropic` turns,
+  `centurion.turn_progress.v1`, which Explorer's live view polls;
+  [ADR-0116](https://github.com/locusipse/products/blob/9f82e4847c73b16e9601557dffaf3e4859117dd5/centurion/adrs/0116-the-anthropic-api-vendor.md) section 10),
   `open_store_writer` (a command's store open: it migrates only when no daemon
   serves the database, ADR-0094, and refuses an action, `store_write::action`,
   as `daemon_serves` while one does, ADR-0102 section 6) and `version`.
@@ -283,6 +298,11 @@ repository. How it works: [the inbox pattern](https://github.com/locusipse/works
   ([docs/engine.md](docs/engine.md)). Never `find_package`, `FetchContent`
   or git sources for third-party dependencies. ADR-0073 pins first-party
   Impulsor as a library-only source submodule ([docs/impulsor.md](docs/impulsor.md)).
+  One exception: the system's libcurl, 7.85.0 or later with HTTPS, found by
+  [cmake/libcurl.cmake](cmake/libcurl.cmake) and linked only by the host
+  library, whose `centurion.host.https` is the only code that includes curl's
+  headers ([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md) section 6;
+  [docs/engine.md](docs/engine.md#the-systems-libcurl)).
 - **Docs** change in the same commit as what they describe; for the spec,
   architecture and ADRs, in products, in a linked pull request of the same
   change. One source of

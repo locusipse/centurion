@@ -14,11 +14,14 @@ namespace {
 namespace json = engine::json;
 
 constexpr auto input_schema = std::string_view{
-    R"({"type":"object","required":["vendor","model","effort","messages","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex"]},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"system":{"type":"string","minLength":1,"maxLength":16384},"messages":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"object","required":["role","content"],"additionalProperties":false,"properties":{"role":{"enum":["user","assistant"]},"content":{"type":"array","minItems":1,"items":{"type":"object","required":["type"],"properties":{"type":{"enum":["text","json","tool_use","tool_result"]}}}}}}},"tools":{"type":"array","maxItems":32,"items":{"type":"object","required":["name","description","input_schema"],"additionalProperties":false,"properties":{"name":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,63}$"},"description":{"type":"string","minLength":1,"maxLength":4096},"input_schema":{"type":"object"}}}},"response_schema":{"type":"object"},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000}}})"};
+    R"({"type":"object","required":["vendor","model","effort","messages","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex","anthropic"]},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"system":{"type":"string","minLength":1,"maxLength":16384},"messages":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"object","required":["role","content"],"additionalProperties":false,"properties":{"role":{"enum":["user","assistant"]},"content":{"type":"array","minItems":1,"items":{"type":"object","required":["type"],"properties":{"type":{"enum":["text","json","tool_use","tool_result","opaque"]}}}}}}},"tools":{"type":"array","maxItems":32,"items":{"type":"object","required":["name","description","input_schema"],"additionalProperties":false,"properties":{"name":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,63}$"},"description":{"type":"string","minLength":1,"maxLength":4096},"input_schema":{"type":"object"}}}},"response_schema":{"type":"object"},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000}}})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","required":["outcome","content","model_calls"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","refused","backend_unavailable","invalid_output","vendor_action_used","vendor_failed","deadline_exceeded","cancelled","evidence_failure"]},"reason":{"type":"string"},"content":{"type":"array"},"stop_reason":{"enum":["end_turn","tool_use"]},"structured":{},"model_calls":{"type":"array","maxItems":1,"items":{"type":"object","required":["kind","vendor","model","latency_ms"],"properties":{"kind":{"const":"model"},"vendor":{"enum":["claude","codex"]},"model":{"type":"string"},"usage":{"type":"object"},"cost_usd":{"type":["number","null"]},"billing":{"type":"string"},"latency_ms":{"type":"integer","minimum":0},"backend_version":{"type":["string","null"]}}}},"extras":{"type":"object"}}})"};
+    R"({"type":"object","required":["outcome","content","model_calls"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","refused","backend_unavailable","rate_limited","budget_exceeded","invalid_output","vendor_action_used","vendor_failed","deadline_exceeded","cancelled","evidence_failure"]},"reason":{"type":"string"},"retry_after_ms":{"type":"integer","minimum":0},"content":{"type":"array"},"stop_reason":{"enum":["end_turn","tool_use"]},"structured":{},"model_calls":{"type":"array","maxItems":1,"items":{"type":"object","required":["kind","vendor","model","latency_ms"],"properties":{"kind":{"const":"model"},"vendor":{"enum":["claude","codex","anthropic"]},"model":{"type":"string"},"usage":{"type":"object"},"cost_usd":{"type":["number","null"]},"billing":{"enum":["cli_reported","tokens_only","api_list_price","api_unpriced"]},"latency_ms":{"type":"integer","minimum":0},"backend_version":{"type":["string","null"]}}}},"extras":{"type":"object"}}})"};
 constexpr auto limits_schema = std::string_view{
-    R"({"type":"object","required":["vendors","models","efforts","max_deadline_ms"],"additionalProperties":false,"properties":{"vendors":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"enum":["claude","codex"]}},"models":{"type":"object"},"efforts":{"type":"object"},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1}}}}})"};
+    R"({"type":"object","required":["vendors","models","efforts","max_deadline_ms"],"additionalProperties":false,"properties":{"vendors":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"enum":["claude","codex","anthropic"]}},"models":{"type":"object"},"efforts":{"type":"object"},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1}}}}})"};
+
+constexpr auto known_vendors = std::array<std::string_view, 3>{"claude", "codex", "anthropic"};
+constexpr auto effort_levels = std::array<std::string_view, 5>{"low", "medium", "high", "xhigh", "max"};
 
 constexpr auto limit_keys =
     std::array<std::string_view, 6>{"vendors", "models", "efforts", "max_budget_usd", "max_deadline_ms", "max_run_tokens"};
@@ -41,6 +44,12 @@ auto string_of(json::value v) -> std::optional<std::string> {
 auto minified(json::value v) -> std::optional<std::string> {
   auto text = json::minify(v);
   return text ? std::optional<std::string>{std::move(*text)} : std::nullopt;
+}
+
+auto model_name_valid(std::string_view name) -> bool {
+  auto const word = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); };
+  return !name.empty() && name.size() <= 64 && word(name.front()) &&
+         std::ranges::all_of(name, [&](char c) { return word(c) || c == '.' || c == '_' || c == '-'; });
 }
 
 auto tool_name_valid(std::string_view name) -> bool {
@@ -108,7 +117,21 @@ auto check_block(json::value block, std::string_view role, std::vector<std::stri
     results.emplace_back(*id);
     return {};
   }
-  return fixed("a block's type is text, json, tool_use or tool_result");
+  if (*type == "opaque") {
+    // A block the anthropic vendor keeps as it came, such as a thinking block (ADR-0116 section 4).
+    auto const vendor = block.at_key("vendor").and_then([](json::value v) { return v.get<std::string_view>(); });
+    auto const inner  = block.at_key("block");
+    auto const kind   = inner.and_then([](json::value v) { return v.at_key("type"); }).and_then([](json::value v) {
+      return v.get<std::string_view>();
+    });
+    if (role != "assistant" || !keys({"type", "vendor", "block"}) || vendor != "anthropic" || !inner || !inner->get_object() ||
+        !kind || (*kind != "thinking" && *kind != "redacted_thinking")) {
+      return fixed("an opaque block has type, vendor anthropic and a thinking or redacted_thinking block, in an assistant "
+                   "message");
+    }
+    return {};
+  }
+  return fixed("a block's type is text, json, tool_use, tool_result or opaque");
 }
 
 // The messages, and the pairing rule: the tool results of a user message answer exactly the tool uses of the assistant
@@ -201,35 +224,139 @@ auto validate_limits(std::string_view text) -> std::expected<limits, std::string
   if (!document) {
     return fixed("limits are not one JSON object with unique keys");
   }
-  auto const object = document->root().get_object();
+  auto const root   = document->root();
+  auto const object = root.get_object();
   if (!object) {
     return fixed("limits are not one JSON object with unique keys");
   }
-  // The agent grant's version 2 rules decide vendors, models, efforts, the budget, the deadline and the token ceiling
-  // (ADR-0110 section 7): the same members, with a placeholder repository and tool, go through its validator.
-  auto w = json::writer{};
-  w.begin_object();
   for (auto const entry : *object) {
     if (!among(limit_keys, entry.key_)) {
       return fixed("limits may have only vendors, models, efforts, max_budget_usd, max_deadline_ms and max_run_tokens");
     }
-    w.key(entry.key_).value(entry.value_);
   }
-  w.key("repository").value("/turn").key("tools").begin_array().value("Read").end_array().end_object();
-  auto const agent_text = w.finish();
-  if (!agent_text) {
-    return fixed("limits could not be read");
+  auto const vendor_list = root.at_key("vendors").and_then([](json::value v) { return v.get_array(); });
+  if (!vendor_list) {
+    return fixed("vendors must be 1 to 3 unique vendors from claude, codex and anthropic");
   }
-  auto const agent = agent_contract::validate_limits(*agent_text);
-  if (!agent) {
-    return std::unexpected{agent.error()};
+  auto named = std::vector<std::string>{};
+  for (auto const each : *vendor_list) {
+    auto const vendor = each.get<std::string_view>();
+    if (!vendor || !among(known_vendors, *vendor) || std::ranges::find(named, *vendor) != named.end()) {
+      return fixed("vendors must be 1 to 3 unique vendors from claude, codex and anthropic");
+    }
+    named.emplace_back(*vendor);
   }
-  return limits{.vendors_              = agent->vendors_,
-                .models_               = agent->models_,
-                .efforts_              = agent->efforts_,
-                .max_budget_usd_       = agent->max_budget_usd_,
-                .max_deadline_ms_      = agent->max_deadline_ms_,
-                .codex_max_run_tokens_ = agent->codex_max_run_tokens_};
+  auto const anthropic = std::ranges::find(named, "anthropic") != named.end();
+  auto const claude    = std::ranges::find(named, "claude") != named.end();
+  auto       granted   = limits{};
+
+  // The agent grant's version 2 rules decide the CLI vendors, their models and efforts, the budget a Claude grant
+  // requires, the deadline and the token ceiling (ADR-0110 section 7): those members, with a placeholder repository and
+  // tool, go through its validator. The anthropic vendor is checked here (ADR-0116 section 1), so the agent activity's
+  // grant never names it.
+  auto cli = named;
+  std::erase(cli, "anthropic");
+  if (!cli.empty()) {
+    auto w = json::writer{};
+    w.begin_object();
+    for (auto const entry : *object) {
+      if (entry.key_ == "vendors") {
+        w.key("vendors").begin_array();
+        for (auto const& vendor : cli) {
+          w.value(std::string_view{vendor});
+        }
+        w.end_array();
+      } else if ((entry.key_ == "models" || entry.key_ == "efforts") && anthropic && entry.value_.get_object()) {
+        w.key(entry.key_).begin_object();
+        for (auto const inner : *entry.value_.get_object()) {
+          if (inner.key_ != "anthropic") {
+            w.key(inner.key_).value(inner.value_);
+          }
+        }
+        w.end_object();
+      } else if (entry.key_ == "max_budget_usd" && anthropic && !claude) {
+        continue;
+      } else {
+        w.key(entry.key_).value(entry.value_);
+      }
+    }
+    w.key("repository").value("/turn").key("tools").begin_array().value("Read").end_array().end_object();
+    auto const agent_text = w.finish();
+    if (!agent_text) {
+      return fixed("limits could not be read");
+    }
+    auto const agent = agent_contract::validate_limits(*agent_text);
+    if (!agent) {
+      return std::unexpected{agent.error()};
+    }
+    granted = limits{.vendors_              = agent->vendors_,
+                     .models_               = agent->models_,
+                     .efforts_              = agent->efforts_,
+                     .max_budget_usd_       = agent->max_budget_usd_,
+                     .max_deadline_ms_      = agent->max_deadline_ms_,
+                     .codex_max_run_tokens_ = agent->codex_max_run_tokens_};
+  } else {
+    auto const deadline = root.at_key("max_deadline_ms").and_then([](json::value v) { return v.get<std::uint64_t>(); });
+    if (!deadline || *deadline < 1'000 || *deadline > 1'500'000) {
+      return fixed("max_deadline_ms must be from 1000 to 1500000");
+    }
+    for (auto const key : {std::string_view{"models"}, std::string_view{"efforts"}}) {
+      auto const keyed = root.at_key(key).and_then([](json::value v) { return v.get_object(); });
+      if (!keyed || keyed->size() != 1) {
+        return fixed("models and efforts must be objects keyed by exactly the granted vendors");
+      }
+    }
+    if (root.at_key("max_run_tokens")) {
+      return fixed("max_run_tokens must be {\"codex\": 1 to 1000000000}, with codex granted");
+    }
+    granted.max_deadline_ms_ = *deadline;
+  }
+  if (!anthropic) {
+    return granted;
+  }
+
+  // The anthropic vendor's models (exact API model IDs), efforts and optional budget.
+  auto const listed = [&](std::string_view key) {
+    return root.at_key(key).and_then([](json::value v) { return v.at_key("anthropic"); });
+  };
+  auto       models     = std::vector<std::string>{};
+  auto const model_list = listed("models").and_then([](json::value v) { return v.get_array(); });
+  if (!model_list || model_list->size() == 0 || model_list->size() > agent_contract::max_models) {
+    return fixed("models.anthropic must be 1 to 16 unique model IDs");
+  }
+  for (auto const each : *model_list) {
+    auto const model = each.get<std::string_view>();
+    if (!model || !model_name_valid(*model) || std::ranges::find(models, *model) != models.end()) {
+      return fixed("models.anthropic must be 1 to 16 unique model IDs");
+    }
+    models.emplace_back(*model);
+  }
+  auto       levels      = std::vector<std::string>{};
+  auto const effort_list = listed("efforts").and_then([](json::value v) { return v.get_array(); });
+  if (!effort_list || effort_list->size() == 0) {
+    return fixed("efforts.anthropic must be unique levels from low, medium, high, xhigh and max");
+  }
+  for (auto const each : *effort_list) {
+    auto const level = each.get<std::string_view>();
+    if (!level || !among(effort_levels, *level) || std::ranges::find(levels, *level) != levels.end()) {
+      return fixed("efforts.anthropic must be unique levels from low, medium, high, xhigh and max");
+    }
+    levels.emplace_back(*level);
+  }
+  if (!claude) {
+    if (auto const budget = root.at_key("max_budget_usd")) {
+      auto const amount = budget->get<double>();
+      if (!amount || !(*amount > 0.0) || *amount > 20.0) {
+        return fixed("max_budget_usd must be above 0 and at most 20");
+      }
+      granted.max_budget_usd_ = *amount;
+    }
+  }
+  // The vendors keep the grant's order.
+  granted.vendors_ = named;
+  granted.models_.emplace_back("anthropic", std::move(models));
+  granted.efforts_.emplace_back("anthropic", std::move(levels));
+  return granted;
 }
 
 auto validate_input(std::string_view text, limits const& granted) -> std::expected<input, std::string> {
@@ -289,6 +416,14 @@ auto validate_input(std::string_view text, limits const& granted) -> std::expect
       return fixed("a Claude turn needs max_budget_usd above 0 and at most the grant's");
     }
     call.max_budget_usd_ = *budget;
+  } else if (call.vendor_ == "anthropic") {
+    // Optional: with it the vendor stops the stream when the running cost passes it (ADR-0116 section 8).
+    if (root.at_key("max_budget_usd")) {
+      if (!budget || !(*budget > 0.0) || !granted.max_budget_usd_ || *budget > *granted.max_budget_usd_) {
+        return fixed("an anthropic turn's max_budget_usd must be above 0 and at most the grant's");
+      }
+      call.max_budget_usd_ = *budget;
+    }
   } else if (root.at_key("max_budget_usd")) {
     return fixed("a Codex turn takes no max_budget_usd: Codex reports no dollars");
   }
@@ -379,6 +514,10 @@ auto render_transcript(std::string_view messages_json) -> std::optional<std::str
       auto const type = block.at_key("type").and_then([](json::value v) { return v.get<std::string_view>(); });
       if (!type) {
         return std::nullopt;
+      }
+      if (*type == "opaque") {
+        // Another vendor's own data (ADR-0116 section 4): the CLI vendors never see it.
+        continue;
       }
       if (*type == "text") {
         auto const text = block.at_key("text").and_then([](json::value v) { return v.get<std::string_view>(); });

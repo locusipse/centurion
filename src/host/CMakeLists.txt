@@ -34,9 +34,9 @@ set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_delivery_
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES retained_artifact.cppm agent_contract.cppm agent_run.cppm agent_capability.cppm workspace_changes.cppm workspace_capability.cppm workspace_read.cppm turn_contract.cppm turn_capability.cppm store_capability.cppm store_read_capability.cppm spec_annotations.cppm spec_capability.cppm telemetry.cppm host.cppm colours_fixture.cppm colours_session.cppm live_terminal.cppm live_terminal_discovery.cppm live_terminal_feed.cppm live_terminal_socket.cppm session_claude_observer.cppm session_codex_observer.cppm session_profile.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
+  INTERFACES retained_artifact.cppm agent_contract.cppm agent_run.cppm agent_capability.cppm workspace_changes.cppm workspace_capability.cppm workspace_read.cppm https.cppm json_check.cppm anthropic_turn.cppm turn_contract.cppm turn_capability.cppm store_capability.cppm store_read_capability.cppm spec_annotations.cppm spec_capability.cppm telemetry.cppm host.cppm colours_fixture.cppm colours_session.cppm live_terminal.cppm live_terminal_discovery.cppm live_terminal_feed.cppm live_terminal_socket.cppm session_claude_observer.cppm session_codex_observer.cppm session_profile.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES retained_artifact.cpp agent_contract.cpp agent_run.cpp agent_capability.cpp workspace_changes.cpp workspace_capability.cpp workspace_read.cpp turn_contract.cpp turn_capability.cpp store_capability.cpp store_read_capability.cpp spec_annotations.cpp spec_capability.cpp telemetry.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" colours_fixture.cpp colours_session.cpp live_terminal.cpp live_terminal_discovery.cpp live_terminal_feed.cpp live_terminal_socket.cpp session_claude_observer.cpp session_codex_observer.cpp session_profile.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
+  SOURCES retained_artifact.cpp agent_contract.cpp agent_run.cpp agent_capability.cpp workspace_changes.cpp workspace_capability.cpp workspace_read.cpp https.cpp json_check.cpp anthropic_turn.cpp turn_contract.cpp turn_capability.cpp store_capability.cpp store_read_capability.cpp spec_annotations.cpp spec_capability.cpp telemetry.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" colours_fixture.cpp colours_session.cpp live_terminal.cpp live_terminal_discovery.cpp live_terminal_feed.cpp live_terminal_socket.cpp session_claude_observer.cpp session_codex_observer.cpp session_profile.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion_engine::async
@@ -50,6 +50,7 @@ centurion_add_module(host
     centurion_engine::telemetry
     centurion::store
   PRIVATE_DEPS
+    centurion_system::libcurl
     centurion_engine::activity
     centurion_engine::scheduler
     centurion_engine::transport
@@ -76,7 +77,8 @@ if(TARGET centurion_host_tests)
     CENTURION_OUTPUT_PUBLISHER="${PROJECT_SOURCE_DIR}/scripts/publish-attempt-output.py"
     CENTURION_FAKE_CLAUDE="${CMAKE_CURRENT_SOURCE_DIR}/testdata/fake-claude"
     CENTURION_FAKE_CODEX="${CMAKE_CURRENT_SOURCE_DIR}/testdata/fake-codex"
-    CENTURION_HOST_TEST_BUNDLES="${CMAKE_CURRENT_SOURCE_DIR}/testdata/bundles")
+    CENTURION_HOST_TEST_BUNDLES="${CMAKE_CURRENT_SOURCE_DIR}/testdata/bundles"
+    CENTURION_TLS_SERVER="${CMAKE_CURRENT_SOURCE_DIR}/testdata/tls-server.py")
   if(CENTURION_IMPULSOR_SESSION)
     target_compile_definitions(centurion_host_tests PRIVATE CENTURION_IMPULSOR_SESSION)
   endif()

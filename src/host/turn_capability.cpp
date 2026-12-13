@@ -11,6 +11,8 @@ import centurion.engine.log;
 import centurion.engine.store;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.anthropic_turn;
+import centurion.host.https;
 import centurion.host.store_capability;
 import centurion.host.turn_contract;
 import centurion.store;
@@ -32,6 +34,16 @@ auto digest(std::string_view text) -> std::string {
   return engine::crypto::sha256_hex(text);
 }
 
+// The progress row of one running anthropic turn (ADR-0116 section 10). Writes are posted to the turn pool from the HTTPS
+// driver's thread; the end of the turn deletes the row under the same lock, so a write that runs late finds it ended.
+struct progress_row {
+  std::mutex                                mutex_;
+  bool                                      ended_{};
+  bool                                      written_{};
+  std::optional<centurion::store::database> store_;
+  centurion::store::turn_progress_row       row_;
+};
+
 auto refuse(std::string code, std::string message) -> cap::call_outcome {
   return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
 }
@@ -46,6 +58,7 @@ class turn_capability final : public cap::capability {
                                                         .implementation_       = std::string{turn::implementation}};
   agent_run::options                        _settings;
   store_capability::options                 _store;
+  anthropic_turn::settings                  _anthropic;
   std::once_flag                            _started;
   std::unique_ptr<async::blocking_executor> _pool;
 
@@ -59,8 +72,8 @@ class turn_capability final : public cap::capability {
   }
 
 public:
-  explicit turn_capability(agent_run::options settings, store_capability::options store)
-      : _settings(std::move(settings)), _store(std::move(store)) {
+  turn_capability(agent_run::options settings, store_capability::options store, anthropic_turn::settings anthropic)
+      : _settings(std::move(settings)), _store(std::move(store)), _anthropic(std::move(anthropic)) {
   }
 
   /// Opens the store for a Codex call, or nothing when the host has none.
@@ -73,6 +86,75 @@ public:
       return std::unexpected(std::string{opened.error().message()});
     }
     return std::optional<centurion::store::database>{std::move(*opened)};
+  }
+
+  // An anthropic turn (ADR-0116): a coroutine that awaits its transfer on the HTTPS driver and holds no worker of the pool
+  // while it waits; only the progress row's writes run on the pool.
+  auto call_anthropic(cap::capability_context context, turn::input call) -> async::task<cap::call_outcome> {
+    auto const own_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_};
+    auto const deadline     = std::min(own_deadline, context.deadline_.value_or(std::chrono::steady_clock::time_point::max()));
+    auto       progress     = std::make_shared<progress_row>();
+    progress->row_          = centurion::store::turn_progress_row{.run_id_           = context.root_run_id_,
+                                                                  .caller_run_id_    = context.run_id_,
+                                                                  .activity_id_      = context.activity_id_,
+                                                                  .attempt_id_       = context.attempt_id_,
+                                                                  .model_            = call.model_,
+                                                                  .output_tokens_    = 0,
+                                                                  .block_type_       = {},
+                                                                  .started_at_ms_    = 0,
+                                                                  .last_event_at_ms_ = 0};
+    auto const record       = [this, progress](anthropic_turn::progress const& now) {
+      // Best effort: a full pool drops this write, and the next one a second later carries the same row.
+      (void)pool().try_post([this, progress, now] {
+        auto const lock = std::scoped_lock{progress->mutex_};
+        if (progress->ended_) {
+          return;
+        }
+        if (!progress->store_) {
+          auto opened = open_store();
+          if (!opened || !*opened) {
+            progress->ended_ = true;
+            return;
+          }
+          progress->store_ = std::move(**opened);
+        }
+        auto const at = std::chrono::duration_cast<std::chrono::milliseconds>(now.last_event_.time_since_epoch()).count();
+        progress->row_.output_tokens_    = now.output_tokens_;
+        progress->row_.block_type_       = now.block_type_;
+        progress->row_.last_event_at_ms_ = at;
+        if (!progress->written_) {
+          progress->row_.started_at_ms_ = at;
+        }
+        if (centurion::store::put_turn_progress(*progress->store_, progress->row_)) {
+          progress->written_ = true;
+        } else {
+          turn_log.warn("turn progress not recorded", {{"run_id", progress->row_.run_id_}});
+        }
+      });
+    };
+    auto text = co_await anthropic_turn::run(
+        std::move(call), _anthropic, https::shared_driver(),
+        anthropic_turn::turn_facts{.deadline_ = deadline, .call_id_ = digest(context.activity_id_).substr(0, 12)}, record);
+    co_await async::resume_on(pool());
+    {
+      auto const lock  = std::scoped_lock{progress->mutex_};
+      progress->ended_ = true;
+      if (progress->written_ && progress->store_) {
+        auto const key = centurion::store::turn_progress_key{.run_id_        = progress->row_.run_id_,
+                                                             .caller_run_id_ = progress->row_.caller_run_id_,
+                                                             .activity_id_   = progress->row_.activity_id_,
+                                                             .attempt_id_    = progress->row_.attempt_id_};
+        if (!centurion::store::end_turn_progress(*progress->store_, key)) {
+          turn_log.warn("turn progress not removed", {{"run_id", progress->row_.run_id_}});
+        }
+      }
+    }
+    auto value    = json::document::parse(text);
+    auto recorded = json::document::parse(text);
+    if (!value || !recorded) {
+      co_return refuse("turn_result_refused", "the turn result could not be encoded");
+    }
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }
 
   [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
@@ -95,6 +177,9 @@ public:
                                        : std::expected<turn::input, std::string>{std::unexpected("the input is not valid JSON")};
     if (!call_input) {
       co_return refuse("turn_input_refused", call_input.error());
+    }
+    if (call_input->vendor_ == "anthropic") {
+      co_return co_await call_anthropic(context, *call_input);
     }
     auto const codex = call_input->vendor_ == "codex";
 
@@ -169,8 +254,9 @@ public:
 } // namespace
 
 /// @cond implementation
-auto make(agent_run::options settings, store_capability::options store) -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<turn_capability>(std::move(settings), std::move(store));
+auto make(agent_run::options settings, store_capability::options store, anthropic_turn::settings anthropic)
+    -> std::shared_ptr<engine::capability::capability> {
+  return std::make_shared<turn_capability>(std::move(settings), std::move(store), std::move(anthropic));
 }
 /// @endcond
 

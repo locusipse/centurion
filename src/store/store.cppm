@@ -557,6 +557,41 @@ export [[nodiscard]] auto finish_codex_call(database& target, codex_call_key con
 /// @return The sum, or `invalid_input` or `storage`.
 export [[nodiscard]] auto codex_tokens(database& source, std::string_view run_id) -> std::expected<std::uint64_t, error>;
 
+/// The identity of a running turn: its root run, calling run, activity and attempt, the same four ids as a Codex call's.
+export using turn_progress_key = codex_call_key;
+
+/// One running model turn of the anthropic vendor (ADR-0116 section 10), as its progress row shows it.
+export struct turn_progress_row {
+  std::string   run_id_;             ///< The root run of the tree.
+  std::string   caller_run_id_;      ///< The run that made the turn.
+  std::string   activity_id_;        ///< The calling activity.
+  std::string   attempt_id_;         ///< The attempt.
+  std::string   model_;              ///< The model asked for.
+  std::uint64_t output_tokens_{};    ///< Output tokens so far, an estimate until final.
+  std::string   block_type_;         ///< The block being written: text, thinking, redacted_thinking, tool_use, or empty.
+  std::int64_t  started_at_ms_{};    ///< When the row was first written, in Unix milliseconds.
+  std::int64_t  last_event_at_ms_{}; ///< When the last event arrived, in Unix milliseconds.
+};
+
+/// Writes a turn's progress row, creating it on the first write and keeping its start time after.
+/// @param target A connection from `open_writer`.
+/// @param row The row; `started_at_ms_` is ignored once the row exists.
+/// @return Success, or `invalid_input` or `storage`.
+export [[nodiscard]] auto put_turn_progress(database& target, turn_progress_row const& row) -> std::expected<void, error>;
+
+/// Deletes a turn's progress row when the turn ends; a row that is not there is no error.
+/// @param target A connection from `open_writer`.
+/// @param key The turn: its root run, calling run, activity and attempt.
+/// @return Success, or `invalid_input` or `storage`.
+export [[nodiscard]] auto end_turn_progress(database& target, turn_progress_key const& key) -> std::expected<void, error>;
+
+/// The progress rows of a root run's running turns, oldest first. A store without the table has none.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The rows, or `invalid_input` or `storage`.
+export [[nodiscard]] auto turn_progress(database& source, std::string_view run_id)
+    -> std::expected<std::vector<turn_progress_row>, error>;
+
 /// The most bytes of a pull request's title.
 export inline constexpr std::size_t max_pull_request_title_bytes = 200;
 /// The most bytes of a pull request's body.
