@@ -374,6 +374,8 @@ TEST_CASE("a Codex turn runs read-only in an empty directory, and one that ran a
     auto const calls = f.calls();
     REQUIRE(calls.size() == 1);
     CHECK(value_after(calls.front(), "--sandbox") == "read-only");
+    // The call's directory is not a repository, and Codex refuses one without this flag.
+    CHECK(has(calls.front(), "arg=--skip-git-repo-check"));
     CHECK(has(calls.front(), "prompt-from=stdin"));
     CHECK(std::ranges::none_of(calls.front(), [](std::string const& line) { return line.contains("<message role="); }));
     CHECK(value_after(calls.front(), "--") == "-");

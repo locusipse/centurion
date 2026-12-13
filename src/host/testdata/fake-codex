@@ -75,6 +75,18 @@ if [ -n "$FAKE_CODEX_LOG" ]; then
     fi
     printf 'prompt-from=%s\n' "$from"
   } >>"$FAKE_CODEX_LOG"
+
+# Like `codex exec`, it refuses to run outside a git repository unless told `--skip-git-repo-check` (seen live, proposal
+# 0023 check C7). An agent call runs in a worktree; a model turn runs in an empty directory and must pass the flag.
+case " $* " in
+*" --skip-git-repo-check "*) ;;
+*)
+  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    printf 'Not inside a trusted directory and --skip-git-repo-check was not specified.\n' >&2
+    exit 1
+  fi
+  ;;
+esac
 fi
 
 thread='{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}'
