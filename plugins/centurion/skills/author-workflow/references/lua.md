@@ -827,7 +827,7 @@ local result = wf.tool_loop({
   `low`, `medium`, `high`, `xhigh` or `max`; `max_budget_usd` is optional
   and at most the grant's, and the turn stops at it with the outcome
   `budget_exceeded`. A thinking block comes back as
-  `{type="opaque", vendor="anthropic", value}` in the assistant's content:
+  `{type="opaque", vendor="anthropic", block}`, the API's block as it came, in the assistant's content:
   keep it where it is, unchanged, and the next turn sends it back. Tool call
   ids are the API's own. Its `model_calls` entry has `billing`
   `api_list_price` with `cost_usd` from Centurion's dated price table, or

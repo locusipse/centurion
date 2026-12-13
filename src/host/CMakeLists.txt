@@ -77,7 +77,8 @@ if(TARGET centurion_host_tests)
     CENTURION_OUTPUT_PUBLISHER="${PROJECT_SOURCE_DIR}/scripts/publish-attempt-output.py"
     CENTURION_FAKE_CLAUDE="${CMAKE_CURRENT_SOURCE_DIR}/testdata/fake-claude"
     CENTURION_FAKE_CODEX="${CMAKE_CURRENT_SOURCE_DIR}/testdata/fake-codex"
-    CENTURION_HOST_TEST_BUNDLES="${CMAKE_CURRENT_SOURCE_DIR}/testdata/bundles")
+    CENTURION_HOST_TEST_BUNDLES="${CMAKE_CURRENT_SOURCE_DIR}/testdata/bundles"
+    CENTURION_TLS_SERVER="${CMAKE_CURRENT_SOURCE_DIR}/testdata/tls-server.py")
   if(CENTURION_IMPULSOR_SESSION)
     target_compile_definitions(centurion_host_tests PRIVATE CENTURION_IMPULSOR_SESSION)
   endif()

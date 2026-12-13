@@ -1,7 +1,11 @@
 // The HTTPS module (ADR-0116 section 6) against a loopback server that plays a scripted response: the body reaches the
 // sink in chunks, a failed status keeps its body and headers, a stall, a deadline, an aborting sink, a refused URL, a
-// closed port, and a coroutine that awaits a transfer and is cancelled through its stop token. No network is used.
+// closed port, a self-signed TLS server trusted only through a CA bundle, and a coroutine that awaits a transfer and is
+// cancelled through its stop token. No network is used.
 #include <catch2/catch_test_macros.hpp>
+
+#include <stdio.h>
+#include <stdlib.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -259,4 +263,47 @@ TEST_CASE("https: the stop token of an awaiting coroutine cancels its transfer",
   REQUIRE(out.failure_);
   CHECK(*out.failure_ == https::failure::cancelled);
   CHECK(std::chrono::steady_clock::now() - began < 3s);
+}
+
+TEST_CASE("https: a self-signed server fails verification unless its certificate is the CA bundle", "[https][tls]") {
+  if (std::system("command -v openssl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1") != 0) {
+    SKIP("openssl and python3 make the test's server");
+  }
+  auto pattern = (std::filesystem::temp_directory_path() / "centurion-tls-XXXXXX").string();
+  REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+  auto const dir  = std::filesystem::path{pattern};
+  auto const cert = (dir / "cert.pem").string();
+  auto const key  = (dir / "key.pem").string();
+  REQUIRE(std::system(std::format("openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 "
+                                  "-subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout '{}' -out '{}' "
+                                  ">/dev/null 2>&1",
+                                  key, cert)
+                          .c_str()) == 0);
+  // One POST is answered: the first transfer's handshake is refused by the client and never becomes a request.
+  auto* server = ::popen(std::format("python3 '{}' '{}' '{}' 1", CENTURION_TLS_SERVER, cert, key).c_str(), "r");
+  REQUIRE(server != nullptr);
+  auto line = std::array<char, 32>{};
+  REQUIRE(std::fgets(line.data(), line.size(), server) != nullptr);
+  auto const url = std::format("https://127.0.0.1:{}/v1/messages", std::stoi(line.data()));
+
+  auto untrusted                 = call_to(url);
+  untrusted.allow_loopback_http_ = false;
+  auto refused                   = run(untrusted, [](std::string_view) { return true; });
+  REQUIRE(refused.failure_);
+  CHECK(refused.status_ == 0);
+
+  auto trusted                 = call_to(url);
+  trusted.allow_loopback_http_ = false;
+  trusted.ca_bundle_           = cert;
+  auto seen                    = std::string{};
+  auto ok                      = run(trusted, [&](std::string_view chunk) {
+    seen += chunk;
+    return true;
+  });
+  CHECK_FALSE(ok.failure_);
+  CHECK(ok.status_ == 200);
+  CHECK(seen == "event: ping\ndata: {}\n\n");
+
+  CHECK(::pclose(server) == 0);
+  std::filesystem::remove_all(dir);
 }

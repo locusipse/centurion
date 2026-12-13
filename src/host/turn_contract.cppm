@@ -106,7 +106,8 @@ export [[nodiscard]] auto validate_limits(std::string_view text) -> std::expecte
 export [[nodiscard]] auto validate_input(std::string_view text, limits const& granted) -> std::expected<input, std::string>;
 
 /// Renders messages into the transcript: each message as a `<message role="…">` element, a `text` block as its text,
-/// every other block as one line of canonical JSON in a `<block type="…">` element.
+/// every other block as one line of canonical JSON in a `<block type="…">` element. An `opaque` block (an anthropic
+/// thinking block, ADR-0116 section 4) is left out: it never reaches a CLI vendor.
 /// @param messages_json The validated messages array.
 /// @return The transcript, or nothing when the messages are not an array of messages.
 export [[nodiscard]] auto render_transcript(std::string_view messages_json) -> std::optional<std::string>;

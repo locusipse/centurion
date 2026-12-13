@@ -477,3 +477,17 @@ TEST_CASE("an anthropic turn's budget is optional and within the grant's; opaque
     CHECK_FALSE(ask("anthropic", "", bad));
   }
 }
+
+TEST_CASE("an opaque block reaches no CLI vendor's transcript", "[turn][anthropic]") {
+  auto const messages =
+      R"([{"role":"user","content":[{"type":"text","text":"Hi"}]},)"
+      R"({"role":"assistant","content":[{"type":"opaque","vendor":"anthropic","block":{"type":"thinking","thinking":"secret","signature":"c2ln"}},{"type":"text","text":"Hello"}]},)"
+      R"({"role":"user","content":[{"type":"text","text":"And?"}]}])";
+  auto const transcript = turn::render_transcript(messages);
+  REQUIRE(transcript);
+  CHECK(transcript->contains("Hello"));
+  CHECK(transcript->contains("And?"));
+  CHECK_FALSE(transcript->contains("opaque"));
+  CHECK_FALSE(transcript->contains("c2ln"));
+  CHECK_FALSE(transcript->contains("secret"));
+}

@@ -349,6 +349,16 @@ TEST_CASE("anthropic: a tool call keeps the API's id; a bad input is invalid_out
   CHECK(field(result, "/stop_reason") == "tool_use");
   CHECK(field(result, "/content") == R"([{"type":"tool_use","id":"toolu_01A","name":"lookup","input":{"word":"cat"}}])");
 
+  // Two tool calls in one turn: both kept, in order, each with its own id and checked input.
+  auto       two  = fake_api{{stream(join({{start(10)},
+                                           tool_block(0, "toolu_02A", R"({"word":"cat"})"),
+                                           tool_block(1, "toolu_02B", R"({"word":"dog"})"),
+                                           {stop("tool_use", 9), message_stop}}))}};
+  auto const both = run_turn(turn_input(std::format(R"(,"tools":[{}])", lookup_tool)), settings_for(two));
+  CHECK(field(both, "/outcome") == "completed");
+  CHECK(field(both, "/content") == R"([{"type":"tool_use","id":"toolu_02A","name":"lookup","input":{"word":"cat"}},)"
+                                   R"({"type":"tool_use","id":"toolu_02B","name":"lookup","input":{"word":"dog"}}])");
+
   auto bad = fake_api{
       {stream(join({{start(10)}, tool_block(0, "toolu_01B", R"({"term":"cat"})"), {stop("tool_use", 5), message_stop}}))}};
   auto const broken = run_turn(turn_input(std::format(R"(,"tools":[{}])", lookup_tool)), settings_for(bad));
