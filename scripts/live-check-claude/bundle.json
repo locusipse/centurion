@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "name": "live-check-claude",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {
+      "label": "string"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "grants": [
+    {
+      "capability": "agent.run",
+      "limits": {
+        "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH",
+        "vendors": ["claude"],
+        "models": { "claude": ["sonnet"] },
+        "efforts": { "claude": ["low"] },
+        "tools": ["Read", "Grep", "Glob", "Edit", "Write"],
+        "max_budget_usd": 0.5,
+        "max_deadline_ms": 600000,
+        "commands": { "claude": { "prefixes": [["make", "test"], ["make", "probe"]], "max_command_ms": 120000 } }
+      }
+    }
+  ]
+}

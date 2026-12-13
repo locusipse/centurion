@@ -4,7 +4,7 @@ PRESET ?= debug
 BUILD_DIR := build/$(PRESET)
 
 .DEFAULT_GOAL := help
-.PHONY: codex-login help configure build test test-all fmt fmt-check cpp-lint doc-lint sql-lint clean
+.PHONY: codex-login help configure build test test-all fmt fmt-check cpp-lint doc-lint sql-lint live-check-claude clean
 
 help:
 	@printf '%s\n' \
@@ -19,6 +19,7 @@ help:
 	  '  doc-lint   Doxygen documentation lint (gate)' \
 	  '  sql-lint   SQLFluff (sqlite dialect) over migrations/ (gate)' \
 	  '  codex-login  Sign in to Codex in the running Colours guest' \
+	  '  live-check-claude OUT=<dir>  After a Claude Code upgrade: calls the model, owner go-ahead only' \
 	  '  clean      Remove the preset build directory'
 
 $(BUILD_DIR)/build.ninja:
@@ -59,6 +60,11 @@ doc-lint:
 	doxygen Doxyfile.lint
 
 SQLFLUFF ?= sqlfluff
+
+# Calls the model: only on the owner's go-ahead, after a Claude Code upgrade (proposal 0020). OUT is outside the checkout.
+live-check-claude: build
+	@test -n "$(OUT)" || { echo "usage: make live-check-claude OUT=<dir outside the checkout>"; exit 2; }
+	scripts/live-check-claude/run.sh "$(OUT)"
 
 sql-lint:
 	$(SQLFLUFF) lint migrations

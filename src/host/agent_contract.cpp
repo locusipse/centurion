@@ -848,6 +848,31 @@ auto validate_input(std::string_view input_json, limits const& granted) -> std::
   return input_v1(root, granted);
 }
 
+auto missing_claude_flags(std::string_view help) -> std::vector<std::string_view> {
+  auto missing = std::vector<std::string_view>{};
+  for (auto const flag : claude_runner_flags) {
+    // A flag is listed when it is followed by a space, a comma, `=` or the end of a line, so `--tools` does not match
+    // `--toolsets`.
+    auto listed = false;
+    for (auto at = help.find(flag); at != std::string_view::npos && !listed; at = help.find(flag, at + 1)) {
+      auto const end = at + flag.size();
+      listed         = end == help.size() || help[end] == ' ' || help[end] == ',' || help[end] == '=' || help[end] == '\n';
+    }
+    if (!listed) {
+      missing.push_back(flag);
+    }
+  }
+  return missing;
+}
+
+auto claude_version_live_checked(std::string_view version) -> bool {
+  while (!version.empty() && (version.back() == '\n' || version.back() == ' ')) {
+    version.remove_suffix(1);
+  }
+  auto const end = version.find(' ');
+  return version.substr(0, end) == claude_live_checked_version;
+}
+
 auto claude_commands_note(std::vector<std::vector<std::string>> const& prefixes) -> std::string {
   auto names = std::string{};
   for (auto const& prefix : prefixes) {
