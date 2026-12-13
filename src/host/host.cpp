@@ -17,6 +17,7 @@ import centurion.host.spec_annotations;
 import centurion.host.spec_capability;
 import centurion.host.workspace_capability;
 import centurion.host.workspace_changes;
+import centurion.host.workspace_read;
 import centurion.store;
 
 namespace centurion::host {
@@ -61,6 +62,9 @@ constexpr auto store_document_source = std::string_view{R"lua(return capability.
 
 // The store-read activity's code: one call of the read-only capability. A read repeats safely, so it keeps the default.
 constexpr auto store_read_source = std::string_view{R"lua(return capability.call("store.read", input))lua"};
+
+// `centurion.read_file@1` (ADR-0111 section 2): the read is safe to repeat, so the capability's default rule stands.
+constexpr auto read_file_source = std::string_view{R"lua(return capability.call("workspace.read", input))lua"};
 
 } // namespace
 
@@ -187,6 +191,26 @@ auto add_store_document_activity(engine::extension::registry& registry) -> std::
   return registry.authorize(descriptor.qualified_name(), {std::string{spec_annotations::capability_name}});
 }
 
+auto add_read_file_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
+  auto const descriptor =
+      engine::extension::activity_descriptor{.namespace_               = "centurion",
+                                             .name_                    = "read_file",
+                                             .contract_version_        = 1,
+                                             .input_schema_digest_     = workspace_read::input_schema_sha256(),
+                                             .result_schema_digest_    = workspace_read::result_schema_sha256(),
+                                             .result_nullable_         = false,
+                                             .effect_                  = engine::store::activity_effect::idempotent,
+                                             .required_capabilities_   = {std::string{workspace_read::capability_name}},
+                                             .max_concurrent_attempts_ = 4};
+  if (auto registered = registry.register_lua_activity(
+          descriptor,
+          engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{read_file_source}});
+      !registered) {
+    return registered;
+  }
+  return registry.authorize(descriptor.qualified_name(), {std::string{workspace_read::capability_name}});
+}
+
 auto worktree_resolver(agent_run::options agent) -> std::function<std::optional<std::filesystem::path>(std::string_view)> {
   return [agent = std::move(agent)](std::string_view root_run_id) { return agent_run::worktree_path(root_run_id, agent); };
 }
@@ -227,7 +251,7 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
                                        .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)}},
       .capabilities_ = {agent_capability::make(agent, store), workspace_capability::make(agent, store),
                         spec_capability::make(agent, store), store_capability::make(store),
-                        store_read_capability::make(std::move(store))},
+                        store_read_capability::make(std::move(store)), workspace_read::make()},
       .grant_policy_ = [](std::string_view,
                           std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
         for (auto const& grant : grants) {
@@ -250,6 +274,15 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
             }
             if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
               return std::unexpected("workspace.changes limits refused: " + on_disk.error());
+            }
+          }
+          if (grant.capability_ == workspace_read::capability_name) {
+            auto const limits = workspace_read::validate_limits(grant.limits_json_);
+            if (!limits) {
+              return std::unexpected("workspace.read limits refused: " + limits.error());
+            }
+            if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
+              return std::unexpected("workspace.read limits refused: " + on_disk.error());
             }
           }
           if (grant.capability_ == store_capability::capability_name) {

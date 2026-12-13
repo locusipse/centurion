@@ -71,6 +71,14 @@ export [[nodiscard]] auto add_store_read_activity(engine::extension::registry& r
 export [[nodiscard]] auto add_store_document_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
+/// Registers and authorizes the read activity `centurion.read_file@1` (ADR-0111 section 2): a Lua activity over the
+/// `workspace.read` capability, which a runtime opened with `runtime_options` serves. It reads one regular file of the
+/// granted repository, never following a symbolic link, and writes nothing.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_read_file_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
 /// The resolver of a root run's worktree, for `process.exec`'s root-run grant (ADR-0091 section 1): the directory
 /// `agent.run` makes or reuses for that root run, from the same settings. It names a path and checks nothing; the
 /// capability checks the path on every call. Pass it to `centurion::process::install` for every runtime that evaluates
