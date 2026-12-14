@@ -866,7 +866,8 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::timed_out;
     return out;
   }
-  auto const limit   = codex ? agent_contract::max_stream_bytes : agent_contract::max_stdout_bytes;
+  // Both vendors stream (ADR-0123 section 3): Codex with `--json`, Claude with `stream-json`, as every version 2 call.
+  auto const limit   = agent_contract::max_stream_bytes;
   auto const started = std::chrono::steady_clock::now();
   auto const ended   = supervisor::run({.executable_   = *program,
                                         .argv_         = std::move(argv),
@@ -900,7 +901,7 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::invalid_stdout;
   } else {
     out.result_ = codex ? agent_contract::parse_codex(bytes, call.schema_.has_value(), ended->exit_status_)
-                        : agent_contract::parse(bytes, call.schema_.has_value(), ended->exit_status_);
+                        : agent_contract::parse_claude_stream(bytes, call.schema_.has_value(), ended->exit_status_, false);
   }
   out.result_.exit_code_ = ended->exit_status_;
   // stderr is the CLI's diagnostics, kept as evidence beside the call's other files, bounded and encoded by the
