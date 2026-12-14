@@ -23,6 +23,8 @@ export struct measurements {
   std::optional<std::uint64_t> cache_write_tokens_{}; ///< Claude input tokens written to cache.
   std::optional<double>        cost_usd_{};           ///< Total cost reported by the vendor in US dollars.
 
+  /// Whether two are the same in every member.
+  /// @return True when they are.
   friend auto operator==(measurements const&, measurements const&) -> bool = default;
 };
 
@@ -65,6 +67,8 @@ export struct claude_tool_fields {
   std::optional<std::string> pattern_{};       ///< `pattern`, of Grep and Glob.
   std::optional<std::string> path_{};          ///< `path`, the directory Grep or Glob searched.
 
+  /// Whether two are the same in every member.
+  /// @return True when they are.
   friend auto operator==(claude_tool_fields const&, claude_tool_fields const&) -> bool = default;
 };
 
@@ -116,6 +120,8 @@ export struct live_tool {
   std::optional<std::string> program_; ///< A command's first word, for its target; never the rest of the command.
   std::string                status_;  ///< `asked` until answered, then `ran`, `failed` or `denied`.
 
+  /// Whether two are the same in every member.
+  /// @return True when they are.
   friend auto operator==(live_tool const&, live_tool const&) -> bool = default;
 };
 
@@ -132,6 +138,8 @@ export struct live_progress {
   /// The last `max_live_text_bytes` of a Claude reply still being written (`--include-partial-messages`), raw JSON.
   std::string reply_partial_;
 
+  /// Whether two are the same in every member.
+  /// @return True when they are.
   friend auto operator==(live_progress const&, live_progress const&) -> bool = default;
 };
 
@@ -164,10 +172,17 @@ export class claude_reader {
 public:
   /// Starts a stream.
   claude_reader();
+  /// Ends the reader.
   ~claude_reader();
+  /// Takes another reader's stream.
   claude_reader(claude_reader&&) noexcept;
+  /// Takes another reader's stream.
+  /// @return This reader.
   auto operator=(claude_reader&&) noexcept -> claude_reader&;
-  claude_reader(claude_reader const&)                    = delete;
+  /// Not copyable: a stream is read once.
+  claude_reader(claude_reader const&) = delete;
+  /// Not copyable: a stream is read once.
+  /// @return Never.
   auto operator=(claude_reader const&) -> claude_reader& = delete;
 
   /// Reads one line.
@@ -190,10 +205,17 @@ export class codex_reader {
 public:
   /// Starts a stream.
   codex_reader();
+  /// Ends the reader.
   ~codex_reader();
+  /// Takes another reader's stream.
   codex_reader(codex_reader&&) noexcept;
+  /// Takes another reader's stream.
+  /// @return This reader.
   auto operator=(codex_reader&&) noexcept -> codex_reader&;
-  codex_reader(codex_reader const&)                    = delete;
+  /// Not copyable: a stream is read once.
+  codex_reader(codex_reader const&) = delete;
+  /// Not copyable: a stream is read once.
+  /// @return Never.
   auto operator=(codex_reader const&) -> codex_reader& = delete;
 
   /// Reads one line.
