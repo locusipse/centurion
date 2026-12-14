@@ -552,6 +552,28 @@ TEST_CASE("The outcome follows the contract's precedence", "[host][agent_contrac
   CHECK_FALSE(structured(65'529).structured_);
 }
 
+TEST_CASE("A permission denial keeps its tool's target, cut at 512 bytes, and never its content", "[host][agent_contract]") {
+  auto const long_path = "/" + std::string(600, 'p');
+  auto const denials   = std::format(
+      R"([{{"tool_name":"Write","tool_input":{{"file_path":"/tmp/x.txt","content":"FILE-CONTENT"}}}},)"
+        R"({{"tool_name":"Grep","tool_input":{{"pattern":"TODO","path":"src"}}}},)"
+        R"({{"tool_name":"Glob","tool_input":{{"pattern":"**/*.md"}}}},)"
+        R"({{"tool_name":"Edit","tool_input":{{"file_path":"{}","old_string":"OLD-TEXT","new_string":"NEW-TEXT"}}}},)"
+        R"({{"tool_name":"WebFetch","tool_input":{{"url":"https://example.com","prompt":"PROMPT-TEXT"}}}}])",
+      long_path);
+  auto const parsed = contract::parse(envelope("success", false, denials, R"("result":"x")"), false, 0);
+  CHECK(parsed.outcome_ == outcome::blocked);
+  auto const text = *contract::to_json(parsed);
+  CHECK(text.find(R"({"tool_name":"Write","target":"/tmp/x.txt"})") != std::string::npos);
+  CHECK(text.find(R"({"tool_name":"Grep","target":"TODO in src"})") != std::string::npos);
+  CHECK(text.find(R"({"tool_name":"Glob","target":"**/*.md"})") != std::string::npos);
+  CHECK(text.find(std::format(R"({{"tool_name":"Edit","target":"{}"}})", long_path.substr(0, 512))) != std::string::npos);
+  CHECK(text.find(R"({"tool_name":"WebFetch"})") != std::string::npos);
+  for (auto const* content : {"FILE-CONTENT", "OLD-TEXT", "NEW-TEXT", "PROMPT-TEXT", "example.com"}) {
+    CHECK(text.find(content) == std::string::npos);
+  }
+}
+
 TEST_CASE("Permission denials are bounded names", "[host][agent_contract]") {
   auto denials = std::string{"["};
   for (auto i = 0; i < 40; ++i) {
