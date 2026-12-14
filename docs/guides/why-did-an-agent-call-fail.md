@@ -57,8 +57,13 @@ Loki lead to the same call.
 ## 4. The effect row
 
 ```sh
-centurion run effects <run id> --activity <activity id> | jq '.[] | select(.capability == "agent.run") | .output'
+centurion run effects <run id> --activity <activity id> --json | jq '.[] | select(.capability == "agent.run") | .output'
 ```
+
+The run is the call's own run, often a child of the root: take its id from
+the span's `run_id` or from the run page, since `centurion run list` lists
+root runs only. Without `--json` the command prints text that `jq` cannot
+read.
 
 The result names what the logs only count:
 
