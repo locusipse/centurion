@@ -66,8 +66,9 @@ live-check-claude: build
 	@test -n "$(OUT)" || { echo "usage: make live-check-claude OUT=<dir outside the checkout>"; exit 2; }
 	scripts/live-check-claude/run.sh "$(OUT)"
 
+# Runs inside migrations/, beside its .sqlfluff: SQLFluff takes the templater only from the current directory's config.
 sql-lint:
-	$(SQLFLUFF) lint migrations
+	cd migrations && $(SQLFLUFF) lint .
 
 clean:
 	rm -rf $(BUILD_DIR)
