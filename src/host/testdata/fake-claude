@@ -13,6 +13,8 @@
 #   stream-build        it writes BUILT.txt in the working directory, runs `make test` (exit 0) and answers "built"
 #   stream-schema       one `make test`, then a structured answer {"colour":"teal","tags":[],"nested":{}}
 #   stream-denied-edit  Edit is denied, with a Bash denial beside it
+#   stream-tools        without commands: Read a.txt (ran), Grep TODO in src (an error), Write /tmp/x.txt with content
+#                       TOOL-CONTENT (denied); the answer is text
 #   stream-many         70 `make test` runs
 #   stream-no-result    no result line
 #   stream-two-results  two result lines
@@ -61,6 +63,22 @@ if [ -n "$FAKE_CLAUDE_LOG" ]; then
     printf 'prompt-from=%s\n' "$from"
   } >>"$FAKE_CLAUDE_LOG"
 fi
+
+# Asked for `stream-json` by a scenario that answers with one result line (every version 2 Claude call reads the stream,
+# ADR-0120): the answer is that line after a `system` init line, as Claude's stream ends with its result.
+case " $* " in
+*" stream-json "*)
+  if [ -z "$FAKE_CLAUDE_STREAM_WRAPPED" ] && [ "${last#*stream-}" = "$last" ]; then
+    printf '{"type":"system","subtype":"init","session_id":"6f1b2c3d-0000-4000-8000-000000000001","tools":["Read"],"model":"claude-haiku-5-5"}\n'
+    if [ "$from" = stdin ]; then
+      printf '%s' "$last" | FAKE_CLAUDE_STREAM_WRAPPED=1 FAKE_CLAUDE_LOG= "$0" "$@"
+    else
+      FAKE_CLAUDE_STREAM_WRAPPED=1 FAKE_CLAUDE_LOG= "$0" "$@"
+    fi
+    exit $?
+  fi
+  ;;
+esac
 
 common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"duration_ms":1015,"total_cost_usd":0.0055,"usage":{"input_tokens":3,"cache_creation_input_tokens":19187,"cache_read_input_tokens":11990,"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":3}},"credential_expires_at":"2026-12-13T21:47:19.876Z"'
 
@@ -360,6 +378,17 @@ case "$last" in
   stream_init
   stream_bash toolu_1 "make test" false "all passed"
   stream_result '[]' '"result":"raw result text","structured_output":{"colour":"teal","tags":[],"nested":{}}'
+  exit 0
+  ;;
+*stream-tools*)
+  stream_init
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_r","name":"Read","input":{"file_path":"a.txt"}}]}}\n'
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_r","content":"a","is_error":false}]}}\n'
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_g","name":"Grep","input":{"pattern":"TODO","path":"src"}}]}}\n'
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_g","content":"no such path","is_error":true}]}}\n'
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"/tmp/x.txt","content":"TOOL-CONTENT"}}]}}\n'
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_w","content":"Claude requested permissions to write to /tmp/x.txt, but you have not granted it yet.","is_error":true}]}}\n'
+  stream_result '[{"tool_name":"Write","tool_use_id":"toolu_w","tool_input":{"file_path":"/tmp/x.txt","content":"TOOL-CONTENT"}}]' '"result":"could not write"'
   exit 0
   ;;
 *stream-denied-edit*)
