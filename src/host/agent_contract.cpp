@@ -21,7 +21,7 @@ constexpr auto limits_schema =
 constexpr auto input_schema_v2 =
     R"({"type":"object","required":["vendor","prompt","model","effort","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex"]},"prompt":{"type":"string","minLength":1,"maxLength":65536},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"schema":{"type":"object"},"system":{"type":"string","minLength":1,"maxLength":16384},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"boolean"}}})";
 constexpr auto result_schema_v2 =
-    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
+    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"},"target":{"type":"string","maxLength":512}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
 constexpr auto limits_schema_v2 =
     R"({"type":"object","required":["repository","vendors","models","efforts","tools","max_deadline_ms"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096},"vendors":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"enum":["claude","codex"]}},"models":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"codex":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}}}},"efforts":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}},"codex":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}}}},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"object","required":["prefixes"],"additionalProperties":false,"properties":{"prefixes":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","pattern":"^[A-Za-z0-9._/=:@+-]{1,128}$"}}},"max_command_ms":{"type":"integer","minimum":1000,"maximum":1500000}}},"codex":{"type":"object","required":["any_in_sandbox"],"additionalProperties":false,"properties":{"any_in_sandbox":{"const":true}}}}},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1,"maximum":1000000000}}}}})";
 
@@ -1157,6 +1157,43 @@ namespace {
   });
 }
 
+// @p text cut to at most max_target_bytes on a character boundary.
+[[nodiscard]] auto bounded_target(std::string text) -> std::string {
+  if (text.size() > max_target_bytes) {
+    auto cut = max_target_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U) {
+      --cut;
+    }
+    text.resize(cut);
+  }
+  return text;
+}
+
+// What a refused tool use was aimed at (ADR-0119): a file tool's path, or Grep's and Glob's pattern and the path it searched.
+// Only those fields are read: a file's content, an edit's text and every other input stay out.
+[[nodiscard]] auto denial_target(std::string_view tool, json::value entry) -> std::optional<std::string> {
+  auto const input = entry.at_key("tool_input");
+  if (!input || input->type() != json::value_type::object) {
+    return std::nullopt;
+  }
+  auto const text = [&](std::string_view key) -> std::optional<std::string_view> {
+    auto const value = member<std::string_view>(*input, key);
+    return value && !value->empty() && value->find('\0') == std::string_view::npos && utf8_valid(*value) ? value : std::nullopt;
+  };
+  auto target = std::optional<std::string_view>{};
+  if (tool == "Read" || tool == "Write" || tool == "Edit" || tool == "MultiEdit") {
+    target = text("file_path");
+  } else if (tool == "NotebookEdit") {
+    target = text("notebook_path");
+  } else if (tool == "Grep" || tool == "Glob") {
+    if (auto const pattern = text("pattern")) {
+      auto const path = text("path");
+      return bounded_target(path ? std::string{*pattern} + " in " + std::string{*path} : std::string{*pattern});
+    }
+  }
+  return target ? std::optional<std::string>{bounded_target(std::string{*target})} : std::nullopt;
+}
+
 // Copies only bounded, validated numbers and identifiers. Nothing else of the vendor's envelope is kept.
 auto read_metadata(json::value root, result& out) -> void {
   if (auto const session = member<std::string_view>(root, "session_id"); session && session_valid(*session)) {
@@ -1221,7 +1258,9 @@ auto read_result(json::value root, bool had_schema, bool bash_commands, result& 
     if (bash_commands && tool == "Bash") {
       continue;
     }
-    out.permission_denials_.emplace_back(tool && tool_name_valid(*tool) ? std::string{*tool} : "unknown");
+    auto const name = tool && tool_name_valid(*tool) ? std::string{*tool} : std::string{"unknown"};
+    out.permission_denials_.push_back(
+        permission_denial{.tool_ = name, .target_ = name == "unknown" ? std::nullopt : denial_target(name, entry)});
   }
   auto blocking = false;
   for (auto const entry : *denials) {
@@ -1465,8 +1504,12 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
       w.key("cost_usd").value(*value.cost_usd_);
     }
     w.key("permission_denials").begin_array();
-    for (auto const& tool : value.permission_denials_) {
-      w.begin_object().key("tool_name").value(tool).end_object();
+    for (auto const& denial : value.permission_denials_) {
+      w.begin_object().key("tool_name").value(denial.tool_);
+      if (denial.target_ && value.contract_ == 2) { // version 1's result has no target (ADR-0119)
+        w.key("target").value(*denial.target_);
+      }
+      w.end_object();
     }
     w.end_array();
     if (value.exit_code_) {

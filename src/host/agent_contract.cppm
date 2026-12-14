@@ -357,6 +357,18 @@ export struct workspace_info {
   std::string base_commit_; ///< The 40-hex commit it was cut from.
 };
 
+/// The bytes a denial's target keeps, cut on a character boundary (ADR-0119).
+export inline constexpr std::size_t max_target_bytes = 512;
+
+/// One tool use the call's permissions refused (ADR-0119): the tool, and what it was aimed at when the tool names one: a file
+/// tool's path, or Grep's and Glob's pattern and path. Never a file's content or any other input.
+export struct permission_denial {
+  std::string                tool_;     ///< The tool's name, or `unknown`.
+  std::optional<std::string> target_{}; ///< Its path or pattern, at most 512 bytes.
+  /// @return Whether the tool and the target are equal.
+  auto operator==(permission_denial const&) const -> bool = default;
+};
+
 /// One command an agent ran, as its vendor reported it (ADR-0107 section 6).
 export struct command_record {
   std::string        command_;     ///< The command text, at most 512 bytes.
@@ -378,25 +390,25 @@ export struct recording_info {
 
 /// The activity's result. `parse` fills the vendor part; the runner fills the rest.
 export struct result {
-  outcome                       outcome_{outcome::invalid_stdout}; ///< How the call ended.
-  std::optional<workspace_info> workspace_{};                      ///< Absent only on an early launch_failure.
-  std::optional<std::string>    answer_{};                         ///< The text answer, when completed without a schema.
-  std::optional<std::string>    structured_{};                     ///< The minified object, when completed with a schema.
-  std::optional<std::string>    model_{};                          ///< The model the vendor reports using.
-  std::optional<std::string>    session_id_{};                     ///< The vendor's session id.
-  std::optional<std::uint64_t>  num_turns_{};                      ///< Turns the vendor took.
-  std::optional<std::uint64_t>  duration_ms_{};                    ///< The vendor's duration.
-  std::optional<usage_counts>   usage_{};                          ///< Token counts.
-  std::optional<double>         cost_usd_{};                       ///< The vendor's cost in US dollars.
-  std::vector<std::string>      permission_denials_{};             ///< Tool names, at most 32.
-  std::optional<int>            exit_code_{};                      ///< The vendor's exit status.
-  std::optional<launch_reason>  reason_{};                         ///< Why a launch_failure never started.
-  std::optional<recording_info> recording_{};                      ///< The evidence cast.
-  std::uint32_t                 contract_{1};                      ///< The contract version the call used.
-  std::string                   vendor_{"claude"};                 ///< The vendor; only "claude" in version 1.
-  std::vector<command_record>   commands_{};                       ///< Version 2: the commands, at most 64.
-  bool                          commands_truncated_{false};        ///< Version 2: more commands were reported.
-  std::optional<stream_info>    stream_{};                         ///< Version 2: the evidence stream.
+  outcome                        outcome_{outcome::invalid_stdout}; ///< How the call ended.
+  std::optional<workspace_info>  workspace_{};                      ///< Absent only on an early launch_failure.
+  std::optional<std::string>     answer_{};                         ///< The text answer, when completed without a schema.
+  std::optional<std::string>     structured_{};                     ///< The minified object, when completed with a schema.
+  std::optional<std::string>     model_{};                          ///< The model the vendor reports using.
+  std::optional<std::string>     session_id_{};                     ///< The vendor's session id.
+  std::optional<std::uint64_t>   num_turns_{};                      ///< Turns the vendor took.
+  std::optional<std::uint64_t>   duration_ms_{};                    ///< The vendor's duration.
+  std::optional<usage_counts>    usage_{};                          ///< Token counts.
+  std::optional<double>          cost_usd_{};                       ///< The vendor's cost in US dollars.
+  std::vector<permission_denial> permission_denials_{};             ///< Refused tool uses, at most 32.
+  std::optional<int>             exit_code_{};                      ///< The vendor's exit status.
+  std::optional<launch_reason>   reason_{};                         ///< Why a launch_failure never started.
+  std::optional<recording_info>  recording_{};                      ///< The evidence cast.
+  std::uint32_t                  contract_{1};                      ///< The contract version the call used.
+  std::string                    vendor_{"claude"};                 ///< The vendor; only "claude" in version 1.
+  std::vector<command_record>    commands_{};                       ///< Version 2: the commands, at most 64.
+  bool                           commands_truncated_{false};        ///< Version 2: more commands were reported.
+  std::optional<stream_info>     stream_{};                         ///< Version 2: the evidence stream.
 };
 
 /// Classifies one `claude -p --output-format json` stdout. The first applicable outcome in this order wins: stdout

@@ -205,7 +205,11 @@ non-`completed` outcome means, as the example does with `workflow.fail`.
   stays one.
 - **Also in the result:** `workspace.path` and `workspace.base_commit`,
   `model`, `session_id`, `num_turns`, `duration_ms`, `usage`, `cost_usd`,
-  `permission_denials`, and the evidence `recording` with its digest.
+  `permission_denials`, and the evidence `recording` with its digest. Each
+  entry of `permission_denials` is a refused tool use: `tool_name` and, for
+  version 2, `target` when the tool names one: a file tool's path, or
+  `Grep`'s and `Glob`'s pattern (and ` in <path>`), at most 512 bytes. A
+  file's content or any other input is never kept (ADR-0119).
 - **No retry policy.** Do not pass `retry`. A refusal
   (`agent_input_refused`, `agent_admission_refused`,
   `capability_not_granted`) is not retryable, and a retry after a failed

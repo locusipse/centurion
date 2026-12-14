@@ -13,6 +13,15 @@ namespace contract = centurion::host::agent_contract;
 namespace stdout_  = centurion::host::session_stdout;
 using contract::outcome;
 
+// The tool names of a call's refused tool uses.
+[[maybe_unused]] auto denied_tools(std::vector<contract::permission_denial> const& denials) -> std::vector<std::string> {
+  auto names = std::vector<std::string>{};
+  for (auto const& denial : denials) {
+    names.push_back(denial.tool_);
+  }
+  return names;
+}
+
 constexpr auto limits_text =
     R"({"repository":"/work/repo","vendors":["claude"],"models":{"claude":["haiku"]},"efforts":{"claude":["low"]},"tools":["Read","Grep","Glob","Edit"],"max_budget_usd":1,"max_deadline_ms":1200000,"commands":{"claude":{"prefixes":[["make","test"],["git","diff","--stat"]],"max_command_ms":600000}}})";
 
@@ -172,7 +181,7 @@ TEST_CASE("A denial of another tool still blocks the call", "[host][agent_contra
                R"([{"tool_name":"Edit","tool_use_id":"t9"},{"tool_name":"Bash","tool_use_id":"t8","tool_input":{"command":"ls"}}])")}),
       false, 0);
   CHECK(out.outcome_ == outcome::blocked);
-  CHECK(out.permission_denials_ == std::vector<std::string>{"Edit"});
+  CHECK(denied_tools(out.permission_denials_) == std::vector<std::string>{"Edit"});
   REQUIRE(out.commands_.size() == 1);
   CHECK(out.commands_[0].command_ == "ls");
   CHECK(out.commands_[0].status_ == "denied");

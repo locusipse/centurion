@@ -17,6 +17,15 @@ namespace runner   = centurion::host::agent_run;
 using contract::outcome;
 using namespace std::chrono_literals;
 
+// The tool names of a call's refused tool uses.
+[[maybe_unused]] auto denied_tools(std::vector<contract::permission_denial> const& denials) -> std::vector<std::string> {
+  auto names = std::vector<std::string>{};
+  for (auto const& denial : denials) {
+    names.push_back(denial.tool_);
+  }
+  return names;
+}
+
 auto shell(std::string const& command) -> int {
   return std::system(command.c_str());
 }
@@ -322,7 +331,7 @@ TEST_CASE("each end of a call maps to its outcome", "[host][agent]") {
     CHECK(result.recording_);
     CHECK_FALSE(result.reason_);
     if (entry.prompt == "denial") {
-      CHECK(result.permission_denials_ == std::vector<std::string>{"Bash"});
+      CHECK(denied_tools(result.permission_denials_) == std::vector<std::string>{"Bash"});
     }
     if (entry.expected == outcome::answer_limit) {
       CHECK_FALSE(result.answer_);

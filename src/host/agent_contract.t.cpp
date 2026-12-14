@@ -10,6 +10,15 @@ namespace {
 namespace contract = centurion::host::agent_contract;
 namespace json     = centurion::engine::json;
 
+// The tool names of a call's refused tool uses.
+[[maybe_unused]] auto denied_tools(std::vector<contract::permission_denial> const& denials) -> std::vector<std::string> {
+  auto names = std::vector<std::string>{};
+  for (auto const& denial : denials) {
+    names.push_back(denial.tool_);
+  }
+  return names;
+}
+
 using contract::outcome;
 
 constexpr auto good_limits =
@@ -554,16 +563,19 @@ TEST_CASE("The outcome follows the contract's precedence", "[host][agent_contrac
 
 TEST_CASE("A permission denial keeps its tool's target, cut at 512 bytes, and never its content", "[host][agent_contract]") {
   auto const long_path = "/" + std::string(600, 'p');
-  auto const denials   = std::format(
-      R"([{{"tool_name":"Write","tool_input":{{"file_path":"/tmp/x.txt","content":"FILE-CONTENT"}}}},)"
-        R"({{"tool_name":"Grep","tool_input":{{"pattern":"TODO","path":"src"}}}},)"
-        R"({{"tool_name":"Glob","tool_input":{{"pattern":"**/*.md"}}}},)"
-        R"({{"tool_name":"Edit","tool_input":{{"file_path":"{}","old_string":"OLD-TEXT","new_string":"NEW-TEXT"}}}},)"
-        R"({{"tool_name":"WebFetch","tool_input":{{"url":"https://example.com","prompt":"PROMPT-TEXT"}}}}])",
-      long_path);
-  auto const parsed = contract::parse(envelope("success", false, denials, R"("result":"x")"), false, 0);
+  auto const denials =
+      std::format(R"([{{"tool_name":"Write","tool_input":{{"file_path":"/tmp/x.txt","content":"FILE-CONTENT"}}}},)"
+                  R"({{"tool_name":"Grep","tool_input":{{"pattern":"TODO","path":"src"}}}},)"
+                  R"({{"tool_name":"Glob","tool_input":{{"pattern":"**/*.md"}}}},)"
+                  R"({{"tool_name":"Edit","tool_input":{{"file_path":"{}","old_string":"OLD-TEXT","new_string":"NEW-TEXT"}}}},)"
+                  R"({{"tool_name":"WebFetch","tool_input":{{"url":"https://example.com","prompt":"PROMPT-TEXT"}}}}])",
+                  long_path);
+  auto parsed = contract::parse(envelope("success", false, denials, R"("result":"x")"), false, 0);
   CHECK(parsed.outcome_ == outcome::blocked);
-  auto const text = *contract::to_json(parsed);
+  // Version 1's result keeps its names alone; version 2's names each target.
+  CHECK(contract::to_json(parsed)->find("target") == std::string::npos);
+  parsed.contract_ = 2;
+  auto const text  = *contract::to_json(parsed);
   CHECK(text.find(R"({"tool_name":"Write","target":"/tmp/x.txt"})") != std::string::npos);
   CHECK(text.find(R"({"tool_name":"Grep","target":"TODO in src"})") != std::string::npos);
   CHECK(text.find(R"({"tool_name":"Glob","target":"**/*.md"})") != std::string::npos);
@@ -583,15 +595,15 @@ TEST_CASE("Permission denials are bounded names", "[host][agent_contract]") {
   auto const many = contract::parse(envelope("success", false, denials, R"("result":"x")"), false, 0);
   CHECK(many.outcome_ == outcome::blocked);
   REQUIRE(many.permission_denials_.size() == 32);
-  CHECK(many.permission_denials_.front() == "Tool0");
-  CHECK(many.permission_denials_.back() == "Tool31");
+  CHECK(many.permission_denials_.front().tool_ == "Tool0");
+  CHECK(many.permission_denials_.back().tool_ == "Tool31");
 
   auto const odd = contract::parse(envelope("success", false,
                                             R"([{"tool_name":"has space\nand newline"},"text",{"no_name":1},{"tool_name":5}])",
                                             R"("result":"x")"),
                                    false, 0);
   CHECK(odd.outcome_ == outcome::blocked);
-  CHECK(odd.permission_denials_ == std::vector<std::string>(4, "unknown"));
+  CHECK(denied_tools(odd.permission_denials_) == std::vector<std::string>(4, "unknown"));
   auto const text = *contract::to_json(odd);
   CHECK(text.find("secret") == std::string::npos);
   CHECK(text.find(R"("permission_denials":[{"tool_name":"unknown"},)") != std::string::npos);

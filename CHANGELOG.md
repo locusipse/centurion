@@ -8,6 +8,14 @@ What changed in each tagged release of this repository, newest first.
   command and its exit status, and after a fix pass what that pass addressed.
   Before, it was not told the checks had passed, and in the first run on a
   real repository it blocked a passing fix (change P-122, ADR-0118).
+- A refused tool use names its target. A version 2 agent result's
+  `permission_denials` entries gain `target`: a file tool's path, or `Grep`'s
+  and `Glob`'s pattern and path, cut at 512 bytes. A file's content and any
+  other input are never kept, and telemetry is unchanged (P-125, ADR-0119).
+- A delivery build edit blocked by a refused tool use gets a fix pass told
+  each refused tool, its target and why, instead of failing the step and
+  costing the run a round. Every edit is told that its file tools work only
+  inside its working directory (P-125, ADR-0119).
 - A delivery fix pass is fed the first 1 KiB and the last 3 KiB of a failing
   check's output, with a line saying how much was left out. Before, it was
   fed the first 1,500 bytes, so a test runner's failure printed after its

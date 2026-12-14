@@ -924,8 +924,7 @@ TEST_CASE("an edit blocked by a refused tool use starts a fix pass that names th
   CHECK(int_at(ran, "/result/body/steps/1/passes") == 2);
   // Every edit is told where its file tools work; a fix pass is told what was refused and why (ADR-0119).
   CHECK(space.logged("Read, Edit and Write work only inside your working directory") == 4);
-  CHECK(space.logged("## Tool uses that were refused\n- Write /tmp/fake-scratch-one.txt: outside your working directory") ==
-        1);
+  CHECK(space.logged("## Tool uses that were refused\n- Write /tmp/fake-scratch-one.txt: outside your working directory") == 1);
   CHECK(space.logged("## What this fix pass addressed\n- the refused Write /tmp/fake-scratch-two.txt") == 1);
   CHECK(space.logged("SCRATCH-CONTENT") == 0);
   CHECK(space.git("rev-list --count refs/heads/feat/chain") == "3");
