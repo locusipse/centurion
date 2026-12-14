@@ -22,6 +22,8 @@ export struct measurements {
   std::optional<std::uint64_t> cache_read_tokens_{};  ///< Input tokens served from cache.
   std::optional<std::uint64_t> cache_write_tokens_{}; ///< Claude input tokens written to cache.
   std::optional<double>        cost_usd_{};           ///< Total cost reported by the vendor in US dollars.
+
+  friend auto operator==(measurements const&, measurements const&) -> bool = default;
 };
 
 /// One command a Codex turn reported (a completed `command_execution` item).
@@ -62,6 +64,8 @@ export struct claude_tool_fields {
   std::optional<std::string> notebook_path_{}; ///< `notebook_path`, of NotebookEdit.
   std::optional<std::string> pattern_{};       ///< `pattern`, of Grep and Glob.
   std::optional<std::string> path_{};          ///< `path`, the directory Grep or Glob searched.
+
+  friend auto operator==(claude_tool_fields const&, claude_tool_fields const&) -> bool = default;
 };
 
 /// Reads the target fields of one tool input object.
@@ -102,6 +106,8 @@ export [[nodiscard]] auto read_claude_stream(std::string_view bytes, std::size_t
 export inline constexpr std::size_t max_live_text_bytes = 4096;
 /// The most tool uses a running turn's progress lists.
 export inline constexpr std::size_t max_live_tools = 64;
+/// The most bytes of a structured reply a running turn's progress keeps whole; a longer one is kept as a partial tail.
+export inline constexpr std::size_t max_live_reply_bytes = 65'536;
 
 /// One tool use a running turn asked for, as its progress shows it (ADR-0123 section 4).
 export struct live_tool {
@@ -109,6 +115,8 @@ export struct live_tool {
   claude_tool_fields         fields_;  ///< The fields its target is made from.
   std::optional<std::string> program_; ///< A command's first word, for its target; never the rest of the command.
   std::string                status_;  ///< `asked` until answered, then `ran`, `failed` or `denied`.
+
+  friend auto operator==(live_tool const&, live_tool const&) -> bool = default;
 };
 
 /// What a running turn shows: the last of its text, the tool uses it asked for and its usage so far. Thinking text is
@@ -118,6 +126,13 @@ export struct live_progress {
   std::vector<live_tool> tools_;                  ///< The tool uses, in order, at most `max_live_tools`.
   bool                   tools_truncated_{false}; ///< Whether more were asked for than are listed.
   measurements           usage_;                  ///< The usage so far, where the vendor reports it.
+  /// The turn's reply once whole: Claude's `StructuredOutput` input, as JSON, or Codex's last agent message, whose
+  /// earlier messages are in `text_`. Empty until it arrives, or when it is over `max_live_reply_bytes`.
+  std::string reply_;
+  /// The last `max_live_text_bytes` of a Claude reply still being written (`--include-partial-messages`), raw JSON.
+  std::string reply_partial_;
+
+  friend auto operator==(live_progress const&, live_progress const&) -> bool = default;
 };
 
 /// Appends text to a tail, keeping its last @p max bytes and never a broken UTF-8 character at its start.

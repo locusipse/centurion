@@ -59,9 +59,9 @@ export struct request {
   std::stop_token stop_;
   /// Values removed from both streams.
   std::vector<secret> secrets_;
-  /// Called on the supervisor's thread with each piece of stdout as it is read, scrubbed of `secrets_` and not yet
-  /// encoded, in order; together the pieces are the raw form of `outcome::stdout_` (ADR-0123 section 1). It must not
-  /// throw. Empty, stdout is only collected.
+  /// Called on the supervisor's thread each round while stdout is open, at least every 10 ms, with the stdout read since
+  /// the last call (possibly none), scrubbed of `secrets_` and not yet encoded, in order; together the pieces are the raw
+  /// form of `outcome::stdout_` (ADR-0123 section 1). It must not throw. Empty, stdout is only collected.
   std::function<void(std::string_view)> on_stdout_{};
 };
 

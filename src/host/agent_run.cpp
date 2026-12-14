@@ -55,6 +55,9 @@ auto codex_version_ok(std::string_view text) -> bool {
 
 namespace {
 
+/// How often a running turn's progress is given, at most (ADR-0123 section 4).
+constexpr auto progress_every = std::chrono::seconds{1};
+
 using environment = std::vector<std::pair<std::string, std::string>>;
 using reason      = agent_contract::launch_reason;
 using namespace std::chrono_literals;
@@ -840,6 +843,12 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::launch_failure;
     return out;
   }
+  // A Claude turn's text and reply arrive as they are written (ADR-0123 section 3).
+  if (!codex) {
+    if (auto const verbose = std::ranges::find(argv, "--verbose"); verbose != argv.end()) {
+      argv.insert(std::next(verbose), "--include-partial-messages");
+    }
+  }
   if (codex) {
     argv.back() = "-";
     // The call's directory is empty and not a repository, and `codex exec` refuses to run outside one without this
@@ -875,10 +884,24 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
   auto claude  = session_stdout::claude_reader{};
   auto codexes = session_stdout::codex_reader{};
   auto watch   = std::function<void(std::string_view)>{};
+  // Progress goes out at most once a second, and only when a line arrived since it last went out; the supervisor calls
+  // every round, so a state held back goes out when the second is up, not when the next output comes.
+  auto changed = false;
+  auto told    = std::optional<std::chrono::steady_clock::time_point>{};
   if (on_progress) {
     watch = [&](std::string_view piece) {
-      lines.feed(piece, [&](std::string_view line) { (void)(codex ? codexes.line(line) : claude.line(line)); });
-      on_progress(codex ? codexes.progress() : claude.progress());
+      lines.feed(piece, [&](std::string_view line) {
+        // Only a line that changes what the turn shows counts, so a turn's first text goes out at once.
+        auto const before = codex ? codexes.progress() : claude.progress();
+        (void)(codex ? codexes.line(line) : claude.line(line));
+        changed = changed || before != (codex ? codexes.progress() : claude.progress());
+      });
+      auto const now = std::chrono::steady_clock::now();
+      if (changed && (!told || now - *told >= progress_every)) {
+        told    = now;
+        changed = false;
+        on_progress(codex ? codexes.progress() : claude.progress());
+      }
     };
   }
   auto const started = std::chrono::steady_clock::now();
@@ -893,6 +916,10 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
                                         .stop_         = where.stop_,
                                         .secrets_      = {},
                                         .on_stdout_    = std::move(watch)});
+  // The last state, if the limit held it back: what the turn showed when it ended.
+  if (on_progress && changed) {
+    on_progress(codex ? codexes.progress() : claude.progress());
+  }
   ::close(directory);
   out.latency_ms_ = static_cast<std::uint64_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());

@@ -517,10 +517,35 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
     CHECK(at(parse(*text), "/outcome") == "completed");
     REQUIRE_FALSE(seen.empty());
     // The first text came while the vendor slept, not when it ended.
-    auto const first = std::ranges::find_if(seen, [](auto const& each) { return !each.second.text_.empty(); });
+    // A Claude turn's text, a Codex turn's first message (its reply until another follows).
+    auto const shown = [&](auto const& each) { return std::string_view{vendor} == "claude" ? each.text_ : each.reply_; };
+    auto const first = std::ranges::find_if(seen, [&](auto const& each) { return !shown(each.second).empty(); });
     REQUIRE(first != seen.end());
-    CHECK(first->first - started < ended - started - std::chrono::milliseconds{1500});
-    CHECK(first->second.text_ == (std::string_view{vendor} == "claude" ? "Working on the turn." : "Thinking it over."));
+    // The vendor wrote it before it slept for two seconds; it went out at once, not when the turn ended.
+    CHECK(first->first - started < std::chrono::milliseconds{1000});
+    CHECK(ended - first->first > std::chrono::milliseconds{1000});
+    CHECK(shown(first->second) == (std::string_view{vendor} == "claude" ? "Working on the turn." : "Thinking it over."));
     CHECK(seen.back().second.usage_.output_tokens_.has_value());
   }
+}
+
+TEST_CASE("a Claude turn asks for partial messages, and its StructuredOutput reply arrives before it ends (ADR-0123)", "[turn]") {
+  auto const f     = fixture{};
+  using clock      = std::chrono::steady_clock;
+  auto       seen  = std::vector<std::pair<clock::time_point, centurion::host::session_stdout::live_progress>>{};
+  auto const call  = valid(request("claude", user("@turn:turn-reply"), std::format(R"(,"tools":[{}])", read_tool)));
+  auto const where = runner::scope{
+      .root_run_id_ = "00000000-0000-4000-8000-000000000001", .run_id_ = "run-1", .activity_id_ = "reply", .origin_ = "file"};
+  auto ran = runner::run_turn(where, turn::agent_input(call), f.settings,
+                              [&](auto const& now) { seen.emplace_back(clock::now(), now); });
+  REQUIRE(ran.has_value());
+  auto const calls = f.calls();
+  REQUIRE_FALSE(calls.empty());
+  CHECK(has(calls.front(), "arg=--include-partial-messages"));
+  REQUIRE_FALSE(seen.empty());
+  CHECK(std::ranges::any_of(seen, [](auto const& each) { return each.second.text_ == "Working on the turn."; }));
+  auto const replied = std::ranges::find_if(seen, [](auto const& each) { return !each.second.reply_.empty(); });
+  REQUIRE(replied != seen.end());
+  CHECK(replied->second.reply_.contains(R"("tool_calls":[{"name":"read_file")"));
+  CHECK(std::ranges::none_of(seen.back().second.tools_, [](auto const& use) { return use.tool_ == "StructuredOutput"; }));
 }

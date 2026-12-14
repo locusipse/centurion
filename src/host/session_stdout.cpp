@@ -384,6 +384,42 @@ struct claude_reader::state {
   live_progress                                     live_;
   std::vector<std::string>                          live_ids_;
   std::vector<std::pair<std::string, measurements>> messages_; // each assistant message's usage, by message id
+  // With --include-partial-messages the text comes from the stream events, and the assistant lines' text is not added
+  // again; each open block's index and its type, or a tool use's name.
+  bool                                              partials_{false};
+  std::vector<std::pair<std::int64_t, std::string>> open_blocks_;
+
+  // One `stream_event` (ADR-0123): a text delta adds to the text, a StructuredOutput input delta to the partial reply.
+  auto partial(json::value event) -> void {
+    partials_       = true;
+    auto const kind = field<std::string_view>(event, "type").value_or("");
+    auto const at   = field<std::int64_t>(event, "index").value_or(-1);
+    auto const name = [&] {
+      auto const found = std::ranges::find_if(open_blocks_, [&](auto const& each) { return each.first == at; });
+      return found == open_blocks_.end() ? std::string_view{} : std::string_view{found->second};
+    };
+    if (kind == "message_start") {
+      open_blocks_.clear();
+    } else if (kind == "content_block_start") {
+      auto const block = event.at_key("content_block");
+      auto const type  = block ? field<std::string_view>(*block, "type").value_or("") : std::string_view{};
+      auto const label = type == "tool_use" ? field<std::string_view>(*block, "name").value_or("") : type;
+      open_blocks_.emplace_back(at, std::string{label});
+      if (type == "text" && !live_.text_.empty()) {
+        keep_tail(live_.text_, "\n\n");
+      } else if (label == "StructuredOutput") {
+        live_.reply_partial_.clear();
+      }
+    } else if (kind == "content_block_delta") {
+      auto const delta = event.at_key("delta");
+      auto const type  = delta ? field<std::string_view>(*delta, "type").value_or("") : std::string_view{};
+      if (type == "text_delta" && name() == "text") {
+        keep_tail(live_.text_, field<std::string_view>(*delta, "text").value_or(""));
+      } else if (type == "input_json_delta" && name() == "StructuredOutput") {
+        keep_tail(live_.reply_partial_, field<std::string_view>(*delta, "partial_json").value_or(""));
+      }
+    }
+  }
 
   auto watch(std::string_view type, json::value root) -> void {
     auto const message = root.at_key("message");
@@ -416,7 +452,17 @@ struct claude_reader::state {
       }
       auto const kind = field<std::string_view>(block, "type");
       if (type == "assistant" && kind == "text") {
-        keep_tail(live_.text_, field<std::string_view>(block, "text").value_or(""));
+        if (!partials_) {
+          keep_tail(live_.text_, field<std::string_view>(block, "text").value_or(""));
+        }
+      } else if (type == "assistant" && kind == "tool_use" && field<std::string_view>(block, "name") == "StructuredOutput") {
+        // The turn's reply, not a tool use (ADR-0123 section 4).
+        auto const input = block.at_key("input");
+        auto       whole = input ? json::minify(*input).value_or("") : std::string{};
+        live_.reply_     = whole.size() <= max_live_reply_bytes ? std::move(whole) : std::string{};
+        if (!live_.reply_.empty()) {
+          live_.reply_partial_.clear();
+        }
       } else if (type == "assistant" && kind == "tool_use") {
         auto       use   = live_tool{.tool_    = std::string{field<std::string_view>(block, "name").value_or("unknown")},
                                      .fields_  = {},
@@ -473,6 +519,10 @@ auto claude_reader::line(std::string_view text) -> bool {
   } else if (*type == "assistant" || *type == "user") {
     collect_claude(*type, root, s.calls_, s.tools_);
     s.watch(*type, root);
+  } else if (*type == "stream_event") {
+    if (auto const streamed = root.at_key("event")) {
+      s.partial(*streamed);
+    }
   }
   return true;
 }
@@ -562,8 +612,18 @@ struct codex_reader::state {
     auto const id   = field<std::string_view>(item, "id").value_or("");
     if (kind == "agent_message" && type == "item.completed") {
       if (auto const text = field<std::string_view>(item, "text")) {
-        keep_tail(live_.text_, live_.text_.empty() ? std::string_view{} : "\n\n");
-        keep_tail(live_.text_, *text);
+        // The last message is the reply; one before it is text (ADR-0123 section 4).
+        if (!live_.reply_.empty()) {
+          keep_tail(live_.text_, live_.text_.empty() ? std::string_view{} : "\n\n");
+          keep_tail(live_.text_, live_.reply_);
+        }
+        live_.reply_.clear();
+        if (text->size() <= max_live_reply_bytes) {
+          live_.reply_ = *text;
+        } else {
+          keep_tail(live_.text_, live_.text_.empty() ? std::string_view{} : "\n\n");
+          keep_tail(live_.text_, *text);
+        }
       }
     } else if (kind == "command_execution") {
       if (std::ranges::find(live_ids_, id) == live_ids_.end()) {

@@ -318,10 +318,12 @@ TEST_CASE("stdout reaches the callback as it is read, scrubbed, and the pieces a
   auto       before = std::optional<std::chrono::steady_clock::time_point>{};
   call.secrets_     = {{.name_ = "TOKEN", .value_ = "s3cr3t-value"}};
   call.on_stdout_   = [&](std::string_view piece) {
-    if (!before) { // the tail that may start the secret is held, so the first piece is only part of "first "
+    if (!before && !piece.empty()) { // the tail that may start the secret is held, so the first piece is only part of "first "
       before = std::chrono::steady_clock::now();
     }
-    pieces.emplace_back(piece);
+    if (!piece.empty()) {
+      pieces.emplace_back(piece);
+    }
   };
   const auto started = std::chrono::steady_clock::now();
   const auto result  = run_ok(call);

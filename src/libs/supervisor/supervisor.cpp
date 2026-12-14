@@ -287,13 +287,11 @@ auto read_ready(descriptor& pipe, stream_collector& into, std::array<char, read_
   }
 }
 
-/// Gives the caller's callback the stdout read since it was last called; with @p final, the held tail too.
+/// Gives the caller's callback the stdout read since it was last called, which may be none; with @p final, the held tail
+/// too. It is called every round, so a caller can act on time when no output comes.
 auto tell(const request& call, stream_collector& from, bool final) -> void {
-  if (!call.on_stdout_) {
-    return;
-  }
-  if (auto const piece = from.fresh(final); !piece.empty()) {
-    call.on_stdout_(piece);
+  if (call.on_stdout_) {
+    call.on_stdout_(from.fresh(final));
   }
 }
 

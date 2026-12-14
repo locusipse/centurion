@@ -29,6 +29,7 @@
 #   turn-loop           by the tool results in the transcript: none, one read; one, two reads (README.md, src/main.c);
 #                       three, the answer {"answer":"teal","files":[...]}
 #   turn-slow           as turn-text, two seconds after the stream's first lines (ADR-0123: progress while it runs)
+#   turn-reply          two seconds, then turn-read's reply through StructuredOutput, streamed, as Claude Code gives it
 #   turn-empty          a structured reply with neither an answer nor tool calls
 #   turn-unknown-tool   a structured reply asking for write_file, which the turn did not list
 #   turn-loop-unknown   with no tool result in the transcript, asks for write_file; then answers {"answer":"told","files":[]}
@@ -65,6 +66,11 @@ if [ -n "$FAKE_CLAUDE_LOG" ]; then
   } >>"$FAKE_CLAUDE_LOG"
 fi
 
+# One line of Claude's partial messages (--include-partial-messages).
+stream_event() {
+  printf '{"type":"stream_event","event":%s,"session_id":"6f1b2c3d-0000-4000-8000-000000000001"}\n' "$1"
+}
+
 # An agent call (its prompt after `--`) asked for `stream-json` by a scenario that answers with one result line (every
 # version 2 Claude call reads the stream, ADR-0120): the answer is that line after a `system` init line, as Claude's
 # stream ends with its result.
@@ -79,8 +85,18 @@ case " $* " in
   # then its scenario's result line.
   if [ "$from" = stdin ]; then
     printf '{"type":"system","subtype":"init","session_id":"6f1b2c3d-0000-4000-8000-000000000001","tools":[],"model":"claude-haiku-5-5"}\n'
-    # FAKE_CLAUDE_SAY, when set, is the text instead (a plain word: it is not escaped).
-    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]},"session_id":"6f1b2c3d-0000-4000-8000-000000000001"}\n' "${FAKE_CLAUDE_SAY:-Working on the turn.}"
+    # FAKE_CLAUDE_SAY, when set, is the text instead (a plain word: it is not escaped). With --include-partial-messages
+    # the text comes first as stream events, as Claude streams it (ADR-0123).
+    say=${FAKE_CLAUDE_SAY:-Working on the turn.}
+    case " $* " in
+    *" --include-partial-messages "*)
+      stream_event '{"type":"message_start","message":{"id":"msg_f1","type":"message","role":"assistant","content":[]}}'
+      stream_event '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'
+      stream_event "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$say\"}}"
+      stream_event '{"type":"content_block_stop","index":0}'
+      ;;
+    esac
+    printf '{"type":"assistant","message":{"id":"msg_f1","role":"assistant","content":[{"type":"text","text":"%s"}]},"session_id":"6f1b2c3d-0000-4000-8000-000000000001"}\n' "$say"
   fi
   ;;
 esac
@@ -127,6 +143,19 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 
 emit_text() {
   printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"%s"}\n' "$common" "$1"
+}
+# A structured turn's reply as Claude Code gives it: the StructuredOutput tool's input, streamed in two pieces, then the
+# assistant line that holds it whole and its tool result, then the result line.
+emit_reply() {
+  stream_event '{"type":"message_start","message":{"id":"msg_f2","type":"message","role":"assistant","content":[]}}'
+  stream_event '{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_so","name":"StructuredOutput","input":{}}}'
+  stream_event '{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"answer\":null,"}}'
+  stream_event '{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"tool_calls\":[{\"name\":\"read_file\",\"input\":{\"path\":\"README.md\"}}]}"}}'
+  stream_event '{"type":"content_block_stop","index":0}'
+  printf '{"type":"assistant","message":{"id":"msg_f2","role":"assistant","content":[{"type":"tool_use","id":"toolu_so","name":"StructuredOutput","input":%s}]},"session_id":"6f1b2c3d-0000-4000-8000-000000000001"}\n' "$1"
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_so","content":"ok"}]},"session_id":"6f1b2c3d-0000-4000-8000-000000000001"}\n'
+  sleep 1.5 # so a reader polling the row sees the whole reply before the turn ends
+  emit_structured "$1"
 }
 emit_structured() {
   printf '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn",%s,"permission_denials":[],"result":"raw result text","structured_output":%s}\n' "$common" "$1"
@@ -183,6 +212,10 @@ case "$last" in
   turn-slow)
     sleep 2
     emit_text "slow"
+    ;;
+  turn-reply)
+    sleep 2
+    emit_reply '{"answer":null,"tool_calls":[{"name":"read_file","input":{"path":"README.md","offset":null,"length":null}}]}'
     ;;
   turn-empty) emit_structured '{"answer":null,"tool_calls":null}' ;;
   turn-unknown-tool) emit_structured '{"answer":null,"tool_calls":[{"name":"write_file","input":{"path":"x"}}]}' ;;

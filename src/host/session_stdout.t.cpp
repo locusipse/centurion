@@ -307,7 +307,11 @@ TEST_CASE("a running Codex stream shows its messages and commands, never its rea
   CHECK(seen[2].tools_[0].status_ == "asked");
   CHECK(seen[3].tools_[0].status_ == "ran");
   CHECK(seen[4].text_.empty());
-  CHECK(seen[6].text_ == "First.\n\nSecond.");
+  // The last agent message is the reply; the one before it is text (ADR-0123 section 4).
+  CHECK(seen[5].text_.empty());
+  CHECK(seen[5].reply_ == "First.");
+  CHECK(seen[6].text_ == "First.");
+  CHECK(seen[6].reply_ == "Second.");
   CHECK_FALSE(seen[6].usage_.output_tokens_.has_value());
   CHECK(seen[7].usage_.output_tokens_ == 3);
 }
@@ -322,4 +326,50 @@ TEST_CASE("the text tail keeps the last 4 KiB and never starts inside a characte
   auto mid = std::string{};
   ss::keep_tail(mid, "é" + std::string(4095, 'c')); // the cut falls inside é
   CHECK(mid == std::string(4095, 'c'));
+}
+
+TEST_CASE("with partial messages Claude's text and reply arrive as written, once, and StructuredOutput is no tool use",
+          "[host][session_stdout]") {
+  constexpr auto partial = std::string_view{
+      R"({"type":"system","subtype":"init","session_id":"s","tools":[],"model":"m"})"
+      "\n"
+      R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","content":[]}}})"
+      "\n"
+      R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}})"
+      "\n"
+      R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"PRIVATE"}}})"
+      "\n"
+      R"({"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}})"
+      "\n"
+      R"({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Look"}}})"
+      "\n"
+      R"({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ing."}}})"
+      "\n"
+      R"({"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"Looking."}]}})"
+      "\n"
+      R"({"type":"stream_event","event":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t9","name":"StructuredOutput","input":{}}}})"
+      "\n"
+      R"({"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"answer\":"}}})"
+      "\n"
+      R"({"type":"assistant","message":{"id":"msg_1","content":[{"type":"tool_use","id":"t9","name":"StructuredOutput","input":{"answer":"teal","tool_calls":null}}]}})"
+      "\n"};
+  auto reader = ss::claude_reader{};
+  auto seen   = std::vector<ss::live_progress>{};
+  auto split  = ss::line_splitter{};
+  split.feed(partial, [&](std::string_view line) {
+    REQUIRE(reader.line(line));
+    seen.push_back(reader.progress());
+  });
+  REQUIRE(seen.size() == 11);
+  CHECK(seen[5].text_ == "Look");
+  CHECK(seen[6].text_ == "Looking.");
+  CHECK(seen[7].text_ == "Looking."); // the assistant line adds nothing the deltas gave
+  CHECK(seen[9].reply_partial_ == R"({"answer":)");
+  CHECK(seen[9].reply_.empty());
+  CHECK(seen[10].reply_ == R"({"answer":"teal","tool_calls":null})");
+  CHECK(seen[10].reply_partial_.empty());
+  CHECK(seen[10].tools_.empty());
+  for (auto const& each : seen) {
+    CHECK_FALSE(each.text_.contains("PRIVATE"));
+  }
 }

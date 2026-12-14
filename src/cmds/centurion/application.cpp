@@ -326,11 +326,11 @@ auto make_application(engine::runtime::runtime_options const& base, engine::comm
       !added) {
     return std::unexpected(std::move(added.error()));
   }
-  application.describe({"turn"}, "read the anthropic turns that are streaming now (ADR-0116)");
+  application.describe({"turn"}, "read the model turns that are running now (ADR-0116, ADR-0123)");
   if (auto added = application.add(engine::cli::command{
           .path_        = {"turn", "progress"},
-          .help_        = "show the anthropic turns of a run tree that are streaming now, from Centurion's store (--json for "
-                          "centurion.turn_progress.v1)",
+          .help_        = "show the model turns of a run tree that are running now, with their text, tool uses and usage so "
+                          "far, from Centurion's store (--json for centurion.turn_progress.v2)",
           .positionals_ = {{.name_ = "root", .help_ = "the root run's identifier"}},
           .handler_     = engine::commands::bind(base, globals, turn_progress)});
       !added) {

@@ -47,25 +47,81 @@ struct progress_row {
 
 /// The most bytes of a tool's name in the progress row.
 constexpr std::size_t max_tool_name_bytes = 64;
-/// How often a running turn's progress row is written, at most (ADR-0116 section 10, ADR-0123 section 4).
-constexpr auto progress_every = std::chrono::seconds{1};
 
 /// Copies what a CLI turn's stream shows into its progress row (ADR-0123 section 4): the text with any NUL made a space,
 /// each tool use with its target, and the usage so far.
+auto tool_name(std::string_view tool) -> std::string {
+  return tool.size() <= max_tool_name_bytes && !tool.empty() && !tool.contains('\0') ? std::string{tool} : std::string{"unknown"};
+}
+
+/// A reply in the turn's shape (ADR-0110: an object with `answer` and `tool_calls`): its answer as text, a string as it is
+/// and anything else but null as its JSON, and each tool call as a tool use asked for.
+struct turn_reply {
+  std::string                                       answer_;
+  std::vector<centurion::store::turn_progress_tool> calls_;
+  bool                                              truncated_{false};
+};
+
+auto reply_of(std::string_view text, std::size_t room) -> std::optional<turn_reply> {
+  auto const parsed = json::document::parse(text);
+  if (!parsed || parsed->root().type() != json::value_type::object) {
+    return std::nullopt;
+  }
+  auto const answer = parsed->root().at_key("answer");
+  auto const calls  = parsed->root().at_key("tool_calls");
+  if (!answer || !calls) {
+    return std::nullopt;
+  }
+  auto out = turn_reply{};
+  if (auto const words = answer->get<std::string_view>()) {
+    out.answer_ = std::string{*words};
+  } else if (answer->type() != json::value_type::null) {
+    out.answer_ = json::minify(*answer).value_or("");
+  }
+  if (auto const list = calls->get_array()) {
+    for (auto const call : *list) {
+      if (out.calls_.size() == room) {
+        out.truncated_ = true;
+        break;
+      }
+      auto const name   = call.at_key("name").and_then([](json::value v) { return v.get<std::string_view>(); });
+      auto const input  = call.at_key("input");
+      auto const tool   = std::string{name.value_or("unknown")};
+      auto const fields = input ? session_stdout::tool_fields_of(*input) : session_stdout::claude_tool_fields{};
+      out.calls_.push_back(centurion::store::turn_progress_tool{
+          .tool_ = tool_name(tool), .target_ = agent_contract::live_target(tool, fields, std::nullopt), .status_ = "asked"});
+    }
+  }
+  return out;
+}
+
 auto show(session_stdout::live_progress const& now, centurion::store::turn_progress_row& row) -> void {
-  row.text_ = now.text_;
-  std::ranges::replace(row.text_, '\0', ' ');
+  // The text so far, then the reply: what a reply in the turn's shape answers and asks for, else the reply as it came,
+  // else the part of it written so far (ADR-0123 section 4).
+  row.text_       = now.text_;
+  auto const then = [&](std::string_view more) {
+    if (!more.empty()) {
+      session_stdout::keep_tail(row.text_, row.text_.empty() ? std::string_view{} : "\n\n");
+      session_stdout::keep_tail(row.text_, more);
+    }
+  };
   row.tools_.clear();
   for (auto const& use : now.tools_) {
-    auto name = use.tool_.size() <= max_tool_name_bytes && !use.tool_.empty() && !use.tool_.contains('\0')
-                    ? use.tool_
-                    : std::string{"unknown"};
     row.tools_.push_back(
-        centurion::store::turn_progress_tool{.tool_   = std::move(name),
+        centurion::store::turn_progress_tool{.tool_   = tool_name(use.tool_),
                                              .target_ = agent_contract::live_target(use.tool_, use.fields_, use.program_),
                                              .status_ = use.status_});
   }
-  row.tools_truncated_    = now.tools_truncated_;
+  row.tools_truncated_ = now.tools_truncated_;
+  auto reply = now.reply_.empty() ? std::nullopt : reply_of(now.reply_, centurion::store::max_turn_tools - row.tools_.size());
+  if (reply) {
+    then(reply->answer_);
+    std::ranges::move(reply->calls_, std::back_inserter(row.tools_));
+    row.tools_truncated_ = row.tools_truncated_ || reply->truncated_;
+  } else {
+    then(now.reply_.empty() ? now.reply_partial_ : now.reply_);
+  }
+  std::ranges::replace(row.text_, '\0', ' ');
   row.output_tokens_      = now.usage_.output_tokens_.value_or(0);
   row.input_tokens_       = now.usage_.input_tokens_;
   row.cache_read_tokens_  = now.usage_.cache_read_tokens_;
@@ -263,13 +319,11 @@ public:
                                                                 .started_at_ms_    = 0,
                                                                 .last_event_at_ms_ = 0};
     progress.row_.vendor_ = call_input->vendor_;
-    auto       last_write = std::optional<std::chrono::steady_clock::time_point>{};
-    auto const record     = [&](session_stdout::live_progress const& now) {
-      auto const at = std::chrono::steady_clock::now();
-      if (progress.ended_ || (last_write && at - *last_write < progress_every)) {
+    // run_turn gives progress at most once a second (ADR-0123 section 2), so each one is written.
+    auto const record = [&](session_stdout::live_progress const& now) {
+      if (progress.ended_) {
         return;
       }
-      last_write = at;
       if (!progress.store_) {
         auto opened = open_store();
         if (!opened || !*opened) {

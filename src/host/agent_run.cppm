@@ -71,11 +71,13 @@ export struct turn_run {
 
 /// Runs one model turn of `centurion.turn@1` (ADR-0110 section 2): the vendor's CLI with no tool of its own, in an empty
 /// private directory made for the call under the host's TMPDIR and removed after it, never in a worktree. A Claude turn is
-/// one `claude -p --output-format stream-json --verbose` with `--tools ""`, parsed by `agent_contract::parse_claude_stream`
-/// (ADR-0123 section 3); a Codex turn is one `codex exec --json` in the `read-only` sandbox with a private `CODEX_HOME`,
-/// its schema in a 0600 file, parsed by `agent_contract::parse_codex`, its stream kept as an agent call's is. Both keep
-/// their stderr in the evidence directory. While the turn runs, its stdout is read a line at a time by the vendor's
-/// stream reader, and @p on_progress is given what the stream shows after each piece that arrives (ADR-0123 section 2).
+/// one `claude -p --output-format stream-json --verbose --include-partial-messages` with `--tools ""`, parsed by
+/// `agent_contract::parse_claude_stream` (ADR-0123 section 3); a Codex turn is one `codex exec --json` in the `read-only` sandbox
+/// with a private `CODEX_HOME`, its schema in a 0600 file, parsed by `agent_contract::parse_codex`, its stream kept as an agent
+/// call's is. Both keep their stderr in the evidence directory. While the turn runs, its stdout is read a line at a time by the
+/// vendor's stream reader, and @p on_progress is given what the stream shows at most once a second, when a line has arrived since
+/// it was last given, within a second of that line (ADR-0123 section 2). A Claude turn also asks for
+/// `--include-partial-messages`, so its text and reply arrive as they are written.
 /// @param where The caller's identity and the cancellation token.
 /// @param call The agent runner's input from `turn_contract::agent_input`: no tools, no commands.
 /// @param settings Host settings.
