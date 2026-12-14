@@ -454,6 +454,7 @@ export struct snapshot_file {
   std::uint64_t added_{0};              ///< Lines added.
   std::uint64_t removed_{0};            ///< Lines removed.
   bool          path_truncated_{false}; ///< The path was cut at its bound.
+  bool          uncommitted_{false};    ///< No commit holds this change yet: it is only in the worktree (ADR-0118).
 };
 
 /// A snapshot of a run's worktree (ADR-0095 section 1): what differs from where the worktree began.

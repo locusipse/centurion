@@ -90,8 +90,9 @@ local function run_checks(step, label)
       { name = check.name, argv = check.argv, remove_new_files = true }, 1)
     local entry = { name = check.name, passed = result.passed == true, exit_status = result.exit_status, timed_out = result.timed_out }
     if not entry.passed then
-      local output = delivery.cut((result.stderr.text or "") .. (result.stdout.text or ""), 1500)
-      entry.detail = delivery.cut(output, 500)
+      local full = (result.stderr.text or "") .. (result.stdout.text or "")
+      local output = delivery.ends(full, 1024, 3072)
+      entry.detail = delivery.tail(full, 500)
       failing[#failing + 1] = check.name .. " exited " .. tostring(result.exit_status) .. (result.timed_out and " (timed out)" or "") ..
         (output ~= "" and (":\n" .. output) or "")
     end

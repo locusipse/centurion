@@ -29,7 +29,7 @@ using namespace std::chrono_literals;
 constexpr auto input_schema = std::string_view{
     R"({"type":"object","required":["label"],"additionalProperties":false,"properties":{"label":{"type":"string","maxLength":128},"key":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9._-]+$"},"branch":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._/-]*$"}},"oneOf":[{"required":["key"]},{"required":["branch"]}]})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","additionalProperties":false,"properties":{"error":{"enum":["no_worktree","git_failed"]},"branch_exists":{"type":"boolean"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"head":{"type":"string","pattern":"^[0-9a-f]{40}$"},"files":{"type":"array","maxItems":256,"items":{"type":"object","required":["path","status","added","removed"],"additionalProperties":false,"properties":{"path":{"type":"string","maxLength":1024},"path_truncated":{"const":true},"status":{"enum":["A","M","D","T","?"]},"added":{"type":"integer","minimum":0},"removed":{"type":"integer","minimum":0}}}},"diff":{"type":"string","maxLength":32768},"truncated":{"type":"boolean"}},"oneOf":[{"required":["error"]},{"required":["branch_exists"]},{"required":["base_commit","head","files","diff","truncated"]}]})"};
+    R"({"type":"object","additionalProperties":false,"properties":{"error":{"enum":["no_worktree","git_failed"]},"branch_exists":{"type":"boolean"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"head":{"type":"string","pattern":"^[0-9a-f]{40}$"},"files":{"type":"array","maxItems":256,"items":{"type":"object","required":["path","status","added","removed"],"additionalProperties":false,"properties":{"path":{"type":"string","maxLength":1024},"path_truncated":{"const":true},"status":{"enum":["A","M","D","T","?"]},"uncommitted":{"const":true},"added":{"type":"integer","minimum":0},"removed":{"type":"integer","minimum":0}}}},"diff":{"type":"string","maxLength":32768},"truncated":{"type":"boolean"}},"oneOf":[{"required":["error"]},{"required":["branch_exists"]},{"required":["base_commit","head","files","diff","truncated"]}]})"};
 constexpr auto limits_schema = std::string_view{
     R"({"type":"object","required":["repository"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096}}})"};
 
@@ -135,7 +135,11 @@ constexpr auto limits_schema = std::string_view{
   if (cut) {
     w.key("path_truncated").value(true);
   }
-  w.key("status").value(status_text(file.status_)).key("added").value(file.added_).key("removed").value(file.removed_);
+  w.key("status").value(status_text(file.status_));
+  if (file.uncommitted_) {
+    w.key("uncommitted").value(true);
+  }
+  w.key("added").value(file.added_).key("removed").value(file.removed_);
   auto text = w.end_object().finish();
   return text ? std::move(*text) : std::string{};
 }
@@ -675,10 +679,18 @@ auto snapshot(request const& where) -> std::string {
     auto const names   = listing("--name-status");
     auto const numbers = listing("--numstat");
     auto const others  = tool.run({"ls-files", "--others", "--exclude-standard", "-z"}, tool.plain_);
-    if (!done(names) || !done(numbers) || !done(others)) {
+    // The paths where the worktree differs from HEAD: work no commit holds yet (ADR-0118 section 4).
+    auto const pending =
+        tool.run({"diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", value.head_, "--"},
+                 tool.private_);
+    if (!done(names) || !done(numbers) || !done(others) || !done(pending)) {
       return git_failed_json();
     }
-    value.truncated_ = names->cut_ || numbers->cut_ || others->cut_;
+    value.truncated_ = names->cut_ || numbers->cut_ || others->cut_ || pending->cut_;
+    auto uncommitted = std::set<std::string, std::less<>>{};
+    for (auto const path : fields(pending->out_)) {
+      uncommitted.emplace(path);
+    }
 
     auto untracked = std::set<std::string, std::less<>>{};
     for (auto const path : fields(others->out_)) {
@@ -705,9 +717,10 @@ auto snapshot(request const& where) -> std::string {
       if (letter.size() != 1 || std::string_view{"AMDT"}.find(letter.front()) == std::string_view::npos) {
         return git_failed_json();
       }
-      auto file    = file_change{};
-      file.path_   = path;
-      file.status_ = letter.front() == 'A' && untracked.contains(path) ? '?' : letter.front();
+      auto file         = file_change{};
+      file.path_        = path;
+      file.status_      = letter.front() == 'A' && untracked.contains(path) ? '?' : letter.front();
+      file.uncommitted_ = uncommitted.contains(path);
       if (auto const found_counts = counts.find(path); found_counts != counts.end()) {
         file.added_   = found_counts->second.first;
         file.removed_ = found_counts->second.second;

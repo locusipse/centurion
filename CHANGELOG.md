@@ -8,6 +8,16 @@ What changed in each tagged release of this repository, newest first.
   command and its exit status, and after a fix pass what that pass addressed.
   Before, it was not told the checks had passed, and in the first run on a
   real repository it blocked a passing fix (change P-122, ADR-0118).
+- A delivery fix pass is fed the first 1 KiB and the last 3 KiB of a failing
+  check's output, with a line saying how much was left out. Before, it was
+  fed the first 1,500 bytes, so a test runner's failure printed after its
+  build was lost (P-122, ADR-0118).
+- When a step fails, the `escalate` and `pr` gates list "Committed on the
+  branch since its base" and "In the worktree, not committed" apart, the pull
+  request text has an "In the worktree, not committed" section, and the
+  conductor's result gains `uncommitted`; `files` now names only what the
+  branch's commits hold. A `wf.changes` snapshot marks such a file
+  `uncommitted` (P-122, ADR-0118).
 - The delivery conductor refuses a `max_call_usd` above 0.5, the per-call
   limit of every delivery bundle's agent grant, before any stage runs. Before,
   it accepted up to 20 and the run failed at its first agent call (P-122).

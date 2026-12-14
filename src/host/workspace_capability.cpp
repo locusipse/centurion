@@ -45,13 +45,11 @@ auto snapshot_value(store::workspace_snapshot const& snapshot) -> std::optional<
     if (file.path_truncated_) {
       w.key("path_truncated").value(true);
     }
-    w.key("status")
-        .value(std::string_view{status})
-        .key("added")
-        .value(file.added_)
-        .key("removed")
-        .value(file.removed_)
-        .end_object();
+    w.key("status").value(std::string_view{status});
+    if (file.uncommitted_) {
+      w.key("uncommitted").value(true);
+    }
+    w.key("added").value(file.added_).key("removed").value(file.removed_).end_object();
   }
   w.end_array().key("diff").value(std::string_view{snapshot.diff_}).key("truncated").value(snapshot.truncated_).end_object();
   auto text = w.finish();
@@ -115,7 +113,8 @@ auto parse_snapshot(std::string_view text, std::string label) -> std::optional<s
                                                    .status_         = status->front(),
                                                    .added_          = *added,
                                                    .removed_        = *removed,
-                                                   .path_truncated_ = item.at_key("path_truncated").has_value()});
+                                                   .path_truncated_ = item.at_key("path_truncated").has_value(),
+                                                   .uncommitted_    = item.at_key("uncommitted").has_value()});
   }
   return snapshot;
 }

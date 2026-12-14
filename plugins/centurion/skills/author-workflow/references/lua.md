@@ -535,7 +535,8 @@ local approved = wf.gate("build", "Review the change before the merge step")
 - **It returns** `{base_commit, head, files, diff, truncated}`. `files` has at
   most 256 entries of `{path, status, added, removed}` (`status` is `A`, `M`, `D`,
   `T`, or `?` for a new file that is not ignored; a path cut at 1,024 bytes has
-  `path_truncated`). `diff` is the unified diff against `base_commit`, new files
+  `path_truncated`; a path where the worktree differs from `head`, work no commit
+  holds yet, has `uncommitted`, ADR-0118). `diff` is the unified diff against `base_commit`, new files
   included, ignored files never, at most 32 KiB, so `truncated` can be true and a
   large change can hide in it. Read `truncated` before trusting the diff.
 - **A value, not a failure.** `nil, reply` with `reply.error` `no_worktree` (no
