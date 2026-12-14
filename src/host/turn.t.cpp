@@ -313,6 +313,9 @@ TEST_CASE("a Claude turn runs with no tool in an empty directory and returns con
     auto const calls = f.calls();
     REQUIRE(calls.size() == 1);
     CHECK(value_after(calls.front(), "--tools") == "");
+    // Claude's event stream, as every version 2 Claude call reads it (ADR-0120, ADR-0123 section 3).
+    CHECK(value_after(calls.front(), "--output-format") == "stream-json");
+    CHECK(has(calls.front(), "arg=--verbose"));
     CHECK_FALSE(value_after(calls.front(), "--json-schema").has_value());
     // The transcript went on stdin: no argument holds it.
     CHECK(has(calls.front(), "prompt-from=stdin"));
