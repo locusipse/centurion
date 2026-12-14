@@ -89,6 +89,12 @@ the grant's `max_output_bytes`, `lossy` says invalid bytes were replaced, and
 `bytes` counts everything the command wrote. With `remove_new_files`, the
 output also has `removed`, the list of paths the check removed.
 
+A check that fails is in the logs and the trace: `check failed`, and the
+exit status on its `process.exec` span, which names `centurion.check@1` as
+its activity. The name, the command and the output are not: they stay in
+the effect row
+([ADR-0121](https://github.com/locusipse/products/blob/4e556de47a3598c402463b3e1310aff2380bf08c/centurion/adrs/0121-a-failed-check-is-in-the-logs-and-the-trace.md)).
+
 ```lua
 local build = json.decode(workflow.activity("build", "centurion.check@1",
   json.encode({ name = "build", argv = { "make", "build" } })))

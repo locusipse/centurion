@@ -144,7 +144,11 @@ Register every new README or spec in this table or from a linked document.
   `centurion` command keeps Centurion's info records off its stderr), and
   `observe`, the wrapper `compose` puts around every capability: a
   `centurion.capability` span per call, the agent's token, cost and duration
-  metrics from its receipt, and the agent, session and snapshot logs.
+  metrics from its receipt, and the agent, session and snapshot logs; a
+  span names the calling activity's type (engine ADR-0122), a
+  `process.exec` span carries how the command ended, and a failed
+  `centurion.check@1` command logs `check failed` and is counted
+  ([ADR-0121](https://github.com/locusipse/products/blob/4e556de47a3598c402463b3e1310aff2380bf08c/centurion/adrs/0121-a-failed-check-is-in-the-logs-and-the-trace.md)).
 - `src/daemon/`: `centurion.daemon`, `centuriond`'s composition
   ([ADR-0100](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0100-centuriond.md)): the
   activity registry and runtime options `centurion` and `centuriond` share,

@@ -22,9 +22,12 @@ namespace otel = engine::telemetry;
 constexpr log::logger agent_log{"centurion.agent"};
 constexpr log::logger session_log{"centurion.session"};
 constexpr log::logger workspace_log{"centurion.workspace"};
+constexpr log::logger check_log{"centurion.check"};
+/// The check activity's registered name, before its `@version` (ADR-0087).
+constexpr std::string_view check_activity = "centurion.check@";
 
 /// What a capability's calls are, for the logs and metrics only some of them get.
-enum class call_kind : std::uint8_t { agent, session, snapshot, other };
+enum class call_kind : std::uint8_t { agent, session, snapshot, exec, other };
 
 auto kind_of(std::string_view name) -> call_kind {
   if (name == "agent.run") {
@@ -35,6 +38,9 @@ auto kind_of(std::string_view name) -> call_kind {
   }
   if (name == "workspace.changes") {
     return call_kind::snapshot;
+  }
+  if (name == "process.exec") {
+    return call_kind::exec;
   }
   return call_kind::other;
 }
@@ -125,6 +131,31 @@ auto tools_of(json::value result) -> tool_counts {
   return out;
 }
 
+/// How a `process.exec` command ended (ADR-0121 section 3): its exit status, or the signal that ended it, and whether it
+/// timed out. Its argv and output are never read.
+struct command_end {
+  std::optional<std::int64_t> exit_status_;
+  std::optional<std::int64_t> signal_;
+  bool                        timed_out_{};
+
+  [[nodiscard]] auto passed() const -> bool {
+    return exit_status_ == 0 && !timed_out_;
+  }
+  /// Why a failed command failed, for the counter: `timeout`, `signal` or `exit`.
+  [[nodiscard]] auto reason() const -> std::string {
+    return timed_out_ ? "timeout" : (signal_ ? "signal" : "exit");
+  }
+};
+
+auto end_of(json::value result) -> command_end {
+  auto const whole = [&](std::string_view key) -> std::optional<std::int64_t> {
+    auto found = result.at_key(key).and_then([](json::value v) { return v.get<std::int64_t>(); });
+    return found ? std::optional{*found} : std::nullopt;
+  };
+  auto const timed_out = result.at_key("timed_out").and_then([](json::value v) { return v.get<bool>(); });
+  return command_end{.exit_status_ = whole("exit_status"), .signal_ = whole("signal"), .timed_out_ = timed_out.value_or(false)};
+}
+
 /// A capability with its calls observed. Its descriptor is the wrapped capability's, so the engine records the same
 /// contract and the same implementation.
 class observed_capability final : public cap::capability {
@@ -157,6 +188,9 @@ public:
     auto const in_span   = log::trace_context{.trace_id_ = trace_id, .span_id_ = span_id};
     auto const vendor_in = kind == call_kind::agent ? text_at(input, "vendor").value_or("claude") : std::string{};
     auto const model_in  = kind == call_kind::agent ? text_at(input, "model").value_or("") : std::string{};
+    // The activity that makes the call (engine ADR-0122). A check is a process.exec call of centurion.check@1 (ADR-0121).
+    auto const activity_type = context.activity_type_;
+    auto const is_check      = kind == call_kind::exec && activity_type.starts_with(check_activity);
 
     if (kind == call_kind::agent) {
       agent_log.in(in_span).info("agent run started",
@@ -186,6 +220,7 @@ public:
     }
 
     auto const tools = kind == call_kind::agent && outcome ? tools_of(outcome->value_.root()) : tool_counts{};
+    auto const ended = kind == call_kind::exec && outcome ? std::optional{end_of(outcome->value_.root())} : std::nullopt;
     switch (kind) {
     case call_kind::agent:
       for (auto const& tool : tools.denied_) {
@@ -222,6 +257,29 @@ public:
         workspace_log.in(in_span).info("workspace snapshot recorded", {{"run_id", run_id}, {"attempt_id", attempt}});
       }
       break;
+    case call_kind::exec:
+      // Only a failure is logged: a check's own git calls exit 0 or make the activity raise, and a passing check's span
+      // says how it ended (ADR-0121 section 3).
+      if (ended && is_check && !ended->passed()) {
+        auto const logger = check_log.in(in_span);
+        if (ended->exit_status_) {
+          logger.warn("check failed", {{"run_id", run_id},
+                                       {"attempt_id", attempt},
+                                       {"position", position},
+                                       {"exit_status", *ended->exit_status_},
+                                       {"timed_out", ended->timed_out_}});
+        } else if (ended->signal_) {
+          logger.warn("check failed", {{"run_id", run_id},
+                                       {"attempt_id", attempt},
+                                       {"position", position},
+                                       {"signal", *ended->signal_},
+                                       {"timed_out", ended->timed_out_}});
+        } else {
+          logger.warn("check failed",
+                      {{"run_id", run_id}, {"attempt_id", attempt}, {"position", position}, {"timed_out", ended->timed_out_}});
+        }
+      }
+      break;
     case call_kind::other:
       break;
     }
@@ -233,6 +291,18 @@ public:
       if (kind == call_kind::agent) {
         attributes.push_back(text("vendor", vendor));
         attributes.push_back(text("model", model));
+      }
+      if (ended) {
+        if (ended->exit_status_) {
+          attributes.push_back(otel::attribute{.key_ = "exit_status", .value_ = *ended->exit_status_});
+        }
+        if (ended->signal_) {
+          attributes.push_back(otel::attribute{.key_ = "signal", .value_ = *ended->signal_});
+        }
+        attributes.push_back(otel::attribute{.key_ = "timed_out", .value_ = ended->timed_out_});
+      }
+      if (!activity_type.empty()) {
+        attributes.push_back(text("activity_type", activity_type));
       }
       otel::emit(otel::span{.trace_id_       = trace_id,
                             .span_id_        = span_id,
@@ -247,6 +317,10 @@ public:
       for (auto const& tool : tools.denied_) {
         otel::emit(metric("centurion.agent.tool_denials", "{denial}", otel::instrument::counter, 1,
                           {text("vendor", vendor), text("tool", tool)}));
+      }
+      if (ended && is_check && !ended->passed()) {
+        otel::emit(
+            metric("centurion.check.failures", "{failure}", otel::instrument::counter, 1, {text("reason", ended->reason())}));
       }
       if (kind == call_kind::agent && outcome) {
         agent_metrics(outcome->value_.root(), vendor, model, elapsed);

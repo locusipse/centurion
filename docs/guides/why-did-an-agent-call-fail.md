@@ -87,6 +87,29 @@ treat it as you treat the worktree:
 jq -c 'select(.type == "assistant") | .message.content[] | select(.type == "tool_use") | {name, input}' <stream file>
 ```
 
+## A failed check
+
+A check that fails is a completed activity: the command ran, and its exit
+status says it failed. The logs name it with `check failed`, a warning
+with the run, attempt and position, the exit status or signal, and whether
+it timed out
+([ADR-0121](https://github.com/locusipse/products/blob/4e556de47a3598c402463b3e1310aff2380bf08c/centurion/adrs/0121-a-failed-check-is-in-the-logs-and-the-trace.md)):
+
+```logql
+{service_name=~"centurion.*"} | component="centurion.check" | detected_level="warn"
+```
+
+The call's `process.exec` span, with `activity_type=centurion.check@1`,
+carries the same values. Its run, attempt and position name the effect row,
+whose `input` has the command and whose `output` has its `stdout` and
+`stderr`:
+
+```sh
+centurion run effects <run id> --activity <activity id> --json | jq '.[] | select(.position == <position>) | .output'
+```
+
+The check's name, command and output are only in the effect row.
+
 ## When this was not enough
 
 If you could not find the cause from these five steps, and needed a
