@@ -98,6 +98,101 @@ export struct claude_stream {
 /// @return What the stream reported; `valid_` is false for a broken grammar.
 export [[nodiscard]] auto read_claude_stream(std::string_view bytes, std::size_t bound) -> claude_stream;
 
+/// The most bytes of text a running turn's progress keeps: its last 4 KiB (ADR-0123 section 4).
+export inline constexpr std::size_t max_live_text_bytes = 4096;
+/// The most tool uses a running turn's progress lists.
+export inline constexpr std::size_t max_live_tools = 64;
+
+/// One tool use a running turn asked for, as its progress shows it (ADR-0123 section 4).
+export struct live_tool {
+  std::string                tool_;    ///< The tool's name; `Bash` for a Claude command, `command` for a Codex one.
+  claude_tool_fields         fields_;  ///< The fields its target is made from.
+  std::optional<std::string> program_; ///< A command's first word, for its target; never the rest of the command.
+  std::string                status_;  ///< `asked` until answered, then `ran`, `failed` or `denied`.
+};
+
+/// What a running turn shows: the last of its text, the tool uses it asked for and its usage so far. Thinking text is
+/// never kept (ADR-0123 section 4).
+export struct live_progress {
+  std::string            text_;                   ///< The last `max_live_text_bytes` of the text, cut at a UTF-8 boundary.
+  std::vector<live_tool> tools_;                  ///< The tool uses, in order, at most `max_live_tools`.
+  bool                   tools_truncated_{false}; ///< Whether more were asked for than are listed.
+  measurements           usage_;                  ///< The usage so far, where the vendor reports it.
+};
+
+/// Appends text to a tail, keeping its last @p max bytes and never a broken UTF-8 character at its start.
+/// @param tail The tail so far.
+/// @param more The text to add.
+/// @param max The most bytes to keep.
+export auto keep_tail(std::string& tail, std::string_view more, std::size_t max = max_live_text_bytes) -> void;
+
+/// Cuts output that arrives in pieces into the lines the whole-buffer readers would see: each line ends at `\n`, an
+/// empty line is a line, and a last line with no `\n` is given by `finish` when it is not empty.
+export class line_splitter {
+  std::string _partial;
+
+public:
+  /// Takes the next piece and gives each line it completes.
+  /// @param piece The bytes that arrived.
+  /// @param each Receives each completed line, without its `\n`.
+  auto feed(std::string_view piece, std::function<void(std::string_view)> const& each) -> void;
+  /// Ends the output and gives its last line, when it did not end with `\n` and is not empty.
+  /// @param each Receives that line.
+  auto finish(std::function<void(std::string_view)> const& each) -> void;
+};
+
+/// Reads a Claude `stream-json` stream one line at a time, over the grammar of `read_claude_stream`, which loops over it.
+export class claude_reader {
+  struct state;
+  std::unique_ptr<state> _state;
+
+public:
+  /// Starts a stream.
+  claude_reader();
+  ~claude_reader();
+  claude_reader(claude_reader&&) noexcept;
+  auto operator=(claude_reader&&) noexcept -> claude_reader&;
+  claude_reader(claude_reader const&)                    = delete;
+  auto operator=(claude_reader const&) -> claude_reader& = delete;
+
+  /// Reads one line.
+  /// @param text The line, without its `\n`.
+  /// @return Whether the stream still keeps the grammar; once broken, it stays broken.
+  auto line(std::string_view text) -> bool;
+  /// What the stream shows so far.
+  /// @return Its text tail, its tool uses and its usage.
+  [[nodiscard]] auto progress() const -> live_progress const&;
+  /// Ends the stream.
+  /// @return What `read_claude_stream` returns for the same lines.
+  [[nodiscard]] auto finish() -> claude_stream;
+};
+
+/// Reads a Codex `exec --json` stream one line at a time, over the grammar of `read_codex`, which loops over it.
+export class codex_reader {
+  struct state;
+  std::unique_ptr<state> _state;
+
+public:
+  /// Starts a stream.
+  codex_reader();
+  ~codex_reader();
+  codex_reader(codex_reader&&) noexcept;
+  auto operator=(codex_reader&&) noexcept -> codex_reader&;
+  codex_reader(codex_reader const&)                    = delete;
+  auto operator=(codex_reader const&) -> codex_reader& = delete;
+
+  /// Reads one line.
+  /// @param text The line, without its `\n`.
+  /// @return Whether the stream still keeps the grammar; once broken, it stays broken.
+  auto line(std::string_view text) -> bool;
+  /// What the stream shows so far.
+  /// @return Its agent messages' text tail, its commands and, once the turn completes, its usage.
+  [[nodiscard]] auto progress() const -> live_progress const&;
+  /// Ends the stream.
+  /// @return What `read_codex` returns for the same lines.
+  [[nodiscard]] auto finish() -> codex_turn;
+};
+
 /// Classifies one bounded Codex JSONL turn or one Claude JSON result.
 /// @param vendor The host-selected profile vendor, `codex` or `claude`.
 /// @param bytes The entire captured stdout after the transport has reached EOF.
