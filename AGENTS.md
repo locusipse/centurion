@@ -368,7 +368,7 @@ write rules, and a grep that the store names no engine table. The `[store]` case
 capability (write, retry past the commit, replay and resume, conflict, refusals, location)
 and the one in `src/cmds/centurion/centurion.t.cpp` checks that `main`'s
 database resolution agrees with the engine's. They run in both presets. SQLFluff must be installed (`sqlfluff` on the
-`PATH`, or `make sql-lint SQLFLUFF=<path>`).
+`PATH`, or `make sql-lint SQLFLUFF=<absolute path>`).
 
 Run both `make test-all` and `make test PRESET=asan` before reporting work
 done. `make fmt` formats; `make cpp-lint` is advisory. The toolchain is the
