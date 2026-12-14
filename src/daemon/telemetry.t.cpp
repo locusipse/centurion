@@ -17,9 +17,13 @@ import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.engine.log;
+import centurion.engine.store;
 import centurion.engine.telemetry;
 import centurion.engine.wire;
+import centurion.host.agent_run;
+import centurion.host.store_capability;
 import centurion.host.telemetry;
+import centurion.host.turn_capability;
 import centurion.store;
 
 namespace {
@@ -744,4 +748,78 @@ TEST_CASE("a command's stderr keeps Centurion's info lines back and passes its w
                       .fields_    = none,
                       .trace_     = std::nullopt});
   CHECK(all == std::vector<std::string>{"store opened"});
+}
+
+TEST_CASE("a model turn's streamed text reaches its progress row and never the export (ADR-0123 section 6)",
+          "[daemon][telemetry]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  fake_collector collector;
+  auto           pattern = (fs::temp_directory_path() / "ctl-XXXXXX").string();
+  REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+  auto const where    = fs::path{pattern};
+  auto const engine   = where / "engine.db";
+  auto       settings = centurion::host::agent_run::options{};
+  settings.claude_         = CENTURION_FAKE_CLAUDE;
+  settings.worktrees_root_ = where / "worktrees";
+  settings.evidence_root_  = where / "evidence";
+  settings.environment_    = {{"FAKE_CLAUDE_SAY", std::string{planted}}};
+  auto const stored = centurion::host::store_capability::options{
+      .file_ = where / "store.db", .identity_ = store::identity_of(engine), .probe_ = {}};
+  auto seen     = std::atomic<bool>{false};
+  auto watching = std::atomic<bool>{true};
+  {
+    auto const installed = exporting_to(collector);
+    auto const turns     = host::observe(centurion::host::turn_capability::make(settings, stored));
+    // A reader polls the row while the turn runs, as `centurion turn progress` does.
+    auto reader = std::thread([&] {
+      while (watching.load() && !seen.load()) {
+        if (auto opened = store::open_reader(*stored.file_, stored.identity_); opened && *opened) {
+          if (auto rows = store::turn_progress((*opened)->connection_, root); rows) {
+            for (auto const& row : *rows) {
+              seen = seen.load() || row.text_.contains(planted);
+            }
+          }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+      }
+    });
+    auto input = json::document::parse(
+        R"({"vendor":"claude","model":"sonnet","effort":"low","deadline_ms":60000,"max_budget_usd":0.2,)"
+        R"("messages":[{"role":"user","content":[{"type":"text","text":"@turn:turn-slow"}]}]})");
+    auto limits = json::document::parse(
+        R"({"vendors":["claude"],"models":{"claude":["sonnet"]},"efforts":{"claude":["low"]},"max_budget_usd":0.5,)"
+        R"("max_deadline_ms":600000})");
+    REQUIRE(input.has_value());
+    REQUIRE(limits.has_value());
+    auto executor = centurion::engine::async::thread_executor{};
+    auto scope    = centurion::engine::async::task_scope{executor};
+    auto result   = std::optional<cap::call_outcome>{};
+    auto consume  = [&]() -> centurion::engine::async::task<void> {
+      auto context                = cap::capability_context{};
+      context.run_id_             = std::string{root};
+      context.root_run_id_        = std::string{root};
+      context.activity_id_        = "phase-0.turn-1";
+      context.attempt_id_         = "attempt-1";
+      context.caller_.origin_     = centurion::engine::store::workflow_origin::file;
+      context.granted_by_.origin_ = centurion::engine::store::workflow_origin::file;
+      result                      = co_await turns->call(std::move(context), input->root(), limits->root());
+    };
+    REQUIRE(scope.spawn(consume()));
+    REQUIRE(scope.join().failures_.empty());
+    watching = false;
+    reader.join();
+    REQUIRE(result.has_value());
+    INFO((result->has_value() ? std::string{} : result->error().message_));
+    REQUIRE(result->has_value());
+  }
+  CHECK(seen.load());
+  auto const requests = collector.requests();
+  REQUIRE_FALSE(requests.empty());
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+  auto error = std::error_code{};
+  fs::remove_all(where, error);
+#endif
 }

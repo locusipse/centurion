@@ -43,5 +43,9 @@ centurion_add_module(daemon
 target_compile_definitions(centurion_daemon PRIVATE CENTURION_VERSION="${PROJECT_VERSION}")
 if(TARGET centurion_daemon_tests)
   target_compile_definitions(centurion_daemon_tests PRIVATE CENTURION_VERSION="${PROJECT_VERSION}"
-                             CENTURION_DAEMON_TEST_BUNDLES="${CMAKE_CURRENT_SOURCE_DIR}/testdata/bundles")
+                             CENTURION_DAEMON_TEST_BUNDLES="${CMAKE_CURRENT_SOURCE_DIR}/testdata/bundles"
+                             CENTURION_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-claude")
+  if(CENTURION_IMPULSOR_SESSION)
+    target_compile_definitions(centurion_daemon_tests PRIVATE CENTURION_IMPULSOR_SESSION)
+  endif()
 endif()

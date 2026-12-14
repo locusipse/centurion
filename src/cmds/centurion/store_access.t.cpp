@@ -109,7 +109,7 @@ TEST_CASE("a command migrates the store when no daemon serves the database", "[s
 
   auto opened = app::open_store_writer(here.database());
   REQUIRE(opened.has_value());
-  CHECK(versions_applied(here.store_file()) == 12);
+  CHECK(versions_applied(here.store_file()) == 13);
 }
 
 TEST_CASE("a command refuses to migrate the store while a daemon serves the database", "[store][cli]") {
@@ -137,7 +137,7 @@ TEST_CASE("a command refuses to migrate the store while a daemon serves the data
     REQUIRE(centurion::host::migrate_store(here.database()).has_value());
     auto opened = app::open_store_writer(here.database());
     REQUIRE(opened.has_value());
-    CHECK(versions_applied(here.store_file()) == 12);
+    CHECK(versions_applied(here.store_file()) == 13);
   }
 }
 
@@ -183,7 +183,7 @@ TEST_CASE("a command opens no store when the database is in memory and none is c
 TEST_CASE("the host brings the store to its version and records the engine database", "[store][host]") {
   space const here;
   REQUIRE(centurion::host::migrate_store(here.database()).has_value());
-  CHECK(versions_applied(here.store_file()) == 12);
+  CHECK(versions_applied(here.store_file()) == 13);
   // Again, and for another engine database: the store belongs to the first.
   REQUIRE(centurion::host::migrate_store(here.database()).has_value());
   auto other = centurion::host::migrate_store(

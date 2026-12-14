@@ -79,7 +79,8 @@ case " $* " in
   # then its scenario's result line.
   if [ "$from" = stdin ]; then
     printf '{"type":"system","subtype":"init","session_id":"6f1b2c3d-0000-4000-8000-000000000001","tools":[],"model":"claude-haiku-5-5"}\n'
-    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Working on the turn."}]},"session_id":"6f1b2c3d-0000-4000-8000-000000000001"}\n'
+    # FAKE_CLAUDE_SAY, when set, is the text instead (a plain word: it is not escaped).
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]},"session_id":"6f1b2c3d-0000-4000-8000-000000000001"}\n' "${FAKE_CLAUDE_SAY:-Working on the turn.}"
   fi
   ;;
 esac

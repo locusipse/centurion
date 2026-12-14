@@ -10,6 +10,7 @@ export module centurion.host.anthropic_turn;
 import std;
 import centurion.engine.async;
 import centurion.host.https;
+import centurion.host.session_stdout;
 import centurion.host.turn_contract;
 
 export namespace centurion::host::anthropic_turn {
@@ -178,6 +179,10 @@ public:
   /// The type of the block being written, if one is open.
   /// @return The block's type, or none between blocks.
   [[nodiscard]] auto open_block_type() const -> std::optional<std::string>;
+  /// What the reply shows so far, for the progress row (ADR-0123 section 4): the last 4 KiB of its text blocks, never
+  /// a thinking block's; each tool use asked for, with its input's target fields once the block has closed; the usage.
+  /// @return The live view.
+  [[nodiscard]] auto live() const -> session_stdout::live_progress;
 
   /// The reply's content blocks in the turn's block format: `text`, `tool_use` with the API's ids, and `opaque` for
   /// thinking blocks, in their order.
@@ -193,6 +198,7 @@ struct progress {
   std::uint64_t                         output_tokens_{}; ///< Output tokens so far (an estimate until final).
   std::string                           block_type_;      ///< The block being written, or empty.
   std::chrono::system_clock::time_point last_event_{};    ///< When the last event arrived.
+  session_stdout::live_progress         live_{};          ///< The text, tool uses and usage so far (ADR-0123).
 };
 
 /// Receives progress, at most once a second, on the HTTPS driver's thread; it must not block.

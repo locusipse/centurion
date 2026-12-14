@@ -4,6 +4,20 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A model turn is watched while it runs (P-146, ADR-0123). Every model
+  turn, of `claude`, `codex` or `anthropic`, keeps a progress row while it
+  runs: its vendor, the last 4 KiB of the text it has written (never its
+  thinking), up to 64 tool uses with their targets and status, and its usage
+  so far. The row is written at most once a second and removed when the turn
+  ends (store migration `0013_turn_progress_content`). `centurion turn
+  progress` prints `centurion.turn_progress.v2`, which adds `vendor`,
+  `text`, `tools`, `tools_truncated`, `input_tokens`, `cache_read_tokens` and
+  `cache_write_tokens`. The row goes only to the root run's owner, and none
+  of it reaches telemetry.
+- A Claude model turn works again. Since P-126 a version 2 Claude call asks
+  for `stream-json`, and a turn still read its stdout as one JSON object, so
+  every real Claude turn failed `invalid_stdout`. A turn now reads the
+  stream, and the fake streams as Claude does.
 - A failed check is in the logs and the trace (P-136, ADR-0121). The
   engine pin moves to `c321887`, whose capability context carries the
   calling activity's type (engine ADR-0122). Every `centurion.capability`

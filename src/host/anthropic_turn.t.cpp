@@ -498,3 +498,27 @@ TEST_CASE("anthropic: no key, an unpriced budgeted model and a remote http URL e
   CHECK(field(result, "/reason") == "base_url");
   CHECK(server.requests().empty());
 }
+
+TEST_CASE("anthropic: the live view keeps the text and the tool uses, never the thinking (ADR-0123)", "[anthropic]") {
+  auto       reply    = api::message{};
+  auto const thinking = std::vector<std::string>{
+      R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}})",
+      R"({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private reasoning"}})",
+      R"({"type":"content_block_stop","index":0})"};
+  auto const events =
+      join({{start(10)}, thinking, text_block(1, "Let me look."), tool_block(2, "toolu_9", R"({"path":"README.md"})")});
+  for (auto const& each : events) {
+    auto const d = json::document::parse(each);
+    REQUIRE(d);
+    REQUIRE(reply.apply(*d->root().at_key("type")->get<std::string_view>(), each));
+  }
+  auto const live = reply.live();
+  CHECK(live.text_ == "Let me look.");
+  CHECK_FALSE(live.text_.contains("private"));
+  REQUIRE(live.tools_.size() == 1);
+  CHECK(live.tools_[0].tool_ == "lookup");
+  CHECK(live.tools_[0].status_ == "asked");
+  CHECK(live.tools_[0].fields_.path_ == "README.md");
+  CHECK(live.usage_.input_tokens_ == 10);
+  CHECK(live.usage_.output_tokens_.has_value());
+}

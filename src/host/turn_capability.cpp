@@ -147,6 +147,7 @@ public:
           progress->store_ = std::move(**opened);
         }
         auto const at = std::chrono::duration_cast<std::chrono::milliseconds>(now.last_event_.time_since_epoch()).count();
+        show(now.live_, progress->row_);
         progress->row_.output_tokens_    = now.output_tokens_;
         progress->row_.block_type_       = now.block_type_;
         progress->row_.last_event_at_ms_ = at;
