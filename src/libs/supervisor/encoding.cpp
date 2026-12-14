@@ -168,6 +168,15 @@ auto stream_collector::feed(std::string_view chunk) -> void {
   scan(false);
 }
 
+auto stream_collector::fresh(bool final) -> std::string_view {
+  if (final && !_dropped) {
+    scan(true);
+  }
+  auto const from = std::min(_reported, _kept.size());
+  _reported       = _kept.size();
+  return std::string_view{_kept}.substr(from);
+}
+
 auto stream_collector::finish() -> stream_text {
   if (!_dropped) {
     scan(true);

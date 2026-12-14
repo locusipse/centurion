@@ -48,6 +48,7 @@ export class stream_collector {
   std::string                                      _kept;    // scrubbed raw bytes
   bool                                             _dropped{false};
   std::uint64_t                                    _bytes{0};
+  std::size_t                                      _reported{0}; // scrubbed bytes already given out by `fresh`
 
   auto scan(bool final) -> void;
   auto keep(std::string_view piece) -> void;
@@ -61,6 +62,12 @@ public:
   /// Adds the next bytes the program wrote. Reading continues after the ceiling so the count stays exact.
   /// @param chunk The bytes of one read.
   auto feed(std::string_view chunk) -> void;
+
+  /// The scrubbed raw bytes kept since the last call, in order, before encoding (ADR-0123 section 1). Together the
+  /// calls give every byte the result keeps; a tail that may start a secret is held back until the stream ends.
+  /// @param final Whether the stream has ended: the held tail is scrubbed and given too.
+  /// @return The new bytes; empty when there are none. The view lasts until the next call on the collector.
+  auto fresh(bool final = false) -> std::string_view;
 
   /// Ends the stream and builds the result. The collector is spent afterwards.
   /// @return The scrubbed, cut and encoded text with its counts.

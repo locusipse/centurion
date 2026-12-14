@@ -310,3 +310,37 @@ TEST_CASE("a secret is scrubbed from both streams across reads and at the ceilin
   CHECK(cut.text_ == "abcd[reda");
   CHECK(cut.truncated_);
 }
+
+TEST_CASE("stdout reaches the callback as it is read, scrubbed, and the pieces are the whole of it (ADR-0123)", "[supervisor]") {
+  const auto where  = scratch{};
+  auto       call   = fixture_call(where, {"--out", "first s3cr3t-", "--sleep", "300", "--out", "value then", "--out", " last"});
+  auto       pieces = std::vector<std::string>{};
+  auto       before = std::optional<std::chrono::steady_clock::time_point>{};
+  call.secrets_     = {{.name_ = "TOKEN", .value_ = "s3cr3t-value"}};
+  call.on_stdout_   = [&](std::string_view piece) {
+    if (!before) { // the tail that may start the secret is held, so the first piece is only part of "first "
+      before = std::chrono::steady_clock::now();
+    }
+    pieces.emplace_back(piece);
+  };
+  const auto started = std::chrono::steady_clock::now();
+  const auto result  = run_ok(call);
+  const auto ended   = std::chrono::steady_clock::now();
+  auto       joined  = std::string{};
+  for (const auto& piece : pieces) {
+    CHECK_FALSE(piece.contains("s3cr3t"));
+    joined += piece;
+  }
+  CHECK(joined == result.stdout_.text_);
+  CHECK(joined == "first [redacted:TOKEN] then last");
+  // The first piece came while the program slept, not when it ended.
+  REQUIRE(before.has_value());
+  CHECK(*before - started < ended - started - 200ms);
+  CHECK(pieces.size() >= 2);
+}
+
+TEST_CASE("a call without a callback is unchanged", "[supervisor]") {
+  const auto where = scratch{};
+  const auto plain = run_ok(fixture_call(where, {"--out", "same"}));
+  CHECK(plain.stdout_.text_ == "same");
+}

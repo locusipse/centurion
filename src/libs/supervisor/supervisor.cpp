@@ -287,6 +287,16 @@ auto read_ready(descriptor& pipe, stream_collector& into, std::array<char, read_
   }
 }
 
+/// Gives the caller's callback the stdout read since it was last called; with @p final, the held tail too.
+auto tell(const request& call, stream_collector& from, bool final) -> void {
+  if (!call.on_stdout_) {
+    return;
+  }
+  if (auto const piece = from.fresh(final); !piece.empty()) {
+    call.on_stdout_(piece);
+  }
+}
+
 } // namespace
 
 auto run(const request& call) -> std::expected<outcome, error> {
@@ -491,6 +501,7 @@ auto run(const request& call) -> std::expected<outcome, error> {
     // Read both streams every round: a revents bit says there is something, and a nonblocking read says how much.
     if (out_fd.open()) {
       read_ready(out_fd, stdout_collector, buffer);
+      tell(call, stdout_collector, false);
     }
     if (err_fd.open()) {
       read_ready(err_fd, stderr_collector, buffer);
@@ -529,6 +540,7 @@ auto run(const request& call) -> std::expected<outcome, error> {
   if (err_fd.open()) {
     read_ready(err_fd, stderr_collector, buffer);
   }
+  tell(call, stdout_collector, true);
 
   auto result = outcome{.exit_status_ = std::nullopt,
                         .signal_      = std::nullopt,
