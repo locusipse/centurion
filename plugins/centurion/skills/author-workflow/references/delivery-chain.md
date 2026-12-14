@@ -66,6 +66,8 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
   stage's worst case (every call at `max_call_usd`) with the budget, the attempts it may use (`attempt_budget`) and the
   engine's 64 child runs. A stage that might not fit goes to the `escalate` gate first. The worst case is pessimistic:
   lower `max_call_usd` if a stage escalates for a budget it would not have spent.
+- `max_call_usd` is at most 0.5, the per-call limit of every delivery bundle's agent grant: a higher value ends the run at
+  once, before any stage, naming the limit (ADR-0118).
 - Size the budget from the build: at the default `fix_rounds` of 1 a step reserves 4 calls, so a plan of `n` steps needs
   `budget_usd` of about `4 * n * max_call_usd`, plus what the spec and plan stages use. The first live run (ADR-0091
   section 7) spent 0.02 to 0.12 USD a call with sonnet at `low` effort, a two-step plan with no fix pass spent 0.57 USD
@@ -205,7 +207,10 @@ answer` can settle a gate too (ADR-0089), without a reason (ADR-0094).
 ## What a round does
 
 1. **Build** runs the plan's steps one at a time: an agent edit, the step's checks, a read-only review of the step, up to
-   `fix_rounds` fix passes, then one commit through `centurion.commit@1`.
+   `fix_rounds` fix passes, then one commit through `centurion.commit@1`. A fix pass is fed the first 1 KiB and the last 3 KiB of
+   each failing check's output. The step review is told each check's command and exit status and, after a fix pass, what
+   that pass addressed (ADR-0118). A step that fails is not committed: the `escalate` and `pr` gates, the pull request text
+   and the result's `uncommitted` then name its paths apart from what the branch holds (`files`).
 2. **Acceptance** runs the person's checks on the whole tree.
 3. **Review** runs 1 to 3 read-only lenses and merges their findings. It is skipped when a step failed after its fix passes.
 4. **Decide** is `delivery.decide`: `done` when every acceptance check passes and no finding blocks; `rework_build` for a

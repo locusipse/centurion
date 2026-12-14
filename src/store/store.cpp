@@ -1725,7 +1725,11 @@ auto write_files(json::writer& out, std::vector<snapshot_file> const& files) -> 
       out.key("path_truncated").value(true);
     }
     auto const status = std::string{file.status_};
-    out.key("status").value(std::string_view{status}).key("added").value(file.added_).key("removed").value(file.removed_);
+    out.key("status").value(std::string_view{status});
+    if (file.uncommitted_) {
+      out.key("uncommitted").value(true);
+    }
+    out.key("added").value(file.added_).key("removed").value(file.removed_);
     out.end_object();
   }
   out.end_array();
@@ -1760,7 +1764,8 @@ auto files_of(std::string_view text) -> std::expected<std::vector<snapshot_file>
                                   .status_         = status->front(),
                                   .added_          = *added,
                                   .removed_        = *removed,
-                                  .path_truncated_ = item.at_key("path_truncated").has_value()});
+                                  .path_truncated_ = item.at_key("path_truncated").has_value(),
+                                  .uncommitted_    = item.at_key("uncommitted").has_value()});
   }
   return files;
 }

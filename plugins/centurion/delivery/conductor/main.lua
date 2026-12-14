@@ -46,7 +46,8 @@
 --
 -- Input: see delivery.conductor_input. Start it only with `centurion delivery start` (a plain `run start` has the default
 -- 30-minute budget, which no gate wait fits). Completes with {actor, verdict = done | escalated, branch, head, pr_title,
--- pr_body, rounds, plan_revisions, spend_usd, reason?, files}.
+-- pr_body, rounds, plan_revisions, spend_usd, reason?, files, uncommitted}: `files` are the paths the branch's commits hold since
+-- its base, `uncommitted` the work only in the worktree.
 -- Every path the chain commits is named in a gate the person answers before the pull request and in the pull request text
 -- (ADR-0091 section 3): a gate names at most delivery.LISTED_PATHS paths of delivery.LISTED_PATH_BYTES bytes, and the path list
 -- comes before the diff so only the diff is cut. centurion.commit@1 refuses to stage more than that since the worktree's base,
@@ -401,12 +402,15 @@ local function ask_with_paths(name, before, snapshot, opts)
   return ask(name, text, opts)
 end
 
--- The paths of @p snapshot, all of them: require_listable has been through it, so there are at most delivery.LISTED_PATHS.
-local function file_paths(snapshot)
+-- The paths of @p snapshot: require_listable has been through it, so there are at most delivery.LISTED_PATHS. With @p pending
+-- false, the paths a commit holds; with true, the work only in the worktree (ADR-0118 section 4).
+local function file_paths(snapshot, pending)
   local paths = {}
   if snapshot ~= nil then
-    for index, file in ipairs(snapshot.files) do
-      paths[index] = file.path
+    for _, file in ipairs(snapshot.files) do
+      if (file.uncommitted == true) == pending then
+        paths[#paths + 1] = file.path
+      end
     end
   end
   return paths
@@ -434,7 +438,8 @@ local function present(verdict, reason)
     steps = history_steps,
     blocking = last.blocking,
     review_summary = last.review_summary,
-    files = file_paths(snapshot),
+    files = file_paths(snapshot, false),
+    uncommitted = file_paths(snapshot, true),
   })
   -- The record: Centurion's store holds the pull request text before a person is asked to approve it (ADR-0096).
   attempts_used = attempts_used + delivery.RECORD_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
@@ -464,7 +469,8 @@ local function present(verdict, reason)
     plan_revisions = revision,
     spend_usd = spend,
     reason = reason,
-    files = json.array(file_paths(snapshot)),
+    files = json.array(file_paths(snapshot, false)),
+    uncommitted = json.array(file_paths(snapshot, true)),
   }
 end
 

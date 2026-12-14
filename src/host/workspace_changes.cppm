@@ -88,10 +88,11 @@ export [[nodiscard]] auto validate_input(std::string_view input_json) -> std::ex
 
 /// One changed file.
 export struct file_change {
-  std::string   path_;        ///< The path as git printed it, valid UTF-8 (invalid bytes become U+FFFD).
-  char          status_{'M'}; ///< `A`, `M`, `D`, `T`, or `?` for an untracked file that is not ignored.
-  std::uint64_t added_{0};    ///< Lines added; 0 for a binary file.
-  std::uint64_t removed_{0};  ///< Lines removed; 0 for a binary file.
+  std::string   path_;               ///< The path as git printed it, valid UTF-8 (invalid bytes become U+FFFD).
+  char          status_{'M'};        ///< `A`, `M`, `D`, `T`, or `?` for an untracked file that is not ignored.
+  std::uint64_t added_{0};           ///< Lines added; 0 for a binary file.
+  std::uint64_t removed_{0};         ///< Lines removed; 0 for a binary file.
+  bool          uncommitted_{false}; ///< The worktree differs from HEAD at this path: no commit holds it (ADR-0118 section 4).
 };
 
 /// What a snapshot holds before the caps are applied.

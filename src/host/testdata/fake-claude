@@ -73,6 +73,7 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 #   bad-plan-path       a step's path leaves the repository
 #   broken              a step's file is not written by the first edit, and is by the fix call
 #   broken-forever      a step's file is never written
+#   half-done           the first step passes; the second writes its file, but its check never passes
 #   block-once          the first step review and the first lens each report one blocking build finding, then are clean
 #   plan-scope          every step review and lens reports a blocking finding of scope plan
 #   malformed-findings  every review answers a finding with a severity the schema does not have
@@ -125,6 +126,7 @@ line_value() {
 
 PLAN_HAPPY='{"summary":"Add two files.","steps":[{"id":"one","title":"Add the first file","instructions":"Create one.txt.","commit":"feat: add the first file","paths":["one.txt"],"checks":[{"name":"one-exists","argv":["sh","-c","test -f one.txt"]}]},{"id":"two","title":"Add the second file","instructions":"Create two.txt.","commit":"feat: add the second file","paths":["two.txt"],"checks":[{"name":"two-exists","argv":["sh","-c","test -f two.txt"]}]}]}'
 PLAN_CHECK_WRITES='{"summary":"Add two files.","steps":[{"id":"one","title":"Add the first file","instructions":"Create one.txt.","commit":"feat: add the first file","paths":["one.txt"],"checks":[{"name":"one-exists","argv":["sh","-c","test -f one.txt && mkdir -p cache && echo one > cache/one.out && echo log > ignored.log"]}]},{"id":"two","title":"Add the second file","instructions":"Create two.txt.","commit":"feat: add the second file","paths":["two.txt"],"checks":[{"name":"two-exists","argv":["sh","-c","test -f two.txt && mkdir -p cache && echo two > cache/two.out"]}]}]}'
+PLAN_HALF_DONE='{"summary":"Add two files.","steps":[{"id":"one","title":"Add the first file","instructions":"Create one.txt.","commit":"feat: add the first file","paths":["one.txt"],"checks":[{"name":"one-exists","argv":["sh","-c","test -f one.txt"]}]},{"id":"two","title":"Add the second file","instructions":"Create two.txt.","commit":"feat: add the second file","paths":["two.txt"],"checks":[{"name":"never","argv":["sh","-c","test -f never.txt"]}]}]}'
 PLAN_GIT='{"summary":"Bad.","steps":[{"id":"one","title":"Use git","instructions":"Run git.","commit":"feat: use git","paths":[],"checks":[{"name":"git-status","argv":["git","status"]}]}]}'
 PLAN_PATH='{"summary":"Bad.","steps":[{"id":"one","title":"Escape","instructions":"Leave the repository.","commit":"feat: escape","paths":["../outside.txt"],"checks":[]}]}'
 FINDINGS_CLEAN='{"summary":"Nothing blocks.","findings":[]}'
@@ -221,6 +223,7 @@ case "$last" in
     bad-plan) emit_structured "$PLAN_GIT" ;;
     bad-plan-path) emit_structured "$PLAN_PATH" ;;
     check-writes) emit_structured "$PLAN_CHECK_WRITES" ;;
+    half-done) emit_structured "$PLAN_HALF_DONE" ;;
     *) emit_structured "$PLAN_HAPPY" ;;
     esac
     ;;

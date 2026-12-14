@@ -159,6 +159,30 @@ function delivery.cut(text, max)
   return string.sub(text, 1, keep)
 end
 
+-- The last @p max bytes of @p text, starting on a character boundary.
+function delivery.tail(text, max)
+  if #text <= max then
+    return text
+  end
+  local start = #text - max + 1
+  while start <= #text and (string.byte(text, start) & 0xC0) == 0x80 do
+    start = start + 1
+  end
+  return string.sub(text, start)
+end
+
+-- The first @p head and the last @p tail bytes of @p text, on character boundaries, joined by a line that says how many bytes
+-- were left out between them; a text of at most @p head + @p tail bytes is kept whole. A failing check's output, for a fix pass:
+-- a compiler's first error is at the start and a test runner's summary at the end (ADR-0118 section 1).
+function delivery.ends(text, head, tail)
+  if #text <= head + tail then
+    return text
+  end
+  local first = delivery.cut(text, head)
+  local last = delivery.tail(text, tail)
+  return first .. "\n[... " .. (#text - #first - #last) .. " bytes left out ...]\n" .. last
+end
+
 -- @p text cut to at most @p max bytes between words, on a character boundary: when the cut falls inside a word that word goes
 -- too, and the spaces, commas, semicolons and colons the cut leaves at the end go with it. A text of one word that no space
 -- breaks is cut at @p max like delivery.cut does. Meant for a short line, such as a title.
@@ -1013,9 +1037,15 @@ FIELDS.model = model_field
 FIELDS.effort = effort_field
 FIELDS.review_model = model_field
 FIELDS.review_effort = effort_field
+-- The per-call limit of every delivery bundle's agent.run grant (`max_budget_usd` in plugins/centurion/delivery/*/bundle.json):
+-- a call above it is refused at the grant, so an input above it is refused here, before any stage runs (ADR-0118 section 3). A
+-- test holds this number and the bundles' grants together.
+delivery.MAX_CALL_USD = 0.5
+
 FIELDS.max_call_usd = function(value)
-  if (math.type(value) ~= "integer" and math.type(value) ~= "float") or not (value > 0 and value <= 20) then
-    return nil, "must be a number above 0 and at most 20"
+  if (math.type(value) ~= "integer" and math.type(value) ~= "float") or not (value > 0 and value <= delivery.MAX_CALL_USD) then
+    return nil, "must be a number above 0 and at most " .. tostring(delivery.MAX_CALL_USD) ..
+      ", the per-call limit of the delivery bundles' agent grants"
   end
   return value
 end
@@ -1225,14 +1255,35 @@ delivery.LISTED_PATHS = 64
 delivery.LISTED_PATH_BYTES = 100
 
 -- The lines that name the files of @p snapshot, the first @p most of them.
+-- When the worktree holds work no commit has (a file marked `uncommitted`), the committed paths and that work are listed apart
+-- (ADR-0118 section 4); `most` bounds the two lists together.
 local function path_lines(snapshot, most)
-  local lines = { "Files changed since the branch base (" .. #snapshot.files .. "):" }
-  for index, file in ipairs(snapshot.files) do
-    if index > most then
-      lines[#lines + 1] = "  ... and " .. (#snapshot.files - most) .. " more"
-      break
+  local committed, pending = {}, {}
+  for _, file in ipairs(snapshot.files) do
+    if file.uncommitted == true then
+      pending[#pending + 1] = file
+    else
+      committed[#committed + 1] = file
     end
-    lines[#lines + 1] = "  " .. file.status .. " " .. file.path .. " (+" .. file.added .. " -" .. file.removed .. ")"
+  end
+  local lines = {}
+  local shown = 0
+  local function list(heading, files)
+    lines[#lines + 1] = heading .. " (" .. #files .. "):"
+    for index, file in ipairs(files) do
+      if shown >= most then
+        lines[#lines + 1] = "  ... and " .. (#files - index + 1) .. " more"
+        break
+      end
+      shown = shown + 1
+      lines[#lines + 1] = "  " .. file.status .. " " .. file.path .. " (+" .. file.added .. " -" .. file.removed .. ")"
+    end
+  end
+  if #pending == 0 then
+    list("Files changed since the branch base", committed)
+  else
+    list("Committed on the branch since its base", committed)
+    list("In the worktree, not committed", pending)
   end
   return lines
 end
@@ -1748,6 +1799,18 @@ function delivery.render_pr(state)
       break
     end
     add("- " .. path)
+  end
+  -- Work the branch does not hold: a step that failed is not committed (ADR-0118 section 4).
+  if state.uncommitted ~= nil and #state.uncommitted > 0 then
+    add("")
+    add("## In the worktree, not committed")
+    for index, path in ipairs(state.uncommitted) do
+      if index > delivery.LISTED_PATHS then
+        add("- ... and " .. (#state.uncommitted - delivery.LISTED_PATHS) .. " more")
+        break
+      end
+      add("- " .. path)
+    end
   end
   files_text = table.concat(lines, "\n")
   lines = {}

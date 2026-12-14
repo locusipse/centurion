@@ -1092,6 +1092,32 @@ TEST_CASE("the keys and group names the engine stores for the chain hold no boun
 #endif
 }
 
+TEST_CASE("an escalation names apart the paths its branch holds and the work left uncommitted in the worktree",
+          "[delivery][chain][escalate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  // The first step is committed; the second writes two.txt and never passes its check, so two.txt is only in the worktree
+  // (ADR-0118 section 4).
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("half-done", R"(,"max_rounds":1)")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const gate = space.only_gate(run, "escalate");
+  CHECK(gate.summary_.contains("Committed on the branch since its base (2):\n  A docs/spec.md"));
+  CHECK(gate.summary_.contains("\n  A one.txt (+1 -0)\n"));
+  CHECK(gate.summary_.contains("In the worktree, not committed (1):\n  ? two.txt (+1 -0)"));
+  CHECK_FALSE(gate.summary_.contains("Files changed since the branch base"));
+  auto const done = space.answer(run, "escalate", true);
+  REQUIRE(status_of(done) == "waiting_user");
+  auto const pr = space.only_gate(run, "pr");
+  CHECK(pr.summary_.contains("## In the worktree, not committed\n- two.txt"));
+  auto const ended = space.answer(run, "pr", true);
+  REQUIRE(status_of(ended) == "completed");
+  CHECK(string_at(ended, "/result/uncommitted/0") == "two.txt");
+  CHECK(string_at(ended, "/result/pr_body").contains("not committed"));
+  CHECK(space.git("ls-tree -r --name-only refs/heads/feat/chain").find("two.txt") == std::string::npos);
+#endif
+}
+
 TEST_CASE("a rejected escalation ends the run, and its reason stays in the store", "[delivery][chain][escalate]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
@@ -1666,6 +1692,50 @@ TEST_CASE("conductor_input normalizes the defaults and refuses what leaves its b
   CHECK(string_at(doc, "/result/results/10/message").contains("repeats the name a"));
   CHECK(string_at(doc, "/result/results/11/message").contains("bare program name"));
   CHECK(string_at(doc, "/result/results/12/message").contains("unknown key extra"));
+#endif
+}
+
+namespace {
+
+/// The `max_budget_usd` of every `agent.run` grant in the delivery bundles' `bundle.json` files.
+auto agent_grant_limits() -> std::vector<double> {
+  auto limits = std::vector<double>{};
+  for (auto const& entry : fs::directory_iterator{fs::path{CENTURION_DELIVERY_BUNDLES}}) {
+    auto const manifest = entry.path() / "bundle.json";
+    if (!fs::exists(manifest)) {
+      continue;
+    }
+    auto       stream = std::ifstream{manifest};
+    auto const doc    = parse(std::string{std::istreambuf_iterator<char>{stream}, {}});
+    for (auto index = 0; has(doc, std::format("/grants/{}", index)); ++index) {
+      if (string_at(doc, std::format("/grants/{}/capability", index)) == "agent.run") {
+        limits.push_back(number_at(doc, std::format("/grants/{}/limits/max_budget_usd", index)));
+      }
+    }
+  }
+  return limits;
+}
+
+} // namespace
+
+TEST_CASE("conductor_input refuses a max_call_usd above the per-call limit of the bundles' agent grants", "[delivery][module]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  // Every stage calls agents under its own grant, so one limit holds for the whole chain: the bundles agree on it.
+  auto const limits = agent_grant_limits();
+  REQUIRE(limits.size() >= 6);
+  for (auto const limit : limits) {
+    CHECK(limit == limits.front());
+  }
+  auto const limit = limits.front();
+  auto const space = chain_bench{};
+  auto const doc   = space.module("conductor_input", cases_of({
+                                                         input_case(std::format(R"(,"max_call_usd":{})", limit)),
+                                                         input_case(std::format(R"(,"max_call_usd":{})", limit + 0.01)),
+                                                     }));
+  CHECK(number_at(doc, "/result/results/0/value/max_call_usd") == limit);
+  CHECK_FALSE(has(doc, "/result/results/1/value"));
+  CHECK(string_at(doc, "/result/results/1/message").contains(std::format("at most {}", limit)));
+  CHECK(string_at(doc, "/result/results/1/message").contains("per-call limit"));
 #endif
 }
 
