@@ -4,6 +4,14 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A failed check is in the logs and the trace (P-136, ADR-0121). The
+  engine pin moves to `c321887`, whose capability context carries the
+  calling activity's type (engine ADR-0122). Every `centurion.capability`
+  span names its `activity_type`, and every `process.exec` span carries
+  `exit_status` or `signal` and `timed_out`. A `centurion.check@1` command
+  that fails logs `check failed` (warn) with its run, attempt and position,
+  and the counter `centurion.check.failures` counts it by reason. The
+  check's name, command and output stay in the effect row.
 - An agent call is diagnosable from its logs and trace (P-126, ADR-0120).
   Every version 2 Claude call keeps its event stream, with commands or
   without. Its result lists `tools`: each tool use other than Bash with its

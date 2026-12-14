@@ -200,6 +200,9 @@ auto items_of(std::vector<received> const& requests, std::string_view path) -> s
           if (auto attributes = entry.at_key("attributes").and_then([](json::value v) { return v.get_array(); })) {
             for (auto const attribute : *attributes) {
               auto value = string_at(attribute, "/value/stringValue");
+              if (auto flag = attribute.at_pointer("/value/boolValue").and_then([](json::value v) { return v.get<bool>(); })) {
+                value = *flag ? "true" : "false";
+              }
               if (value.empty()) {
                 if (auto number =
                         attribute.at_pointer("/value/intValue").and_then([](json::value v) { return v.get<std::string>(); })) {
@@ -358,7 +361,40 @@ public:
   }
 };
 
-auto call_agent(cap::capability& agent, std::string_view request = "", std::uint64_t position = 0) -> cap::call_outcome {
+/// A `process.exec` stand-in that answers with the given exit status, timeout and signal, its output carrying the planted text
+/// (ADR-0121).
+class ended_exec final : public cap::capability {
+  cap::capability_descriptor _descriptor{.name_                 = "process.exec",
+                                         .version_              = 1,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = "fake"};
+  std::string                _end;
+
+public:
+  explicit ended_exec(std::string end) : _end(std::move(end)) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
+    auto const text   = std::format(R"({{{},"stdout":{{"text":"{}","truncated":false,"lossy":false,"bytes":28}},)"
+                                    R"("stderr":{{"text":"","truncated":false,"lossy":false,"bytes":0}}}})",
+                                    _end, planted);
+    auto       value  = json::document::parse(text);
+    auto       record = json::document::parse(text);
+    if (!value || !record) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "exec_failed", .message_ = "the answer did not parse", .retryable_ = false});
+    }
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*record)};
+  }
+};
+
+auto call_agent(cap::capability& agent, std::string_view request = "", std::uint64_t position = 0,
+                std::string_view activity_type = "") -> cap::call_outcome {
   auto input  = json::document::parse(request.empty() ? std::format(R"({{"prompt":"{}","model":"claude-test"}})", planted)
                                                       : std::string{request});
   auto limits = json::document::parse("{}");
@@ -368,12 +404,13 @@ auto call_agent(cap::capability& agent, std::string_view request = "", std::uint
   auto scope    = centurion::engine::async::task_scope{executor};
   auto result   = std::optional<cap::call_outcome>{};
   auto consume  = [&]() -> centurion::engine::async::task<void> {
-    auto context         = cap::capability_context{};
-    context.run_id_      = std::string{root};
-    context.root_run_id_ = std::string{root};
-    context.attempt_id_  = "attempt-1";
-    context.position_    = position;
-    result               = co_await agent.call(std::move(context), input->root(), limits->root());
+    auto context           = cap::capability_context{};
+    context.run_id_        = std::string{root};
+    context.root_run_id_   = std::string{root};
+    context.attempt_id_    = "attempt-1";
+    context.position_      = position;
+    context.activity_type_ = std::string{activity_type};
+    result                 = co_await agent.call(std::move(context), input->root(), limits->root());
   };
   REQUIRE(scope.spawn(consume()));
   REQUIRE(scope.join().failures_.empty());
@@ -578,6 +615,77 @@ TEST_CASE("a refused tool use is logged and counted by tool name, the span carri
     }
   }
   CHECK(metrics.contains("centurion.agent.tool_denials"));
+}
+
+// A failed check (ADR-0121): the span names its activity and carries how the command ended, a failed check logs its ids and
+// status and is counted by reason, and the check's name, argv and output never leave the process.
+TEST_CASE("a failed check is on its span and in the logs, counted by reason, and no name, argv or output is exported",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  auto const     check = std::format(R"({{"argv":["sh","-c","{0}"]}})", planted);
+  auto const     probe = std::format(R"({{"argv":["git","{0}"]}})", planted);
+  {
+    auto const installed = exporting_to(collector);
+    auto const failing   = host::observe(std::make_shared<ended_exec>(R"("exit_status":1,"signal":null,"timed_out":false)"));
+    auto const passing   = host::observe(std::make_shared<ended_exec>(R"("exit_status":0,"signal":null,"timed_out":false)"));
+    auto const timed_out = host::observe(std::make_shared<ended_exec>(R"("exit_status":null,"signal":15,"timed_out":true)"));
+    REQUIRE(call_agent(*failing, check, 4, "centurion.check@1").has_value());
+    REQUIRE(call_agent(*passing, check, 5, "centurion.check@1").has_value());
+    REQUIRE(call_agent(*timed_out, check, 6, "centurion.check@1").has_value());
+    // Another activity's command that exits nonzero, as the commit's git probes do by design, is not a check.
+    REQUIRE(call_agent(*failing, probe, 7, "centurion.commit@1").has_value());
+  }
+  auto const requests = collector.requests();
+  REQUIRE_FALSE(requests.empty());
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted));
+    CHECK_FALSE(request.body_.contains("\"sh\""));
+  }
+
+  auto const  logs   = items_of(requests, "/v1/logs");
+  auto const* failed = find_item(logs, "check failed", "position", "4");
+  REQUIRE(failed != nullptr);
+  CHECK(failed->attributes_.at("component") == "centurion.check");
+  CHECK(failed->attributes_.at("run_id") == root);
+  CHECK(failed->attributes_.at("attempt_id") == "attempt-1");
+  CHECK(failed->attributes_.at("exit_status") == "1");
+  CHECK(failed->attributes_.at("timed_out") == "false");
+  auto const* killed = find_item(logs, "check failed", "position", "6");
+  REQUIRE(killed != nullptr);
+  CHECK(killed->attributes_.at("signal") == "15");
+  CHECK(killed->attributes_.at("timed_out") == "true");
+  CHECK_FALSE(killed->attributes_.contains("exit_status"));
+  // A passing check, and another activity's failing command, log nothing.
+  CHECK(find_item(logs, "check failed", "position", "5") == nullptr);
+  CHECK(find_item(logs, "check failed", "position", "7") == nullptr);
+  CHECK(std::ranges::none_of(logs, [](auto const& each) { return each.what_ == "check passed"; }));
+
+  auto const  spans = items_of(requests, "/v1/traces");
+  auto const* span  = find_item(spans, std::string{host::capability_span}, "position", "4");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("capability") == "process.exec");
+  CHECK(span->attributes_.at("activity_type") == "centurion.check@1");
+  CHECK(span->attributes_.at("exit_status") == "1");
+  CHECK(span->attributes_.at("timed_out") == "false");
+  CHECK(span->span_id_ == failed->span_id_);
+  auto const* passed = find_item(spans, std::string{host::capability_span}, "position", "5");
+  REQUIRE(passed != nullptr);
+  CHECK(passed->attributes_.at("exit_status") == "0");
+  auto const* git = find_item(spans, std::string{host::capability_span}, "position", "7");
+  REQUIRE(git != nullptr);
+  CHECK(git->attributes_.at("activity_type") == "centurion.commit@1");
+  CHECK(git->attributes_.at("exit_status") == "1");
+
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("centurion.check.failures"));
+  CHECK(metrics.contains(R"("stringValue":"exit")"));
+  CHECK(metrics.contains(R"("stringValue":"timeout")"));
 }
 
 // A Codex call (ADR-0106 section 9; proposal 0017, C10): its span and token metric carry `vendor = codex`, and no cost is
