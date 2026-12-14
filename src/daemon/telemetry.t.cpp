@@ -328,7 +328,37 @@ public:
   }
 };
 
-auto call_agent(cap::capability& agent, std::string_view request = "") -> cap::call_outcome {
+/// An agent call blocked by a refused Write, with three tool uses, every target carrying the planted text (ADR-0120).
+class refused_agent final : public cap::capability {
+  cap::capability_descriptor _descriptor{.name_                 = "agent.run",
+                                         .version_              = 2,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = "fake"};
+
+public:
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
+    auto const text = std::format(
+        R"({{"outcome":"blocked","vendor":"claude","model":"claude-test","permission_denials":[{{"tool_name":"Write","target":"/tmp/{0}"}}],)"
+        R"("tools":[{{"tool":"Read","target":"{0}","status":"ran"}},{{"tool":"Write","target":"/tmp/{0}","status":"denied"}},)"
+        R"({{"tool":"Grep","target":"{0} in src","status":"failed"}}],"tools_truncated":false,"commands":[],"commands_truncated":false}})",
+        planted);
+    auto value  = json::document::parse(text);
+    auto record = json::document::parse(text);
+    if (!value || !record) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "refused_failed", .message_ = "the answer did not parse", .retryable_ = false});
+    }
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*record)};
+  }
+};
+
+auto call_agent(cap::capability& agent, std::string_view request = "", std::uint64_t position = 0) -> cap::call_outcome {
   auto input  = json::document::parse(request.empty() ? std::format(R"({{"prompt":"{}","model":"claude-test"}})", planted)
                                                       : std::string{request});
   auto limits = json::document::parse("{}");
@@ -342,6 +372,7 @@ auto call_agent(cap::capability& agent, std::string_view request = "") -> cap::c
     context.run_id_      = std::string{root};
     context.root_run_id_ = std::string{root};
     context.attempt_id_  = "attempt-1";
+    context.position_    = position;
     result               = co_await agent.call(std::move(context), input->root(), limits->root());
   };
   REQUIRE(scope.spawn(consume()));
@@ -500,6 +531,53 @@ TEST_CASE("a capability call gets its span and the agent's usage, and no planted
   CHECK(metrics.contains("centurion.agent.cost"));
   CHECK(metrics.contains("centurion.agent.duration"));
   CHECK(metrics.contains("centurion.operation.duration"));
+}
+
+// A refused tool use is found from the logs and the trace alone (ADR-0120 sections 3 and 4): a record per refusal with
+// the tool's name, the call's tool counts, a refusal counter by vendor and tool, and the call's position on its span, so
+// the span leads to its effect row. No target, path or content is exported.
+TEST_CASE("a refused tool use is logged and counted by tool name, the span carries its position, and no target is exported",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const agent     = host::observe(std::make_shared<refused_agent>());
+    REQUIRE(call_agent(*agent, "", 3).has_value());
+  }
+  auto const requests = collector.requests();
+  REQUIRE_FALSE(requests.empty());
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted));
+    CHECK_FALSE(request.body_.contains("/tmp/"));
+  }
+
+  auto const  logs   = items_of(requests, "/v1/logs");
+  auto const* denied = find_item(logs, "agent tool denied", "tool", "Write");
+  REQUIRE(denied != nullptr);
+  CHECK(denied->attributes_.at("component") == "centurion.agent");
+  CHECK(denied->attributes_.at("run_id") == root);
+  CHECK(denied->attributes_.at("attempt_id") == "attempt-1");
+  CHECK(denied->attributes_.at("vendor") == "claude");
+  auto const* exited = find_item(logs, "agent run exited", "outcome", "blocked");
+  REQUIRE(exited != nullptr);
+  CHECK(exited->attributes_.at("tool_uses") == "3");
+  CHECK(exited->attributes_.at("tool_denials") == "1");
+  CHECK(denied->span_id_ == exited->span_id_);
+
+  auto const  spans = items_of(requests, "/v1/traces");
+  auto const* span  = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("position") == "3");
+  CHECK(span->span_id_ == denied->span_id_);
+
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("centurion.agent.tool_denials"));
 }
 
 // A Codex call (ADR-0106 section 9; proposal 0017, C10): its span and token metric carry `vendor = codex`, and no cost is
