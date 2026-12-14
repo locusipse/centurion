@@ -11,6 +11,7 @@
 export module centurion.host.agent_contract;
 
 import std;
+import centurion.host.session_stdout;
 
 namespace centurion::host::agent_contract {
 
@@ -362,6 +363,16 @@ export struct workspace_info {
 
 /// The bytes a denial's target keeps, cut on a character boundary (ADR-0119).
 export inline constexpr std::size_t max_target_bytes = 512;
+
+/// What a running turn's tool use was aimed at, for its progress row (ADR-0123 section 4): a command's program; for a
+/// vendor tool, what `tool_records` would name (ADR-0119); for Centurion's `read_file`, its path. At most
+/// `max_target_bytes`, cut on a character boundary; never a file's content or a command's arguments.
+/// @param tool The tool's name.
+/// @param fields Its target fields.
+/// @param program A command's first word, when the use is a command.
+/// @return The target, or nothing when the use names none that is valid UTF-8 without NUL.
+export [[nodiscard]] auto live_target(std::string_view tool, session_stdout::claude_tool_fields const& fields,
+                                      std::optional<std::string> const& program) -> std::optional<std::string>;
 
 /// One tool use the call's permissions refused (ADR-0119): the tool, and what it was aimed at when the tool names one: a file
 /// tool's path, or Grep's and Glob's pattern and path. Never a file's content or any other input.

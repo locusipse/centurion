@@ -10,6 +10,7 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.session_stdout;
 import centurion.host.turn_contract;
 
 namespace {
@@ -493,4 +494,33 @@ TEST_CASE("an opaque block reaches no CLI vendor's transcript", "[turn][anthropi
   CHECK_FALSE(transcript->contains("opaque"));
   CHECK_FALSE(transcript->contains("c2ln"));
   CHECK_FALSE(transcript->contains("secret"));
+}
+
+TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage (ADR-0123)", "[turn]") {
+  auto const f = fixture{};
+  for (auto const* vendor : {"claude", "codex"}) {
+    CAPTURE(vendor);
+    using clock        = std::chrono::steady_clock;
+    auto       seen    = std::vector<std::pair<clock::time_point, centurion::host::session_stdout::live_progress>>{};
+    auto const call    = valid(request(vendor, user("@turn:turn-slow")));
+    auto const where   = runner::scope{.root_run_id_ = "00000000-0000-4000-8000-000000000001",
+                                       .run_id_      = "run-1",
+                                       .activity_id_ = std::string{"slow-"} + vendor,
+                                       .origin_      = "file"};
+    auto const started = clock::now();
+    auto       ran     = runner::run_turn(where, turn::agent_input(call), f.settings,
+                                          [&](auto const& now) { seen.emplace_back(clock::now(), now); });
+    auto const ended   = clock::now();
+    REQUIRE(ran.has_value());
+    auto const text = turn::to_result(call, ran->result_, {ran->backend_version_, ran->latency_ms_, "c0ffee"});
+    REQUIRE(text.has_value());
+    CHECK(at(parse(*text), "/outcome") == "completed");
+    REQUIRE_FALSE(seen.empty());
+    // The first text came while the vendor slept, not when it ended.
+    auto const first = std::ranges::find_if(seen, [](auto const& each) { return !each.second.text_.empty(); });
+    REQUIRE(first != seen.end());
+    CHECK(first->first - started < ended - started - std::chrono::milliseconds{1500});
+    CHECK(first->second.text_ == (std::string_view{vendor} == "claude" ? "Working on the turn." : "Thinking it over."));
+    CHECK(seen.back().second.usage_.output_tokens_.has_value());
+  }
 }

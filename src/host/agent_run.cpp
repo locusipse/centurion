@@ -778,7 +778,8 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
 
 // One model turn: the vendor's CLI with no tool, in an empty directory of the call, under the supervisor with the
 // transcript on stdin (ADR-0110 sections 2 and 4). A turn needs no terminal, so it has no cast.
-auto launch_turn(scope const& where, agent_contract::input const& call, options const& settings) -> turn_run {
+auto launch_turn(scope const& where, agent_contract::input const& call, options const& settings,
+                 std::function<void(session_stdout::live_progress const&)> const& on_progress) -> turn_run {
   using agent_contract::outcome;
   auto out = turn_run{};
   if (where.stop_.stop_requested()) {
@@ -867,7 +868,19 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     return out;
   }
   // Both vendors stream (ADR-0123 section 3): Codex with `--json`, Claude with `stream-json`, as every version 2 call.
-  auto const limit   = agent_contract::max_stream_bytes;
+  auto const limit = agent_contract::max_stream_bytes;
+  // The stream is also read as it arrives, for the turn's progress only: the result is parsed from the whole of stdout
+  // after the turn ends, as before (ADR-0123 section 2).
+  auto lines   = session_stdout::line_splitter{};
+  auto claude  = session_stdout::claude_reader{};
+  auto codexes = session_stdout::codex_reader{};
+  auto watch   = std::function<void(std::string_view)>{};
+  if (on_progress) {
+    watch = [&](std::string_view piece) {
+      lines.feed(piece, [&](std::string_view line) { (void)(codex ? codexes.line(line) : claude.line(line)); });
+      on_progress(codex ? codexes.progress() : claude.progress());
+    };
+  }
   auto const started = std::chrono::steady_clock::now();
   auto const ended   = supervisor::run({.executable_   = *program,
                                         .argv_         = std::move(argv),
@@ -878,7 +891,8 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
                                         .grace_        = 5s,
                                         .output_limit_ = limit,
                                         .stop_         = where.stop_,
-                                        .secrets_      = {}});
+                                        .secrets_      = {},
+                                        .on_stdout_    = std::move(watch)});
   ::close(directory);
   out.latency_ms_ = static_cast<std::uint64_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
@@ -927,16 +941,17 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
 
 } // namespace
 
-auto run_turn(scope const& where, agent_contract::input const& call, options const& settings)
-    -> std::expected<turn_run, refusal> {
+auto run_turn(scope const& where, agent_contract::input const& call, options const& settings,
+              std::function<void(session_stdout::live_progress const&)> const& on_progress) -> std::expected<turn_run, refusal> {
   if (where.origin_ != "file") {
     return std::unexpected(refusal{"turn_admission_refused", "only an installed bundle may run a model turn"});
   }
 #ifdef CENTURION_IMPULSOR_SESSION
-  return launch_turn(where, call, settings);
+  return launch_turn(where, call, settings, on_progress);
 #else
   static_cast<void>(call);
   static_cast<void>(settings);
+  static_cast<void>(on_progress);
   return turn_run{.result_ = early(reason::profile_unavailable)};
 #endif
 }
