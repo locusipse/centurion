@@ -103,6 +103,28 @@ auto agent_metrics(json::value result, std::string const& vendor, std::string co
   otel::emit(metric("centurion.agent.duration", "ms", otel::instrument::histogram, milliseconds, series(std::nullopt)));
 }
 
+/// The tool names an agent call's result reports (ADR-0120 section 3): each refused tool use's name, in order, and how
+/// many tool uses it lists other than Bash plus its commands. Targets are never read.
+struct tool_counts {
+  std::vector<std::string> denied_;
+  std::int64_t             uses_{};
+};
+
+auto tools_of(json::value result) -> tool_counts {
+  auto out = tool_counts{};
+  if (auto denials = result.at_key("permission_denials").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const denial : *denials) {
+      out.denied_.push_back(text_at(denial, "tool_name").value_or("unknown"));
+    }
+  }
+  for (auto const key : {"tools", "commands"}) {
+    if (auto list = result.at_key(key).and_then([](json::value v) { return v.get_array(); })) {
+      out.uses_ += static_cast<std::int64_t>(list->size());
+    }
+  }
+  return out;
+}
+
 /// A capability with its calls observed. Its descriptor is the wrapped capability's, so the engine records the same
 /// contract and the same implementation.
 class observed_capability final : public cap::capability {
@@ -122,11 +144,12 @@ public:
 
   auto call(cap::capability_context context, json::value input, json::value limits)
       -> engine::async::task<cap::call_outcome> override {
-    auto const name    = std::string{_inner->descriptor().name_};
-    auto const kind    = kind_of(name);
-    auto const run_id  = context.run_id_;
-    auto const root_id = context.root_run_id_.empty() ? context.run_id_ : context.root_run_id_;
-    auto const attempt = context.attempt_id_;
+    auto const name     = std::string{_inner->descriptor().name_};
+    auto const kind     = kind_of(name);
+    auto const run_id   = context.run_id_;
+    auto const root_id  = context.root_run_id_.empty() ? context.run_id_ : context.root_run_id_;
+    auto const attempt  = context.attempt_id_;
+    auto const position = context.position_;
     // The run's trace, and a span of its own under the run's span: the attempt's span closes only when its result
     // commits, so a call cannot name it yet. The id is fixed by the attempt and the call's position.
     auto const trace_id  = otel::trace_id_of(root_id);
@@ -162,16 +185,25 @@ public:
       model  = text_at(outcome->value_.root(), "model").value_or(model);
     }
 
+    auto const tools = kind == call_kind::agent && outcome ? tools_of(outcome->value_.root()) : tool_counts{};
     switch (kind) {
     case call_kind::agent:
+      for (auto const& tool : tools.denied_) {
+        agent_log.in(in_span).warn("agent tool denied",
+                                   {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"tool", tool}});
+      }
       if (result.failed_) {
         agent_log.in(in_span).error(
             "agent run failed",
             {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"model", model}, {"code", result.outcome_}});
       } else {
-        agent_log.in(in_span).info(
-            "agent run exited",
-            {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"model", model}, {"outcome", result.outcome_}});
+        agent_log.in(in_span).info("agent run exited", {{"run_id", run_id},
+                                                        {"attempt_id", attempt},
+                                                        {"vendor", vendor},
+                                                        {"model", model},
+                                                        {"outcome", result.outcome_},
+                                                        {"tool_uses", std::to_string(tools.uses_)},
+                                                        {"tool_denials", std::to_string(tools.denied_.size())}});
       }
       break;
     case call_kind::session:
@@ -196,7 +228,8 @@ public:
 
     if (otel::installed()) {
       auto attributes = otel::attributes{text("capability", name), text("outcome", result.outcome_), text("run_id", run_id),
-                                         text("attempt_id", attempt)};
+                                         text("attempt_id", attempt),
+                                         otel::attribute{.key_ = "position", .value_ = static_cast<std::int64_t>(position)}};
       if (kind == call_kind::agent) {
         attributes.push_back(text("vendor", vendor));
         attributes.push_back(text("model", model));
@@ -211,6 +244,10 @@ public:
                             .status_         = result.failed_ ? otel::span_status::error : otel::span_status::unset,
                             .attributes_     = std::move(attributes),
                             .links_          = {}});
+      for (auto const& tool : tools.denied_) {
+        otel::emit(metric("centurion.agent.tool_denials", "{denial}", otel::instrument::counter, 1,
+                          {text("vendor", vendor), text("tool", tool)}));
+      }
       if (kind == call_kind::agent && outcome) {
         agent_metrics(outcome->value_.root(), vendor, model, elapsed);
       } else if (kind == call_kind::agent) {

@@ -391,7 +391,6 @@ export struct recording_info {
   std::string sha256_; ///< The cast's SHA-256.
 };
 
-/// The activity's result. `parse` fills the vendor part; the runner fills the rest.
 /// One tool use other than Bash of a version 2 Claude call (ADR-0120 section 2): its tool, its target and how it ended.
 export struct tool_record {
   std::string                tool_;     ///< The tool's name.
@@ -399,6 +398,7 @@ export struct tool_record {
   std::string                status_;   ///< `ran`, `failed` or `denied`.
 };
 
+/// The activity's result. `parse` fills the vendor part; the runner fills the rest.
 export struct result {
   outcome                        outcome_{outcome::invalid_stdout}; ///< How the call ended.
   std::optional<workspace_info>  workspace_{};                      ///< Absent only on an early launch_failure.
