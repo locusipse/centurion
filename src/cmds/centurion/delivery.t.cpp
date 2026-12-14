@@ -1092,6 +1092,32 @@ TEST_CASE("the keys and group names the engine stores for the chain hold no boun
 #endif
 }
 
+TEST_CASE("an escalation names apart the paths its branch holds and the work left uncommitted in the worktree",
+          "[delivery][chain][escalate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  // The first step is committed; the second writes two.txt and never passes its check, so two.txt is only in the worktree
+  // (ADR-0118 section 4).
+  auto const space = chain_bench{};
+  auto const run   = string_at(space.start(conductor_input("half-done", R"(,"max_rounds":1)")), "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const gate = space.only_gate(run, "escalate");
+  CHECK(gate.summary_.contains("Committed on the branch since its base (2):\n  A docs/spec.md"));
+  CHECK(gate.summary_.contains("\n  A one.txt (+1 -0)\n"));
+  CHECK(gate.summary_.contains("In the worktree, not committed (1):\n  ? two.txt (+1 -0)"));
+  CHECK_FALSE(gate.summary_.contains("Files changed since the branch base"));
+  auto const done = space.answer(run, "escalate", true);
+  REQUIRE(status_of(done) == "waiting_user");
+  auto const pr = space.only_gate(run, "pr");
+  CHECK(pr.summary_.contains("## In the worktree, not committed\n- two.txt"));
+  auto const ended = space.answer(run, "pr", true);
+  REQUIRE(status_of(ended) == "completed");
+  CHECK(string_at(ended, "/result/uncommitted/0") == "two.txt");
+  CHECK(string_at(ended, "/result/pr_body").contains("not committed"));
+  CHECK(space.git("ls-tree -r --name-only refs/heads/feat/chain").find("two.txt") == std::string::npos);
+#endif
+}
+
 TEST_CASE("a rejected escalation ends the run, and its reason stays in the store", "[delivery][chain][escalate]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};

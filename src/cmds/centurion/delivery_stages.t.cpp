@@ -912,6 +912,25 @@ TEST_CASE("a failing check starts one fix pass fed with its output, and the step
 #endif
 }
 
+TEST_CASE("a fix pass sees both ends of a long failing check's output and how much was left out between them",
+          "[delivery][stage][build]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  // The check prints a first line, about 6 KiB of padding, then its last line, and fails until one.txt exists: a fix pass must
+  // see the first and the last line (ADR-0118 section 1), as a test runner prints its build first and its failure last.
+  constexpr auto noisy_plan = std::string_view{
+      R"({"summary":"Add two files.","steps":[{"id":"one","title":"Add the first file","instructions":"Create one.txt.","commit":"feat: add the first file","paths":["one.txt"],"checks":[{"name":"one-exists","argv":["sh","-c","test -f one.txt || { echo FIRST-$((1+1)); i=0; while [ $i -lt 200 ]; do echo padding-padding-padding-padding; i=$((i+1)); done; echo LAST-$((40+2)); exit 1; }"]}]},{"id":"two","title":"Add the second file","instructions":"Create two.txt.","commit":"feat: add the second file","paths":["two.txt"],"checks":[{"name":"two-exists","argv":["sh","-c","test -f two.txt"]}]}]})"};
+  auto const space = stage_bench{};
+  auto const ran   = space.stage("build", build_input("Add two files. @fake:broken", "", noisy_plan), std::string{all_grants});
+  INFO(space.effects());
+  REQUIRE(child_status(ran) == "completed");
+  CHECK(bool_at(ran, "/result/body/passed"));
+  // The markers are computed by the shell, so only the check's output holds them, not its command line.
+  CHECK(space.logged("## Checks that failed\none-exists exited 1:\nFIRST-2\n") == 1);
+  CHECK(space.logged("LAST-42") == 1);
+  CHECK(space.logged(" bytes left out ...]\n") == 1);
+#endif
+}
+
 TEST_CASE("a step that still fails after its fix passes is not committed, and the later steps are skipped",
           "[delivery][stage][build]") {
 #ifdef CENTURION_IMPULSOR_SESSION
