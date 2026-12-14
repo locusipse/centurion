@@ -273,14 +273,15 @@ TEST_CASE("Centurion refuses to reissue a prior failed effect that the pinned en
   auto calls = cap::attempt_calls{
       registry,
       effects,
-      {.run_id_       = run->id_,
-       .root_run_id_  = run->id_,
-       .caller_       = {},
-       .granted_by_   = {},
-       .activity_id_  = prior.activity_id_,
-       .attempt_id_   = actual.id_,
-       .grants_       = {{.capability_ = "session.run", .limits_json_ = request.limits_json_}},
-       .cancellation_ = {}},
+      {.run_id_        = run->id_,
+       .root_run_id_   = run->id_,
+       .caller_        = {},
+       .granted_by_    = {},
+       .activity_id_   = prior.activity_id_,
+       .activity_type_ = {},
+       .attempt_id_    = actual.id_,
+       .grants_        = {{.capability_ = "session.run", .limits_json_ = request.limits_json_}},
+       .cancellation_  = {}},
       [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); }};
   auto result   = std::optional<cap::call_outcome>{};
   auto executor = async::manual_executor{};
