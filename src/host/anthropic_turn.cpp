@@ -7,6 +7,7 @@ import centurion.engine.async;
 import centurion.engine.json;
 import centurion.host.https;
 import centurion.host.json_check;
+import centurion.host.session_stdout;
 import centurion.host.turn_contract;
 
 namespace centurion::host::anthropic_turn {
@@ -624,6 +625,39 @@ auto message::apply(std::string_view name, std::string_view data) -> std::expect
   return {};
 }
 
+auto message::live() const -> session_stdout::live_progress {
+  auto out  = session_stdout::live_progress{};
+  auto text = std::string{};
+  for (auto index = std::size_t{}; index < _blocks.size(); ++index) {
+    auto const& each = _blocks[index];
+    if (each.type_ == "text") {
+      if (!text.empty() && !each.text_.empty()) {
+        session_stdout::keep_tail(text, "\n\n");
+      }
+      session_stdout::keep_tail(text, each.text_);
+    } else if (each.type_ == "tool_use") {
+      if (out.tools_.size() == session_stdout::max_live_tools) {
+        out.tools_truncated_ = true;
+        continue;
+      }
+      auto       use    = session_stdout::live_tool{.tool_ = each.name_, .fields_ = {}, .program_ = {}, .status_ = "asked"};
+      auto const closed = !_open || *_open != index;
+      if (closed && !each.input_.empty()) {
+        if (auto const input = json::document::parse(each.input_)) {
+          use.fields_ = session_stdout::tool_fields_of(input->root());
+        }
+      }
+      out.tools_.push_back(std::move(use));
+    }
+  }
+  out.text_                      = std::move(text);
+  out.usage_.input_tokens_       = _usage.input_tokens_;
+  out.usage_.output_tokens_      = output_tokens_so_far();
+  out.usage_.cache_read_tokens_  = _usage.cache_read_tokens_;
+  out.usage_.cache_write_tokens_ = _usage.cache_write_tokens_;
+  return out;
+}
+
 auto message::output_tokens_so_far() const -> std::uint64_t {
   if (_final_usage) {
     return _usage.output_tokens_;
@@ -774,7 +808,8 @@ auto run(turn_contract::input call, settings with, https::driver& on, turn_facts
         last_progress = now;
         on_progress(progress{.output_tokens_ = reply.output_tokens_so_far(),
                              .block_type_    = reply.open_block_type().value_or(""),
-                             .last_event_    = std::chrono::system_clock::now()});
+                             .last_event_    = std::chrono::system_clock::now(),
+                             .live_          = reply.live()});
       }
       return true;
     };

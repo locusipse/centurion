@@ -1318,6 +1318,20 @@ auto read_result(json::value root, bool had_schema, bool bash_commands, result& 
 } // namespace
 
 /// @cond implementation
+auto live_target(std::string_view tool, session_stdout::claude_tool_fields const& fields,
+                 std::optional<std::string> const& program) -> std::optional<std::string> {
+  auto const usable = [](std::optional<std::string> const& value) {
+    return value && !value->empty() && value->find('\0') == std::string::npos && utf8_valid(*value);
+  };
+  if (program) {
+    return usable(program) ? std::optional<std::string>{bounded_target(*program)} : std::nullopt;
+  }
+  if (tool == "read_file") {
+    return usable(fields.path_) ? std::optional<std::string>{bounded_target(*fields.path_)} : std::nullopt;
+  }
+  return tool_target(tool, fields);
+}
+
 auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code) -> result {
   auto out       = result{};
   out.exit_code_ = exit_code;

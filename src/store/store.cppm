@@ -561,17 +561,39 @@ export [[nodiscard]] auto codex_tokens(database& source, std::string_view run_id
 /// The identity of a running turn: its root run, calling run, activity and attempt, the same four ids as a Codex call's.
 export using turn_progress_key = codex_call_key;
 
-/// One running model turn of the anthropic vendor (ADR-0116 section 10), as its progress row shows it.
+/// The most bytes of a running turn's text its row keeps (ADR-0123 section 4).
+export inline constexpr std::size_t max_turn_text_bytes = 4096;
+/// The most tool uses a running turn's row lists.
+export inline constexpr std::size_t max_turn_tools = 64;
+/// The most bytes of a tool use's target.
+export inline constexpr std::size_t max_turn_target_bytes = 512;
+
+/// One tool use a running turn asked for, as its progress row shows it (ADR-0123 section 4).
+export struct turn_progress_tool {
+  std::string                tool_;   ///< The tool's name, 1 to 64 bytes.
+  std::optional<std::string> target_; ///< A path, a pattern or a command's program, at most 512 bytes; never content.
+  std::string                status_; ///< `asked`, `ran`, `failed` or `denied`.
+};
+
+/// One running model turn, of any vendor, as its progress row shows it (ADR-0116 section 10, ADR-0123 section 4).
 export struct turn_progress_row {
-  std::string   run_id_;             ///< The root run of the tree.
-  std::string   caller_run_id_;      ///< The run that made the turn.
-  std::string   activity_id_;        ///< The calling activity.
-  std::string   attempt_id_;         ///< The attempt.
-  std::string   model_;              ///< The model asked for.
-  std::uint64_t output_tokens_{};    ///< Output tokens so far, an estimate until final.
-  std::string   block_type_;         ///< The block being written: text, thinking, redacted_thinking, tool_use, or empty.
-  std::int64_t  started_at_ms_{};    ///< When the row was first written, in Unix milliseconds.
-  std::int64_t  last_event_at_ms_{}; ///< When the last event arrived, in Unix milliseconds.
+  std::string   run_id_;              ///< The root run of the tree.
+  std::string   caller_run_id_;       ///< The run that made the turn.
+  std::string   activity_id_;         ///< The calling activity.
+  std::string   attempt_id_;          ///< The attempt.
+  std::string   model_;               ///< The model asked for.
+  std::uint64_t output_tokens_{};     ///< Output tokens so far, an estimate until final.
+  std::string   block_type_;          ///< The block being written: text, thinking, redacted_thinking, tool_use, or empty.
+  std::int64_t  started_at_ms_{};     ///< When the row was first written, in Unix milliseconds.
+  std::int64_t  last_event_at_ms_{};  ///< When the last event arrived, in Unix milliseconds.
+  std::string   vendor_{"anthropic"}; ///< The turn's vendor: `anthropic`, `claude` or `codex`.
+  /// The last `max_turn_text_bytes` of the text the model has written, valid UTF-8; thinking text is never kept.
+  std::string                     text_{};
+  std::vector<turn_progress_tool> tools_{};                ///< The tool uses asked for, in order, at most 64.
+  bool                            tools_truncated_{false}; ///< Whether more were asked for than are listed.
+  std::optional<std::uint64_t>    input_tokens_{};         ///< Input tokens so far, when reported.
+  std::optional<std::uint64_t>    cache_read_tokens_{};    ///< Input tokens read from cache so far, when reported.
+  std::optional<std::uint64_t>    cache_write_tokens_{};   ///< Input tokens written to cache so far, when reported.
 };
 
 /// Writes a turn's progress row, creating it on the first write and keeping its start time after.

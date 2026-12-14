@@ -4,6 +4,7 @@
 import std;
 import centurion.engine.json;
 import centurion.host.agent_contract;
+import centurion.host.session_stdout;
 
 namespace {
 
@@ -664,4 +665,17 @@ TEST_CASE("An answer whose escaping exceeds the result bound becomes answer_limi
   fits.outcome_ = outcome::completed;
   fits.answer_  = std::string(65'536, 'a');
   CHECK(contract::to_json(fits)->size() <= contract::max_result_bytes);
+}
+
+TEST_CASE("a live tool use's target: a command's program, a file's path, never more than 512 bytes (ADR-0123)",
+          "[agent_contract]") {
+  using centurion::host::session_stdout::claude_tool_fields;
+  CHECK(contract::live_target("Bash", {}, std::string{"make"}) == "make");
+  CHECK(contract::live_target("read_file", claude_tool_fields{.path_ = "src/main.c"}, std::nullopt) == "src/main.c");
+  CHECK(contract::live_target("Read", claude_tool_fields{.file_path_ = "a.txt"}, std::nullopt) == "a.txt");
+  CHECK_FALSE(contract::live_target("read_file", {}, std::nullopt).has_value());
+  CHECK_FALSE(contract::live_target("Bash", {}, std::string{"bad\0x", 4}).has_value());
+  auto const longer = contract::live_target("read_file", claude_tool_fields{.path_ = std::string(600, 'p')}, std::nullopt);
+  REQUIRE(longer.has_value());
+  CHECK(longer->size() <= 512);
 }

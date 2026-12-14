@@ -1,9 +1,10 @@
 /// @file
-/// @brief `centurion turn progress` (ADR-0116 section 10): lists the anthropic turns of a run tree that are streaming now.
+/// @brief `centurion turn progress` (ADR-0116 section 10, ADR-0123): lists the model turns of a run tree running now.
 ///
 /// The command reads the progress rows of Centurion's store, which the `turn.call` capability writes at most once a second
 /// and deletes when a turn ends. When an engine is reachable it asks that engine one thing, whether the invocation's
-/// principal owns the run. A row holds ids, a model, a count and times: no content.
+/// principal owns the run. A row holds ids, a model, counts and times, and what the turn shows so far: the last 4 KiB of
+/// its text and the tool uses it asked for with their targets (ADR-0123 section 4). It goes only to the root's owner.
 module centurion.cmd.centurion.application;
 
 import std;
@@ -20,7 +21,7 @@ using engine::commands::exit_code;
 auto write_json(engine::commands::context& invocation, std::string_view root, std::vector<store::turn_progress_row> const& rows)
     -> void {
   auto out = engine::json::writer{};
-  out.begin_object().key("format").value("centurion.turn_progress.v1").key("root_run_id").value(root).key("turns").begin_array();
+  out.begin_object().key("format").value("centurion.turn_progress.v2").key("root_run_id").value(root).key("turns").begin_array();
   for (auto const& row : rows) {
     out.begin_object()
         .key("caller_run_id")
@@ -39,7 +40,33 @@ auto write_json(engine::commands::context& invocation, std::string_view root, st
         .value(row.started_at_ms_)
         .key("last_event_at_ms")
         .value(row.last_event_at_ms_)
-        .end_object();
+        .key("vendor")
+        .value(std::string_view{row.vendor_})
+        .key("text")
+        .value(std::string_view{row.text_})
+        .key("tools")
+        .begin_array();
+    for (auto const& use : row.tools_) {
+      out.begin_object().key("tool").value(std::string_view{use.tool_}).key("target");
+      if (use.target_) {
+        out.value(std::string_view{*use.target_});
+      } else {
+        out.null();
+      }
+      out.key("status").value(std::string_view{use.status_}).end_object();
+    }
+    out.end_array().key("tools_truncated").value(row.tools_truncated_);
+    for (auto const& [name, count] :
+         {std::pair{"input_tokens", row.input_tokens_}, std::pair{"cache_read_tokens", row.cache_read_tokens_},
+          std::pair{"cache_write_tokens", row.cache_write_tokens_}}) {
+      out.key(name);
+      if (count) {
+        out.value(*count);
+      } else {
+        out.null();
+      }
+    }
+    out.end_object();
   }
   out.end_array().end_object();
   invocation.out_ << out.finish().value_or("{}") << '\n';
@@ -53,9 +80,28 @@ auto write_text(engine::commands::context& invocation, std::string_view root, st
   }
   invocation.out_ << std::format("Turns of run {} streaming now\n", display(root));
   for (auto const& row : rows) {
-    invocation.out_ << std::format("  {} {} (run {})  {}  {} output tokens  {}\n", display(row.activity_id_),
-                                   display(row.attempt_id_), display(row.caller_run_id_), display(row.model_), row.output_tokens_,
+    invocation.out_ << std::format("  {} {} (run {})  {} {}  {} output tokens  {}\n", display(row.activity_id_),
+                                   display(row.attempt_id_), display(row.caller_run_id_), display(row.vendor_),
+                                   display(row.model_), row.output_tokens_,
                                    row.block_type_.empty() ? std::string{"between blocks"} : display(row.block_type_));
+    if (!row.tools_.empty()) {
+      invocation.out_ << std::format("    {} tool use{}\n", row.tools_.size(), row.tools_.size() == 1 ? "" : "s");
+    }
+    // The last line the model wrote, at most 100 bytes of it.
+    auto last = std::string_view{row.text_};
+    while (!last.empty() && (last.back() == '\n' || last.back() == ' ')) {
+      last.remove_suffix(1);
+    }
+    if (auto const newline = last.rfind('\n'); newline != std::string_view::npos) {
+      last.remove_prefix(newline + 1);
+    }
+    if (!last.empty()) {
+      auto cut = std::min<std::size_t>(last.size(), 100);
+      while (cut < last.size() && cut > 0 && (static_cast<unsigned char>(last[cut]) & 0xC0U) == 0x80U) {
+        --cut;
+      }
+      invocation.out_ << std::format("    {}{}\n", display(last.substr(0, cut)), cut < last.size() ? "…" : "");
+    }
   }
 }
 

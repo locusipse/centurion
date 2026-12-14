@@ -55,6 +55,9 @@ auto codex_version_ok(std::string_view text) -> bool {
 
 namespace {
 
+/// How often a running turn's progress is given, at most (ADR-0123 section 4).
+constexpr auto progress_every = std::chrono::seconds{1};
+
 using environment = std::vector<std::pair<std::string, std::string>>;
 using reason      = agent_contract::launch_reason;
 using namespace std::chrono_literals;
@@ -778,7 +781,8 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
 
 // One model turn: the vendor's CLI with no tool, in an empty directory of the call, under the supervisor with the
 // transcript on stdin (ADR-0110 sections 2 and 4). A turn needs no terminal, so it has no cast.
-auto launch_turn(scope const& where, agent_contract::input const& call, options const& settings) -> turn_run {
+auto launch_turn(scope const& where, agent_contract::input const& call, options const& settings,
+                 std::function<void(session_stdout::live_progress const&)> const& on_progress) -> turn_run {
   using agent_contract::outcome;
   auto out = turn_run{};
   if (where.stop_.stop_requested()) {
@@ -839,6 +843,12 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::launch_failure;
     return out;
   }
+  // A Claude turn's text and reply arrive as they are written (ADR-0123 section 3).
+  if (!codex) {
+    if (auto const verbose = std::ranges::find(argv, "--verbose"); verbose != argv.end()) {
+      argv.insert(std::next(verbose), "--include-partial-messages");
+    }
+  }
   if (codex) {
     argv.back() = "-";
     // The call's directory is empty and not a repository, and `codex exec` refuses to run outside one without this
@@ -866,7 +876,34 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::timed_out;
     return out;
   }
-  auto const limit   = codex ? agent_contract::max_stream_bytes : agent_contract::max_stdout_bytes;
+  // Both vendors stream (ADR-0123 section 3): Codex with `--json`, Claude with `stream-json`, as every version 2 call.
+  auto const limit = agent_contract::max_stream_bytes;
+  // The stream is also read as it arrives, for the turn's progress only: the result is parsed from the whole of stdout
+  // after the turn ends, as before (ADR-0123 section 2).
+  auto lines   = session_stdout::line_splitter{};
+  auto claude  = session_stdout::claude_reader{};
+  auto codexes = session_stdout::codex_reader{};
+  auto watch   = std::function<void(std::string_view)>{};
+  // Progress goes out at most once a second, and only when a line arrived since it last went out; the supervisor calls
+  // every round, so a state held back goes out when the second is up, not when the next output comes.
+  auto changed = true; // the first round gives the turn's row at once, before the vendor has shown anything
+  auto told    = std::optional<std::chrono::steady_clock::time_point>{};
+  if (on_progress) {
+    watch = [&](std::string_view piece) {
+      lines.feed(piece, [&](std::string_view line) {
+        // Only a line that changes what the turn shows counts, so a turn's first text goes out at once.
+        auto const before = codex ? codexes.progress() : claude.progress();
+        (void)(codex ? codexes.line(line) : claude.line(line));
+        changed = changed || before != (codex ? codexes.progress() : claude.progress());
+      });
+      auto const now = std::chrono::steady_clock::now();
+      if (changed && (!told || now - *told >= progress_every)) {
+        told    = now;
+        changed = false;
+        on_progress(codex ? codexes.progress() : claude.progress());
+      }
+    };
+  }
   auto const started = std::chrono::steady_clock::now();
   auto const ended   = supervisor::run({.executable_   = *program,
                                         .argv_         = std::move(argv),
@@ -877,7 +914,12 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
                                         .grace_        = 5s,
                                         .output_limit_ = limit,
                                         .stop_         = where.stop_,
-                                        .secrets_      = {}});
+                                        .secrets_      = {},
+                                        .on_stdout_    = std::move(watch)});
+  // The last state, if the limit held it back: what the turn showed when it ended.
+  if (on_progress && changed) {
+    on_progress(codex ? codexes.progress() : claude.progress());
+  }
   ::close(directory);
   out.latency_ms_ = static_cast<std::uint64_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
@@ -900,7 +942,7 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::invalid_stdout;
   } else {
     out.result_ = codex ? agent_contract::parse_codex(bytes, call.schema_.has_value(), ended->exit_status_)
-                        : agent_contract::parse(bytes, call.schema_.has_value(), ended->exit_status_);
+                        : agent_contract::parse_claude_stream(bytes, call.schema_.has_value(), ended->exit_status_, false);
   }
   out.result_.exit_code_ = ended->exit_status_;
   // stderr is the CLI's diagnostics, kept as evidence beside the call's other files, bounded and encoded by the
@@ -926,16 +968,17 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
 
 } // namespace
 
-auto run_turn(scope const& where, agent_contract::input const& call, options const& settings)
-    -> std::expected<turn_run, refusal> {
+auto run_turn(scope const& where, agent_contract::input const& call, options const& settings,
+              std::function<void(session_stdout::live_progress const&)> const& on_progress) -> std::expected<turn_run, refusal> {
   if (where.origin_ != "file") {
     return std::unexpected(refusal{"turn_admission_refused", "only an installed bundle may run a model turn"});
   }
 #ifdef CENTURION_IMPULSOR_SESSION
-  return launch_turn(where, call, settings);
+  return launch_turn(where, call, settings, on_progress);
 #else
   static_cast<void>(call);
   static_cast<void>(settings);
+  static_cast<void>(on_progress);
   return turn_run{.result_ = early(reason::profile_unavailable)};
 #endif
 }

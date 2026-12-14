@@ -95,10 +95,13 @@ Register every new README or spec in this table or from a linked document.
   tokens, for the per-run Codex token ceiling
   ([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md)
   section 6: migration `0011_codex_calls`), the progress row of each
-  running `anthropic` turn, written at most once a second and deleted when
+  running model turn, written at most once a second and deleted when
   the turn ends
   ([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)
-  section 10: migration `0012_turn_progress`), and the writer and reader open rules (a
+  section 10: migration `0012_turn_progress`), with its vendor, the last
+  4 KiB of its text, its tool uses with their targets and its usage
+  (ADR-0123 section 4: migration `0013_turn_progress_content`; a reader of a
+  store from before 0013 reads the row without them), and the writer and reader open rules (a
   reader never migrates). It never names an engine table or calls the
   engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
@@ -126,7 +129,12 @@ Register every new README or spec in this table or from a linked document.
   behind `centurion.turn@1` ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md)): one turn with no vendor tool, run by
   `agent_run::run_turn` in an empty directory under `centurion.supervisor`,
   not a terminal, with the transcript on stdin and stderr kept as evidence,
-  and with the same Codex token ceiling. For the vendor `anthropic`
+  and with the same Codex token ceiling. A Claude turn reads `stream-json`
+  (`agent_contract::parse_claude_stream`). While a turn runs, the
+  supervisor's `on_stdout_` hands each piece of stdout to
+  `session_stdout`'s `line_splitter` and the vendor's `claude_reader` or
+  `codex_reader`, and `turn_capability` writes what they show to the turn's
+  progress row at most once a second (ADR-0123). For the vendor `anthropic`
   ([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)) `turn_capability` awaits `anthropic_turn::run` instead:
   the Messages API, streamed, over `https`, whose one driver thread runs
   every transfer on a curl multi handle and resumes the turn's coroutine on
@@ -232,8 +240,9 @@ Register every new README or spec in this table or from a linked document.
   `--check`, ADR-0115), `plan show` (reads the store alone, ADR-0093),
   `pr show`, `review show` and `request show` (the delivery records,
   ADR-0096), `workspace history` (the recorded snapshots, ADR-0095), `turn
-  progress` (the progress rows of a root run's streaming `anthropic` turns,
-  `centurion.turn_progress.v1`, which Explorer's live view polls;
+  progress` (the progress rows of a root run's running model turns, of
+  every vendor, `centurion.turn_progress.v2`, which Explorer's live view
+  polls; ADR-0123;
   [ADR-0116](https://github.com/locusipse/products/blob/9f82e4847c73b16e9601557dffaf3e4859117dd5/centurion/adrs/0116-the-anthropic-api-vendor.md) section 10),
   `open_store_writer` (a command's store open: it migrates only when no daemon
   serves the database, ADR-0094, and refuses an action, `store_write::action`,

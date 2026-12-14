@@ -13,6 +13,7 @@ import centurion.host.agent_contract;
 import centurion.host.agent_run;
 import centurion.host.anthropic_turn;
 import centurion.host.https;
+import centurion.host.session_stdout;
 import centurion.host.store_capability;
 import centurion.host.turn_contract;
 import centurion.store;
@@ -43,6 +44,89 @@ struct progress_row {
   std::optional<centurion::store::database> store_;
   centurion::store::turn_progress_row       row_;
 };
+
+/// The most bytes of a tool's name in the progress row.
+constexpr std::size_t max_tool_name_bytes = 64;
+
+/// Copies what a CLI turn's stream shows into its progress row (ADR-0123 section 4): the text with any NUL made a space,
+/// each tool use with its target, and the usage so far.
+auto tool_name(std::string_view tool) -> std::string {
+  return tool.size() <= max_tool_name_bytes && !tool.empty() && !tool.contains('\0') ? std::string{tool} : std::string{"unknown"};
+}
+
+/// A reply in the turn's shape (ADR-0110: an object with `answer` and `tool_calls`): its answer as text, a string as it is
+/// and anything else but null as its JSON, and each tool call as a tool use asked for.
+struct turn_reply {
+  std::string                                       answer_;
+  std::vector<centurion::store::turn_progress_tool> calls_;
+  bool                                              truncated_{false};
+};
+
+auto reply_of(std::string_view text, std::size_t room) -> std::optional<turn_reply> {
+  auto const parsed = json::document::parse(text);
+  if (!parsed || parsed->root().type() != json::value_type::object) {
+    return std::nullopt;
+  }
+  auto const answer = parsed->root().at_key("answer");
+  auto const calls  = parsed->root().at_key("tool_calls");
+  if (!answer || !calls) {
+    return std::nullopt;
+  }
+  auto out = turn_reply{};
+  if (auto const words = answer->get<std::string_view>()) {
+    out.answer_ = std::string{*words};
+  } else if (answer->type() != json::value_type::null) {
+    out.answer_ = json::minify(*answer).value_or("");
+  }
+  if (auto const list = calls->get_array()) {
+    for (auto const call : *list) {
+      if (out.calls_.size() == room) {
+        out.truncated_ = true;
+        break;
+      }
+      auto const name   = call.at_key("name").and_then([](json::value v) { return v.get<std::string_view>(); });
+      auto const input  = call.at_key("input");
+      auto const tool   = std::string{name.value_or("unknown")};
+      auto const fields = input ? session_stdout::tool_fields_of(*input) : session_stdout::claude_tool_fields{};
+      out.calls_.push_back(centurion::store::turn_progress_tool{
+          .tool_ = tool_name(tool), .target_ = agent_contract::live_target(tool, fields, std::nullopt), .status_ = "asked"});
+    }
+  }
+  return out;
+}
+
+auto show(session_stdout::live_progress const& now, centurion::store::turn_progress_row& row) -> void {
+  // The text so far, then the reply: what a reply in the turn's shape answers and asks for, else the reply as it came,
+  // else the part of it written so far (ADR-0123 section 4).
+  row.text_       = now.text_;
+  auto const then = [&](std::string_view more) {
+    if (!more.empty()) {
+      session_stdout::keep_tail(row.text_, row.text_.empty() ? std::string_view{} : "\n\n");
+      session_stdout::keep_tail(row.text_, more);
+    }
+  };
+  row.tools_.clear();
+  for (auto const& use : now.tools_) {
+    row.tools_.push_back(
+        centurion::store::turn_progress_tool{.tool_   = tool_name(use.tool_),
+                                             .target_ = agent_contract::live_target(use.tool_, use.fields_, use.program_),
+                                             .status_ = use.status_});
+  }
+  row.tools_truncated_ = now.tools_truncated_;
+  auto reply = now.reply_.empty() ? std::nullopt : reply_of(now.reply_, centurion::store::max_turn_tools - row.tools_.size());
+  if (reply) {
+    then(reply->answer_);
+    std::ranges::move(reply->calls_, std::back_inserter(row.tools_));
+    row.tools_truncated_ = row.tools_truncated_ || reply->truncated_;
+  } else {
+    then(now.reply_.empty() ? now.reply_partial_ : now.reply_);
+  }
+  std::ranges::replace(row.text_, '\0', ' ');
+  row.output_tokens_      = now.usage_.output_tokens_.value_or(0);
+  row.input_tokens_       = now.usage_.input_tokens_;
+  row.cache_read_tokens_  = now.usage_.cache_read_tokens_;
+  row.cache_write_tokens_ = now.usage_.cache_write_tokens_;
+}
 
 auto refuse(std::string code, std::string message) -> cap::call_outcome {
   return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
@@ -119,6 +203,7 @@ public:
           progress->store_ = std::move(**opened);
         }
         auto const at = std::chrono::duration_cast<std::chrono::milliseconds>(now.last_event_.time_since_epoch()).count();
+        show(now.live_, progress->row_);
         progress->row_.output_tokens_    = now.output_tokens_;
         progress->row_.block_type_       = now.block_type_;
         progress->row_.last_event_at_ms_ = at;
@@ -222,7 +307,52 @@ public:
                                   .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
                                   .stop_        = context.cancellation_};
     co_await async::resume_on(pool());
-    auto ran = agent_run::run_turn(where, turn::agent_input(*call_input), _settings);
+    // The progress row (ADR-0123 section 4): written on this thread, which runs the turn, at most once a second.
+    auto progress         = progress_row{};
+    progress.row_         = centurion::store::turn_progress_row{.run_id_           = context.root_run_id_,
+                                                                .caller_run_id_    = context.run_id_,
+                                                                .activity_id_      = context.activity_id_,
+                                                                .attempt_id_       = context.attempt_id_,
+                                                                .model_            = call_input->model_,
+                                                                .output_tokens_    = 0,
+                                                                .block_type_       = {},
+                                                                .started_at_ms_    = 0,
+                                                                .last_event_at_ms_ = 0};
+    progress.row_.vendor_ = call_input->vendor_;
+    // run_turn gives progress at most once a second (ADR-0123 section 2), so each one is written.
+    auto const record = [&](session_stdout::live_progress const& now) {
+      if (progress.ended_) {
+        return;
+      }
+      if (!progress.store_) {
+        auto opened = open_store();
+        if (!opened || !*opened) {
+          progress.ended_ = true; // no store: the turn runs on, unwatched
+          return;
+        }
+        progress.store_ = std::move(**opened);
+      }
+      show(now, progress.row_);
+      auto const ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      progress.row_.last_event_at_ms_ = ms;
+      if (!progress.written_) {
+        progress.row_.started_at_ms_ = ms;
+      }
+      if (centurion::store::put_turn_progress(*progress.store_, progress.row_)) {
+        progress.written_ = true;
+      } else {
+        turn_log.warn("turn progress not recorded", {{"run_id", progress.row_.run_id_}});
+      }
+    };
+    auto ran        = agent_run::run_turn(where, turn::agent_input(*call_input), _settings, record);
+    progress.ended_ = true;
+    if (progress.written_ && progress.store_) {
+      // The turn's four ids, as the Codex call's key names them.
+      if (!centurion::store::end_turn_progress(*progress.store_, key)) {
+        turn_log.warn("turn progress not removed", {{"run_id", progress.row_.run_id_}});
+      }
+    }
     if (ledger) {
       // Every end of a launched Codex turn finishes its row; a turn that reported no usage counts 0 tokens.
       auto const usage = ran && ran->result_.usage_ ? *ran->result_.usage_ : agent_contract::usage_counts{};
