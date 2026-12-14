@@ -126,7 +126,25 @@ local function step_lines(step, lines)
   end
 end
 
--- The prompt of an edit (feedback is nil) or of a fix pass (feedback = {checks = {text}, findings = {finding}}).
+-- The refused tool uses of a blocked call, each as "<tool> <target>: <why>" (ADR-0119): a target outside the worktree is
+-- named as such; any other refusal is the call's permissions.
+local function refused_lines(reply)
+  local root = type(reply.workspace) == "table" and reply.workspace.path or nil
+  local lines = {}
+  for _, denial in ipairs(reply.permission_denials or {}) do
+    local target = denial.target
+    local why = "refused by the call's permissions"
+    if type(target) == "string" and string.sub(target, 1, 1) == "/" and root ~= nil and target ~= root and
+      string.sub(target, 1, #root + 1) ~= root .. "/" then
+      why = "outside your working directory"
+    end
+    lines[#lines + 1] = { text = denial.tool_name .. (target ~= nil and (" " .. target) or ""), why = why }
+  end
+  return lines
+end
+
+-- The prompt of an edit (feedback is nil) or of a fix pass (feedback = {checks = {text}, findings = {finding},
+-- refused = {line}?}).
 local function edit_prompt(step, feedback)
   local lines = {
     feedback and "[stage:build-fix]" or "[stage:build]",
@@ -134,6 +152,8 @@ local function edit_prompt(step, feedback)
       or "You carry out one step of a change to the repository in your working directory.",
     "Change only what the step needs. Do not run git and do not commit: the harness commits. Read the specification at the",
     "path below for context.",
+    "Read, Edit and Write work only inside your working directory: a file written anywhere else is refused, and a refused",
+    "tool use fails the step. Write no scratch files: the step's files are its changes.",
     "",
     "step-id=" .. step.id,
     "spec-path=" .. input.spec_path,
@@ -149,6 +169,11 @@ local function edit_prompt(step, feedback)
       lines[#lines + 1] = ""
       lines[#lines + 1] = "## Blocking findings of the review"
       lines[#lines + 1] = delivery.render_findings(feedback.findings, 6000)
+    end
+    if feedback.refused ~= nil and #feedback.refused > 0 then
+      lines[#lines + 1] = ""
+      lines[#lines + 1] = "## Tool uses that were refused"
+      lines[#lines + 1] = delivery.bounded(table.concat(feedback.refused, "\n"), 6000)
     end
   end
   notes_lines(lines)
@@ -235,48 +260,61 @@ local function run_step(step)
       deadline_ms = deadline,
       label = (pass == 1 and "edit " or "fix ") .. step.id,
     })
-    if answer == nil then
-      add_cost(reply)
+    add_cost(reply)
+    local blocked = answer == nil and reply.outcome == "blocked" and #(reply.permission_denials or {}) > 0
+    if answer == nil and not blocked then
       result.failure = "agent_" .. reply.outcome
       return result
     end
-    add_cost(reply)
 
-    local checks, failing = run_checks(step, label .. ".p" .. pass)
-    result.checks = checks
-    if #failing > 0 then
-      result.failure = "checks_failed"
-      feedback = { checks = failing, findings = {} }
+    if blocked then
+      -- A refused tool use costs a fix pass, not the step (ADR-0119): the work stays in the worktree, and the next pass is
+      -- told what was refused and why. The checks run after that pass.
+      result.failure = "agent_blocked"
+      local refused = refused_lines(reply)
+      feedback = { checks = {}, findings = {}, refused = {} }
       addressed = {}
-      for _, entry in ipairs(checks) do
-        if not entry.passed then
-          addressed[#addressed + 1] = "the check " .. entry.name ..
-            (entry.timed_out and ", which timed out" or (", which exited " .. tostring(entry.exit_status)))
-        end
+      for _, item in ipairs(refused) do
+        feedback.refused[#feedback.refused + 1] = "- " .. item.text .. ": " .. item.why
+        addressed[#addressed + 1] = "the refused " .. item.text
       end
     else
-      local snapshot, problem = wf.changes("step " .. step.id .. " pass " .. pass)
-      if snapshot == nil then
-        return wf.fail("workspace_unavailable", "step " .. step.id .. " could not be read back: " .. tostring(problem.error))
-      end
-      base_commit = snapshot.base_commit
-      local findings = review_step(step, snapshot, checks, addressed)
-      result.findings = findings
-      if #delivery.blocking(findings, "plan", block_on_major) > 0 then
-        result.failure = "plan_finding"
-        return result
-      end
-      local blocking = delivery.blocking(findings, "build", block_on_major)
-      if #blocking == 0 then
-        result.passed = true
-        result.failure = nil
-        return result
-      end
-      result.failure = "blocking_findings"
-      feedback = { checks = {}, findings = blocking }
-      addressed = {}
-      for _, finding in ipairs(blocking) do
-        addressed[#addressed + 1] = "the finding [" .. finding.severity .. "/" .. finding.scope .. "] " .. finding.title
+      local checks, failing = run_checks(step, label .. ".p" .. pass)
+      result.checks = checks
+      if #failing > 0 then
+        result.failure = "checks_failed"
+        feedback = { checks = failing, findings = {} }
+        addressed = {}
+        for _, entry in ipairs(checks) do
+          if not entry.passed then
+            addressed[#addressed + 1] = "the check " .. entry.name ..
+              (entry.timed_out and ", which timed out" or (", which exited " .. tostring(entry.exit_status)))
+          end
+        end
+      else
+        local snapshot, problem = wf.changes("step " .. step.id .. " pass " .. pass)
+        if snapshot == nil then
+          return wf.fail("workspace_unavailable", "step " .. step.id .. " could not be read back: " .. tostring(problem.error))
+        end
+        base_commit = snapshot.base_commit
+        local findings = review_step(step, snapshot, checks, addressed)
+        result.findings = findings
+        if #delivery.blocking(findings, "plan", block_on_major) > 0 then
+          result.failure = "plan_finding"
+          return result
+        end
+        local blocking = delivery.blocking(findings, "build", block_on_major)
+        if #blocking == 0 then
+          result.passed = true
+          result.failure = nil
+          return result
+        end
+        result.failure = "blocking_findings"
+        feedback = { checks = {}, findings = blocking }
+        addressed = {}
+        for _, finding in ipairs(blocking) do
+          addressed[#addressed + 1] = "the finding [" .. finding.severity .. "/" .. finding.scope .. "] " .. finding.title
+        end
       end
     end
   end

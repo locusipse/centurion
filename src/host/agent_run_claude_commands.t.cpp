@@ -17,6 +17,15 @@ namespace contract = centurion::host::agent_contract;
 namespace runner   = centurion::host::agent_run;
 using contract::outcome;
 
+// The tool names of a call's refused tool uses.
+[[maybe_unused]] auto denied_tools(std::vector<contract::permission_denial> const& denials) -> std::vector<std::string> {
+  auto names = std::vector<std::string>{};
+  for (auto const& denial : denials) {
+    names.push_back(denial.tool_);
+  }
+  return names;
+}
+
 auto shell(std::string const& command) -> int {
   return std::system(command.c_str());
 }
@@ -257,7 +266,7 @@ TEST_CASE("each end of a Claude stream maps to its outcome", "[host][agent][comm
   SECTION("a denied Edit blocks the call") {
     auto const result = f.run(fixture::scope(), f.call("stream-denied-edit"));
     CHECK(result.outcome_ == outcome::blocked);
-    CHECK(result.permission_denials_ == std::vector<std::string>{"Edit"});
+    CHECK(denied_tools(result.permission_denials_) == std::vector<std::string>{"Edit"});
   }
   SECTION("70 reported commands give 64 and commands_truncated") {
     auto const result = f.run(fixture::scope(), f.call("stream-many"));

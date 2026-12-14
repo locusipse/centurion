@@ -73,6 +73,7 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 #   bad-plan-path       a step's path leaves the repository
 #   broken              a step's file is not written by the first edit, and is by the fix call
 #   broken-forever      a step's file is never written
+#   write-denied        as happy, with each step's first edit also denied a Write outside the worktree, so it is blocked
 #   half-done           the first step passes; the second writes its file, but its check never passes
 #   block-once          the first step review and the first lens each report one blocking build finding, then are clean
 #   plan-scope          every step review and lens reports a blocking finding of scope plan
@@ -281,7 +282,11 @@ case "$last" in
         done
       fi
     fi
-    emit_text "edited"
+    if [ "$scenario" = write-denied ] && [ "$stage" = build ]; then
+      printf '{"type":"result","subtype":"success","is_error":false,%s,"permission_denials":[{"tool_name":"Write","tool_use_id":"t1","tool_input":{"file_path":"/tmp/fake-scratch-%s.txt","content":"SCRATCH-CONTENT"}}],"result":"wrote a note"}\n' "$common" "$id"
+    else
+      emit_text "edited"
+    fi
     ;;
   build-review | review)
     seen=$(count_call "review-$scenario-$stage-$lens")

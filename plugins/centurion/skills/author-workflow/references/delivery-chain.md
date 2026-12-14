@@ -210,7 +210,9 @@ answer` can settle a gate too (ADR-0089), without a reason (ADR-0094).
    `fix_rounds` fix passes, then one commit through `centurion.commit@1`. A fix pass is fed the first 1 KiB and the last 3 KiB of
    each failing check's output. The step review is told each check's command and exit status and, after a fix pass, what
    that pass addressed (ADR-0118). A step that fails is not committed: the `escalate` and `pr` gates, the pull request text
-   and the result's `uncommitted` then name its paths apart from what the branch holds (`files`).
+   and the result's `uncommitted` then name its paths apart from what the branch holds (`files`). Every edit is told that its
+   file tools work only inside its working directory. An edit blocked by a refused tool use gets a fix pass, within
+   `fix_rounds`, told each refused tool, its target and why it was refused; the checks run after that pass (ADR-0119).
 2. **Acceptance** runs the person's checks on the whole tree.
 3. **Review** runs 1 to 3 read-only lenses and merges their findings. It is skipped when a step failed after its fix passes.
 4. **Decide** is `delivery.decide`: `done` when every acceptance check passes and no finding blocks; `rework_build` for a
