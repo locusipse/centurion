@@ -886,7 +886,7 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
   auto watch   = std::function<void(std::string_view)>{};
   // Progress goes out at most once a second, and only when a line arrived since it last went out; the supervisor calls
   // every round, so a state held back goes out when the second is up, not when the next output comes.
-  auto changed = false;
+  auto changed = true; // the first round gives the turn's row at once, before the vendor has shown anything
   auto told    = std::optional<std::chrono::steady_clock::time_point>{};
   if (on_progress) {
     watch = [&](std::string_view piece) {

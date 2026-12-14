@@ -516,14 +516,16 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
     REQUIRE(text.has_value());
     CHECK(at(parse(*text), "/outcome") == "completed");
     REQUIRE_FALSE(seen.empty());
-    // The first text came while the vendor slept, not when it ended.
+    // The first progress comes at once, before the vendor has shown anything: the row exists while the turn runs.
+    CHECK(seen.front().first - started < std::chrono::milliseconds{500});
     // A Claude turn's text, a Codex turn's first message (its reply until another follows).
     auto const shown = [&](auto const& each) { return std::string_view{vendor} == "claude" ? each.text_ : each.reply_; };
     auto const first = std::ranges::find_if(seen, [&](auto const& each) { return !shown(each.second).empty(); });
     REQUIRE(first != seen.end());
-    // The vendor wrote it before it slept for two seconds; it went out at once, not when the turn ended.
-    CHECK(first->first - started < std::chrono::milliseconds{1000});
-    CHECK(ended - first->first > std::chrono::milliseconds{1000});
+    // The vendor wrote it before it slept for two seconds; it went out within the second the limit allows, not when the
+    // turn ended.
+    CHECK(first->first - started < std::chrono::milliseconds{1500});
+    CHECK(ended - first->first > std::chrono::milliseconds{500});
     CHECK(shown(first->second) == (std::string_view{vendor} == "claude" ? "Working on the turn." : "Thinking it over."));
     CHECK(seen.back().second.usage_.output_tokens_.has_value());
   }
