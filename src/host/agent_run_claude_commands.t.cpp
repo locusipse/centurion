@@ -247,18 +247,34 @@ TEST_CASE("a Claude call with commands may write its own directory inside the sa
   CHECK(settings.contains(R"("filesystem":{"allowWrite":[")" + *tmpdir + R"("])"));
 }
 
-TEST_CASE("a Claude call without commands has no Bash and keeps no stream", "[host][agent][commands]") {
+TEST_CASE("a Claude call without commands has no Bash and no sandbox, and keeps its stream", "[host][agent][commands]") {
   auto const f      = fixture{};
   auto const result = f.run(fixture::scope(), f.call("ok-text", ""));
   REQUIRE(result.outcome_ == outcome::completed);
-  CHECK_FALSE(result.stream_);
+  // Every version 2 Claude call reads the stream and keeps it as evidence (ADR-0120 section 1).
+  REQUIRE(result.stream_);
+  CHECK(std::filesystem::exists(result.stream_->path_));
   auto const calls = f.calls();
   REQUIRE(calls.size() == 1);
-  for (auto const& arg : with_prefix(calls.front(), "arg=")) {
+  auto const args = with_prefix(calls.front(), "arg=");
+  CHECK(std::ranges::find(args, "stream-json") != args.end());
+  CHECK(std::ranges::find(args, "--settings") == args.end());
+  for (auto const& arg : args) {
     CHECK_FALSE(arg.contains("Bash"));
-    CHECK(arg != "stream-json");
   }
   CHECK_FALSE(env_of(calls.front(), "BASH_DEFAULT_TIMEOUT_MS"));
+}
+
+TEST_CASE("a Claude call's result lists its tool uses with their targets and status, and never their content",
+          "[host][agent][commands]") {
+  auto const f      = fixture{};
+  auto const result = f.run(fixture::scope(), f.call("stream-tools", ""));
+  CHECK(result.outcome_ == outcome::blocked);
+  auto const text = *contract::to_json(result);
+  CHECK(text.contains(R"("tools":[{"tool":"Read","target":"a.txt","status":"ran"},)"
+                      R"({"tool":"Grep","target":"TODO in src","status":"failed"},)"
+                      R"({"tool":"Write","target":"/tmp/x.txt","status":"denied"}],"tools_truncated":false)"));
+  CHECK_FALSE(text.contains("TOOL-CONTENT"));
 }
 
 TEST_CASE("each end of a Claude stream maps to its outcome", "[host][agent][commands]") {

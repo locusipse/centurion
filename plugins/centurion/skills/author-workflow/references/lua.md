@@ -273,7 +273,11 @@ The workflow library makes every call through it, so a bundle that uses
   `{command, exit_code, status}`, `status` `ran`, `denied` or `failed`),
   `commands_truncated`, and `stream` and `stream_sha256`, the vendor's event
   stream kept as evidence beside the recording. `commands` is the vendor's
-  report of what ran; command output stays in the evidence file.
+  report of what ran; command output stays in the evidence file. A Claude
+  result also has `tools` (at most 128 entries, each `{tool, target?,
+  status}`: every tool use other than Bash, with a file tool's path or a
+  search's pattern as its target) and `tools_truncated`; every version 2
+  Claude call keeps its stream, with commands or without (ADR-0120).
 - **What a command can write:** the worktree and the call's own `TMPDIR`,
   where the common cache variables point. `git commit` and toolchain caches
   outside the worktree fail; commit with

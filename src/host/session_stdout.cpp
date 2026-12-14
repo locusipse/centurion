@@ -277,8 +277,16 @@ struct pending_command {
   bool           answered_{false};
 };
 
-// The Bash tool calls of one assistant message, and the answers of one user message.
-auto collect_claude(std::string_view type, json::value root, std::vector<pending_command>& calls) -> void {
+struct pending_tool {
+  std::string id_;
+  claude_tool entry_;
+  bool        answered_{false};
+};
+
+// The tool calls of one assistant message, and the answers of one user message: Bash into @p calls, the rest into
+// @p tools.
+auto collect_claude(std::string_view type, json::value root, std::vector<pending_command>& calls,
+                    std::vector<pending_tool>& tools) -> void {
   auto const blocks =
       root.at_key("message").and_then([](json::value m) { return m.at_key("content"); }).and_then([](json::value c) {
         return c.get_array();
@@ -303,8 +311,25 @@ auto collect_claude(std::string_view type, json::value root, std::vector<pending
       }
       call.entry_.status_ = "failed";
       calls.push_back(std::move(call));
+    } else if (type == "assistant" && kind == "tool_use") {
+      auto use         = pending_tool{};
+      use.id_          = field<std::string_view>(block, "id").value_or("");
+      use.entry_.tool_ = field<std::string_view>(block, "name").value_or("unknown");
+      if (auto const input = block.at_key("input")) {
+        use.entry_.fields_ = tool_fields_of(*input);
+      }
+      use.entry_.status_ = "failed";
+      tools.push_back(std::move(use));
     } else if (type == "user" && kind == "tool_result") {
       auto const id = field<std::string_view>(block, "tool_use_id");
+      if (auto const other =
+              id ? std::ranges::find_if(tools, [&](pending_tool const& use) { return !use.answered_ && use.id_ == *id; })
+                 : tools.end();
+          other != tools.end()) {
+        other->answered_      = true;
+        other->entry_.status_ = field<bool>(block, "is_error").value_or(false) ? "failed" : "ran";
+        continue;
+      }
       auto const found =
           id ? std::ranges::find_if(calls, [&](pending_command const& call) { return !call.answered_ && call.id_ == *id; })
              : calls.end();
@@ -325,12 +350,29 @@ auto collect_claude(std::string_view type, json::value root, std::vector<pending
 } // namespace
 
 /// @cond implementation
+auto tool_fields_of(json::value input) -> claude_tool_fields {
+  auto out = claude_tool_fields{};
+  if (input.type() != json::value_type::object) {
+    return out;
+  }
+  auto const text = [&](std::string_view key) -> std::optional<std::string> {
+    auto const value = field<std::string_view>(input, key);
+    return value ? std::optional<std::string>{std::string{*value}} : std::nullopt;
+  };
+  out.file_path_     = text("file_path");
+  out.notebook_path_ = text("notebook_path");
+  out.pattern_       = text("pattern");
+  out.path_          = text("path");
+  return out;
+}
+
 auto read_claude_stream(std::string_view bytes, std::size_t bound) -> claude_stream {
   auto out = claude_stream{};
   if (bytes.empty() || bytes.size() > bound) {
     return out;
   }
   auto calls  = std::vector<pending_command>{};
+  auto tools  = std::vector<pending_tool>{};
   auto result = std::optional<json::document>{};
   for (std::size_t events = 0; !bytes.empty(); ++events) {
     if (events == max_events || result) {
@@ -352,7 +394,7 @@ auto read_claude_stream(std::string_view bytes, std::size_t bound) -> claude_str
       out.result_ = text;
       result      = std::move(*event);
     } else if (*type == "assistant" || *type == "user") {
-      collect_claude(*type, root, calls);
+      collect_claude(*type, root, calls, tools);
     }
   }
   if (!result) {
@@ -361,7 +403,24 @@ auto read_claude_stream(std::string_view bytes, std::size_t bound) -> claude_str
   // Denied Bash calls: by tool-use id, and those the stream never showed.
   if (auto const denials = result->root().at_key("permission_denials").and_then([](json::value v) { return v.get_array(); })) {
     for (auto const denial : *denials) {
-      if (denial.type() != json::value_type::object || field<std::string_view>(denial, "tool_name") != "Bash") {
+      if (denial.type() != json::value_type::object) {
+        continue;
+      }
+      if (auto const name = field<std::string_view>(denial, "tool_name"); name != "Bash") {
+        auto const id    = field<std::string_view>(denial, "tool_use_id").value_or("");
+        auto const found = std::ranges::find_if(tools, [&](pending_tool const& use) { return !id.empty() && use.id_ == id; });
+        if (found != tools.end()) {
+          found->entry_.status_ = "denied";
+          continue;
+        }
+        auto use           = pending_tool{};
+        use.id_            = id;
+        use.entry_.tool_   = name.value_or("unknown");
+        use.entry_.status_ = "denied";
+        if (auto const input = denial.at_key("tool_input")) {
+          use.entry_.fields_ = tool_fields_of(*input);
+        }
+        tools.push_back(std::move(use));
         continue;
       }
       auto const id    = field<std::string_view>(denial, "tool_use_id").value_or("");
@@ -385,6 +444,9 @@ auto read_claude_stream(std::string_view bytes, std::size_t bound) -> claude_str
   out.valid_ = true;
   for (auto& call : calls) {
     out.commands_.push_back(std::move(call.entry_));
+  }
+  for (auto& use : tools) {
+    out.tools_.push_back(std::move(use.entry_));
   }
   return out;
 }

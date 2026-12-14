@@ -106,6 +106,9 @@ export inline constexpr std::uint64_t max_run_tokens = 1'000'000'000;
 export inline constexpr std::size_t max_commands_bytes = 24'576;
 /// Commands recorded in a version 2 result, at most (ADR-0107 section 6).
 export inline constexpr std::size_t max_commands = 64;
+
+/// The most tool uses other than Bash a version 2 Claude result lists (ADR-0120 section 2).
+export inline constexpr std::size_t max_tools = 128;
 /// Bytes of one recorded command's text, at most.
 export inline constexpr std::size_t max_command_bytes = 512;
 
@@ -388,6 +391,13 @@ export struct recording_info {
   std::string sha256_; ///< The cast's SHA-256.
 };
 
+/// One tool use other than Bash of a version 2 Claude call (ADR-0120 section 2): its tool, its target and how it ended.
+export struct tool_record {
+  std::string                tool_;     ///< The tool's name.
+  std::optional<std::string> target_{}; ///< Its target, as a refusal's (ADR-0119), cut at 512 bytes.
+  std::string                status_;   ///< `ran`, `failed` or `denied`.
+};
+
 /// The activity's result. `parse` fills the vendor part; the runner fills the rest.
 export struct result {
   outcome                        outcome_{outcome::invalid_stdout}; ///< How the call ended.
@@ -409,6 +419,9 @@ export struct result {
   std::vector<command_record>    commands_{};                       ///< Version 2: the commands, at most 64.
   bool                           commands_truncated_{false};        ///< Version 2: more commands were reported.
   std::optional<stream_info>     stream_{};                         ///< Version 2: the evidence stream.
+  /// Version 2 Claude, when its stream was read: each tool use other than Bash, at most 128 (ADR-0120 section 2).
+  std::optional<std::vector<tool_record>> tools_{};
+  bool                                    tools_truncated_{false}; ///< More tool uses were reported than were kept.
 };
 
 /// Classifies one `claude -p --output-format json` stdout. The first applicable outcome in this order wins: stdout
@@ -423,18 +436,21 @@ export struct result {
 export [[nodiscard]] auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code = std::nullopt)
     -> result;
 
-/// Classifies one `claude -p --output-format stream-json --verbose` stdout of a call with commands (ADR-0107 section 6).
+/// Classifies one `claude -p --output-format stream-json --verbose` stdout of a version 2 Claude call (ADR-0107 section 6,
+/// ADR-0120 section 1).
 /// Stdout over 8 MiB is `output_limit`; a stream that breaks the grammar of `session_stdout::read_claude_stream` is
 /// `invalid_stdout`; its one `result` line is then read as `parse` reads version 1's, except that a denied `Bash` call is
 /// recorded in `commands` as `denied` and neither listed in `permission_denials` nor makes the outcome `blocked`
 /// (decision D12): a denial of any other tool still does. The result is a version 2 Claude result with the stream's
-/// commands, at most 64.
+/// commands, at most 64, and its other tool uses, at most 128, each with its target and status (ADR-0120 section 2).
+/// Without @p commands a denied `Bash` call is a denial like any other.
 /// @param stdout_bytes The whole captured stdout.
 /// @param had_schema Whether the call passed `--json-schema`.
 /// @param exit_code The vendor's exit status, when it exited.
+/// @param commands Whether the call had commands.
 /// @return The vendor part of the result.
 export [[nodiscard]] auto parse_claude_stream(std::string_view stdout_bytes, bool had_schema,
-                                              std::optional<int> exit_code = std::nullopt) -> result;
+                                              std::optional<int> exit_code = std::nullopt, bool commands = true) -> result;
 
 /// Classifies one `codex exec --json` stdout (ADR-0106 section 3). The first applicable outcome in this order wins:
 /// stdout over 8 MiB, a stream that breaks the Codex grammar, a completed turn whose last agent message is not one JSON

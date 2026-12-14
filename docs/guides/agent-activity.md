@@ -85,6 +85,16 @@ The whole stream is kept at `evidence/<run id>/<activity id>.jsonl` (mode
 0600), named by `stream` and `stream_sha256`. It holds every command's output
 and every file the agent read, so treat it as you treat the worktree.
 
+**Every version 2 Claude call keeps its stream** ([ADR-0120](https://github.com/locusipse/products/blob/a227e7dd299747b873449e2d4c887530864314b8/centurion/adrs/0120-an-agent-call-is-diagnosable-from-its-logs-and-trace.md)). A call
+without commands also runs with `--output-format stream-json --verbose`, with
+no Bash, no sandbox settings and no `TMPDIR` of its own, and its stream is kept
+the same way. Its result's `tools` lists each tool use other than Bash (at most
+128, then `tools_truncated`): the tool, its target (a file tool's path, or
+`Grep`'s and `Glob`'s pattern and path, cut at 512 bytes) and `ran`, `failed`
+or `denied`. Telemetry gets only tool names: an `agent tool denied` record for
+each refusal, `tool_uses` and `tool_denials` on `agent run exited`, the counter
+`centurion.agent.tool_denials`, and the call's `position` on its span.
+
 **What else runs, and what the agent is told.** Besides the prefixes, Claude
 Code runs its own read-only commands (`ls`, `cat`, `head`, `tail`, `grep`,
 `find`, read-only `git` and the like) on files in the worktree, and writes by

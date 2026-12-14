@@ -4,6 +4,14 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- An agent call is diagnosable from its logs and trace (P-126, ADR-0120).
+  Every version 2 Claude call keeps its event stream, with commands or
+  without. Its result lists `tools`: each tool use other than Bash with its
+  target and `ran`, `failed` or `denied`. Telemetry adds an `agent tool
+  denied` record per refusal, `tool_uses` and `tool_denials` on `agent run
+  exited`, the counter `centurion.agent.tool_denials` by vendor and tool, and
+  the call's `position` on its `centurion.capability` span, so a span names
+  its effect row. Telemetry still carries no target, path or content.
 - The delivery chain's step review is told each of the step's checks, its
   command and its exit status, and after a fix pass what that pass addressed.
   Before, it was not told the checks had passed, and in the first run on a
