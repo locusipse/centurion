@@ -260,6 +260,16 @@ auto has_table(sqlite3* connection, std::string_view name) -> std::expected<bool
   return found;
 }
 
+auto has_column(sqlite3* connection, std::string_view table, std::string_view column) -> std::expected<bool, error> {
+  auto found = false;
+  if (auto read = select(connection, "select 1 from pragma_table_info(?1) where name = ?2", {table, column}, "look for a column",
+                         [&](sqlite3_stmt*) { found = true; });
+      !read) {
+    return std::unexpected(std::move(read.error()));
+  }
+  return found;
+}
+
 auto string_list(json::value const& element) -> std::expected<std::vector<std::string>, error> {
   auto array = element.get_array();
   if (!array) {
@@ -2086,6 +2096,108 @@ constexpr auto block_types = std::array<std::string_view, 5>{"", "text", "thinki
 
 } // namespace
 
+namespace {
+
+constexpr auto turn_vendors = std::array{std::string_view{"anthropic"}, std::string_view{"claude"}, std::string_view{"codex"}};
+constexpr auto turn_tool_states =
+    std::array{std::string_view{"asked"}, std::string_view{"ran"}, std::string_view{"failed"}, std::string_view{"denied"}};
+
+/// A progress row's content, checked and ready to bind: the tool uses as JSON and the counts as integers or NULL.
+struct turn_content_values {
+  std::string tools_;
+  argument    input_;
+  argument    cache_read_;
+  argument    cache_write_;
+};
+
+auto optional_count(std::optional<std::uint64_t> value) -> std::expected<argument, error> {
+  if (!value) {
+    return argument{std::monostate{}};
+  }
+  auto const count = as_count(*value);
+  if (!count) {
+    return std::unexpected(count.error());
+  }
+  return argument{*count};
+}
+
+auto turn_content(turn_progress_row const& row) -> std::expected<turn_content_values, error> {
+  if (std::ranges::find(turn_vendors, std::string_view{row.vendor_}) == turn_vendors.end()) {
+    return std::unexpected(error(error_code::invalid_input, "vendor is not anthropic, claude or codex"));
+  }
+  if (row.text_.size() > max_turn_text_bytes || !sqlite::valid_utf8(row.text_) || row.text_.contains('\0')) {
+    return std::unexpected(error(error_code::invalid_input, "text is over 4096 bytes or not UTF-8"));
+  }
+  if (row.tools_.size() > max_turn_tools) {
+    return std::unexpected(error(error_code::invalid_input, "more than 64 tool uses"));
+  }
+  auto out = json::writer{};
+  out.begin_array();
+  for (auto const& use : row.tools_) {
+    if (auto problem = token_problem(use.tool_, 64)) {
+      return std::unexpected(error(error_code::invalid_input, std::format("tool {}", *problem)));
+    }
+    if (use.target_ &&
+        (use.target_->size() > max_turn_target_bytes || !sqlite::valid_utf8(*use.target_) || use.target_->contains('\0'))) {
+      return std::unexpected(error(error_code::invalid_input, "a tool target is over 512 bytes or not UTF-8"));
+    }
+    if (std::ranges::find(turn_tool_states, std::string_view{use.status_}) == turn_tool_states.end()) {
+      return std::unexpected(error(error_code::invalid_input, "a tool status is not asked, ran, failed or denied"));
+    }
+    out.begin_object().key("tool").value(std::string_view{use.tool_}).key("target");
+    if (use.target_) {
+      out.value(std::string_view{*use.target_});
+    } else {
+      out.null();
+    }
+    out.key("status").value(std::string_view{use.status_}).end_object();
+  }
+  out.end_array();
+  auto tools = text_of(out);
+  auto input = optional_count(row.input_tokens_);
+  auto read  = optional_count(row.cache_read_tokens_);
+  auto wrote = optional_count(row.cache_write_tokens_);
+  if (!input || !read || !wrote) {
+    return std::unexpected(error(error_code::invalid_input, "a token count is too large"));
+  }
+  return turn_content_values{.tools_ = std::move(tools), .input_ = *input, .cache_read_ = *read, .cache_write_ = *wrote};
+}
+
+auto optional_count_of(sqlite3_stmt* row, int column) -> std::optional<std::uint64_t> {
+  if (is_null(row, column)) {
+    return std::nullopt;
+  }
+  return static_cast<std::uint64_t>(std::max<std::int64_t>(0, sqlite3_column_int64(row, column)));
+}
+
+auto tools_of(std::string_view text) -> std::vector<turn_progress_tool> {
+  auto out    = std::vector<turn_progress_tool>{};
+  auto parsed = json::document::parse(text);
+  if (!parsed) {
+    return out;
+  }
+  auto const array = parsed->root().get_array();
+  if (!array) {
+    return out;
+  }
+  for (auto const item : *array) {
+    auto use = turn_progress_tool{};
+    if (auto const tool = item.at_key("tool").and_then([](json::value v) { return v.get<std::string>(); })) {
+      use.tool_ = *tool;
+    }
+    if (auto const target = item.at_key("target").and_then([](json::value v) { return v.get<std::string>(); })) {
+      use.target_ = *target;
+    }
+    if (auto const status = item.at_key("status").and_then([](json::value v) { return v.get<std::string>(); })) {
+      use.status_ = *status;
+    }
+    out.push_back(std::move(use));
+  }
+  return out;
+}
+
+} // namespace
+
 auto put_turn_progress(database& target, turn_progress_row const& row) -> std::expected<void, error> {
   auto const key = codex_call_key{.run_id_        = row.run_id_,
                                   .caller_run_id_ = row.caller_run_id_,
@@ -2104,6 +2216,10 @@ auto put_turn_progress(database& target, turn_progress_row const& row) -> std::e
   if (!tokens) {
     return std::unexpected(tokens.error());
   }
+  auto const content = turn_content(row);
+  if (!content) {
+    return std::unexpected(content.error());
+  }
   auto const connection = handle_of(target);
   if (!connection) {
     return std::unexpected(connection.error());
@@ -2112,15 +2228,23 @@ auto put_turn_progress(database& target, turn_progress_row const& row) -> std::e
   if (auto begun = begin_write(transaction, "record a turn's progress"); !begun) {
     return std::unexpected(std::move(begun.error()));
   }
-  if (auto written = execute(*connection,
-                             "insert into turn_progress (run_id, caller_run_id, activity_id, attempt_id, model, output_tokens, "
-                             "block_type, started_at_ms, last_event_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) "
-                             "on conflict (run_id, caller_run_id, activity_id, attempt_id) do update set "
-                             "output_tokens = excluded.output_tokens, block_type = excluded.block_type, "
-                             "last_event_at_ms = excluded.last_event_at_ms",
-                             {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, std::string_view{row.model_},
-                              *tokens, std::string_view{row.block_type_}, row.started_at_ms_, row.last_event_at_ms_},
-                             "record a turn's progress");
+  if (auto written =
+          execute(*connection,
+                  "insert into turn_progress (run_id, caller_run_id, activity_id, attempt_id, model, output_tokens, "
+                  "block_type, started_at_ms, last_event_at_ms, vendor, text_tail, tools, tools_truncated, "
+                  "input_tokens, cache_read_tokens, cache_write_tokens) "
+                  "values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) "
+                  "on conflict (run_id, caller_run_id, activity_id, attempt_id) do update set "
+                  "output_tokens = excluded.output_tokens, block_type = excluded.block_type, "
+                  "last_event_at_ms = excluded.last_event_at_ms, text_tail = excluded.text_tail, "
+                  "tools = excluded.tools, tools_truncated = excluded.tools_truncated, "
+                  "input_tokens = excluded.input_tokens, cache_read_tokens = excluded.cache_read_tokens, "
+                  "cache_write_tokens = excluded.cache_write_tokens",
+                  {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, std::string_view{row.model_}, *tokens,
+                   std::string_view{row.block_type_}, row.started_at_ms_, row.last_event_at_ms_, std::string_view{row.vendor_},
+                   std::string_view{row.text_}, std::string_view{content->tools_}, std::int64_t{row.tools_truncated_ ? 1 : 0},
+                   content->input_, content->cache_read_, content->cache_write_},
+                  "record a turn's progress");
       !written) {
     return std::unexpected(storage(written.error()));
   }
@@ -2157,22 +2281,43 @@ auto turn_progress(database& source, std::string_view run_id) -> std::expected<s
   if (!connection) {
     return std::unexpected(connection.error());
   }
-  return query_rows_in<turn_progress_row>(
-      *connection, "turn_progress",
-      "select run_id, caller_run_id, activity_id, attempt_id, model, output_tokens, block_type, started_at_ms, "
-      "last_event_at_ms from turn_progress where run_id = ?1 order by started_at_ms, caller_run_id, activity_id, attempt_id",
-      {run_id}, "read the progress of a run's turns", [](sqlite3_stmt* row) -> std::expected<turn_progress_row, error> {
-        return turn_progress_row{.run_id_        = column_text(row, 0),
-                                 .caller_run_id_ = column_text(row, 1),
-                                 .activity_id_   = column_text(row, 2),
-                                 .attempt_id_    = column_text(row, 3),
-                                 .model_         = column_text(row, 4),
-                                 .output_tokens_ =
-                                     static_cast<std::uint64_t>(std::max<std::int64_t>(0, sqlite3_column_int64(row, 5))),
-                                 .block_type_       = column_text(row, 6),
-                                 .started_at_ms_    = sqlite3_column_int64(row, 7),
-                                 .last_event_at_ms_ = sqlite3_column_int64(row, 8)};
-      });
+  // A store from before migration 0013 has the row's first columns only (a reader never migrates).
+  auto const content = has_column(*connection, "turn_progress", "text_tail");
+  if (!content) {
+    return std::unexpected(content.error());
+  }
+  auto const columns = *content
+                           ? std::string_view{", vendor, text_tail, tools, tools_truncated, input_tokens, cache_read_tokens, "
+                                              "cache_write_tokens"}
+                           : std::string_view{};
+  auto const sql     = std::format("select run_id, caller_run_id, activity_id, attempt_id, model, output_tokens, block_type, "
+                                   "started_at_ms, last_event_at_ms{} from turn_progress where run_id = ?1 "
+                                   "order by started_at_ms, caller_run_id, activity_id, attempt_id",
+                                   columns);
+  return query_rows_in<turn_progress_row>(*connection, "turn_progress", sql, {run_id}, "read the progress of a run's turns",
+                                          [with = *content](sqlite3_stmt* row) -> std::expected<turn_progress_row, error> {
+                                            auto out =
+                                                turn_progress_row{.run_id_        = column_text(row, 0),
+                                                                  .caller_run_id_ = column_text(row, 1),
+                                                                  .activity_id_   = column_text(row, 2),
+                                                                  .attempt_id_    = column_text(row, 3),
+                                                                  .model_         = column_text(row, 4),
+                                                                  .output_tokens_ = static_cast<std::uint64_t>(
+                                                                      std::max<std::int64_t>(0, sqlite3_column_int64(row, 5))),
+                                                                  .block_type_       = column_text(row, 6),
+                                                                  .started_at_ms_    = sqlite3_column_int64(row, 7),
+                                                                  .last_event_at_ms_ = sqlite3_column_int64(row, 8)};
+                                            if (with) {
+                                              out.vendor_             = column_text(row, 9);
+                                              out.text_               = column_text(row, 10);
+                                              out.tools_              = tools_of(column_text(row, 11));
+                                              out.tools_truncated_    = sqlite3_column_int64(row, 12) != 0;
+                                              out.input_tokens_       = optional_count_of(row, 13);
+                                              out.cache_read_tokens_  = optional_count_of(row, 14);
+                                              out.cache_write_tokens_ = optional_count_of(row, 15);
+                                            }
+                                            return out;
+                                          });
 }
 
 // ---------------------------------------------------------------------------
