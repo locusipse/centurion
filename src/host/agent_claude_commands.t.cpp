@@ -132,15 +132,17 @@ TEST_CASE("A Claude call with commands adds Bash, one rule per prefix, the sandb
       R"("filesystem":{"allowWrite":["/calls/c1"],"denyWrite":["/tmp/claude-501/other","/tmp/claude-501/s"]})"));
 }
 
-TEST_CASE("Without commands a version 2 Claude call keeps version 1's argv, with no Bash", "[host][agent_contract][commands]") {
+TEST_CASE("Without commands a version 2 Claude call reads the stream, with no Bash and no sandbox settings",
+          "[host][agent_contract][commands]") {
   auto const v2 = contract::argv("/opt/bin/claude", claude_call());
   for (auto const& arg : v2) {
     CHECK_FALSE(arg.contains("Bash"));
     CHECK(arg != "--settings");
-    CHECK(arg != "stream-json");
-    CHECK(arg != "--verbose");
   }
-  CHECK(std::ranges::find(v2, "json") != v2.end());
+  // Every version 2 Claude call keeps its event stream (ADR-0120 section 1).
+  CHECK(std::ranges::find(v2, "stream-json") != v2.end());
+  CHECK(std::ranges::find(v2, "--verbose") != v2.end());
+  CHECK(std::ranges::find(v2, "json") == v2.end());
 }
 
 TEST_CASE("A call's per-command timeout is the grant's, else its deadline", "[host][agent_contract][commands]") {

@@ -64,17 +64,14 @@ if [ -n "$FAKE_CLAUDE_LOG" ]; then
   } >>"$FAKE_CLAUDE_LOG"
 fi
 
-# Asked for `stream-json` by a scenario that answers with one result line (every version 2 Claude call reads the stream,
-# ADR-0120): the answer is that line after a `system` init line, as Claude's stream ends with its result.
+# An agent call (its prompt after `--`) asked for `stream-json` by a scenario that answers with one result line (every
+# version 2 Claude call reads the stream, ADR-0120): the answer is that line after a `system` init line, as Claude's
+# stream ends with its result. A model turn (its transcript on stdin) answers in its own scenarios.
 case " $* " in
 *" stream-json "*)
-  if [ -z "$FAKE_CLAUDE_STREAM_WRAPPED" ] && [ "${last#*stream-}" = "$last" ]; then
+  if [ -z "$FAKE_CLAUDE_STREAM_WRAPPED" ] && [ "$from" = argv ] && [ "${last#*stream-}" = "$last" ]; then
     printf '{"type":"system","subtype":"init","session_id":"6f1b2c3d-0000-4000-8000-000000000001","tools":["Read"],"model":"claude-haiku-5-5"}\n'
-    if [ "$from" = stdin ]; then
-      printf '%s' "$last" | FAKE_CLAUDE_STREAM_WRAPPED=1 FAKE_CLAUDE_LOG= "$0" "$@"
-    else
-      FAKE_CLAUDE_STREAM_WRAPPED=1 FAKE_CLAUDE_LOG= "$0" "$@"
-    fi
+    FAKE_CLAUDE_STREAM_WRAPPED=1 FAKE_CLAUDE_LOG= "$0" "$@"
     exit $?
   fi
   ;;

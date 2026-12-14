@@ -674,10 +674,11 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   if (!claude) {
     return early(reason::claude_not_found);
   }
-  // A version 2 call with commands reads Claude's event stream and runs in its own TMPDIR (ADR-0107 sections 3a and 6).
-  auto const stream  = call.contract_ == 2 && call.commands_;
+  // Every version 2 Claude call reads Claude's event stream and keeps it (ADR-0120 section 1); one with commands also
+  // runs in its own TMPDIR (ADR-0107 sections 3a and 6).
+  auto const stream  = call.contract_ == 2;
   auto       scratch = std::optional<call_directory>{};
-  if (stream) {
+  if (stream && call.commands_) {
     scratch.emplace(where);
   }
   if (scratch && scratch->path().empty()) {
@@ -751,8 +752,8 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   case lifecycle::vendor_failed:
   case lifecycle::invalid_stdout:
   case lifecycle::nonzero_exit: {
-    auto parsed       = stream ? agent_contract::parse_claude_stream(bytes, call.schema_.has_value(), ended.exit_code_)
-                               : agent_contract::parse(bytes, call.schema_.has_value(), ended.exit_code_);
+    auto parsed = stream ? agent_contract::parse_claude_stream(bytes, call.schema_.has_value(), ended.exit_code_, call.commands_)
+                         : agent_contract::parse(bytes, call.schema_.has_value(), ended.exit_code_);
     parsed.workspace_ = std::move(out.workspace_);
     out               = std::move(parsed);
     break;

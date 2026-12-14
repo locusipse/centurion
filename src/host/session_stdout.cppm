@@ -56,11 +56,32 @@ export struct claude_command {
   std::string        status_;      ///< `ran` with an exit code, `denied` (in the result's denials) or `failed`.
 };
 
+/// The input fields a tool use's target is made from (ADR-0119, ADR-0120 section 2): no other field of its input is kept.
+export struct claude_tool_fields {
+  std::optional<std::string> file_path_{};     ///< `file_path`, of Read, Write, Edit and MultiEdit.
+  std::optional<std::string> notebook_path_{}; ///< `notebook_path`, of NotebookEdit.
+  std::optional<std::string> pattern_{};       ///< `pattern`, of Grep and Glob.
+  std::optional<std::string> path_{};          ///< `path`, the directory Grep or Glob searched.
+};
+
+/// Reads the target fields of one tool input object.
+/// @param input The `input` or `tool_input` object of a tool use; anything else gives no fields.
+/// @return The fields that are strings.
+export [[nodiscard]] auto tool_fields_of(engine::json::value input) -> claude_tool_fields;
+
+/// One tool use other than Bash that a Claude `stream-json` stream reported (ADR-0120 section 2).
+export struct claude_tool {
+  std::string        tool_;   ///< The tool's name.
+  claude_tool_fields fields_; ///< The fields its target is made from.
+  std::string        status_; ///< `ran` (answered without error), `failed` (an error, or no answer) or `denied`.
+};
+
 /// What one Claude `stream-json` stream reported, read over its grammar.
 export struct claude_stream {
   bool                        valid_{false}; ///< Whether the stream kept the grammar.
   std::string                 result_{};     ///< The text of its one `result` line, for the version 1 result reader.
   std::vector<claude_command> commands_{};   ///< Every Bash tool call, in order, then denied ones it never showed.
+  std::vector<claude_tool>    tools_{};      ///< Every other tool use, in order, then denied ones it never showed.
 };
 
 /// Reads one `claude -p --output-format stream-json --verbose` stream (ADR-0107 section 6): every line is one JSON
@@ -70,6 +91,8 @@ export struct claude_stream {
 /// one command; the `tool_result` block of a user message that answers it gives its exit code: 0 without `is_error`, N
 /// when an error's text begins `Exit code N`, else the command `failed`. A command whose tool-use id the result lists in
 /// `permission_denials` is `denied`, and a denied Bash call the stream never showed is added from its `tool_input`.
+/// Every other `tool_use` block is one tool use, read the same way: `ran` when answered without error, `failed` when
+/// answered with one or never answered, `denied` when the result lists it; only its target fields are kept.
 /// @param bytes The entire captured stdout.
 /// @param bound Stdout over this many bytes is broken.
 /// @return What the stream reported; `valid_` is false for a broken grammar.

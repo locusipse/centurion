@@ -21,7 +21,7 @@ constexpr auto limits_schema =
 constexpr auto input_schema_v2 =
     R"({"type":"object","required":["vendor","prompt","model","effort","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex"]},"prompt":{"type":"string","minLength":1,"maxLength":65536},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"schema":{"type":"object"},"system":{"type":"string","minLength":1,"maxLength":16384},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"boolean"}}})";
 constexpr auto result_schema_v2 =
-    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"},"target":{"type":"string","maxLength":512}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
+    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"},"target":{"type":"string","maxLength":512}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"tools":{"type":"array","maxItems":128,"items":{"type":"object","required":["tool","status"],"additionalProperties":false,"properties":{"tool":{"type":"string"},"target":{"type":"string","maxLength":512},"status":{"enum":["ran","denied","failed"]}}}},"tools_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
 constexpr auto limits_schema_v2 =
     R"({"type":"object","required":["repository","vendors","models","efforts","tools","max_deadline_ms"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096},"vendors":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"enum":["claude","codex"]}},"models":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"codex":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}}}},"efforts":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}},"codex":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}}}},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"object","required":["prefixes"],"additionalProperties":false,"properties":{"prefixes":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","pattern":"^[A-Za-z0-9._/=:@+-]{1,128}$"}}},"max_command_ms":{"type":"integer","minimum":1000,"maximum":1500000}}},"codex":{"type":"object","required":["any_in_sandbox"],"additionalProperties":false,"properties":{"any_in_sandbox":{"const":true}}}}},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1,"maximum":1000000000}}}}})";
 
@@ -938,8 +938,10 @@ auto argv(std::string_view executable, input const& call, claude_sandbox_paths c
   if (has("Edit") || has("Write")) {
     allowed += allowed.empty() ? "Edit(./**)" : ",Edit(./**)";
   }
-  // A version 2 call with commands reads the event stream and may run Bash under the grant's prefixes (ADR-0107).
-  auto const commands = call.contract_ == 2 && call.vendor_ == "claude" && call.commands_;
+  // Every version 2 Claude call reads the event stream (ADR-0120 section 1); one with commands may also run Bash under
+  // the grant's prefixes, in the sandbox (ADR-0107).
+  auto const stream   = call.contract_ == 2 && call.vendor_ == "claude";
+  auto const commands = stream && call.commands_;
   if (commands) {
     tools += ",Bash";
     for (auto const& prefix : call.command_prefixes_) {
@@ -956,7 +958,7 @@ auto argv(std::string_view executable, input const& call, claude_sandbox_paths c
                                        "--input-format",
                                        "text",
                                        "--output-format",
-                                       commands ? "stream-json" : "json",
+                                       stream ? "stream-json" : "json",
                                        "--model",
                                        call.model_,
                                        "--effort",
@@ -978,8 +980,10 @@ auto argv(std::string_view executable, input const& call, claude_sandbox_paths c
                                        tools,
                                        "--allowedTools",
                                        allowed};
-  if (commands) {
+  if (stream) {
     args.insert(args.begin() + 6, "--verbose");
+  }
+  if (commands) {
     args.emplace_back("--settings");
     args.push_back(claude_sandbox_settings(paths));
   }
@@ -1171,27 +1175,30 @@ namespace {
 
 // What a refused tool use was aimed at (ADR-0119): a file tool's path, or Grep's and Glob's pattern and the path it searched.
 // Only those fields are read: a file's content, an edit's text and every other input stay out.
-[[nodiscard]] auto denial_target(std::string_view tool, json::value entry) -> std::optional<std::string> {
-  auto const input = entry.at_key("tool_input");
-  if (!input || input->type() != json::value_type::object) {
-    return std::nullopt;
-  }
-  auto const text = [&](std::string_view key) -> std::optional<std::string_view> {
-    auto const value = member<std::string_view>(*input, key);
-    return value && !value->empty() && value->find('\0') == std::string_view::npos && utf8_valid(*value) ? value : std::nullopt;
+[[nodiscard]] auto tool_target(std::string_view tool, session_stdout::claude_tool_fields const& fields)
+    -> std::optional<std::string> {
+  auto const text = [](std::optional<std::string> const& value) -> std::optional<std::string_view> {
+    return value && !value->empty() && value->find('\0') == std::string::npos && utf8_valid(*value)
+               ? std::optional<std::string_view>{*value}
+               : std::nullopt;
   };
   auto target = std::optional<std::string_view>{};
   if (tool == "Read" || tool == "Write" || tool == "Edit" || tool == "MultiEdit") {
-    target = text("file_path");
+    target = text(fields.file_path_);
   } else if (tool == "NotebookEdit") {
-    target = text("notebook_path");
+    target = text(fields.notebook_path_);
   } else if (tool == "Grep" || tool == "Glob") {
-    if (auto const pattern = text("pattern")) {
-      auto const path = text("path");
+    if (auto const pattern = text(fields.pattern_)) {
+      auto const path = text(fields.path_);
       return bounded_target(path ? std::string{*pattern} + " in " + std::string{*path} : std::string{*pattern});
     }
   }
   return target ? std::optional<std::string>{bounded_target(std::string{*target})} : std::nullopt;
+}
+
+[[nodiscard]] auto denial_target(std::string_view tool, json::value entry) -> std::optional<std::string> {
+  auto const input = entry.at_key("tool_input");
+  return input ? tool_target(tool, session_stdout::tool_fields_of(*input)) : std::nullopt;
 }
 
 // Copies only bounded, validated numbers and identifiers. Nothing else of the vendor's envelope is kept.
@@ -1326,7 +1333,7 @@ auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> ex
   return out;
 }
 
-auto parse_claude_stream(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code) -> result {
+auto parse_claude_stream(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code, bool commands) -> result {
   auto out       = result{};
   out.contract_  = 2;
   out.vendor_    = "claude";
@@ -1349,7 +1356,16 @@ auto parse_claude_stream(std::string_view stdout_bytes, bool had_schema, std::op
     out.commands_.push_back(command_record{
         .command_ = std::move(entry.command_), .exit_code_ = entry.exit_code_, .status_ = std::move(entry.status_)});
   }
-  read_result(line->root(), had_schema, true, out);
+  out.tools_.emplace();
+  for (auto const& entry : stream.tools_) {
+    if (out.tools_->size() == max_tools) {
+      out.tools_truncated_ = true;
+      break;
+    }
+    out.tools_->push_back(
+        tool_record{.tool_ = entry.tool_, .target_ = tool_target(entry.tool_, entry.fields_), .status_ = entry.status_});
+  }
+  read_result(line->root(), had_schema, commands, out);
   return out;
 }
 
@@ -1533,6 +1549,17 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
         w.key("status").value(entry.status_).end_object();
       }
       w.end_array().key("commands_truncated").value(value.commands_truncated_);
+      if (value.tools_) {
+        w.key("tools").begin_array();
+        for (auto const& entry : *value.tools_) {
+          w.begin_object().key("tool").value(entry.tool_);
+          if (entry.target_) {
+            w.key("target").value(*entry.target_);
+          }
+          w.key("status").value(entry.status_).end_object();
+        }
+        w.end_array().key("tools_truncated").value(value.tools_truncated_);
+      }
       if (value.stream_) {
         w.key("stream").value(value.stream_->path_).key("stream_sha256").value(value.stream_->sha256_);
       }
