@@ -1283,7 +1283,7 @@ auto sample_snapshot(std::string_view label = "after the build") -> store::works
 
 } // namespace
 
-TEST_CASE("a workspace snapshot is recorded and read back, and the first write wins", "[store][snapshot]") {
+TEST_CASE("a workspace snapshot is recorded and read back, and the first write wins", "[store][workspace]") {
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
   REQUIRE(db.has_value());
@@ -1350,7 +1350,7 @@ TEST_CASE("a workspace snapshot is recorded and read back, and the first write w
   }
 }
 
-TEST_CASE("a store without the snapshot table has no snapshots", "[store][snapshot]") {
+TEST_CASE("a store without the snapshot table has no snapshots", "[store][workspace]") {
   directory const dir;
   {
     auto db = raw_open(dir.path());
@@ -1366,7 +1366,7 @@ TEST_CASE("a store without the snapshot table has no snapshots", "[store][snapsh
   CHECK(listed->empty());
 }
 
-TEST_CASE("the bounds of a snapshot are kept", "[store][snapshot]") {
+TEST_CASE("the bounds of a snapshot are kept", "[store][workspace]") {
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
   REQUIRE(db.has_value());
@@ -1414,7 +1414,7 @@ TEST_CASE("the bounds of a snapshot are kept", "[store][snapshot]") {
   CHECK(scalar(*db, "select count(*) from workspace_snapshots") == 2);
 }
 
-TEST_CASE("the canonical form of a snapshot is fixed", "[store][snapshot]") {
+TEST_CASE("the canonical form of a snapshot is fixed", "[store][workspace]") {
   auto value   = sample_snapshot();
   value.files_ = {value.files_[0], value.files_[2]};
   CHECK(

@@ -148,7 +148,7 @@ auto number_at(json::document const& document, std::string_view pointer) -> std:
 
 } // namespace
 
-TEST_CASE("workspace history prints the recorded snapshots with their files and diff", "[snapshot][cli]") {
+TEST_CASE("workspace history prints the recorded snapshots with their files and diff", "[workspace][cli]") {
   auto const space = bench{};
   record(space, "root-1", "writer-1", "phase-1.changes-2");
   record(space, "root-1", "writer-2", "phase-2.changes-4", sample("review"));
@@ -167,7 +167,7 @@ TEST_CASE("workspace history prints the recorded snapshots with their files and 
   CHECK(shown.err_.empty());
 }
 
-TEST_CASE("workspace history --json is the centurion.workspace.v1 contract", "[snapshot][cli]") {
+TEST_CASE("workspace history --json is the centurion.workspace.v1 contract", "[workspace][cli]") {
   auto const space = bench{};
   record(space, "root-1", "writer-1", "k-1");
   record(space, "root-1", "writer-2", "k-2", sample("second"));
@@ -202,7 +202,7 @@ TEST_CASE("workspace history --json is the centurion.workspace.v1 contract", "[s
       R"({"format":"centurion.workspace.v1","root_run_id":"root-1","snapshots":[{"writer_run_id":"writer-1","key":"k-1","label":"after the build",)"));
 }
 
-TEST_CASE("workspace history --run keeps the snapshots of one writer", "[snapshot][cli]") {
+TEST_CASE("workspace history --run keeps the snapshots of one writer", "[workspace][cli]") {
   auto const space = bench{};
   record(space, "root-1", "writer-1", "k-1");
   record(space, "root-1", "writer-2", "k-2", sample("second"));
@@ -218,7 +218,7 @@ TEST_CASE("workspace history --run keeps the snapshots of one writer", "[snapsho
   CHECK(none.err_ == "error: no workspace snapshot recorded for root-1\n");
 }
 
-TEST_CASE("workspace history says what is missing, and never creates a file", "[snapshot][cli]") {
+TEST_CASE("workspace history says what is missing, and never creates a file", "[workspace][cli]") {
   auto const space = bench{};
 
   SECTION("no store file") {
@@ -252,7 +252,7 @@ TEST_CASE("workspace history says what is missing, and never creates a file", "[
 }
 
 TEST_CASE("workspace history reads a store of another engine database with a warning, and refuses a newer store",
-          "[snapshot][cli]") {
+          "[workspace][cli]") {
   auto const space = bench{};
   SECTION("another engine database") {
     {

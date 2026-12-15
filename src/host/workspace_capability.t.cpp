@@ -161,7 +161,7 @@ auto recorded(space const& where) -> std::vector<store::stored_workspace_snapsho
 
 } // namespace
 
-TEST_CASE("a successful snapshot is recorded in the store and the effect log keeps a reference", "[host][snapshot][store]") {
+TEST_CASE("a successful snapshot is recorded in the store and the effect log keeps a reference", "[host][workspace][store]") {
   auto const where = space{};
   where.make_worktree();
   write(where.worktree() / "NOTES.md", "The colour of the sky is teal.\nAnd the agent added this line.\n");
@@ -204,7 +204,7 @@ TEST_CASE("a successful snapshot is recorded in the store and the effect log kee
 }
 
 TEST_CASE("a call under a key that holds a snapshot returns it, and another key records the new tree",
-          "[host][snapshot][store]") {
+          "[host][workspace][store]") {
   auto const where = space{};
   where.make_worktree();
   write(where.worktree() / "NEW.txt", "first\n");
@@ -234,7 +234,7 @@ TEST_CASE("a call under a key that holds a snapshot returns it, and another key 
   CHECK(recorded(where).size() == 1);
 }
 
-TEST_CASE("another key reads the tree again and records a second row", "[host][snapshot][store]") {
+TEST_CASE("another key reads the tree again and records a second row", "[host][workspace][store]") {
   auto const where = space{};
   where.make_worktree();
   auto const capability = where.capability();
@@ -250,7 +250,7 @@ TEST_CASE("another key reads the tree again and records a second row", "[host][s
   CHECK(labels == std::vector<std::string>{"clean", "edited"});
 }
 
-TEST_CASE("no_worktree, git_failed and a branch probe write nothing", "[host][snapshot][store]") {
+TEST_CASE("no_worktree, git_failed and a branch probe write nothing", "[host][workspace][store]") {
   auto const where      = space{};
   auto const capability = where.capability();
 
@@ -274,7 +274,7 @@ TEST_CASE("no_worktree, git_failed and a branch probe write nothing", "[host][sn
 }
 
 TEST_CASE("a snapshot that cannot be recorded fails the call, and a reply with no snapshot needs no store",
-          "[host][snapshot][store]") {
+          "[host][workspace][store]") {
   auto const where = space{};
   SECTION("no store is configured") {
     auto const capability = where.capability(std::nullopt);
@@ -305,7 +305,8 @@ TEST_CASE("a snapshot that cannot be recorded fails the call, and a reply with n
   }
 }
 
-TEST_CASE("the call is refused from a script, with an input of the old shape and for an invalid key", "[host][snapshot][store]") {
+TEST_CASE("the call is refused from a script, with an input of the old shape and for an invalid key",
+          "[host][workspace][store]") {
   auto const where      = space{};
   auto const capability = where.capability();
   CHECK(code_of(invoke(*capability, call_text("x", "k"), where.grant(), engine::store::workflow_origin::generated)) ==
