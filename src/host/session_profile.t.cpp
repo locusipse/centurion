@@ -131,7 +131,7 @@ TEST_CASE("Native profile resolution rejects unrecognized, mismatched and unboun
   CHECK_FALSE(profile::approved_task("T-005"));
 }
 
-TEST_CASE("the authored Workbench fixture binds its filenames and prompt digests", "[host][session-profile]") {
+TEST_CASE("the authored fixture binds its filenames and prompt digests", "[host][session-profile]") {
   auto const revision = profile::fixture_revision::workbench;
   auto const fixture  = profile::fixture_id(revision);
   CHECK(fixture == "colours-workbench-v1");

@@ -58,4 +58,4 @@ Both runs execute a fixed local command that exits 1 on its first attempt and
 0 on its second. The full-capture run retains both receipts and casts. The
 metadata run omits recorded output. Each directory contains `centurion.db`.
 Serve that database and point Explorer's `EXPLORER_RECORDINGS_DIR` at its
-directory to inspect the attempts. 
+directory to inspect the attempts.

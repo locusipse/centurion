@@ -324,7 +324,7 @@ it never reaches Claude or Codex.
 
 Use the same selected Codex profile for preflight and reviewed execution.
 The host defaults to `codex-interactive`. Select `codex-exec` for headless
-Workbench runs. The approved request is supplied by the host and the
+end-to-end scenario runs. The approved request is supplied by the host and the
 workflow passes it through unchanged.
 
 ## Grant `process.exec` for `centurion.check@1`

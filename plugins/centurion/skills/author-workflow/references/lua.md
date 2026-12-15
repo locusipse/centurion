@@ -973,7 +973,7 @@ with `fail:false`. With `fail:true` the command exits nonzero and the
 parent reports a structured failure for the count branch.
 Use `centurion --database "$db" --json run history RUN_ID` with the returned
 `id` to see child request and resolution events. Use live activity timing
-to establish actual overlap in a Workbench run.
+to establish actual overlap in an end-to-end scenario run.
 
 Installing the examples directory also installs `example-check@1` with its
 placeholder worktree, which fails at the start of a run. To run the

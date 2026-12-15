@@ -29,7 +29,7 @@ export struct launch {
   bool                                             inherit_environment_; ///< Whether the producer may inherit child variables.
 };
 
-/// File and prompt identities for the built-in regression and authored Workbench fixture.
+/// File and prompt identities for the built-in regression and authored fixture.
 export enum class fixture_revision {
   legacy,    ///< The original NOTES.md and COLOURS.md regression fixture.
   workbench, ///< The authored notes.txt and count.txt fixture.

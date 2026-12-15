@@ -327,7 +327,7 @@ design documents are answered in the issue.
   `host.cpp`, the capability files of `src/host` and `src/daemon` or `lua/workflow.lua`, or an activity-key
   template in `lua/*.lua`) or a key or child group name in the delivery bundles
   (`plugins/centurion/delivery`, `lua/delivery.lua`) contains one of those
-  words, or when `src/cmds` parses `gate ` or reads a signal payload. Two
+  words, or when `src/cmds` parses `[gate ` or reads a signal payload. Two
   bundle names (ADR-0094 open point 10), one signal name, `spec.ready`
   (ADR-0102 section 3), and one capability name, `spec.review` (ADR-0102
   section 4), are accepted by name until the owner rules. It runs
