@@ -31,6 +31,9 @@ export enum class record_kind : std::uint8_t {
   gate_answer,        ///< An attempt to answer a gate. Written by the CLI; a workflow reads it with `store.read`.
   steering_note,      ///< A steering note for a run. Written by the CLI; a workflow reads it with `store.read`.
   workspace_snapshot, ///< A snapshot of a run's worktree (ADR-0095). Written by the workspace capability alone.
+  eval_case,          ///< A case of an eval run (ADR-0125), keyed by its position. Written by a workflow.
+  eval_summary,       ///< The summary of an eval run (ADR-0125), keyed `summary`. Written by a workflow.
+  model_calls, ///< A root run's model calls summed (ADR-0126), keyed `total`. Written by the capabilities; a workflow reads it.
 };
 
 /// The name a record kind has in a call and in a grant.
@@ -45,14 +48,13 @@ export [[nodiscard]] auto record_kind_named(std::string_view name) -> std::optio
 
 /// Whether a workflow may write a kind through `store.put`.
 /// @param kind The kind.
-/// @return `true` for `plan`, `gate`, `gate_settlement`, `delivery_request`, `pull_request`, `review` and `decision`; `false`
-///         for the kinds the
-///         CLI or a capability writes.
+/// @return `true` for `plan`, `gate`, `gate_settlement`, `delivery_request`, `pull_request`, `review`, `decision`,
+///         `eval_case` and `eval_summary`; `false` for the kinds the CLI or a capability writes.
 export [[nodiscard]] auto workflow_writes(record_kind kind) -> bool;
 
 /// Whether a workflow may read a kind through `store.read`.
 /// @param kind The kind.
-/// @return `true` for `gate_answer` and `steering_note`.
+/// @return `true` for `gate_answer`, `steering_note` and `model_calls`.
 export [[nodiscard]] auto workflow_reads(record_kind kind) -> bool;
 
 /// The canonical (minified) input schema of `centurion.store@1`. Its SHA-256 is the descriptor's input digest.
@@ -100,6 +102,35 @@ export struct probe {
   std::atomic<std::int64_t> fail_after_commit_{0}; ///< How many next writes fail after they commit, as an unclear call would.
 };
 
+/// How the capability learns a case's own run for an `eval_case` (ADR-0125 section 6): the host that serves the eval binds
+/// a lookup over the engine's child groups once its runtime is open, and the capability asks it when a case names the
+/// group and the item that ran it. The workflow cannot see a child's identifier, so the row never takes one from it.
+export class child_runs {
+public:
+  /// The identifier of the run that ran @p item of the child group @p group of the root run @p root_run_id, or none when
+  /// there is no such item or it never started a run.
+  using lookup =
+      std::function<std::optional<std::string>(std::string_view root_run_id, std::string_view group, std::string_view item)>;
+
+  /// Binds the lookup, or unbinds it with an empty one.
+  /// @param found The lookup.
+  void bind(lookup found);
+  /// Whether a lookup is bound.
+  /// @return `true` once `bind` was given one.
+  [[nodiscard]] auto bound() const -> bool;
+  /// Asks the lookup.
+  /// @param root_run_id The root run.
+  /// @param group The child group's command key.
+  /// @param item The item's key.
+  /// @return The run's identifier, or none.
+  [[nodiscard]] auto find(std::string_view root_run_id, std::string_view group, std::string_view item) const
+      -> std::optional<std::string>;
+
+private:
+  mutable std::mutex _mutex;
+  lookup             _lookup;
+};
+
 /// Where the capability writes and what it reports to a test.
 export struct options {
   /// The store's file. Empty disables the store: a call fails `store_unavailable`.
@@ -110,6 +141,9 @@ export struct options {
   std::string identity_;
   /// A probe, shared with the test that made it; null in production.
   std::shared_ptr<probe> probe_;
+  /// Where an `eval_case` finds its own run's identifier; null where no eval is served, and a case that names its run is then
+  /// refused.
+  std::shared_ptr<child_runs> children_{};
 };
 
 /// Builds the `store.put` v1 capability. A call opens a connection of its own, writes in one transaction and commits

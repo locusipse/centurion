@@ -1,0 +1,1305 @@
+/// @file
+/// @brief `centurion eval` (ADR-0125 section 4): runs the evals beside the code against recorded model replies, or live.
+///
+/// An eval is a file `<stem>_eval.lua` that returns a table (`target`, `cases` or `cases_from`, `scorers`, and optionally
+/// `thresholds`, `grants` and `concurrency`). For each file the command opens a runtime, a database and a store of their own in
+/// the output directory, never the database a daemon serves: in replay, the substitute `turn.call` answers from the file's
+/// `recordings.jsonl`; with `--live`, the real one does. It loads the file once to read what it declares, installs the eval
+/// workflow (`lua/eval.lua`) as a bundle generated from that file, starts one root run, waits, and reads the verdicts back from
+/// the rows the workflow wrote to the eval's store. A model call, a case's input and a scorer's note are content: the report,
+/// which is for the person who ran the eval, carries them, and telemetry never does (ADR-0105 section 4).
+module centurion.cmd.centurion.application;
+
+import std;
+import centurion.config;
+import centurion.daemon;
+import centurion.engine.cli;
+import centurion.engine.commands;
+import centurion.engine.crypto;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.scheduler;
+import centurion.engine.store;
+import centurion.engine.telemetry;
+import centurion.engine.workflow;
+import centurion.engine.commands.handlers.shared;
+import centurion.host.recording;
+import centurion.host.store_capability;
+import centurion.store;
+
+namespace centurion::cmd::centurion {
+namespace {
+
+using engine::commands::exit_code;
+namespace fs   = std::filesystem;
+namespace json = engine::json;
+namespace otel = engine::telemetry;
+
+/// The engine surface the generated bundles run on: the newest, which lets a child hold a subset of its parent's grants.
+constexpr auto surface = std::string_view{"lua-5.5-v11"};
+/// The bundle the eval workflow is installed as, and the child bundle that runs an activity as a target.
+constexpr auto eval_bundle     = std::string_view{"centurion-eval"};
+constexpr auto activity_bundle = std::string_view{"centurion-eval-activity"};
+/// The longest an eval file's run may take.
+constexpr auto run_timeout = std::chrono::hours{12};
+/// The separator `run_command_line` puts between packages: a character no path holds.
+constexpr auto package_separator   = '\x1f';
+constexpr auto max_case_file_bytes = std::uintmax_t{1} << 20;
+
+// ---------------------------------------------------------------------------
+// small helpers
+
+auto read_text(fs::path const& path) -> std::expected<std::string, std::string> {
+  auto in = std::ifstream{path, std::ios::binary};
+  if (!in) {
+    return std::unexpected(std::format("cannot read {}", path.string()));
+  }
+  return std::string{std::istreambuf_iterator<char>{in}, {}};
+}
+
+auto write_text(fs::path const& path, std::string_view text) -> std::expected<void, std::string> {
+  auto error = std::error_code{};
+  fs::create_directories(path.parent_path(), error);
+  if (error) {
+    return std::unexpected(std::format("cannot create {}: {}", path.parent_path().string(), error.message()));
+  }
+  auto out = std::ofstream{path, std::ios::binary | std::ios::trunc};
+  out << text;
+  if (!out.good()) {
+    return std::unexpected(std::format("cannot write {}", path.string()));
+  }
+  return {};
+}
+
+/// The tokens of a file's model calls for the text report; a count the vendors did not report is `-`.
+auto tokens_text(store::model_call_totals const& totals) -> std::string {
+  auto const part = [](std::string_view name, std::optional<std::uint64_t> count) {
+    return count ? std::format("{} {}", name, *count) : std::format("{} -", name);
+  };
+  return std::format("{}, {}, {}, {}", part("in", totals.input_tokens_), part("out", totals.output_tokens_),
+                     part("cache read", totals.cache_read_tokens_), part("cache write", totals.cache_write_tokens_));
+}
+
+auto text_of(json::value node, std::string_view key) -> std::optional<std::string> {
+  auto const found = node.at_key(key).and_then([](json::value v) { return v.get<std::string>(); });
+  return found ? std::optional<std::string>{*found} : std::nullopt;
+}
+
+auto is_plain_name(std::string_view name, std::size_t limit) -> bool {
+  return !name.empty() && name.size() <= limit && std::ranges::all_of(name, [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+  });
+}
+
+auto quote(std::string_view text) -> std::string {
+  auto out = json::writer{};
+  out.value(text);
+  return out.finish().value_or("\"\"");
+}
+
+/// The text of a double for a person: money with six decimals.
+auto dollars(double amount) -> std::string {
+  return std::format("${:.6f}", amount);
+}
+
+// ---------------------------------------------------------------------------
+// options
+
+struct options {
+  bool                                            live_{};
+  bool                                            update_{};
+  std::map<std::string, std::string, std::less<>> models_;
+  std::optional<double>                           max_usd_;
+  std::optional<std::uint32_t>                    concurrency_;
+  std::optional<std::string>                      run_text_;
+  std::optional<std::regex>                       run_;
+  fs::path                                        out_;
+  std::vector<std::string>                        packages_;
+};
+
+auto split(std::string_view text, char separator) -> std::vector<std::string> {
+  auto parts = std::vector<std::string>{};
+  while (!text.empty()) {
+    auto const at = text.find(separator);
+    parts.emplace_back(text.substr(0, at));
+    text = at == std::string_view::npos ? std::string_view{} : text.substr(at + 1);
+  }
+  return parts;
+}
+
+auto utc_stamp() -> std::string {
+  auto const now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+  return std::format("{:%Y%m%dT%H%M%SZ}", now);
+}
+
+auto parse_options(engine::cli::arguments const& args) -> std::expected<options, std::string> {
+  auto out    = options{};
+  out.live_   = args.flag("live");
+  out.update_ = args.flag("update");
+  if (auto const models = args.value("model")) {
+    for (auto const& each : split(*models, ',')) {
+      auto const equals = each.find('=');
+      if (equals == std::string::npos) {
+        return std::unexpected(std::format("--model takes VENDOR=MODEL, not '{}'", display(each)));
+      }
+      auto const vendor = each.substr(0, equals);
+      auto const model  = each.substr(equals + 1);
+      if (vendor != "claude" && vendor != "codex" && vendor != "anthropic") {
+        return std::unexpected(std::format("--model names the vendor '{}': claude, codex or anthropic", display(vendor)));
+      }
+      if (!is_plain_name(model, 128)) {
+        return std::unexpected(
+            std::format("--model names the model '{}': letters, digits, '.', '_' and '-' only", display(model)));
+      }
+      if (!out.models_.emplace(vendor, model).second) {
+        return std::unexpected(std::format("--model names {} twice", vendor));
+      }
+    }
+  }
+  if (!out.models_.empty() && !out.live_) {
+    return std::unexpected("--model changes the model of a live eval: it needs --live");
+  }
+  if (out.update_ && !out.live_) {
+    return std::unexpected("--update rewrites recordings from a live run: it needs --live");
+  }
+  if (auto const usd = args.value("max-usd")) {
+    auto number              = 0.0;
+    auto const [end, status] = std::from_chars(usd->data(), usd->data() + usd->size(), number);
+    if (status != std::errc{} || end != usd->data() + usd->size() || !std::isfinite(number) || number < 0) {
+      return std::unexpected(std::format("--max-usd takes a number of dollars, not '{}'", display(*usd)));
+    }
+    out.max_usd_ = number;
+  }
+  if (auto const concurrency = args.value("concurrency")) {
+    auto number              = std::uint32_t{};
+    auto const [end, status] = std::from_chars(concurrency->data(), concurrency->data() + concurrency->size(), number);
+    if (status != std::errc{} || end != concurrency->data() + concurrency->size() || number < 1 || number > 64) {
+      return std::unexpected(std::format("--concurrency takes a whole number from 1 to 64, not '{}'", display(*concurrency)));
+    }
+    out.concurrency_ = number;
+  }
+  if (auto const pattern = args.value("run")) {
+    try {
+      out.run_ = std::regex{*pattern};
+    } catch (std::regex_error const&) {
+      return std::unexpected(std::format("--run takes a regular expression, not '{}'", display(*pattern)));
+    }
+    out.run_text_ = *pattern;
+    if (out.update_) {
+      return std::unexpected("--update rewrites a whole recordings file: it cannot be combined with --run");
+    }
+  }
+  if (auto const where = args.value("out")) {
+    out.out_   = fs::absolute(*where);
+    auto error = std::error_code{};
+    if (fs::exists(out.out_, error) && !fs::is_directory(out.out_, error)) {
+      return std::unexpected(std::format("--out {} is not a directory", display(out.out_.string())));
+    }
+    if (fs::is_directory(out.out_, error) && fs::directory_iterator{out.out_, error} != fs::directory_iterator{}) {
+      return std::unexpected(std::format("--out {} is not empty: an eval's database must be new", display(out.out_.string())));
+    }
+  } else {
+    out.out_   = config::home() / "evals" / utc_stamp();
+    auto error = std::error_code{};
+    if (fs::exists(out.out_, error)) {
+      return std::unexpected(std::format("{} exists already: wait a second or name --out", display(out.out_.string())));
+    }
+  }
+  if (auto const packages = args.value("packages")) {
+    out.packages_ = split(*packages, package_separator);
+  } else if (auto const package = args.value("package")) {
+    out.packages_.push_back(*package);
+  }
+  if (out.packages_.empty()) {
+    out.packages_.emplace_back("./...");
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// discovery
+
+constexpr auto eval_suffix = std::string_view{"_eval.lua"};
+
+auto is_eval_file(fs::path const& path) -> bool {
+  auto const name = path.filename().string();
+  return name.size() > eval_suffix.size() && name.ends_with(eval_suffix);
+}
+
+auto skipped_directory(fs::path const& name) -> bool {
+  auto const text = name.string();
+  return text.empty() || text.front() == '.' || text.front() == '_' || text == "testdata";
+}
+
+/// Finds the eval files @p package names: a file, a directory (its own files), or `dir/...` (every directory below).
+auto discover_in(std::string_view package, std::vector<fs::path>& into) -> std::expected<void, std::string> {
+  auto const recursive = package == "..." || package.ends_with("/...");
+  auto const base      = recursive ? (package == "..." ? std::string{"."} : std::string{package.substr(0, package.size() - 4)})
+                                   : std::string{package};
+  auto const root      = fs::path{base.empty() ? "." : base};
+  auto       error     = std::error_code{};
+  if (!recursive && fs::is_regular_file(root, error)) {
+    if (!is_eval_file(root)) {
+      return std::unexpected(std::format("{} is not an eval file: its name ends in _eval.lua", display(root.string())));
+    }
+    into.push_back(fs::absolute(root).lexically_normal());
+    return {};
+  }
+  if (!fs::is_directory(root, error)) {
+    return std::unexpected(std::format("{} is not a directory or an eval file", display(root.string())));
+  }
+  if (!recursive) {
+    for (auto const& entry : fs::directory_iterator{root, error}) {
+      if (entry.is_regular_file() && is_eval_file(entry.path())) {
+        into.push_back(fs::absolute(entry.path()).lexically_normal());
+      }
+    }
+    return {};
+  }
+  auto walker = fs::recursive_directory_iterator{root, fs::directory_options::skip_permission_denied, error};
+  for (auto const end = fs::recursive_directory_iterator{}; walker != end; walker.increment(error)) {
+    auto const& entry = *walker;
+    if (entry.is_directory() && skipped_directory(entry.path().filename())) {
+      walker.disable_recursion_pending();
+      continue;
+    }
+    if (entry.is_regular_file() && is_eval_file(entry.path())) {
+      into.push_back(fs::absolute(entry.path()).lexically_normal());
+    }
+  }
+  return {};
+}
+
+/// An eval's name: its file's path from the current directory without `_eval.lua`, or the whole path when it is elsewhere.
+auto eval_name_of(fs::path const& file) -> std::string {
+  auto const relative = file.lexically_relative(fs::current_path());
+  auto       text     = (relative.empty() || relative.string().starts_with("..") ? file : relative).string();
+  text.resize(text.size() - eval_suffix.size());
+  return text;
+}
+
+// ---------------------------------------------------------------------------
+// what an eval file declares
+
+struct case_file_entry {
+  std::string name_;
+  std::string object_json_; ///< The case as the workflow gets it and its scorers read it.
+};
+
+struct prepared {
+  fs::path                                        file_;
+  std::string                                     name_;
+  std::string                                     slug_;
+  std::string                                     source_;
+  std::string                                     sha256_;
+  fs::path                                        testdata_;
+  fs::path                                        recordings_;
+  std::optional<std::string>                      recordings_sha256_;
+  std::optional<double>                           estimate_usd_;
+  std::size_t                                     recorded_turns_{};
+  std::vector<case_file_entry>                    cases_;
+  std::map<std::string, std::string, std::less<>> case_files_;
+  std::string                                     target_json_; ///< `{"bundle": "name@N"}` or `{"activity": "type@N"}`.
+  std::optional<fs::path>                         target_dir_;
+  std::vector<std::string>                        scorers_;
+  std::vector<std::string> grants_;       ///< Each grant as a JSON object, the eval's, store grants not included.
+  std::vector<std::string> child_grants_; ///< The capabilities a case's run holds.
+  std::uint32_t            concurrency_{4};
+  bool                     may_bill_{}; ///< A grant admits a vendor billed in USD.
+};
+
+struct load_failure {
+  std::string message_;
+};
+
+auto failure_text(std::optional<std::string> const& error_json) -> std::string {
+  if (!error_json) {
+    return "the eval file did not load";
+  }
+  auto const parsed = json::document::parse(*error_json);
+  if (parsed) {
+    auto const code    = text_of(parsed->root(), "code");
+    auto const message = text_of(parsed->root(), "message");
+    if (message) {
+      return code ? std::format("{}: {}", *code, *message) : *message;
+    }
+  }
+  return *error_json;
+}
+
+/// Rewrites one grant: relative repository paths resolve against @p testdata, and `--model` replaces the models of a vendor in a
+/// `turn.call` grant. @p problem is set when an override names a vendor the grant does not allow.
+auto write_grant(json::writer& out, json::value grant, fs::path const& testdata, options const& chosen, std::string& problem,
+                 bool& billed) -> void {
+  auto const capability = text_of(grant, "capability").value_or("");
+  out.begin_object();
+  for (auto const member : *grant.get_object()) {
+    if (member.key_ != "limits") {
+      out.key(member.key_).value(member.value_);
+      continue;
+    }
+    out.key("limits").begin_object();
+    auto vendors = std::vector<std::string>{};
+    if (auto const list = member.value_.at_key("vendors").and_then([](json::value v) { return v.get_array(); })) {
+      for (auto const vendor : *list) {
+        if (auto const name = vendor.get<std::string>()) {
+          vendors.push_back(*name);
+        }
+      }
+    }
+    if (capability == "turn.call" || capability == "agent.run") {
+      billed = billed || std::ranges::contains(vendors, "claude") || std::ranges::contains(vendors, "anthropic");
+    }
+    for (auto const limit : *member.value_.get_object()) {
+      auto const repository = limit.key_ == "repository" ? limit.value_.get<std::string>().value_or("") : std::string{};
+      if (!repository.empty() && !fs::path{repository}.is_absolute()) {
+        out.key("repository").value(fs::weakly_canonical(testdata / repository).string());
+        continue;
+      }
+      if (capability == "turn.call" && limit.key_ == "models" && !chosen.models_.empty()) {
+        out.key("models").begin_object();
+        for (auto const per_vendor : *limit.value_.get_object()) {
+          if (auto const swap = chosen.models_.find(per_vendor.key_); swap != chosen.models_.end()) {
+            out.key(per_vendor.key_).begin_array().value(std::string_view{swap->second}).end_array();
+          } else {
+            out.key(per_vendor.key_).value(per_vendor.value_);
+          }
+        }
+        out.end_object();
+        continue;
+      }
+      out.key(limit.key_).value(limit.value_);
+    }
+    out.end_object();
+    for (auto const& [vendor, model] : chosen.models_) {
+      if (capability == "turn.call" && !std::ranges::contains(vendors, vendor)) {
+        problem = std::format("--model names the vendor {}, which the grant of turn.call does not allow", vendor);
+      }
+    }
+  }
+  out.end_object();
+}
+
+/// Loads one eval file: evaluates it once for what it declares, resolves its target, cases, grants and recordings.
+auto prepare(engine::runtime::runtime& loader, fs::path const& file, options const& chosen, std::string_view principal)
+    -> std::expected<prepared, load_failure> {
+  auto const fail = [](std::string message) { return std::unexpected(load_failure{std::move(message)}); };
+  auto       out  = prepared{};
+  out.file_       = file;
+  out.name_       = eval_name_of(file);
+  auto const stem = file.filename().string().substr(0, file.filename().string().size() - eval_suffix.size());
+  out.slug_       = out.name_;
+  std::ranges::transform(out.slug_, out.slug_.begin(), [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ? c : '-';
+  });
+  if (out.slug_.size() > 64) {
+    out.slug_ = out.slug_.substr(out.slug_.size() - 64);
+  }
+  auto source = read_text(file);
+  if (!source) {
+    return fail(source.error());
+  }
+  out.source_     = std::move(*source);
+  out.sha256_     = engine::crypto::sha256_hex(out.source_);
+  out.testdata_   = file.parent_path() / "testdata" / (stem + "_eval");
+  out.recordings_ = out.testdata_ / "recordings.jsonl";
+
+  // The loader: the file as a module, and the workflow's first function, which checks its shape and describes it.
+  auto module = std::vector<engine::store::definition_module>{
+      {.name_ = "eval_file", .source_sha256_ = out.sha256_, .source_ = out.source_}};
+  auto checked = engine::runtime::check_script(loader, R"lua(return require("centurion.eval").describe())lua", surface, "{}",
+                                               std::move(module));
+  if (!checked) {
+    return fail(std::string{checked.error().message()});
+  }
+  if (checked->status_ != engine::workflow::evaluation_status::completed || !checked->result_json_) {
+    return fail(failure_text(checked->error_json_));
+  }
+  auto const described = json::document::parse(*checked->result_json_);
+  if (!described) {
+    return fail("the eval file's description is not JSON");
+  }
+  auto const root = described->root();
+
+  // The target.
+  auto const target          = root.at_key("target");
+  auto const target_activity = target ? text_of(*target, "activity") : std::nullopt;
+  auto       manifest_grants = std::string{"[]"};
+  if (target_activity) {
+    out.target_json_ = std::format(R"({{"activity":{}}})", quote(*target_activity));
+  } else {
+    auto const directory = file.parent_path();
+    auto       manifest  = engine::runtime::read_bundle(directory);
+    if (!manifest) {
+      return fail(
+          std::format("{} names no target and has no bundle beside it: name an activity in `target`", display(out.name_)));
+    }
+    if (manifest->entry_ != stem + ".lua") {
+      return fail(std::format("the bundle beside {} runs {}, not {}.lua: name an activity in `target`, or move the eval "
+                              "beside the bundle it tests",
+                              display(out.name_), display(manifest->entry_), stem));
+    }
+    if (!std::ranges::contains(manifest->authorized_principals_, std::string{principal})) {
+      return fail(std::format("the target bundle {} does not authorize the principal {}", display(manifest->name_),
+                              display(std::string{principal})));
+    }
+    out.target_dir_  = directory;
+    out.target_json_ = std::format(R"({{"bundle":{}}})", quote(std::format("{}@{}", manifest->name_, manifest->version_)));
+    if (auto text = read_text(directory / "bundle.json")) {
+      if (auto const doc = json::document::parse(*text)) {
+        if (auto const grants = doc->root().at_key("grants")) {
+          manifest_grants = json::minify(*grants).value_or("[]");
+        }
+      }
+    }
+  }
+
+  // The grants: the eval's own, else the target bundle's, with relative repositories resolved and `--model` applied.
+  auto const named = root.at_key("grants");
+  if (target_activity && !named) {
+    return fail("an eval of an activity names its grants");
+  }
+  auto const grants_doc = json::document::parse(named ? json::minify(*named).value_or("[]") : manifest_grants);
+  if (!grants_doc) {
+    return fail("the grants are not JSON");
+  }
+  auto problem = std::string{};
+  for (auto const grant : *grants_doc->root().get_array()) {
+    auto const capability = text_of(grant, "capability").value_or("");
+    if (capability == "store.put" || capability == "store.read") {
+      return fail(std::format("{} is the eval's own: it names no grant of {}", display(out.name_), capability));
+    }
+    if (auto const limits = grant.at_key("limits")) {
+      if (auto const repository = limits->at_key("repository").and_then([](json::value v) { return v.get<std::string>(); });
+          repository && repository->contains("/REPLACE/")) {
+        return fail(
+            std::format("a grant of {} holds the placeholder {}: name the eval's own grants", capability, display(*repository)));
+      }
+    }
+    auto writer = json::writer{};
+    write_grant(writer, grant, out.testdata_, chosen, problem, out.may_bill_);
+    out.grants_.push_back(writer.finish().value_or("{}"));
+    out.child_grants_.push_back(capability);
+  }
+  if (!problem.empty()) {
+    return fail(problem);
+  }
+  std::ranges::sort(out.child_grants_);
+
+  // The scorers and concurrency.
+  for (auto const scorer : *root.at_key("scorers").and_then([](json::value v) { return v.get_array(); })) {
+    out.scorers_.push_back(scorer.get<std::string>().value_or(""));
+  }
+  out.concurrency_ = static_cast<std::uint32_t>(
+      root.at_key("concurrency").and_then([](json::value v) { return v.get<std::int64_t>(); }).value_or(4));
+  if (chosen.concurrency_) {
+    out.concurrency_ = *chosen.concurrency_;
+  }
+
+  // The cases: inline, or one JSON object per file under the testdata folder.
+  auto seen = std::set<std::string, std::less<>>{};
+  auto add  = [&](std::string name, std::string object) -> std::expected<void, load_failure> {
+    if (!seen.insert(name).second) {
+      return fail(std::format("two cases are named {}", display(name)));
+    }
+    out.cases_.push_back({.name_ = std::move(name), .object_json_ = std::move(object)});
+    return {};
+  };
+  if (auto const inline_cases = root.at_key("cases").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const each : *inline_cases) {
+      if (auto added = add(text_of(each, "name").value_or(""), json::minify(each).value_or("{}")); !added) {
+        return std::unexpected(added.error());
+      }
+    }
+  }
+  if (auto const files = root.at_key("cases_from").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const each : *files) {
+      auto const entry    = each.get<std::string>().value_or("");
+      auto const relative = fs::path{entry}.lexically_normal();
+      if (relative.is_absolute() || relative.empty() || relative.string().starts_with("..")) {
+        return fail(std::format("cases_from names {}, which is not inside the testdata folder", display(entry)));
+      }
+      auto const path  = out.testdata_ / relative;
+      auto       error = std::error_code{};
+      if (!fs::is_regular_file(path, error) || fs::file_size(path, error) > max_case_file_bytes) {
+        return fail(std::format("the case file {} is not a regular file of at most 1 MiB", display(path.string())));
+      }
+      auto text = read_text(path);
+      if (!text) {
+        return fail(text.error());
+      }
+      auto const parsed = json::document::parse(*text);
+      if (!parsed || !parsed->root().get_object()) {
+        return fail(std::format("the case file {} is not a JSON object", display(path.string())));
+      }
+      auto name = text_of(parsed->root(), "name").value_or(path.stem().string());
+      if (!is_plain_name(name, 128) || !parsed->root().at_key("input").and_then([](json::value v) { return v.get_object(); })) {
+        return fail(
+            std::format("the case file {} needs a name (letters, digits, _ . -) and an input object", display(path.string())));
+      }
+      auto object = json::writer{};
+      object.begin_object().key("name").value(std::string_view{name});
+      for (auto const member : *parsed->root().get_object()) {
+        if (member.key_ != "name") {
+          object.key(member.key_).value(member.value_);
+        }
+      }
+      object.end_object();
+      out.case_files_.emplace(relative.generic_string(), engine::crypto::sha256_hex(*text));
+      if (auto added = add(std::move(name), object.finish().value_or("{}")); !added) {
+        return std::unexpected(added.error());
+      }
+    }
+  }
+  if (out.cases_.size() > store::max_eval_cases) {
+    return fail(std::format("{} has {} cases: an eval has at most {}, the run tree's child ceiling", display(out.name_),
+                            out.cases_.size(), store::max_eval_cases));
+  }
+
+  // The recordings: their hash, and what the recorded calls cost.
+  if (auto error = std::error_code{}; fs::is_regular_file(out.recordings_, error)) {
+    auto text = read_text(out.recordings_);
+    if (!text) {
+      return fail(text.error());
+    }
+    out.recordings_sha256_ = engine::crypto::sha256_hex(*text);
+    auto const parsed      = host::recording::parse(*text);
+    if (!parsed) {
+      return fail(std::format("the recordings {} do not parse: {}", display(out.recordings_.string()), display(parsed.error())));
+    }
+    auto total  = 0.0;
+    auto priced = false;
+    for (auto const& recorded : parsed->entries_) {
+      ++out.recorded_turns_;
+      if (auto const result = json::document::parse(recorded.result_)) {
+        auto const cost =
+            result->root().at_pointer("/model_calls/0/cost_usd").and_then([](json::value v) { return v.get<double>(); });
+        if (cost) {
+          total += *cost;
+          priced = true;
+        }
+      }
+    }
+    if (priced) {
+      out.estimate_usd_ = total;
+    }
+  }
+  return out;
+}
+
+/// The cases a `--run` pattern selects: the whole eval when it matches the eval's name, else the cases whose `name:case` it
+/// matches.
+auto select_cases(prepared& each, options const& chosen) -> bool {
+  if (!chosen.run_) {
+    return true;
+  }
+  if (std::regex_search(each.name_, *chosen.run_)) {
+    return true;
+  }
+  std::erase_if(each.cases_,
+                [&](case_file_entry const& entry) { return !std::regex_search(each.name_ + ":" + entry.name_, *chosen.run_); });
+  return !each.cases_.empty();
+}
+
+// ---------------------------------------------------------------------------
+// one eval's run
+
+/// A root run's budget: room for 64 cases, each with its turns, tools and judge turns, over a day.
+auto eval_budget() -> engine::runtime::run_budget {
+  constexpr auto mebibyte = std::uint64_t{1} << 20;
+  return engine::runtime::run_budget{.input_bytes_          = 16 * mebibyte,
+                                     .result_bytes_         = 16 * mebibyte,
+                                     .evidence_bytes_       = 16 * mebibyte,
+                                     .activity_concurrency_ = 64,
+                                     .attempt_ceiling_      = 65'536,
+                                     .run_deadline_         = std::chrono::hours{24},
+                                     .effect_log_bytes_     = 512 * mebibyte};
+}
+
+struct case_result {
+  std::string                    name_;
+  std::string                    verdict_;
+  std::optional<std::string>     note_;
+  std::optional<std::string>     run_id_;
+  std::vector<store::eval_score> scores_;
+};
+
+struct file_result {
+  std::string                                     name_;
+  std::string                                     file_;
+  fs::path                                        directory_;
+  std::string                                     root_run_id_;
+  std::string                                     status_{"not_started"};
+  std::optional<std::string>                      failure_;
+  std::vector<case_result>                        cases_;
+  std::int64_t                                    passed_{}, failed_{}, errors_{}, skipped_{};
+  double                                          spent_usd_{};
+  std::optional<double>                           ceiling_usd_;
+  std::optional<double>                           estimate_usd_;
+  store::model_call_metrics                       metrics_;
+  std::string                                     eval_sha256_;
+  std::map<std::string, std::string, std::less<>> case_files_;
+  std::optional<std::string>                      recordings_sha256_;
+  std::optional<std::size_t>                      recordings_written_;
+  std::optional<std::string>                      recordings_note_;
+};
+
+auto write_file_text(fs::path const& directory, std::string const& name, std::string_view text)
+    -> std::expected<void, std::string> {
+  return write_text(directory / name, text);
+}
+
+/// Writes the bundles of one eval: the workflow whose module `eval_file` is the eval file, and the child that runs an activity.
+auto write_bundles(fs::path const& directory, prepared const& each, std::string_view principal,
+                   std::span<std::string const> grants) -> std::expected<void, std::string> {
+  auto const principals = std::format("[{}]", quote(principal));
+  auto       manifest   = std::format(
+      R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"{}",)"
+      R"("input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},"authorized_principals":{},"grants":[)",
+      eval_bundle, surface, principals);
+  for (auto const& grant : grants) {
+    manifest += grant + ",";
+  }
+  manifest += R"({"capability":"store.put","limits":{"records":["eval_case","eval_summary"]}},)"
+              R"({"capability":"store.read","limits":{"records":["model_calls"]}}]})";
+  auto const eval_dir = directory / "eval";
+  for (auto written : {write_file_text(eval_dir, "bundle.json", manifest),
+                       write_file_text(eval_dir, "main.lua", "return require(\"centurion.eval\").run()\n"),
+                       write_file_text(eval_dir, "eval_file.lua", each.source_)}) {
+    if (!written) {
+      return written;
+    }
+  }
+  if (each.target_dir_) {
+    return {};
+  }
+  auto const child = std::format(
+      R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"{}",)"
+      R"("input_contract":{{"schema_version":1,"additional_properties":false,"required":{{"activity":"string","input":"object"}}}},)"
+      R"("authorized_principals":{}}})",
+      activity_bundle, surface, principals);
+  constexpr auto main      = std::string_view{R"lua(local input = json.decode(workflow.input())
+local body, error_json = workflow.try_activity("target", input.activity, json.encode(input.input),
+  { attempt_timeout_ms = 1800000, retry = { max_attempts = 1 } })
+if body == nil then
+  return workflow.fail(error_json)
+end
+return workflow.complete(body)
+)lua"};
+  auto const     child_dir = directory / "activity";
+  for (auto written : {write_file_text(child_dir, "bundle.json", child), write_file_text(child_dir, "main.lua", main)}) {
+    if (!written) {
+      return written;
+    }
+  }
+  return {};
+}
+
+/// The input of the eval workflow (`lua/eval.lua`): every part is JSON text already, so it is joined, not re-parsed.
+auto workflow_input(prepared const& each, options const& chosen, std::optional<double> ceiling) -> std::string {
+  auto text  = std::format(R"({{"mode":"{}","models":{{)", chosen.live_ ? "live" : "replay");
+  auto first = true;
+  for (auto const& [vendor, model] : chosen.models_) {
+    text += std::format("{}{}:{}", first ? "" : ",", quote(vendor), quote(model));
+    first = false;
+  }
+  text += "}";
+  if (ceiling) {
+    auto number = json::writer{};
+    number.value(*ceiling);
+    text += ",\"ceiling_usd\":" + number.finish().value_or("0");
+  }
+  text += std::format(R"(,"concurrency":{},"target":{},"cases":[)", each.concurrency_, each.target_json_);
+  for (std::size_t index = 0; index < each.cases_.size(); ++index) {
+    text += (index == 0 ? "" : ",") + each.cases_[index].object_json_;
+  }
+  text += "],\"scorers\":[";
+  for (std::size_t index = 0; index < each.scorers_.size(); ++index) {
+    text += (index == 0 ? "" : ",") + quote(each.scorers_[index]);
+  }
+  text += "],\"child_grants\":[";
+  for (std::size_t index = 0; index < each.child_grants_.size(); ++index) {
+    text += (index == 0 ? "" : ",") + quote(each.child_grants_[index]);
+  }
+  text += std::format(R"(],"eval_sha256":"{}","case_files":{{)", each.sha256_);
+  first = true;
+  for (auto const& [name, sha] : each.case_files_) {
+    text += std::format("{}{}:\"{}\"", first ? "" : ",", quote(name), sha);
+    first = false;
+  }
+  text += "}";
+  if (each.recordings_sha256_) {
+    text += std::format(R"(,"recordings_sha256":"{}")", *each.recordings_sha256_);
+  }
+  return text + "}";
+}
+
+auto verdict_count(file_result& result) -> void {
+  result.passed_ = result.failed_ = result.errors_ = result.skipped_ = 0;
+  for (auto const& each : result.cases_) {
+    ++(each.verdict_ == "pass"      ? result.passed_
+       : each.verdict_ == "fail"    ? result.failed_
+       : each.verdict_ == "skipped" ? result.skipped_
+                                    : result.errors_);
+  }
+}
+
+/// Unbinds the lookup of the cases' runs when the runtime it reads is about to go.
+struct unbinder {
+  std::shared_ptr<host::store_capability::child_runs> children_;
+  unbinder(unbinder const&)                    = delete;
+  auto operator=(unbinder const&) -> unbinder& = delete;
+  explicit unbinder(std::shared_ptr<host::store_capability::child_runs> children) : children_(std::move(children)) {
+  }
+  ~unbinder() {
+    children_->bind({});
+  }
+};
+
+/// Reads the eval's own store after its run: the verdicts, the model-call sums and each case's run.
+auto read_results(file_result& result, prepared const& each, fs::path const& store_file, std::string const& identity) -> void {
+  auto stored  = std::vector<store::stored_eval_case>{};
+  auto opened  = store::open_reader(store_file, identity);
+  auto summary = std::optional<store::stored_eval_summary>{};
+  if (opened && *opened) {
+    if (auto cases = store::list_eval_cases((*opened)->connection_, result.root_run_id_)) {
+      stored = std::move(*cases);
+    }
+    if (auto found = store::get_eval_summary((*opened)->connection_, result.root_run_id_); found && *found) {
+      summary = std::move(**found);
+    }
+    if (auto rows = store::model_calls((*opened)->connection_, result.root_run_id_)) {
+      result.metrics_ = store::summarize_model_calls(*rows);
+    }
+  }
+  result.spent_usd_ = result.metrics_.total_.cost_usd_;
+  for (std::size_t index = 0; index < each.cases_.size(); ++index) {
+    auto entry          = case_result{};
+    entry.name_         = each.cases_[index].name_;
+    auto const position = static_cast<std::int64_t>(index + 1);
+    auto const row      = std::ranges::find_if(stored, [&](auto const& candidate) { return candidate.position_ == position; });
+    if (row != stored.end()) {
+      entry.verdict_ = row->content_.verdict_;
+      entry.note_    = row->content_.note_;
+      entry.scores_  = row->content_.scores_;
+      entry.run_id_  = row->content_.case_run_id_;
+    } else {
+      entry.verdict_ = "error";
+      entry.note_    = std::format("no verdict was recorded: the eval's run ended {}", result.status_);
+    }
+    result.cases_.push_back(std::move(entry));
+  }
+  verdict_count(result);
+  if (summary) {
+    result.ceiling_usd_ = summary->content_.ceiling_usd_;
+  }
+}
+
+/// Runs one eval file in a runtime, database and store of its own.
+auto run_one(prepared const& each, options const& chosen, std::string_view principal, fs::path const& directory,
+             std::optional<double> ceiling) -> file_result {
+  auto result               = file_result{};
+  result.name_              = each.name_;
+  result.file_              = each.file_.string();
+  result.directory_         = directory;
+  result.ceiling_usd_       = ceiling;
+  result.estimate_usd_      = each.estimate_usd_;
+  result.eval_sha256_       = each.sha256_;
+  result.case_files_        = each.case_files_;
+  result.recordings_sha256_ = each.recordings_sha256_;
+  auto const fail           = [&](std::string message) {
+    result.status_  = "not_started";
+    result.failure_ = std::move(message);
+    for (auto const& entry : each.cases_) {
+      auto failed     = case_result{};
+      failed.name_    = entry.name_;
+      failed.verdict_ = "error";
+      failed.note_    = result.failure_;
+      result.cases_.push_back(std::move(failed));
+    }
+    verdict_count(result);
+    return result;
+  };
+  if (auto written = write_bundles(directory / "bundles", each, principal, each.grants_); !written) {
+    return fail(written.error());
+  }
+  auto const database   = directory / "centurion.db";
+  auto const store_file = directory / "store.db";
+  auto const children   = std::make_shared<host::store_capability::child_runs>();
+  auto       composed   = daemon::compose_eval(database, {.replay_     = !chosen.live_,
+                                                          .recordings_ = each.recordings_,
+                                                          .store_file_ = store_file,
+                                                          .models_     = chosen.models_,
+                                                          .children_   = children});
+  if (!composed) {
+    return fail(composed.error());
+  }
+  composed->options_.budget_ = eval_budget();
+  auto host                  = engine::runtime::runtime::open(composed->options_);
+  if (!host) {
+    return fail(std::string{host.error().message()});
+  }
+  if (auto recovered = host->recover(); !recovered) {
+    return fail(std::string{recovered.error().message()});
+  }
+  // The store capability names each case's own run from the engine's child groups, which only this runtime can read.
+  children->bind([&host](std::string_view root, std::string_view group, std::string_view item) -> std::optional<std::string> {
+    auto const items = host->workflows().child_items(root, group);
+    if (!items) {
+      return std::nullopt;
+    }
+    for (auto const& each_item : *items) {
+      if (each_item.item_key_ == item) {
+        return each_item.child_run_id_;
+      }
+    }
+    return std::nullopt;
+  });
+  auto const unbind      = unbinder{children};
+  auto const identifiers = [&host] { return host->new_identifier(); };
+  auto       installs    = std::vector<fs::path>{directory / "bundles"};
+  if (each.target_dir_) {
+    installs.push_back(*each.target_dir_);
+  }
+  for (auto const& path : installs) {
+    if (auto installed =
+            engine::runtime::install_bundles(host->bundles(), path, identifiers, engine::runtime::utc_now(), host->lua_modules());
+        !installed) {
+      return fail(std::string{installed.error().message()});
+    }
+  }
+  auto started = engine::runtime::start_bundle_run(*host, {.name_        = std::string{eval_bundle},
+                                                           .version_     = 1,
+                                                           .input_json_  = workflow_input(each, chosen, ceiling),
+                                                           .principal_   = std::string{principal},
+                                                           .request_key_ = "eval",
+                                                           .budget_      = eval_budget()});
+  if (!started) {
+    return fail(std::string{started.error().message()});
+  }
+  result.root_run_id_ = started->id_;
+  auto waited         = host->run_until_settled(started->id_, run_timeout);
+  if (!waited) {
+    result.failure_ = std::string{waited.error().message()};
+    result.status_  = "unfinished";
+  } else if (waited->outcome_ != engine::scheduler::wait_outcome::settled || !waited->run_) {
+    result.failure_ = waited->outcome_ == engine::scheduler::wait_outcome::blocked ? "blocked: " + waited->reason_ : "timed out";
+    result.status_  = "unfinished";
+  } else {
+    result.status_ = std::string{engine::commands::handlers::status_name(waited->run_->status_)};
+    if (waited->run_->status_ != engine::store::run_status::completed) {
+      result.failure_ = failure_text(waited->run_->error_json_);
+    }
+  }
+  read_results(result, each, store_file, store::identity_of(database));
+
+  // --update: the live run's turns, from its effect log, become the recordings; only a run in which every case ran.
+  if (chosen.update_ && result.status_ == "completed") {
+    if (result.skipped_ > 0 || result.errors_ > 0) {
+      result.recordings_note_ = "not updated: a case did not finish";
+    } else if (auto turns = local_turns(*host, principal, result.root_run_id_); !turns) {
+      result.recordings_note_ = "not updated: " + turns.error();
+    } else if (auto exported = host::recording::export_turns(*turns); !exported) {
+      result.recordings_note_ = "not updated: " + exported.error();
+    } else if (exported->recordings_.entries_.empty() && !fs::exists(each.recordings_)) {
+      result.recordings_note_ = "not updated: the run made no model turn";
+    } else if (auto made = std::error_code{}; (fs::create_directories(each.recordings_.parent_path(), made), made)) {
+      result.recordings_note_ = "not updated: " + made.message();
+    } else if (auto saved = host::recording::save(each.recordings_, exported->recordings_); !saved) {
+      result.recordings_note_ = "not updated: " + saved.error();
+    } else {
+      result.recordings_written_ = exported->recordings_.entries_.size();
+    }
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// the report
+
+struct report {
+  options                  chosen_;
+  std::vector<file_result> files_;
+  std::optional<double>    estimate_usd_;
+  double                   spent_usd_{};
+  std::int64_t             cases_{}, passed_{}, failed_{}, errors_{}, skipped_{};
+  bool                     update_failed_{};
+};
+
+auto overrun_of(double spent, std::optional<double> ceiling) -> double {
+  return ceiling && spent > *ceiling ? spent - *ceiling : 0.0;
+}
+
+auto score_text(store::eval_score const& score) -> std::string {
+  if (score.kind_ == "pass") {
+    return std::format("{} {}", score.name_, score.passed_.value_or(false) ? "pass" : "fail");
+  }
+  auto text = std::format("{} {:.2f}", score.name_, score.score_.value_or(0.0));
+  if (score.threshold_) {
+    text += std::format(" ({} {:.2f})", score.met_ ? ">=" : "<", *score.threshold_);
+  }
+  return text;
+}
+
+void write_score(json::writer& out, store::eval_score const& score) {
+  out.begin_object().key("name").value(std::string_view{score.name_}).key("kind").value(std::string_view{score.kind_});
+  if (score.passed_) {
+    out.key("passed").value(*score.passed_);
+  }
+  if (score.score_) {
+    out.key("score").value(*score.score_);
+  }
+  if (score.threshold_) {
+    out.key("threshold").value(*score.threshold_);
+  }
+  out.key("met").value(score.met_);
+  if (score.note_) {
+    out.key("note").value(std::string_view{*score.note_});
+  }
+  out.end_object();
+}
+
+auto report_json(report const& all, int code) -> std::string {
+  auto out = json::writer{};
+  out.begin_object().key("format").value("centurion.eval.v1").key("mode").value(all.chosen_.live_ ? "live" : "replay");
+  out.key("models").begin_object();
+  for (auto const& [vendor, model] : all.chosen_.models_) {
+    out.key(vendor).value(std::string_view{model});
+  }
+  out.end_object().key("out").value(all.chosen_.out_.string());
+  out.key("ceiling_usd");
+  if (all.chosen_.live_ && all.chosen_.max_usd_) {
+    out.value(*all.chosen_.max_usd_);
+  } else {
+    out.null();
+  }
+  out.key("estimate_usd");
+  if (all.estimate_usd_) {
+    out.value(*all.estimate_usd_);
+  } else {
+    out.null();
+  }
+  out.key("spent_usd").value(all.spent_usd_);
+  out.key("overrun_usd").value(all.chosen_.live_ ? overrun_of(all.spent_usd_, all.chosen_.max_usd_) : 0.0);
+  out.key("totals")
+      .begin_object()
+      .key("evals")
+      .value(all.files_.size())
+      .key("cases")
+      .value(all.cases_)
+      .key("passed")
+      .value(all.passed_)
+      .key("failed")
+      .value(all.failed_)
+      .key("errors")
+      .value(all.errors_)
+      .key("skipped")
+      .value(all.skipped_)
+      .end_object();
+  out.key("evals").begin_array();
+  for (auto const& file : all.files_) {
+    out.begin_object().key("name").value(std::string_view{file.name_}).key("file").value(std::string_view{file.file_});
+    out.key("directory").value(file.directory_.string()).key("root_run_id").value(std::string_view{file.root_run_id_});
+    out.key("status").value(std::string_view{file.status_});
+    out.key("error");
+    if (file.failure_) {
+      out.value(std::string_view{*file.failure_});
+    } else {
+      out.null();
+    }
+    out.key("eval_sha256").value(std::string_view{file.eval_sha256_}).key("case_files").begin_object();
+    for (auto const& [name, sha] : file.case_files_) {
+      out.key(name).value(std::string_view{sha});
+    }
+    out.end_object().key("recordings").begin_object().key("sha256");
+    if (file.recordings_sha256_) {
+      out.value(std::string_view{*file.recordings_sha256_});
+    } else {
+      out.null();
+    }
+    out.key("written");
+    if (file.recordings_written_) {
+      out.value(*file.recordings_written_);
+    } else {
+      out.null();
+    }
+    out.key("note");
+    if (file.recordings_note_) {
+      out.value(std::string_view{*file.recordings_note_});
+    } else {
+      out.null();
+    }
+    out.end_object().key("counts").begin_object().key("total").value(file.cases_.size()).key("passed").value(file.passed_);
+    out.key("failed").value(file.failed_).key("errors").value(file.errors_).key("skipped").value(file.skipped_).end_object();
+    out.key("spent_usd").value(file.spent_usd_).key("ceiling_usd");
+    if (file.ceiling_usd_) {
+      out.value(*file.ceiling_usd_);
+    } else {
+      out.null();
+    }
+    out.key("overrun_usd").value(overrun_of(file.spent_usd_, file.ceiling_usd_));
+    out.key("estimate_usd");
+    if (file.estimate_usd_) {
+      out.value(*file.estimate_usd_);
+    } else {
+      out.null();
+    }
+    out.key("metrics").begin_object();
+    write_model_call_totals(out, file.metrics_.total_);
+    out.end_object().key("cases").begin_array();
+    for (auto const& entry : file.cases_) {
+      out.begin_object().key("name").value(std::string_view{entry.name_}).key("verdict").value(std::string_view{entry.verdict_});
+      out.key("run_id");
+      if (entry.run_id_) {
+        out.value(std::string_view{*entry.run_id_});
+      } else {
+        out.null();
+      }
+      out.key("note");
+      if (entry.note_) {
+        out.value(std::string_view{*entry.note_});
+      } else {
+        out.null();
+      }
+      out.key("scores").begin_array();
+      for (auto const& score : entry.scores_) {
+        write_score(out, score);
+      }
+      out.end_array().end_object();
+    }
+    out.end_array().end_object();
+  }
+  out.end_array().key("exit").value(code).end_object();
+  return out.finish().value_or("{}");
+}
+
+void write_text(engine::commands::context& invocation, report const& all, int code) {
+  auto& out = invocation.out_;
+  for (auto const& file : all.files_) {
+    out << std::format("eval {} ({})\n", display(file.name_), all.chosen_.live_ ? "live" : "replay");
+    if (!file.root_run_id_.empty()) {
+      out << std::format("  run {}\n", display(file.root_run_id_));
+    }
+    if (file.failure_) {
+      out << std::format("  the eval's run ended {}: {}\n", display(file.status_), display(*file.failure_));
+    }
+    for (auto const& entry : file.cases_) {
+      auto verdict = entry.verdict_;
+      std::ranges::transform(verdict, verdict.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+      auto scores = std::string{};
+      for (auto const& score : entry.scores_) {
+        scores += (scores.empty() ? "" : ", ") + score_text(score);
+      }
+      out << std::format("  {:<7}{}{}{}\n", verdict, display(entry.name_), scores.empty() ? "" : "  " + display(scores),
+                         entry.run_id_ ? "  run " + display(*entry.run_id_) : "");
+      for (auto const& score : entry.scores_) {
+        if (score.note_) {
+          out << std::format("           {}: {}\n", display(score.name_), display(*score.note_));
+        }
+      }
+      if (entry.note_) {
+        out << std::format("           {}\n", display(*entry.note_));
+      }
+    }
+    out << std::format("  {} case{}: {} passed, {} failed, {} errors, {} skipped\n", file.cases_.size(),
+                       file.cases_.size() == 1 ? "" : "s", file.passed_, file.failed_, file.errors_, file.skipped_);
+    auto const& total = file.metrics_.total_;
+    out << std::format("  model calls: {} real, {} replayed; cost {} ({} unpriced); latency p50 {} ms, p95 {} ms\n", total.calls_,
+                       total.replayed_calls_, dollars(file.spent_usd_), total.unpriced_calls_, total.latency_p50_ms_.value_or(0),
+                       total.latency_p95_ms_.value_or(0));
+    out << std::format("  tokens: {}\n", tokens_text(total));
+    if (all.chosen_.live_) {
+      out << std::format("  spent {} of {}{}\n", dollars(file.spent_usd_),
+                         file.ceiling_usd_ ? dollars(*file.ceiling_usd_) : std::string{"no ceiling"},
+                         overrun_of(file.spent_usd_, file.ceiling_usd_) > 0
+                             ? std::format("; overrun {}", dollars(overrun_of(file.spent_usd_, file.ceiling_usd_)))
+                             : std::string{});
+    }
+    if (file.recordings_written_) {
+      out << std::format("  recordings: {} written to {}\n", *file.recordings_written_,
+                         display((fs::path{file.file_}.parent_path() / "testdata").string()));
+    } else if (file.recordings_note_) {
+      out << std::format("  recordings: {}\n", display(*file.recordings_note_));
+    }
+  }
+  out << std::format("{} eval{}, {} case{}: {} passed, {} failed, {} errors, {} skipped\n", all.files_.size(),
+                     all.files_.size() == 1 ? "" : "s", all.cases_, all.cases_ == 1 ? "" : "s", all.passed_, all.failed_,
+                     all.errors_, all.skipped_);
+  if (all.chosen_.live_) {
+    out << std::format("spent {} of {}{}\n", dollars(all.spent_usd_),
+                       all.chosen_.max_usd_ ? dollars(*all.chosen_.max_usd_) : std::string{"no ceiling"},
+                       overrun_of(all.spent_usd_, all.chosen_.max_usd_) > 0
+                           ? std::format("; overrun {}", dollars(overrun_of(all.spent_usd_, all.chosen_.max_usd_)))
+                           : std::string{});
+  }
+  out << std::format("report: {}\n", display((all.chosen_.out_ / "report.json").string()));
+  (void)code;
+}
+
+// ---------------------------------------------------------------------------
+// telemetry: ids and counts, never a name, input, output or note (ADR-0105 section 4)
+
+void emit_telemetry(file_result const& file, bool live, std::chrono::system_clock::time_point started) {
+  if (!otel::installed() || file.root_run_id_.empty()) {
+    return;
+  }
+  auto const text = [](std::string key, std::string value) {
+    return otel::attribute{.key_ = std::move(key), .value_ = std::move(value)};
+  };
+  auto const count = [](std::string key, std::int64_t value) { return otel::attribute{.key_ = std::move(key), .value_ = value}; };
+  auto const mode  = std::string{live ? "live" : "replay"};
+  auto const now   = std::chrono::system_clock::now();
+  otel::emit(
+      otel::span{.trace_id_       = otel::trace_id_of(file.root_run_id_),
+                 .span_id_        = otel::span_id_of("eval:" + file.root_run_id_, 0),
+                 .parent_span_id_ = otel::span_id_of(file.root_run_id_, 0),
+                 .name_           = "centurion.eval",
+                 .kind_           = otel::span_kind::internal,
+                 .start_          = started,
+                 .end_            = now,
+                 .status_         = file.failed_ + file.errors_ + file.skipped_ > 0 || file.failure_ ? otel::span_status::error
+                                                                                                     : otel::span_status::unset,
+                 .attributes_ = {text("root_run_id", file.root_run_id_), text("mode", mode),
+                                 count("cases", static_cast<std::int64_t>(file.cases_.size())), count("passed", file.passed_),
+                                 count("failed", file.failed_), count("errors", file.errors_), count("skipped", file.skipped_)},
+                 .links_      = {}});
+  for (auto const& [verdict, number] : {std::pair{"pass", file.passed_}, std::pair{"fail", file.failed_},
+                                        std::pair{"error", file.errors_}, std::pair{"skipped", file.skipped_}}) {
+    if (number > 0) {
+      otel::emit(otel::metric_point{.name_       = "centurion.eval.cases",
+                                    .unit_       = "{case}",
+                                    .instrument_ = otel::instrument::counter,
+                                    .value_      = static_cast<double>(number),
+                                    .attributes_ = {text("mode", mode), text("verdict", verdict)},
+                                    .time_       = now});
+    }
+  }
+}
+
+} // namespace
+
+auto eval(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
+  auto const usage = [&](std::string_view message) {
+    invocation.err_ << "error: " << message << '\n';
+    return exit_code::usage;
+  };
+  auto parsed = parse_options(args);
+  if (!parsed) {
+    return usage(parsed.error());
+  }
+  auto chosen = std::move(*parsed);
+
+  auto files = std::vector<fs::path>{};
+  for (auto const& package : chosen.packages_) {
+    if (auto found = discover_in(package, files); !found) {
+      return usage(found.error());
+    }
+  }
+  std::ranges::sort(files);
+  files.erase(std::ranges::unique(files).begin(), files.end());
+  if (files.empty()) {
+    return usage("no eval file found: an eval is a file named <name>_eval.lua");
+  }
+
+  // Load every eval before anything runs: one that does not load is a usage error, and nothing has been spent.
+  auto evals = std::vector<prepared>{};
+  {
+    auto loader = daemon::compose_eval(":memory:", daemon::eval_runtime{});
+    if (!loader) {
+      return usage(display(loader.error()));
+    }
+    auto host = engine::runtime::runtime::open(loader->options_);
+    if (!host) {
+      return usage(display(std::string{host.error().message()}));
+    }
+    auto broken = false;
+    for (auto const& file : files) {
+      auto each = prepare(*host, file, chosen, invocation.principal_);
+      if (!each) {
+        invocation.err_ << std::format("error: {}: {}\n", display(eval_name_of(file)), each.error().message_);
+        broken = true;
+        continue;
+      }
+      if (each->cases_.empty()) {
+        invocation.err_ << std::format("error: {}: the eval has no case\n", display(each->name_));
+        broken = true;
+        continue;
+      }
+      evals.push_back(std::move(*each));
+    }
+    if (broken) {
+      return exit_code::usage;
+    }
+  }
+  std::erase_if(evals, [&](prepared& each) { return !select_cases(each, chosen); });
+  if (evals.empty()) {
+    return usage(std::format("--run {} selects no eval or case", display(chosen.run_text_.value_or(""))));
+  }
+
+  // The cost bounds (ADR-0125 section 5), before any run starts.
+  auto estimate = std::optional<double>{};
+  if (chosen.live_) {
+    for (auto const& each : evals) {
+      if (each.may_bill_ && !chosen.max_usd_) {
+        return usage(std::format("{} may call a vendor billed in USD (claude or anthropic): a live eval needs --max-usd",
+                                 display(each.name_)));
+      }
+      if (each.estimate_usd_) {
+        estimate = estimate.value_or(0.0) + *each.estimate_usd_;
+      }
+    }
+    if (!invocation.json_) {
+      invocation.out_ << (estimate ? std::format("estimate from the recordings: {}", dollars(*estimate))
+                                   : std::string{"estimate from the recordings: unknown"})
+                      << (chosen.max_usd_ ? std::format(", ceiling {}\n", dollars(*chosen.max_usd_))
+                                          : std::string{", no ceiling\n"});
+    }
+    if (estimate && chosen.max_usd_ && *estimate > *chosen.max_usd_) {
+      return usage(
+          std::format("the estimate {} is above --max-usd {}: nothing was run", dollars(*estimate), dollars(*chosen.max_usd_)));
+    }
+  }
+
+  auto error = std::error_code{};
+  fs::create_directories(chosen.out_, error);
+  if (error) {
+    return usage(std::format("cannot create {}: {}", display(chosen.out_.string()), error.message()));
+  }
+  auto all          = report{};
+  all.chosen_       = chosen;
+  all.estimate_usd_ = estimate;
+  auto index        = 0;
+  for (auto const& each : evals) {
+    auto const started = std::chrono::system_clock::now();
+    auto       ceiling = std::optional<double>{};
+    if (chosen.live_ && chosen.max_usd_) {
+      ceiling = std::max(0.0, *chosen.max_usd_ - all.spent_usd_);
+    }
+    auto result =
+        run_one(each, chosen, invocation.principal_, chosen.out_ / std::format("{:02}-{}", ++index, each.slug_), ceiling);
+    all.spent_usd_ += result.spent_usd_;
+    all.cases_ += static_cast<std::int64_t>(result.cases_.size());
+    all.passed_ += result.passed_;
+    all.failed_ += result.failed_;
+    all.errors_ += result.errors_;
+    all.skipped_ += result.skipped_;
+    all.update_failed_ = all.update_failed_ || (chosen.update_ && result.recordings_note_.has_value());
+    emit_telemetry(result, chosen.live_, started);
+    all.files_.push_back(std::move(result));
+  }
+  auto const clean = all.failed_ + all.errors_ + all.skipped_ == 0 && !all.update_failed_ &&
+                     std::ranges::all_of(all.files_, [](file_result const& file) { return file.status_ == "completed"; });
+  auto const code  = clean ? 0 : 1;
+  auto const text  = report_json(all, code);
+  if (auto written = write_text(chosen.out_ / "report.json", text + "\n"); !written) {
+    invocation.err_ << "error: " << display(written.error()) << '\n';
+  }
+  if (invocation.json_) {
+    invocation.out_ << text << '\n';
+  } else {
+    write_text(invocation, all, code);
+  }
+  return clean ? exit_code::ok : exit_code::failure;
+}
+
+} // namespace centurion::cmd::centurion

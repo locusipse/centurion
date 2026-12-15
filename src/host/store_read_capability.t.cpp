@@ -345,8 +345,8 @@ TEST_CASE("a read changes nothing and never creates or migrates the store", "[ho
       for (auto const& entry : store::migration_files()) {
         scripts.emplace_back(std::string{entry.name_}, std::string{entry.sql_});
       }
-      scripts.emplace_back("0015_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0015_later.down.sql", "drop table later;");
+      scripts.emplace_back("0016_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0016_later.down.sql", "drop table later;");
       auto files = std::vector<sqlite::migration_file>{};
       for (auto const& [name, sql] : scripts) {
         files.push_back({.name_ = name, .sql_ = sql});
@@ -625,4 +625,42 @@ return workflow.complete(json.encode({ failed = body == nil, error = failure }))
   auto const result = parse(*waited.run_->result_json_);
   CHECK(text_at(result, "/error").contains("capability_not_granted"));
   CHECK(test.probe_->reads_.load() == 0);
+}
+
+TEST_CASE("a bundle reads the model call totals of its own tree under the key total", "[host][store][read][model_calls]") {
+  auto const test = fixture{};
+  {
+    auto db  = test.writer();
+    auto row = store::model_call_row{.run_id_        = std::string{root_id},
+                                     .caller_run_id_ = std::string{caller_id},
+                                     .activity_id_   = "act-1",
+                                     .attempt_id_    = "att-1",
+                                     .kind_          = "model",
+                                     .vendor_        = "anthropic",
+                                     .model_         = "claude-opus-5-5",
+                                     .outcome_       = "completed",
+                                     .cost_usd_      = 0.25,
+                                     .latency_ms_    = 10};
+    REQUIRE(store::put_model_call(db, row).has_value());
+    row.activity_id_    = "act-2";
+    row.implementation_ = "replay";
+    row.cost_usd_       = 5.0;
+    REQUIRE(store::put_model_call(db, row).has_value());
+  }
+  auto const grant  = std::string_view{R"({"records":["model_calls"]})"};
+  auto const result = value_of(invoke(*test.reader_, read_input("model_calls", {"total"}), grant));
+  CHECK(text_at(result, "/record") == "model_calls");
+  REQUIRE(size_at(result, "/items") == 1);
+  CHECK(text_at(result, "/items/0/key") == "total");
+  CHECK(number_at(result, "/items/0/value/calls") == 1);
+  CHECK(number_at(result, "/items/0/value/replayed_calls") == 1);
+  auto const cost = result.root().at_pointer("/items/0/value/cost_usd").and_then([](json::value v) { return v.get<double>(); });
+  REQUIRE(cost.has_value());
+  CHECK(*cost == 0.25); // a replayed call adds no cost
+
+  SECTION("another key is missing") {
+    auto const other = value_of(invoke(*test.reader_, read_input("model_calls", {"by_model"}), grant));
+    CHECK(size_at(other, "/items") == 0);
+    CHECK(size_at(other, "/missing") == 1);
+  }
 }

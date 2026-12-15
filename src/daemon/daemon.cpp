@@ -26,6 +26,9 @@ import centurion.engine.wire;
 import centurion.host;
 import centurion.host.agent_run;
 import centurion.host.anthropic_turn;
+import centurion.host.model_override;
+import centurion.host.recording;
+import centurion.host.store_capability;
 import centurion.host.telemetry;
 import centurion.process.install;
 
@@ -515,7 +518,10 @@ auto anthropic_settings() -> host::anthropic_turn::settings {
 
 } // namespace
 
-auto compose(std::filesystem::path const& database) -> std::expected<composition, std::string> {
+namespace {
+
+// One composition for both: @p eval is empty for `centuriond`'s own.
+auto compose_with(std::filesystem::path const& database, eval_runtime const* eval) -> std::expected<composition, std::string> {
   auto composed      = composition{};
   composed.executor_ = std::make_unique<engine::async::thread_executor>();
   auto extensions    = host::make_extensions(*composed.executor_);
@@ -532,8 +538,36 @@ auto compose(std::filesystem::path const& database) -> std::expected<composition
   }
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the three
   // name one directory (ADR-0091 section 1). The store's file is derived from @p database (ADR-0093 section 3).
-  auto const agent  = host::agent_run::options{};
-  composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
+  auto const agent = host::agent_run::options{};
+  if (eval == nullptr) {
+    composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
+  } else {
+    // An eval's store is its own file, never the one `CENTURION_STORE` names.
+    auto store      = host::store_capability::options{};
+    store.file_     = eval->store_file_;
+    store.children_ = eval->children_;
+    if (eval->replay_) {
+      auto recordings = host::recording::file{};
+      if (std::error_code missing; std::filesystem::exists(eval->recordings_, missing)) {
+        auto loaded = host::recording::load(eval->recordings_);
+        if (!loaded) {
+          return std::unexpected(loaded.error());
+        }
+        recordings = std::move(*loaded);
+      }
+      composed.options_ = host::replay_runtime_options(
+          database, composed.extensions_, std::make_shared<host::recording::file const>(std::move(recordings)), agent, store);
+    } else {
+      composed.options_ = host::runtime_options(database, composed.extensions_, agent, store, anthropic_settings());
+      if (!eval->models_.empty()) {
+        for (auto& each : composed.options_.capabilities_) {
+          if (each->descriptor().name_ == "turn.call") {
+            each = host::model_override::wrap(std::move(each), eval->models_);
+          }
+        }
+      }
+    }
+  }
   // ADR-0087: `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
   if (auto installed =
           process::install(*composed.extensions_, composed.options_, {.worktree_for_root_run_ = host::worktree_resolver(agent)});
@@ -547,6 +581,16 @@ auto compose(std::filesystem::path const& database) -> std::expected<composition
   // ADR-0105 section 2: every capability call gets its span, and the agent, session and snapshot calls their metrics and logs.
   host::telemetry::observe_all(composed.options_.capabilities_);
   return composed;
+}
+
+} // namespace
+
+auto compose(std::filesystem::path const& database) -> std::expected<composition, std::string> {
+  return compose_with(database, nullptr);
+}
+
+auto compose_eval(std::filesystem::path const& database, eval_runtime const& eval) -> std::expected<composition, std::string> {
+  return compose_with(database, &eval);
 }
 
 auto serve_options(std::filesystem::path const& database) -> engine::transport::serve_options {

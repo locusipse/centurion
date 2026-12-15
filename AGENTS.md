@@ -45,8 +45,9 @@ gRPC.
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions, and the ratification convention | [the ADR index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md), in products: `centurion-NNNN` are this repository's, `centurion-engine-NNNN` the engine's |
 | How the product is tested and verified | [centurion/verification](https://github.com/locusipse/products/tree/main/centurion/verification) |
-| How-to guides: authoring, watching runs, commenting on a spec, Centurion's store, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
+| How-to guides: authoring, evals, watching runs, commenting on a spec, Centurion's store, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
 | Why an agent call failed or was blocked: the run page, the refusal records, the span, the effect row, the stream | [docs/guides/why-did-an-agent-call-fail.md](docs/guides/why-did-an-agent-call-fail.md) |
+| Writing and running an eval: `_eval.lua`, cases, scorers, recordings, the cost ceiling, the report | [docs/guides/write-an-eval.md](docs/guides/write-an-eval.md), [Lua reference: evals](plugins/centurion/skills/author-workflow/references/lua.md#evals), [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
 | What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
@@ -74,8 +75,9 @@ Register every new README or spec in this table or from a linked document.
 - `lua/`: the flat Lua library folder (ADR-0066): `check.lua` is
   `centurion.check@1` and `commit.lua` is `centurion.commit@1`, both embedded
   in the `process` library at build time. `workflow.lua` and `delivery.lua` are
-  the `centurion.workflow` and `centurion.delivery` modules, embedded in the
-  `host` library (ADR-0088, ADR-0091).
+  the `centurion.workflow` and `centurion.delivery` modules, and `eval.lua` is
+  `centurion.eval` (the loader and the workflow `centurion eval` installs,
+  ADR-0125), embedded in the `host` library (ADR-0088, ADR-0091).
 - `plugins/centurion/delivery/`: the delivery chain's conductor and stage
   bundles (spec, plan, build, review, decide, and revise for spec comments,
   ADR-0092) and their install guide (ADR-0091).
@@ -107,7 +109,14 @@ Register every new README or spec in this table or from a linked document.
   which sums a run tree's rows by vendor and model
   ([ADR-0126](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0126-model-call-metrics-in-the-store.md):
   migration `0014_model_calls`; a reader of a store from before 0014 finds
-  none), and the writer and reader open rules (a
+  none), the eval records, one `eval_cases` row for each scored case (with its
+  own run's id, which the store capability looks up from the eval runtime's
+  child groups: `store.put` takes `child_group` and `child_item`, never a run
+  id) and one
+  `eval_summaries` row for each eval run
+  ([ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md):
+  migration `0015_eval_records`; `store.put` writes them as `eval_case` and
+  `eval_summary` and `store.read` reads `model_calls` for the spend), and the writer and reader open rules (a
   reader never migrates). It never names an engine table or calls the
   engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
@@ -144,6 +153,9 @@ Register every new README or spec in this table or from a linked document.
   substitutes that fail `not_replayable`; `host::replay_runtime_options`
   swaps them into a runtime of its own, never `centuriond`'s
   ([ADR-0124](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0124-the-replay-backend.md)).
+  `model_override` wraps `turn.call` so a live eval's `--model VENDOR=MODEL`
+  rewrites the model of that vendor's turns before the real capability sees
+  them; any other turn passes unchanged.
   `turn_contract` and `turn_capability` are `turn.call`
   behind `centurion.turn@1` ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md)): one turn with no vendor tool, run by
   `agent_run::run_turn` in an empty directory under `centurion.supervisor`,
@@ -265,7 +277,12 @@ Register every new README or spec in this table or from a linked document.
   [ADR-0116](https://github.com/locusipse/products/blob/9f82e4847c73b16e9601557dffaf3e4859117dd5/centurion/adrs/0116-the-anthropic-api-vendor.md) section 10),
   `run metrics` (the `model_calls` rows of a root run summed by vendor and
   model, read without migrating and only for the root's owner,
-  `centurion.run_metrics.v1`; ADR-0126), `recording export` (a run tree's
+  `centurion.run_metrics.v1`; ADR-0126), `eval` (`eval.cpp`: ADR-0125; finds the `_eval.lua` files, loads each one
+  with the engine's `check_script`, installs a generated eval bundle and runs it
+  on a runtime of its own made by `daemon::compose_eval`, in replay over
+  `recordings.jsonl` or live, with the cost ceiling, the `centurion.eval.v1`
+  report and the telemetry; `run_command_line` joins a repeated `--model` and
+  several packages because an option holds one value), `recording export` (a run tree's
   finished `turn.call` rows from the engine's effect log, through the daemon or
   in this process, as a recordings file, for the root's owner; ADR-0124),
   `open_store_writer` (a command's store open: it migrates only when no daemon

@@ -24,11 +24,11 @@ constexpr auto pool_workers  = std::size_t{2};
 constexpr auto pool_capacity = std::size_t{16};
 
 constexpr auto input_schema = std::string_view{
-    R"({"type":"object","required":["record","keys"],"additionalProperties":false,"properties":{"record":{"enum":["gate_answer","steering_note"]},"keys":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":192}}}})"};
+    R"({"type":"object","required":["record","keys"],"additionalProperties":false,"properties":{"record":{"enum":["gate_answer","steering_note","model_calls"]},"keys":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":192}}}})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","required":["record","run_id","items","missing"],"additionalProperties":false,"properties":{"record":{"enum":["gate_answer","steering_note"]},"run_id":{"type":"string"},"items":{"type":"array","items":{"type":"object","required":["key","sha256","value"],"additionalProperties":false,"properties":{"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"value":{"type":"object"}}}},"missing":{"type":"array","items":{"type":"string"}}}})"};
+    R"({"type":"object","required":["record","run_id","items","missing"],"additionalProperties":false,"properties":{"record":{"enum":["gate_answer","steering_note","model_calls"]},"run_id":{"type":"string"},"items":{"type":"array","items":{"type":"object","required":["key","sha256","value"],"additionalProperties":false,"properties":{"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"value":{"type":"object"}}}},"missing":{"type":"array","items":{"type":"string"}}}})"};
 constexpr auto limits_schema = std::string_view{
-    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["gate_answer","steering_note"]}}}})"};
+    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["gate_answer","steering_note","model_calls"]}}}})"};
 
 auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
   return std::unexpected(
@@ -37,8 +37,8 @@ auto refuse(std::string code, std::string message, bool retryable = false) -> ca
 
 /// The rows a read found, in the order of the keys, and the keys it did not find.
 struct found {
-  std::string                                                          key_;
-  std::variant<store::stored_gate_answer, store::stored_steering_note> row_;
+  std::string                                                                                    key_;
+  std::variant<store::stored_gate_answer, store::stored_steering_note, store::model_call_totals> row_;
 };
 
 auto write_item(json::writer& out, found const& item) -> void {
@@ -61,6 +61,24 @@ auto write_item(json::writer& out, found const& item) -> void {
         .key("answered_at_ms")
         .value(answer->answered_at_ms_)
         .end_object();
+  } else if (auto const* totals = std::get_if<store::model_call_totals>(&item.row_)) {
+    // A root run's calls summed: the real calls' count and cost, and the replayed calls apart (ADR-0126 section 2). The
+    // digest is over the value, so a call that ended since gives a different one.
+    auto value = json::writer{};
+    value.begin_object()
+        .key("calls")
+        .value(totals->calls_)
+        .key("replayed_calls")
+        .value(totals->replayed_calls_)
+        .key("cost_usd")
+        .value(totals->cost_usd_)
+        .key("unpriced_calls")
+        .value(totals->unpriced_calls_)
+        .end_object();
+    auto const text = value.finish().value_or("{}");
+    out.key("sha256").value(std::string_view{engine::crypto::sha256_hex(text)}).key("value");
+    auto const parsed = json::document::parse(text);
+    out.value(parsed->root());
   } else {
     auto const& note = std::get<store::stored_steering_note>(item.row_);
     out.key("sha256")
@@ -163,7 +181,18 @@ class store_read_capability final : public cap::capability {
       }
       auto& connection = (*opened)->connection_;
       for (auto const& key : keys) {
-        if (kind == sc::record_kind::gate_answer) {
+        if (kind == sc::record_kind::model_calls) {
+          // The one key is `total`: what the root's tree of calls came to so far.
+          if (key != "total") {
+            missing.push_back(key);
+            continue;
+          }
+          auto rows = store::model_calls(connection, root_run_id);
+          if (!rows) {
+            return refuse("store_unavailable", std::string{rows.error().message()}, true);
+          }
+          items.push_back(found{.key_ = key, .row_ = store::summarize_model_calls(*rows).total_});
+        } else if (kind == sc::record_kind::gate_answer) {
           // The key was checked before the read. The answer must belong to a gate the caller itself opened.
           auto const parts = *split_answer_key(key);
           auto       row   = store::get_gate_answer(connection, root_run_id, caller_run_id, parts.gate_key_, parts.answer_id_);

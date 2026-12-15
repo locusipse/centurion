@@ -38,22 +38,30 @@ public:
 };
 
 class local_reader final : public engine_reader {
-  engine::runtime::runtime _host;
-  std::string              _principal;
+  std::optional<engine::runtime::runtime> _owned;
+  engine::runtime::runtime*               _host;
+  std::string                             _principal;
 
 public:
-  local_reader(engine::runtime::runtime host, std::string principal) : _host(std::move(host)), _principal(std::move(principal)) {
+  /// A reader that owns the runtime it opened.
+  local_reader(engine::runtime::runtime host, std::string principal)
+      : _owned(std::move(host)), _host(&*_owned), _principal(std::move(principal)) {
   }
+  /// A reader over a runtime that is open already, such as an eval's own.
+  local_reader(engine::runtime::runtime* host, std::string principal) : _host(host), _principal(std::move(principal)) {
+  }
+  local_reader(local_reader const&)                    = delete;
+  auto operator=(local_reader const&) -> local_reader& = delete;
 
   auto owns(std::string_view run) -> std::expected<bool, std::string> override {
-    auto read = _host.workflows().run(run);
+    auto read = _host->workflows().run(run);
     if (!read) {
       return std::unexpected(std::string{read.error().message()});
     }
     if (!*read) {
       return false;
     }
-    auto owners = _host.workflows().run_principals(run);
+    auto owners = _host->workflows().run_principals(run);
     if (!owners) {
       return std::unexpected(std::string{owners.error().message()});
     }
@@ -64,7 +72,7 @@ public:
     auto found  = std::vector<std::string>{};
     auto before = std::optional<std::string>{};
     while (true) {
-      auto page = _host.workflows().owned_runs_page(_principal, engine::store::run_filter{}, before, page_size);
+      auto page = _host->workflows().owned_runs_page(_principal, engine::store::run_filter{}, before, page_size);
       if (!page) {
         return std::unexpected(std::string{page.error().message()});
       }
@@ -83,7 +91,7 @@ public:
   }
 
   auto effects(std::string_view run) -> std::expected<std::string, std::string> override {
-    auto calls = _host.effects().calls(run);
+    auto calls = _host->effects().calls(run);
     if (!calls) {
       return std::unexpected(std::string{calls.error().message()});
     }
@@ -217,7 +225,33 @@ auto turns_of(std::string_view run, std::string_view calls_json, std::vector<hos
   return {};
 }
 
+/// The finished `turn.call` rows of every run in @p root's tree, from the engine @p from reads.
+auto collect_turns(engine_reader& from, std::string_view root)
+    -> std::expected<std::vector<host::recording::logged_turn>, std::string> {
+  auto runs = from.tree(root);
+  if (!runs) {
+    return std::unexpected(std::move(runs.error()));
+  }
+  auto turns = std::vector<host::recording::logged_turn>{};
+  for (auto const& run : *runs) {
+    auto calls = from.effects(run);
+    if (!calls) {
+      return std::unexpected(std::move(calls.error()));
+    }
+    if (auto read = turns_of(run, *calls, turns); !read) {
+      return std::unexpected(std::move(read.error()));
+    }
+  }
+  return turns;
+}
+
 } // namespace
+
+auto local_turns(engine::runtime::runtime& host, std::string_view principal, std::string_view root)
+    -> std::expected<std::vector<host::recording::logged_turn>, std::string> {
+  auto from = local_reader{&host, std::string{principal}};
+  return collect_turns(from, root);
+}
 
 auto recording_export(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
   auto const root = std::string{*args.value("run")};
@@ -236,24 +270,13 @@ auto recording_export(engine::cli::arguments const& args, engine::commands::cont
     invocation.err_ << std::format("error: workflow run {} not found\n", display(root));
     return exit_code::failure;
   }
-  auto runs = (*from)->tree(root);
-  if (!runs) {
-    invocation.err_ << "error: " << display(runs.error()) << '\n';
+  auto found = collect_turns(**from, root);
+  if (!found) {
+    invocation.err_ << "error: " << display(found.error()) << '\n';
     return exit_code::failure;
   }
-  auto turns = std::vector<host::recording::logged_turn>{};
-  for (auto const& run : *runs) {
-    auto calls = (*from)->effects(run);
-    if (!calls) {
-      invocation.err_ << "error: " << display(calls.error()) << '\n';
-      return exit_code::failure;
-    }
-    if (auto read = turns_of(run, *calls, turns); !read) {
-      invocation.err_ << "error: " << display(read.error()) << '\n';
-      return exit_code::failure;
-    }
-  }
-  auto const done = host::recording::export_turns(turns);
+  auto       turns = std::move(*found);
+  auto const done  = host::recording::export_turns(turns);
   if (!done) {
     invocation.err_ << "error: " << display(done.error()) << '\n';
     return exit_code::failure;

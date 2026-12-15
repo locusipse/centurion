@@ -386,8 +386,8 @@ TEST_CASE("plan show refuses a store written by a newer Centurion", "[plan][cli]
     for (auto const& file : store::migration_files()) {
       scripts.emplace_back(std::string{file.name_}, std::string{file.sql_});
     }
-    scripts.emplace_back("0015_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0015_later.down.sql", "drop table later;");
+    scripts.emplace_back("0016_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0016_later.down.sql", "drop table later;");
     auto files = std::vector<sqlite::migration_file>{};
     for (auto const& [name, sql] : scripts) {
       files.push_back({.name_ = name, .sql_ = sql});

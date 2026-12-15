@@ -35,6 +35,13 @@ constexpr auto workflow_module = std::string_view{"centurion.workflow"};
 // The name the delivery chain's module is required by (ADR-0091 section 4).
 constexpr auto delivery_module = std::string_view{"centurion.delivery"};
 
+// The name the eval workflow is required by (ADR-0125 section 3).
+constexpr auto eval_module = std::string_view{"centurion.eval"};
+
+// The eval workflow's source, generated from lua/eval.lua (ADR-0125).
+extern "C" char const          centurion_host_eval_lua[];
+extern "C" unsigned long const centurion_host_eval_lua_size;
+
 // The delivery module's source, generated from lua/delivery.lua (ADR-0091 section 4).
 extern "C" char const          centurion_host_delivery_lua[];
 extern "C" unsigned long const centurion_host_delivery_lua_size;
@@ -287,7 +294,9 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
           {engine::runtime::lua_module{.name_   = std::string{workflow_module},
                                        .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)},
            engine::runtime::lua_module{.name_   = std::string{delivery_module},
-                                       .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)}},
+                                       .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)},
+           engine::runtime::lua_module{.name_   = std::string{eval_module},
+                                       .source_ = std::string(centurion_host_eval_lua, centurion_host_eval_lua_size)}},
       .capabilities_ = {agent_capability::make(agent, store), workspace_capability::make(agent, store),
                         spec_capability::make(agent, store), store_capability::make(store), store_read_capability::make(store),
                         workspace_read::make(), turn_capability::make(agent, std::move(store), std::move(anthropic))},

@@ -210,7 +210,7 @@ TEST_CASE("run metrics reads a store from before the table as having no call, an
   {
     auto scripts = std::vector<sqlite::migration_file>{};
     for (auto const& file : store::migration_files()) {
-      if (!file.name_.starts_with("0014")) {
+      if (!file.name_.starts_with("0014") && !file.name_.starts_with("0015")) {
         scripts.push_back(file);
       }
     }
