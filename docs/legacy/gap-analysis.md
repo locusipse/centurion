@@ -34,15 +34,15 @@ than optimistic retry.
 | GAP-002 | P0 | Incomplete Lua workflow semantics | Normative semantics for children, parallelism, cancellation, timers, signals, retries, and limits |
 | GAP-003 | P0 | Planar and Centurion dual-write consistency | Integration saga, outbox, idempotency, ownership contract |
 | GAP-004 | P0 | Unspecified coroutine/thread/SQLite topology | Executor, blocking pool, database-writer, queue, and shutdown design |
-| GAP-005 | P0 | Tool execution isolation | [ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) for the first read-only workspace tool; broader sandbox, secrets, network, resource, and process-tree policy |
+| GAP-005 | P0 | Tool execution isolation | ADR-0020 for the first read-only workspace tool; broader sandbox, secrets, network, resource, and process-tree policy |
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
-| GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
-| GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | **Closed 2026-08-02.** [ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md), [ADR-0033](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0033-model-attempt-predispatch-state-boundary.md), the generalized runtime, and the [M6 aggregate release evidence](roadmap.md#closing-contract-delivery-sequence) close the accepted ambiguity, provenance, durability, budget, and fault-injection contract. Generalized-turn list/watch remains a follow-on. |
+| GAP-007 | P1 | Incomplete remote authorization | ADR-0020 for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
+| GAP-008 | P1 | Remote workspace and artifact identity | ADR-0020 for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | **Closed 2026-08-02.** ADR-0031, ADR-0033, the generalized runtime, and the [M6 aggregate release evidence](roadmap.md#closing-contract-delivery-sequence) close the accepted ambiguity, provenance, durability, budget, and fault-injection contract. Generalized-turn list/watch remains a follow-on. |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
-| GAP-013 | P1 | Protobuf operational details | **Closed 2026-08-02.** [ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md), the implemented supported service plane, and the [M6 aggregate release evidence](roadmap.md#closing-contract-delivery-sequence) close the accepted wire, RPC, artifact, authenticated-transport, and parity contract. Broader service/client methods and transport-capability advertisement remain follow-ons. |
+| GAP-013 | P1 | Protobuf operational details | **Closed 2026-08-02.** ADR-0032, the implemented supported service plane, and the [M6 aggregate release evidence](roadmap.md#closing-contract-delivery-sequence) close the accepted wire, RPC, artifact, authenticated-transport, and parity contract. Broader service/client methods and transport-capability advertisement remain follow-ons. |
 | GAP-014 | P1 | SQLite operational failure behavior | Disk-full, corruption, locking, backup, WAL, migration, and single-daemon lock handling |
 | GAP-015 | P1 | Testing lacks a deterministic simulator | Virtual time, deterministic executor, fault injection, fuzzing, and invariant checking |
 | GAP-016 | P1 | MVP is too broad | Walking-skeleton delivery sequence with independent exit gates |
@@ -95,7 +95,7 @@ listeners are implemented.
   fault tests. Missing: the reconciler mechanism itself — activities parked in
   `reconciliation_required` have no path out — and the crash matrix does not
   yet cover every persistence boundary.
-  [ADR-0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0018-durable-run-control-and-safe-quiescence.md) fixes the
+  ADR-0018 fixes the
   additional operator-cancellation fence: a run cancellation generation is
   independent of activity lease ownership and rejects every stale completion.
   Migration 0009 and the store repository now implement that fence and atomic
@@ -111,7 +111,7 @@ listeners are implemented.
   catalog-version-7 `/run pause|resume|cancel` console adapter now implement
   that slice. General child execution, parallelism, signals,
   timers-as-commands, and ceilings remain absent, so GAP-002 remains open.
-  [ADR-0019](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0019-durable-workflow-interactions.md) additionally fixes the
+  ADR-0019 additionally fixes the
   deterministic `workflow.interact` host version, normalized waiting/response
   history, expiry/cancellation convergence, and atomic answer/run-release
   boundary. The additive interaction wire messages, field numbers,
@@ -137,7 +137,7 @@ listeners are implemented.
   loopback `StartRun` is posted there while read/follow replay remains on the
   bounded blocking pool with scoped read connections. Writer saturation
   telemetry remains unimplemented.
-- **GAP-005** — [ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md)
+- **GAP-005** — ADR-0020
   accepts the first bounded read-only slice: explicit registered-workspace
   selection, mount/capability separation, handle-relative file access,
   daemon-only execution, and canonical durable call/result recovery. Canonical
@@ -231,13 +231,13 @@ closing them:
   without a terminal effect becomes `response_ambiguous` and is never retried
   or failed over automatically. The response activity accepts only a completed,
   checkpointed result and never promotes partial output. This slice is governed
-  by [ADR-0014](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0014-redacted-chat-agent-lineage-ledger.md) and
-  [ADR-0015](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0015-agent-result-checkpoint-and-ambiguous-model-recovery.md).
-  [ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0022-versioned-builtin-workflow-evolution.md) preserves that
+  by ADR-0014 and
+  ADR-0015.
+  ADR-0022 preserves that
   version-1 contract for replay and assigns new interactive turns to exact
   version 2 with ADR-0020's bounded read-tool policy; startup fails closed on a
   mismatch in either immutable definition.
-  [ADR-0017](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0017-sqlite-model-registry-and-discovery-readiness.md)
+  ADR-0017
   additionally closes the design decision for trusted route qualification:
   SQLite owns Centurion-seeded capability metadata and qualified generations,
   discovery is inventory evidence only, exact `openai/gpt-5.4-mini` is the
@@ -260,7 +260,7 @@ closing them:
   proof has passed, closing GAP-009. The still-declared generalized-turn
   list/watch work remains a follow-on, as do broader artifact and authenticated
   gRPC surfaces outside the accepted closure contract.
-  [ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) now accepts
+  ADR-0020 now accepts
   the design for one sequential read-only tool: durable admission before
   dispatch, generation-fenced single-assignment terminal results, exact
   committed-result reuse, and fail-closed post-dispatch ambiguity. Canonical
@@ -284,7 +284,7 @@ closing them:
   executable chat-runtime probes. The aggregate release proof has passed, so
   GAP-009 is closed.
   Their architecture is now fixed by
-  [ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
+  ADR-0031:
   append-only provider-neutral checkpoints, complete pre-dispatch adapter
   snapshots, repeated bounded tool batches, safe `Auto` handoff, one frozen
   global budget, fail-closed ambiguity, and explicit legacy replay. The
@@ -297,8 +297,8 @@ closing them:
   the follow-on `ListAgentTurns`, `WatchAgentTurn`, broader protocol-client, or
   transport-capability-advertisement surfaces. Aggregate release readiness has
   passed and closes GAP-009 without claiming those surfaces.
-- **GAP-010** — [ADR-0013](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0013-authority-preserving-console-context-snapshots.md)
-  and [ADR-0021](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0021-console-bound-workflow-agent-context.md), with
+- **GAP-010** — ADR-0013
+  and ADR-0021, with
   migrations 0006 and 0014, implement an authority-preserving console-context slice:
   each `agent.run` freezes compiler/tokenizer versions and entry, byte, and token
   limits; records ordered authoritative console-entry identities and content
@@ -357,7 +357,7 @@ in `centurion.config`/`compose.yaml`, with a policy assertion that the
 database is never bind-mounted. The M4 slice now reads `~/.centurion/config`
 and writes/reads `~/.centurion/token` at runtime (including read-path
 permission repair and 64-hex format validation), and
-[ADR-0004](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0004-container-namespace-bind.md) resolves the
+ADR-0004 resolves the
 container-namespace-bind question the dev-stack slice raised. The workspace
 tool surface adds the gap's first reload-classified settings: every
 `workspace.tools.*` key resolves through the same tiers, validates against the
@@ -472,7 +472,7 @@ There is no cross-database atomicity claim. The adapter is a saga and exposes
 
 ### GAP-004 — Runtime topology
 
-[ADR-0002](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0002-libuv-libcurl-runtime-topology.md) selects libuv as the
+ADR-0002 selects libuv as the
 cross-platform event backend, a single loop-owned I/O thread, libcurl's
 multi-socket API for bounded HTTP streams, a separate serialized SQLite writer,
 and a separate bounded blocking/CPU pool. The decision portion of this gap is
@@ -532,7 +532,7 @@ allowlist, secret references, network policy, CPU/memory/output/time limits, and
 process-tree cancellation behavior. Canonical path validation must account for
 symlinks and paths created after validation.
 
-[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) accepts the
+ADR-0020 accepts the
 first narrower slice: an explicitly selected registered workspace exposes only
 `filesystem.workspace.read`, and file containment is enforced by
 handle-relative opens. It does not close the general isolation contract below.
@@ -587,7 +587,7 @@ A remote run selects a server-side workspace ID, not a client-local path. The
 workspace registry owns repository origin, canonical path, allowed principals,
 credential references, checkout policy, and artifact-transfer policy.
 
-[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) accepts the
+ADR-0020 accepts the
 local registered-root, owner-grant, selected-revision, and installed mapping
 slice. Remote principal, credential, checkout, and artifact policy remain open.
 
@@ -607,7 +607,7 @@ Partial structured output is discarded unless the response schema explicitly
 supports resumable fragments. Capability-registry and prompt-adapter versions
 are snapshotted per attempt.
 
-[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) accepts the
+ADR-0020 accepts the
 first sequential tool-call/result and restart-recovery slice. Canonical logical
 call admission, attempt dispatch, generation fencing, terminal commitment, and
 retention persistence are implemented. The synchronous daemon-owned filesystem
@@ -615,7 +615,7 @@ primitive and its bounded cancellation-aware blocking runtime are also
 implemented. Durable dispatch/recovery wiring and exact-result model
 continuation now have a reopened-SQLite crash matrix covering each transaction
 boundary. The broader fallback/checkpoint architecture is now fixed by
-[ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
+ADR-0031:
 one logical session owns gap-free generalized turns, append-only accepted
 checkpoints, complete attempt-adapter snapshots, repeated terminal tool batches,
 safe compatible `Auto` handoffs, and one frozen global budget. Dispatch without
@@ -646,7 +646,7 @@ follow-on. The aggregate release evidence has passed, so GAP-009 is closed
 without claiming that follow-on.
 
 Trusted capability provenance follows
-[ADR-0017](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0017-sqlite-model-registry-and-discovery-readiness.md).
+ADR-0017.
 Centurion seeds versioned exact provider/model entries in SQLite and intersects
 them with one successful CLIProxyAPI discovery snapshot; proxy metadata and
 unknown models cannot confer capability. Qualification and active-generation
@@ -656,8 +656,8 @@ qualification hash. A failed refresh keeps prior success for audit but makes new
 chat admission unavailable until a later complete success. Capability support
 is distinct from the turn's separately frozen tool authorization.
 
-[ADR-0025](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0025-exact-multi-provider-model-trust.md) and
-[ADR-0026](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0026-durable-console-model-selection-and-frozen-routing.md)
+ADR-0025 and
+ADR-0026
 define the implemented interactive expansion. An exact reviewed 34-identity
 manifest exposes five fixture-proven chat identities across OpenAI, Anthropic,
 and Antigravity. Per-console Auto or exact pins are durable; admission freezes
@@ -715,7 +715,7 @@ size limits, artifact streaming, authentication metadata, watch keepalives, and
 resumable backpressure errors. Direct embedded calls use the same asynchronous
 service contract with an optional synchronous CLI convenience wrapper.
 
-[ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+ADR-0032
 now fixes the complete design: one daemon application authority and canonical
 per-operation semantics; bounded subscribe-before-replay streams; authorized,
 generation-fenced artifact upload/download; owner-only local Unix gRPC;
@@ -823,7 +823,7 @@ drain, schema and protocol compatibility checks, backup-before-upgrade, rollback
 limits, certificate rotation, and operator recovery runbooks.
 
 The first packaging slice has landed as the containerized development stack
-([ADR-0003](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0003-containerized-dev-stack-topology.md), accepted): a Linux
+(ADR-0003, accepted): a Linux
 container build of `centuriond` joins `compose.yaml`, the database lives in a
 daemon-owned named volume with a policy assertion that it is never bind-mounted,
 `~/.centurion/` is the host configuration/credential directory bind-mounted
@@ -834,7 +834,7 @@ shared between the daemon and CLI. M4 is complete: the host CLI reaches the
 daemon over the authenticated loopback TCP transport, while the daemon reads
 `~/.centurion/config` and creates or reads the owner-only
 `~/.centurion/token`. Accepted
-[ADR-0006](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0006-container-runtime-identity.md) additionally maps the Linux
+ADR-0006 additionally maps the Linux
 host identity, uses an unprivileged macOS fallback, and keeps the steady-state
 daemon non-root after narrowly bounded volume initialization.
 

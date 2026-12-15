@@ -1,6 +1,6 @@
 # The Impulsor dependency
 
-[ADR-0073](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0073-bounded-impulsor-session-calls.md) pins Impulsor as a
+ADR-0073 pins Impulsor as a
 first-party source submodule at `extern/impulsor`.
 
 **Pinned:** `bb13e5f723132b8803b4045342c8d4763048bcbc`, the Impulsor commit
@@ -33,7 +33,7 @@ plugin's `share/centurion/`.
 
 `session_process::request` has an opt-in `stdout_sink_` for a caller that
 classifies its own stdout, which the agent runner
-([ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md), proposed) uses: it receives the
+(ADR-0085, proposed) uses: it receives the
 complete captured bytes once and `run` reports only the lifecycle. The Colours
 path leaves it empty, so its receipts still carry no output.
 
@@ -58,5 +58,4 @@ Both runs execute a fixed local command that exits 1 on its first attempt and
 0 on its second. The full-capture run retains both receipts and casts. The
 metadata run omits recorded output. Each directory contains `centurion.db`.
 Serve that database and point Explorer's `EXPLORER_RECORDINGS_DIR` at its
-directory to inspect the attempts. The automated browser check is documented
-in [Explorer](https://github.com/locusipse/centurion-explorer/blob/main/docs/guides/session-recordings.md).
+directory to inspect the attempts. 

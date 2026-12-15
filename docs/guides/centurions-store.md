@@ -43,11 +43,8 @@ root run's owner, and takes the root run's identifier. A run made before the
 store kept model calls has none, and the command says so; it never reads them
 back from the run's history. A reader that finds no store, or one from before
 the table, exits 0 with that message. A replayed turn
-([ADR-0124](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0124-the-replay-backend.md)) writes the same
+(ADR-0124) writes the same
 row with implementation `replay`: the recorded usage and cost are kept, and the sums
 count it under `replayed_calls` only.
-The
-[spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#centurions-store) has the contract, and
-[ADR-0093](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0093-centurions-store-and-the-plan-table.md) and
-[ADR-0094](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0094-gates-answers-and-steering-in-the-store.md) (both
-proposed) the decisions.
+The contract is in the maintainers' design documents, and the decisions are
+ADR-0093 and ADR-0094 (both proposed).

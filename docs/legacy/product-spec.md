@@ -19,9 +19,9 @@ context/capsules, `ListAgentTurns`, `WatchAgentTurn`, gRPC clients beyond the
 run slice, transport-capability advertisement, and the complete workflow-command
 surface remain roadmap work.
 
-[ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+ADR-0031
 and
-[ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+ADR-0032
 now accept the closing product boundaries for generalized agent work and the
 complete service plane. A generalized logical turn is daemon-owned, may span
 repeated bounded model/tool continuations, resumes only from provider-neutral
@@ -65,7 +65,7 @@ final GAP-009/GAP-013 closure gate; that matrix has passed, so both gaps are
 closed. Those broader follow-ons remain roadmap work and are not implied by the
 closure.
 
-[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) now accepts
+ADR-0020 now accepts
 the product boundary for the first workspace-backed tool, and the additive
 `centurion.v1` workspace registration/selection messages are defined. The
 canonical schema/store, authorized daemon registry and explicit-selection
@@ -99,7 +99,7 @@ Startup configuration parsing for the workspace tool surface has landed; any
 stronger launcher provenance remains unimplemented, and health does not
 advertise the read-tool capability.
 
-[ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0022-versioned-builtin-workflow-evolution.md) preserves the
+ADR-0022 preserves the
 shipped zero-tool `interactive.chat.turn` version 1 as an exact replay contract
 and assigns the read-tool policy to version 2 under a distinct stable definition
 ID. Startup verifies both definitions, existing runs retain their recorded
@@ -315,7 +315,7 @@ executed in the daemon. Interactive chat and workflow-started activities share
 that same frozen definition, grant, ledger, executor, and recovery contract.
 The CLI/TUI remains a protocol client: it selects and renders state but never
 opens a workspace file or executes a workflow tool. See
-[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md).
+ADR-0020.
 
 ### Observability
 

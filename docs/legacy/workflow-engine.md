@@ -35,10 +35,10 @@ It explicitly does **not** own, and only references at the seam:
   [tech-spec.md](tech-spec.md) §Engine facade.
 
 Related sources of truth: SQLite entities in
-[data-model.md](data-model.md); decisions in [adr/](https://github.com/locusipse/products/tree/main/centurion/adrs) (notably
-[ADR-0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0018-durable-run-control-and-safe-quiescence.md),
-[ADR-0019](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0019-durable-workflow-interactions.md),
-[ADR-0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0022-versioned-builtin-workflow-evolution.md)); delivery
+[data-model.md](data-model.md); decisions in the ADRs the maintainers keep privately (notably
+ADR-0018,
+ADR-0019,
+ADR-0022); delivery
 sequence in [roadmap.md](roadmap.md); the accepted gap worklist in
 [gap-analysis.md](gap-analysis.md).
 
@@ -406,7 +406,7 @@ manual). Recovery decisions and outcomes are appended to history.
 
 Pause and cancel are durable intents, not in-memory flags. Post-commit
 notifier wakes are hints; the authoritative control state is always
-reconstructed from SQLite. See [ADR-0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0018-durable-run-control-and-safe-quiescence.md).
+reconstructed from SQLite. See ADR-0018.
 
 - **Pause** first commits durable intent and stops new evaluator, activity,
   timer, interaction, and child admission. `paused` is written only after the
@@ -469,13 +469,13 @@ The rules that must hold for the engine to be correct:
   runtime, model router, console/service layer.
 - [data-model.md](data-model.md) — the `workflow_definition`, `workflow_run`,
   `workflow_event`, `activity`, and `interaction` tables and their transitions.
-- [adr/0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0018-durable-run-control-and-safe-quiescence.md) — run control
+- adr/0018 (ADR-0018) — run control
   and safe quiescence.
-- [adr/0019](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0019-durable-workflow-interactions.md) — durable interactions
+- adr/0019 (ADR-0019) — durable interactions
   (`lua-5.5-v2`).
-- [adr/0054](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0054-journaled-lua-liveness-holds.md) — journaled liveness holds
+- adr/0054 (ADR-0054) — journaled liveness holds
   (`lua-5.5-v4`).
-- [adr/0022](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0022-versioned-builtin-workflow-evolution.md) — versioned
+- adr/0022 (ADR-0022) — versioned
   builtin workflow evolution.
 - [roadmap.md](roadmap.md) — delivery sequence and milestone status.
 - [gap-analysis.md](gap-analysis.md) — accepted gap worklist.
