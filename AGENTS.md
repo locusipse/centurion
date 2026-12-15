@@ -131,7 +131,11 @@ Register every new README or spec in this table or from a linked document.
   version 2 Codex call, `codex exec --json` (`agent.run/codex-exec@1`,
   ADR-0106 section 5), whose fake is `testdata/fake-codex`; `agent_capability`
   checks a Codex call against the grant's `max_run_tokens` from the store
-  before it launches. `turn_contract` and `turn_capability` are `turn.call`
+  before it launches. `model_call_record` builds the `model_calls` row of a
+  finished call, from a turn's result or an agent call's receipt, and writes it
+  (a failed write is logged and never fails the call); `agent_capability` and
+  `turn_capability` call it when a call ends, each attempt writing its own row
+  (ADR-0126). `turn_contract` and `turn_capability` are `turn.call`
   behind `centurion.turn@1` ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md)): one turn with no vendor tool, run by
   `agent_run::run_turn` in an empty directory under `centurion.supervisor`,
   not a terminal, with the transcript on stdin and stderr kept as evidence,

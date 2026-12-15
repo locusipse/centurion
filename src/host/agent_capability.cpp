@@ -11,6 +11,7 @@ import centurion.engine.log;
 import centurion.engine.store;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.model_call_record;
 import centurion.host.store_capability;
 import centurion.store;
 
@@ -29,6 +30,11 @@ constexpr auto                pool_capacity = std::size_t{16};
 
 auto digest(std::string_view text) -> std::string {
   return engine::crypto::sha256_hex(text);
+}
+
+auto elapsed_ms(std::chrono::steady_clock::time_point since) -> std::uint64_t {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since).count());
 }
 
 auto refuse(std::string code, std::string message) -> cap::call_outcome {
@@ -130,12 +136,13 @@ public:
       }
     }
 
-    auto where = agent_run::scope{.root_run_id_ = context.root_run_id_,
-                                  .run_id_      = context.run_id_,
-                                  .activity_id_ = context.activity_id_,
-                                  .origin_      = "file",
-                                  .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
-                                  .stop_        = context.cancellation_};
+    auto       where = agent_run::scope{.root_run_id_ = context.root_run_id_,
+                                        .run_id_      = context.run_id_,
+                                        .activity_id_ = context.activity_id_,
+                                        .origin_      = "file",
+                                        .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
+                                        .stop_        = context.cancellation_};
+    auto const began = std::chrono::steady_clock::now();
     co_await async::resume_on(pool());
     auto ran = agent_run::run(where, *call_input, *granted, _settings);
     if (ledger) {
@@ -153,7 +160,9 @@ public:
     }
     ran->contract_ = call_input->contract_;
     ran->vendor_   = call_input->vendor_;
-    auto text      = policy::to_json(std::move(*ran));
+    // The finished call's metrics row (ADR-0126): one per attempt, whatever the outcome.
+    model_call_record::record(_store, model_call_record::of_agent(context, *call_input, *ran, elapsed_ms(began)));
+    auto text = policy::to_json(std::move(*ran));
     if (!text) {
       co_return refuse("agent_result_refused", std::move(text.error()));
     }

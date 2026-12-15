@@ -47,7 +47,7 @@ and Centurion builds on them after its pin moves.
 | h | Replay and recordings | `src/`, the library folder | Not decided: ADR-0060 §3–4 are withdrawn, and ADR-0071 lists replay as open |
 | i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json`; then `claude_call_eval.lua` and its recordings | `src/`, the library folder | ADR-0061 |
 | j | `codex_call.lua` and `codex_call_eval.lua` | the library folder | ADR-0059, ADR-0061 |
-| k | `centurion run metrics <run>` | `src/cmds/centurion/` | ADR-0059 §4 |
+| k | `centurion run metrics <run>`, over a `model_calls` row per finished turn and agent call (built in change P-165) | `src/cmds/centurion/`, `src/store/` | [ADR-0126](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0126-model-call-metrics-in-the-store.md) |
 | l | The example loop: Claude summarises a diff, Codex lists what the summary missed, Claude revises once; with its eval, case diffs and recordings | the library folder | ADR-0061 |
 
 The agent activity (`centurion.agent@1`, headless Claude Code on any prompt in

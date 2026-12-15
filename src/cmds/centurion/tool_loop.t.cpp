@@ -19,6 +19,7 @@ import centurion.engine.runtime;
 import centurion.host;
 import centurion.host.agent_run;
 import centurion.host.anthropic_turn;
+import centurion.store;
 
 namespace {
 
@@ -98,9 +99,10 @@ public:
     REQUIRE(centurion::host::add_read_file_activity(*_registry).has_value());
     auto settings            = centurion::host::agent_run::options{};
     settings.claude_         = CENTURION_FAKE_CLAUDE;
+    settings.codex_          = CENTURION_FAKE_CODEX;
     settings.worktrees_root_ = _root / "state/worktrees";
     settings.evidence_root_  = _root / "state/evidence";
-    settings.environment_    = {{"FAKE_CLAUDE_LOG", log().string()}};
+    settings.environment_    = {{"FAKE_CLAUDE_LOG", log().string()}, {"FAKE_CODEX_LOG", (_root / "codex.log").string()}};
     _options                 = centurion::host::runtime_options(_root / "centurion.db", _registry, settings);
     install();
   }
@@ -113,6 +115,14 @@ public:
 
   [[nodiscard]] auto repository() const -> fs::path {
     return _root / "repo";
+  }
+  [[nodiscard]] auto database() const -> fs::path {
+    return _root / "centurion.db";
+  }
+  /// A directory holding a Codex login, for `CODEX_HOME`.
+  [[nodiscard]] auto codex_home() const -> fs::path {
+    write(_root / "codex-home" / "auth.json", R"({"tokens":"x"})");
+    return _root / "codex-home";
   }
   [[nodiscard]] auto log() const -> fs::path {
     return _root / "fake.log";
@@ -161,6 +171,33 @@ return workflow.complete(json.encode(result))
     auto const installed = cli({"bundle", "install", bundle.string()});
     INFO(installed.out_ << installed.err_);
     REQUIRE(installed.code_ == 0);
+
+    // Two Codex turns in one run: an answer, then one in which Codex ran a command of its own.
+    auto const codex = _root / "codex-bundle";
+    write(codex / "bundle.json",
+          R"({"schema_version":1,"name":"codex-turns","version":1,"entry":"main.lua","lua_version":"5.5",)"
+          R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":false,"required":{}},)"
+          R"("authorized_principals":["local"],"grants":[{"capability":"turn.call","limits":{"vendors":["codex"],)"
+          R"("models":{"codex":["gpt-6.2-astra"]},"efforts":{"codex":["low"]},"max_deadline_ms":120000}}]})");
+    write(codex / "main.lua", R"lua(
+local wf = require("centurion.workflow")
+local outcomes = {}
+for index, scenario in ipairs({ "turn-answer", "turn-shell" }) do
+  local reply = wf.model({
+    vendor = "codex", model = "gpt-6.2-astra", effort = "low", deadline_ms = 60000,
+    messages = { { role = "user", content = { { type = "text", text = "Colour? @turn:" .. scenario } } } },
+    response_schema = {
+      type = "object", required = json.array({ "colour" }), additionalProperties = false,
+      properties = { colour = { type = "string" } },
+    },
+  })
+  outcomes[index] = reply.outcome
+end
+return workflow.complete(json.encode(outcomes))
+)lua");
+    auto const codex_installed = cli({"bundle", "install", codex.string()});
+    INFO(codex_installed.out_ << codex_installed.err_);
+    REQUIRE(codex_installed.code_ == 0);
   }
 
   /// Installs the authoring plugin's read-and-answer example with its repository placeholder replaced, as its reader would.
@@ -352,6 +389,10 @@ return workflow.complete(json.encode(result))
     fs::remove_all(_root, error);
   }
 
+  [[nodiscard]] auto database() const -> fs::path {
+    return _root / "centurion.db";
+  }
+
   [[nodiscard]] auto cli(std::vector<std::string> words) const -> outcome {
     words.insert(words.begin(), {"centurion", "--database", (_root / "centurion.db").string()});
     auto pointers = std::vector<char const*>{};
@@ -366,6 +407,93 @@ return workflow.complete(json.encode(result))
     return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
   }
 };
+
+/// Sets an environment variable for one scope and restores what was there.
+class scoped_environment {
+  std::string                _name;
+  std::optional<std::string> _previous;
+
+public:
+  scoped_environment(std::string name, std::string const& value) : _name(std::move(name)) {
+    if (auto const* current = std::getenv(_name.c_str())) {
+      _previous = current;
+    }
+    ::setenv(_name.c_str(), value.c_str(), 1);
+  }
+  scoped_environment(scoped_environment const&)                    = delete;
+  auto operator=(scoped_environment const&) -> scoped_environment& = delete;
+  ~scoped_environment() {
+    if (_previous) {
+      ::setenv(_name.c_str(), _previous->c_str(), 1);
+    } else {
+      ::unsetenv(_name.c_str());
+    }
+  }
+};
+
+/// The `model_calls` rows Centurion's store holds for a root run, read as a reader would.
+auto stored_calls(fs::path const& database, std::string_view root) -> std::vector<centurion::store::model_call_row> {
+  auto opened = centurion::store::open_reader(centurion::store::environment_location(database).value(),
+                                              centurion::store::identity_of(database));
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->has_value());
+  auto rows = centurion::store::model_calls((*opened)->connection_, root);
+  REQUIRE(rows.has_value());
+  return std::move(*rows);
+}
+
+/// Each `model_calls` entry of a run's result, read from the result's JSON.
+struct recorded_call {
+  std::string                  vendor_;
+  std::string                  model_;
+  std::optional<double>        cost_;
+  std::optional<std::uint64_t> input_;
+  std::optional<std::uint64_t> output_;
+  std::uint64_t                latency_{};
+};
+
+auto recorded_calls(json::document const& result) -> std::vector<recorded_call> {
+  auto       out  = std::vector<recorded_call>{};
+  auto const list = result.root().at_pointer("/result/model_calls");
+  REQUIRE(list.has_value());
+  auto const array = list->get_array();
+  REQUIRE(array.has_value());
+  for (auto const entry : *array) {
+    auto one    = recorded_call{};
+    one.vendor_ = std::string{entry.at_key("vendor")->get<std::string_view>().value()};
+    one.model_  = std::string{entry.at_key("model")->get<std::string_view>().value()};
+    if (auto const cost = entry.at_key("cost_usd").and_then([](json::value v) { return v.get<double>(); })) {
+      one.cost_ = *cost;
+    }
+    if (auto const usage = entry.at_key("usage")) {
+      one.input_  = usage->at_key("input_tokens").and_then([](json::value v) { return v.get<std::uint64_t>(); }).value_or(0);
+      one.output_ = usage->at_key("output_tokens").and_then([](json::value v) { return v.get<std::uint64_t>(); }).value_or(0);
+    }
+    one.latency_ = entry.at_key("latency_ms").and_then([](json::value v) { return v.get<std::uint64_t>(); }).value_or(0);
+    out.push_back(std::move(one));
+  }
+  return out;
+}
+
+/// Checks that the store's rows for a run equal the calls the run's result recorded: the same vendors, models, usage, cost and
+/// latency, one row each.
+void check_rows_match(std::vector<centurion::store::model_call_row> rows, std::vector<recorded_call> recorded) {
+  REQUIRE(rows.size() == recorded.size());
+  auto const order = [](auto const& a, auto const& b) { return a.latency_ms_ < b.latency_ms_; };
+  std::ranges::sort(rows, order);
+  std::ranges::sort(recorded, [](auto const& a, auto const& b) { return a.latency_ < b.latency_; });
+  for (auto index = std::size_t{}; index < rows.size(); ++index) {
+    CAPTURE(index);
+    CHECK(rows[index].kind_ == "model");
+    CHECK(rows[index].implementation_ == "real");
+    CHECK(rows[index].vendor_ == recorded[index].vendor_);
+    CHECK(rows[index].model_ == recorded[index].model_);
+    CHECK(rows[index].cost_usd_ == recorded[index].cost_);
+    CHECK(rows[index].input_tokens_ == recorded[index].input_);
+    CHECK(rows[index].output_tokens_ == recorded[index].output_);
+    CHECK(rows[index].latency_ms_ == recorded[index].latency_);
+  }
+}
 
 } // namespace
 
@@ -414,6 +542,22 @@ TEST_CASE("the tool loop runs on the anthropic vendor against a fake API, thinki
   auto const first = parse(bodies[0]);
   CHECK(text_at(first, "/system") == text_at(second, "/system"));
   CHECK(text_at(first, "/tools") == text_at(second, "/tools"));
+
+  // Each finished turn is one row of the store (ADR-0126), equal to the result's own `model_calls` entry, and priced.
+  auto const root = text_at(result, "/id");
+  auto const rows = stored_calls(space.database(), root);
+  check_rows_match(rows, recorded_calls(result));
+  REQUIRE(rows.size() == 2);
+  CHECK(rows[0].billing_ == "api_list_price");
+  CHECK(rows[0].cost_usd_.has_value());
+  CHECK(rows[0].outcome_ == "completed");
+  auto const metrics = parse(space.cli({"--json", "run", "metrics", root}).out_);
+  CHECK(text_at(metrics, "/models/0/vendor") == "anthropic");
+  CHECK(text_at(metrics, "/models/0/model") == "claude-opus-5-5");
+  CHECK(text_at(metrics, "/models/0/calls") == "2");
+  CHECK(text_at(metrics, "/models/0/tokens/input") == "100");
+  CHECK(text_at(metrics, "/models/0/tokens/output") == "38");
+  CHECK(text_at(metrics, "/models/0/unpriced_calls") == "0");
 }
 
 TEST_CASE("the tool loop reads files as activities until the model answers", "[tool_loop]") {
@@ -441,6 +585,19 @@ TEST_CASE("the tool loop reads files as activities until the model answers", "[t
   CHECK(text_at(result, "/result/messages/4/content/1/content/0/value/content") == "int main(void) { return 0; }\n");
   // The fake ran once per turn: replaying the workflow after each activity read the turns from history.
   CHECK(space.vendor_calls() == 3);
+  // Each turn is one row of the store (ADR-0126), equal to the result's own `model_calls` entry, and `run metrics` sums them.
+  auto const root = text_at(result, "/id");
+  check_rows_match(stored_calls(space.database(), root), recorded_calls(result));
+  auto const metrics = space.cli({"--json", "run", "metrics", root});
+  REQUIRE(metrics.code_ == 0);
+  auto const summed = parse(metrics.out_);
+  CHECK(text_at(summed, "/total/calls") == "3");
+  CHECK(text_at(summed, "/models/0/vendor") == "claude");
+  CHECK(text_at(summed, "/models/0/outcomes") == R"({"completed":3})");
+  // The root's owner only: another principal does not see the run.
+  auto const other = space.cli({"--principal", "mallory", "run", "metrics", root});
+  CHECK(other.code_ == 1);
+  CHECK(other.out_.empty());
   // The history holds the three turns and the three reads as activities, under their keys.
   auto const run     = text_at(result, "/id");
   auto const history = space.cli({"--json", "run", "history", run});
@@ -496,5 +653,35 @@ TEST_CASE("the read-and-answer example installs and answers through the fake cla
   CHECK(text_at(result, "/result/turns") == "3");
   CHECK(text_at(result, "/result/reads") == "3");
   CHECK(space.vendor_calls() == 3);
+#endif
+}
+
+TEST_CASE("a Codex turn, and one that ran a command of its own, each write one row", "[tool_loop][model_calls]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = loop_space{};
+  auto const home  = scoped_environment{"CODEX_HOME", space.codex_home().string()};
+  auto const ran   = space.cli(
+      {"--json", "run", "start", "codex-turns", "--input", "{}", "--wait", "--timeout", "60", "--local", "--key", "codex"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto const result = parse(ran.out_);
+  CHECK(text_at(result, "/status") == "completed");
+  CHECK(text_at(result, "/result") == R"(["completed","vendor_action_used"])");
+  auto const rows = stored_calls(space.database(), text_at(result, "/id"));
+  REQUIRE(rows.size() == 2);
+  for (auto const& row : rows) {
+    CHECK(row.kind_ == "model");
+    CHECK(row.vendor_ == "codex");
+    CHECK(row.billing_ == "tokens_only");
+    CHECK_FALSE(row.cost_usd_.has_value());
+    CHECK(row.input_tokens_ == 300);
+  }
+  // Each outcome is the turn's own, the failed one included: its call reached the vendor.
+  CHECK(std::ranges::count(rows, "completed", &centurion::store::model_call_row::outcome_) == 1);
+  CHECK(std::ranges::count(rows, "vendor_action_used", &centurion::store::model_call_row::outcome_) == 1);
+  auto const metrics = parse(space.cli({"--json", "run", "metrics", text_at(result, "/id")}).out_);
+  CHECK(text_at(metrics, "/models/0/calls") == "2");
+  CHECK(text_at(metrics, "/models/0/unpriced_calls") == "2");
+  CHECK(text_at(metrics, "/models/0/cost_usd") == "0");
 #endif
 }
