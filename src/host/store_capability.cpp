@@ -23,11 +23,11 @@ constexpr auto pool_workers  = std::size_t{2};
 constexpr auto pool_capacity = std::size_t{16};
 
 constexpr auto input_schema = std::string_view{
-    R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
+    R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision","eval_case","eval_summary"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","required":["record","run_id","key","sha256","created"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision"]},"run_id":{"type":"string"},"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"created":{"type":"boolean"}}})"};
+    R"({"type":"object","required":["record","run_id","key","sha256","created"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision","eval_case","eval_summary"]},"run_id":{"type":"string"},"key":{"type":"string"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"created":{"type":"boolean"}}})"};
 constexpr auto limits_schema = std::string_view{
-    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision"]}}}})"};
+    R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision","eval_case","eval_summary"]}}}})"};
 
 // The failures a call returns. `invalid_input` and the others are the codes a workflow sees.
 auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
@@ -563,9 +563,215 @@ auto parse_decision(json::value const& element) -> std::expected<store::decision
   return value;
 }
 
+// The value of an eval case: {name, verdict, scores: [{name, kind, passed | score, threshold?, met, note?}], note?}. Closed keys
+// and types are checked here; the bounds and the rules between the fields are the store's.
+auto eval_keys_within(json::value const& element, std::initializer_list<std::string_view> keys, std::string_view where)
+    -> std::expected<void, std::string> {
+  auto const object = element.get_object();
+  if (!object) {
+    return std::unexpected(std::format("{} is not an object", where));
+  }
+  for (auto const member : *object) {
+    if (!std::ranges::contains(keys, member.key_)) {
+      return std::unexpected(std::format("{} has an unknown key", where));
+    }
+  }
+  return {};
+}
+
+auto eval_optional_text(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::optional<std::string>, std::string> {
+  auto const member = element.at_key(key);
+  if (!member) {
+    return std::optional<std::string>{};
+  }
+  auto text = member->get<std::string>();
+  if (!text) {
+    return std::unexpected(std::format("{} {} must be a string", where, key));
+  }
+  return std::optional<std::string>{std::move(*text)};
+}
+
+auto optional_number_at(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::optional<double>, std::string> {
+  auto const member = element.at_key(key);
+  if (!member) {
+    return std::optional<double>{};
+  }
+  auto number = member->get<double>();
+  if (!number) {
+    return std::unexpected(std::format("{} {} must be a number", where, key));
+  }
+  return std::optional<double>{*number};
+}
+
+auto count_at(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::int64_t, std::string> {
+  auto number = element.at_key(key).and_then([](json::value const& v) { return v.get<std::int64_t>(); });
+  if (!number) {
+    return std::unexpected(std::format("{} {} must be a whole number", where, key));
+  }
+  return *number;
+}
+
+auto parse_eval_score(json::value const& element, std::string_view where) -> std::expected<store::eval_score, std::string> {
+  if (auto closed = eval_keys_within(element, {"name", "kind", "passed", "score", "threshold", "met", "note"}, where); !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto name      = text_at(element, "name", where);
+  auto kind      = text_at(element, "kind", where);
+  auto met       = element.at_key("met").and_then([](json::value const& v) { return v.get<bool>(); });
+  auto passed    = element.at_key("passed");
+  auto score     = optional_number_at(element, "score", where);
+  auto threshold = optional_number_at(element, "threshold", where);
+  auto note      = eval_optional_text(element, "note", where);
+  if (!name) {
+    return std::unexpected(std::move(name.error()));
+  }
+  if (!kind) {
+    return std::unexpected(std::move(kind.error()));
+  }
+  if (!met) {
+    return std::unexpected(std::format("{} met must be a boolean", where));
+  }
+  for (auto const* problem : {&score, &threshold}) {
+    if (!*problem) {
+      return std::unexpected(problem->error());
+    }
+  }
+  if (!note) {
+    return std::unexpected(std::move(note.error()));
+  }
+  auto value = store::eval_score{.name_ = std::move(*name), .kind_ = std::move(*kind), .met_ = *met};
+  if (passed) {
+    auto flag = passed->get<bool>();
+    if (!flag) {
+      return std::unexpected(std::format("{} passed must be a boolean", where));
+    }
+    value.passed_ = *flag;
+  }
+  value.score_     = *score;
+  value.threshold_ = *threshold;
+  value.note_      = std::move(*note);
+  return value;
+}
+
+auto parse_eval_case(json::value const& element) -> std::expected<store::eval_case, std::string> {
+  if (auto closed = eval_keys_within(element, {"name", "verdict", "scores", "note"}, "value"); !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto       name    = text_at(element, "name", "value");
+  auto       verdict = text_at(element, "verdict", "value");
+  auto       note    = eval_optional_text(element, "note", "value");
+  auto const scores  = element.at_key("scores").and_then([](json::value const& v) { return v.get_array(); });
+  if (!name) {
+    return std::unexpected(std::move(name.error()));
+  }
+  if (!verdict) {
+    return std::unexpected(std::move(verdict.error()));
+  }
+  if (!note) {
+    return std::unexpected(std::move(note.error()));
+  }
+  if (!scores) {
+    return std::unexpected("value scores must be a list");
+  }
+  if (scores->size() > store::max_eval_scores) {
+    return std::unexpected(std::format("value scores must be at most {} scores", store::max_eval_scores));
+  }
+  auto value =
+      store::eval_case{.name_ = std::move(*name), .verdict_ = std::move(*verdict), .scores_ = {}, .note_ = std::move(*note)};
+  auto position = std::size_t{0};
+  for (auto const item : *scores) {
+    auto score = parse_eval_score(item, std::format("scores[{}]", ++position));
+    if (!score) {
+      return std::unexpected(std::move(score.error()));
+    }
+    value.scores_.push_back(std::move(*score));
+  }
+  return value;
+}
+
+// The value of an eval summary: {mode, models: {vendor: model}, spent_usd, ceiling_usd?, cases, passed, failed, errors, skipped,
+// eval_sha256, case_files: {file: sha256}, recordings_sha256?}.
+auto string_members_at(json::value const& element, std::string_view key, std::string_view where)
+    -> std::expected<std::map<std::string, std::string, std::less<>>, std::string> {
+  auto const object = element.at_key(key).and_then([](json::value const& v) { return v.get_object(); });
+  if (!object) {
+    return std::unexpected(std::format("{} {} must be an object", where, key));
+  }
+  auto map = std::map<std::string, std::string, std::less<>>{};
+  for (auto const member : *object) {
+    auto text = member.value_.get<std::string>();
+    if (!text) {
+      return std::unexpected(std::format("{} {} must hold only strings", where, key));
+    }
+    map.emplace(std::string{member.key_}, std::move(*text));
+  }
+  return map;
+}
+
+auto parse_eval_summary(json::value const& element) -> std::expected<store::eval_summary, std::string> {
+  if (auto closed = eval_keys_within(element,
+                                     {"mode", "models", "spent_usd", "ceiling_usd", "cases", "passed", "failed", "errors",
+                                      "skipped", "eval_sha256", "case_files", "recordings_sha256"},
+                                     "value");
+      !closed) {
+    return std::unexpected(std::move(closed.error()));
+  }
+  auto mode      = text_at(element, "mode", "value");
+  auto models    = string_members_at(element, "models", "value");
+  auto spent     = element.at_key("spent_usd").and_then([](json::value const& v) { return v.get<double>(); });
+  auto ceiling   = optional_number_at(element, "ceiling_usd", "value");
+  auto sha       = text_at(element, "eval_sha256", "value");
+  auto files     = string_members_at(element, "case_files", "value");
+  auto recording = eval_optional_text(element, "recordings_sha256", "value");
+  auto counts    = std::array<std::expected<std::int64_t, std::string>, 5>{
+      count_at(element, "cases", "value"), count_at(element, "passed", "value"), count_at(element, "failed", "value"),
+      count_at(element, "errors", "value"), count_at(element, "skipped", "value")};
+  if (!mode) {
+    return std::unexpected(std::move(mode.error()));
+  }
+  if (!models) {
+    return std::unexpected(std::move(models.error()));
+  }
+  if (!spent) {
+    return std::unexpected("value spent_usd must be a number");
+  }
+  if (!ceiling) {
+    return std::unexpected(std::move(ceiling.error()));
+  }
+  if (!sha) {
+    return std::unexpected(std::move(sha.error()));
+  }
+  if (!files) {
+    return std::unexpected(std::move(files.error()));
+  }
+  if (!recording) {
+    return std::unexpected(std::move(recording.error()));
+  }
+  for (auto const& count : counts) {
+    if (!count) {
+      return std::unexpected(count.error());
+    }
+  }
+  return store::eval_summary{.mode_              = std::move(*mode),
+                             .models_            = std::move(*models),
+                             .spent_usd_         = *spent,
+                             .ceiling_usd_       = *ceiling,
+                             .cases_             = *counts[0],
+                             .passed_            = *counts[1],
+                             .failed_            = *counts[2],
+                             .errors_            = *counts[3],
+                             .skipped_           = *counts[4],
+                             .eval_sha256_       = std::move(*sha),
+                             .case_files_        = std::move(*files),
+                             .recordings_sha256_ = std::move(*recording)};
+}
+
 /// What one call writes: the parsed value of its kind.
 using record_value = std::variant<store::plan, store::gate, store::gate_settlement, store::delivery_request, store::pull_request,
-                                  store::review, store::decision>;
+                                  store::review, store::decision, store::eval_case, store::eval_summary>;
 
 // A plan's key is its revision: digits, no leading zero, at most nine of them.
 auto revision_of(std::string_view key) -> std::optional<std::int64_t> {
@@ -582,6 +788,15 @@ auto revision_of(std::string_view key) -> std::optional<std::int64_t> {
 auto round_of(std::string_view key) -> std::optional<std::int64_t> {
   auto const number = revision_of(key);
   if (!number || *number > store::max_round) {
+    return std::nullopt;
+  }
+  return number;
+}
+
+// An eval case's key is its position: digits, no leading zero, 1 to 64.
+auto position_of(std::string_view key) -> std::optional<std::int64_t> {
+  auto const number = revision_of(key);
+  if (!number || *number > static_cast<std::int64_t>(store::max_eval_cases)) {
     return std::nullopt;
   }
   return number;
@@ -675,8 +890,12 @@ class store_put_capability final : public cap::capability {
             return store::put_pull_request(*opened, run_id, writer_run_id, content);
           } else if constexpr (std::is_same_v<content_type, store::review>) {
             return store::put_review(*opened, run_id, writer_run_id, round_of(key).value_or(0), content);
-          } else {
+          } else if constexpr (std::is_same_v<content_type, store::decision>) {
             return store::put_decision(*opened, run_id, writer_run_id, round_of(key).value_or(0), content);
+          } else if constexpr (std::is_same_v<content_type, store::eval_case>) {
+            return store::put_eval_case(*opened, run_id, writer_run_id, position_of(key).value_or(0), content);
+          } else {
+            return store::put_eval_summary(*opened, run_id, writer_run_id, content);
           }
         },
         value);
@@ -858,6 +1077,34 @@ public:
       content = record_value{std::move(*parsed_decision)};
       break;
     }
+    case record_kind::eval_case: {
+      auto parsed_case = parse_eval_case(*body);
+      if (!parsed_case) {
+        co_return refuse("invalid_input", std::move(parsed_case.error()));
+      }
+      if (auto valid = store::validate(*parsed_case); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      if (!position_of(*key)) {
+        co_return refuse("invalid_input", "key must be the case's position: digits from 1 to 64, no leading zero");
+      }
+      content = record_value{std::move(*parsed_case)};
+      break;
+    }
+    case record_kind::eval_summary: {
+      auto parsed_summary = parse_eval_summary(*body);
+      if (!parsed_summary) {
+        co_return refuse("invalid_input", std::move(parsed_summary.error()));
+      }
+      if (auto valid = store::validate(*parsed_summary); !valid) {
+        co_return refuse("invalid_input", std::string{valid.error().message()});
+      }
+      if (*key != "summary") {
+        co_return refuse("invalid_input", "key must be summary");
+      }
+      content = record_value{std::move(*parsed_summary)};
+      break;
+    }
     default:
       co_return refuse("record_not_writable", "a workflow does not write this kind of record");
     }
@@ -897,6 +1144,12 @@ auto record_name(record_kind kind) -> std::string_view {
     return "steering_note";
   case record_kind::workspace_snapshot:
     return "workspace_snapshot";
+  case record_kind::eval_case:
+    return "eval_case";
+  case record_kind::eval_summary:
+    return "eval_summary";
+  case record_kind::model_calls:
+    return "model_calls";
   }
   return {};
 }
@@ -904,7 +1157,8 @@ auto record_name(record_kind kind) -> std::string_view {
 auto record_kind_named(std::string_view name) -> std::optional<record_kind> {
   for (auto const kind : {record_kind::plan, record_kind::gate, record_kind::gate_settlement, record_kind::delivery_request,
                           record_kind::pull_request, record_kind::review, record_kind::decision, record_kind::gate_answer,
-                          record_kind::steering_note, record_kind::workspace_snapshot}) {
+                          record_kind::steering_note, record_kind::workspace_snapshot, record_kind::eval_case,
+                          record_kind::eval_summary, record_kind::model_calls}) {
     if (record_name(kind) == name) {
       return kind;
     }
@@ -915,11 +1169,11 @@ auto record_kind_named(std::string_view name) -> std::optional<record_kind> {
 auto workflow_writes(record_kind kind) -> bool {
   return kind == record_kind::plan || kind == record_kind::gate || kind == record_kind::gate_settlement ||
          kind == record_kind::delivery_request || kind == record_kind::pull_request || kind == record_kind::review ||
-         kind == record_kind::decision;
+         kind == record_kind::decision || kind == record_kind::eval_case || kind == record_kind::eval_summary;
 }
 
 auto workflow_reads(record_kind kind) -> bool {
-  return kind == record_kind::gate_answer || kind == record_kind::steering_note;
+  return kind == record_kind::gate_answer || kind == record_kind::steering_note || kind == record_kind::model_calls;
 }
 
 auto input_schema_json() -> std::string_view {

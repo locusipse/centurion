@@ -4922,4 +4922,455 @@ auto ready_for_version(database& source, std::string_view run_id, std::string_vi
       {run_id, conductor_run_id, blob}, "look for a delivered ready verdict", stored_ready_of));
 }
 
+// ---------------------------------------------------------------------------
+// Eval records (ADR-0125 section 6)
+
+namespace {
+
+constexpr auto eval_verdicts =
+    std::array{std::string_view{"pass"}, std::string_view{"fail"}, std::string_view{"error"}, std::string_view{"skipped"}};
+constexpr auto eval_modes = std::array{std::string_view{"replay"}, std::string_view{"live"}};
+
+auto unit_interval(double value) -> bool {
+  return std::isfinite(value) && value >= 0.0 && value <= 1.0;
+}
+
+auto digest_text_problem(std::string_view text) -> bool {
+  return text.size() != 64 || !std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+auto write_eval_scores(json::writer& out, std::vector<eval_score> const& scores) -> void {
+  out.begin_array();
+  for (auto const& score : scores) {
+    out.begin_object().key("name").value(std::string_view{score.name_}).key("kind").value(std::string_view{score.kind_});
+    if (score.passed_) {
+      out.key("passed").value(*score.passed_);
+    }
+    if (score.score_) {
+      out.key("score").value(*score.score_);
+    }
+    if (score.threshold_) {
+      out.key("threshold").value(*score.threshold_);
+    }
+    out.key("met").value(score.met_);
+    if (score.note_) {
+      out.key("note").value(std::string_view{*score.note_});
+    }
+    out.end_object();
+  }
+  out.end_array();
+}
+
+auto eval_scores_text(std::vector<eval_score> const& scores) -> std::string {
+  json::writer out;
+  write_eval_scores(out, scores);
+  return text_of(out);
+}
+
+auto eval_scores_of(std::string_view text) -> std::expected<std::vector<eval_score>, error> {
+  auto const bad      = [] { return std::unexpected(error(error_code::storage, "a stored score list is malformed")); };
+  auto const document = json::document::parse(text);
+  auto const list     = document ? document->root().get_array() : std::unexpected(document.error());
+  if (!list) {
+    return bad();
+  }
+  auto scores = std::vector<eval_score>{};
+  for (auto const item : *list) {
+    auto const name = item.at_key("name").and_then([](json::value const& v) { return v.get<std::string>(); });
+    auto const kind = item.at_key("kind").and_then([](json::value const& v) { return v.get<std::string>(); });
+    auto const met  = item.at_key("met").and_then([](json::value const& v) { return v.get<bool>(); });
+    if (!name || !kind || !met) {
+      return bad();
+    }
+    auto score = eval_score{.name_ = *name, .kind_ = *kind, .met_ = *met};
+    if (auto passed = item.at_key("passed").and_then([](json::value const& v) { return v.get<bool>(); })) {
+      score.passed_ = *passed;
+    }
+    if (auto number = item.at_key("score").and_then([](json::value const& v) { return v.get<double>(); })) {
+      score.score_ = *number;
+    }
+    if (auto number = item.at_key("threshold").and_then([](json::value const& v) { return v.get<double>(); })) {
+      score.threshold_ = *number;
+    }
+    if (auto note = item.at_key("note").and_then([](json::value const& v) { return v.get<std::string>(); })) {
+      score.note_ = *note;
+    }
+    scores.push_back(std::move(score));
+  }
+  return scores;
+}
+
+auto string_map_text(std::map<std::string, std::string, std::less<>> const& map) -> std::string {
+  json::writer out;
+  out.begin_object();
+  for (auto const& [key, value] : map) {
+    out.key(key).value(std::string_view{value});
+  }
+  out.end_object();
+  return text_of(out);
+}
+
+auto string_map_of(std::string_view text) -> std::expected<std::map<std::string, std::string, std::less<>>, error> {
+  auto const document = json::document::parse(text);
+  auto const object   = document ? document->root().get_object() : std::unexpected(document.error());
+  if (!object) {
+    return std::unexpected(error(error_code::storage, "a stored map is malformed"));
+  }
+  auto map = std::map<std::string, std::string, std::less<>>{};
+  for (auto const member : *object) {
+    auto value = member.value_.get<std::string>();
+    if (!value) {
+      return std::unexpected(error(error_code::storage, "a stored map holds a non-string"));
+    }
+    map.emplace(std::string{member.key_}, std::move(*value));
+  }
+  return map;
+}
+
+auto optional_real(std::optional<double> const& value) -> argument {
+  return value ? argument{*value} : argument{std::monostate{}};
+}
+
+constexpr auto eval_case_columns =
+    std::string_view{"run_id, writer_run_id, position, name, verdict, scores_json, note, sha256, recorded_at_ms"};
+
+auto stored_eval_case_of(sqlite3_stmt* row) -> std::expected<stored_eval_case, error> {
+  auto scores = eval_scores_of(column_text(row, 5));
+  if (!scores) {
+    return std::unexpected(std::move(scores.error()));
+  }
+  return stored_eval_case{
+      .run_id_         = column_text(row, 0),
+      .writer_run_id_  = column_text(row, 1),
+      .position_       = sqlite3_column_int64(row, 2),
+      .sha256_         = column_text(row, 7),
+      .recorded_at_ms_ = sqlite3_column_int64(row, 8),
+      .content_        = eval_case{.name_    = column_text(row, 3),
+                                   .verdict_ = column_text(row, 4),
+                                   .scores_  = std::move(*scores),
+                                   .note_    = is_null(row, 6) ? std::nullopt : std::optional<std::string>{column_text(row, 6)}}};
+}
+
+constexpr auto eval_summary_columns = std::string_view{
+    "run_id, writer_run_id, mode, models_json, spent_usd, ceiling_usd, cases, passed, failed, errors, skipped, eval_sha256, "
+    "case_files_json, recordings_sha256, sha256, recorded_at_ms"};
+
+auto stored_eval_summary_of(sqlite3_stmt* row) -> std::expected<stored_eval_summary, error> {
+  auto models = string_map_of(column_text(row, 3));
+  auto files  = string_map_of(column_text(row, 12));
+  if (!models) {
+    return std::unexpected(std::move(models.error()));
+  }
+  if (!files) {
+    return std::unexpected(std::move(files.error()));
+  }
+  return stored_eval_summary{
+      .run_id_         = column_text(row, 0),
+      .writer_run_id_  = column_text(row, 1),
+      .sha256_         = column_text(row, 14),
+      .recorded_at_ms_ = sqlite3_column_int64(row, 15),
+      .content_ =
+          eval_summary{.mode_        = column_text(row, 2),
+                       .models_      = std::move(*models),
+                       .spent_usd_   = sqlite3_column_double(row, 4),
+                       .ceiling_usd_ = is_null(row, 5) ? std::nullopt : std::optional<double>{sqlite3_column_double(row, 5)},
+                       .cases_       = sqlite3_column_int64(row, 6),
+                       .passed_      = sqlite3_column_int64(row, 7),
+                       .failed_      = sqlite3_column_int64(row, 8),
+                       .errors_      = sqlite3_column_int64(row, 9),
+                       .skipped_     = sqlite3_column_int64(row, 10),
+                       .eval_sha256_ = column_text(row, 11),
+                       .case_files_  = std::move(*files),
+                       .recordings_sha256_ = is_null(row, 13) ? std::nullopt : std::optional<std::string>{column_text(row, 13)}}};
+}
+
+} // namespace
+
+auto validate(eval_case const& value) -> std::expected<void, error> {
+  if (auto problem = token_problem(value.name_, 128)) {
+    return invalid(std::format("name {}", *problem));
+  }
+  if (std::ranges::find(eval_verdicts, value.verdict_) == eval_verdicts.end()) {
+    return invalid("verdict must be pass, fail, error or skipped");
+  }
+  if (value.note_) {
+    if (auto problem = text_problem(*value.note_, max_eval_note_bytes, true)) {
+      return invalid(std::format("note {}", *problem));
+    }
+  }
+  if (value.scores_.size() > max_eval_scores) {
+    return invalid(std::format("a case records at most {} scores", max_eval_scores));
+  }
+  auto met = true;
+  for (auto const& [index, score] : std::views::enumerate(value.scores_)) {
+    auto const where = std::format("scores[{}]", index + 1);
+    if (auto problem = token_problem(score.name_, 64)) {
+      return invalid(std::format("{} name {}", where, *problem));
+    }
+    if (score.kind_ == "pass") {
+      if (!score.passed_ || score.score_ || score.threshold_ || score.met_ != *score.passed_) {
+        return invalid(std::format("{} is a pass: it holds passed, and met is passed", where));
+      }
+    } else if (score.kind_ == "score") {
+      if (score.passed_ || !score.score_ || !unit_interval(*score.score_) ||
+          (score.threshold_ && !unit_interval(*score.threshold_)) ||
+          score.met_ != (!score.threshold_ || *score.score_ >= *score.threshold_)) {
+        return invalid(std::format("{} is a score: 0 to 1, and met is the score against its threshold", where));
+      }
+    } else {
+      return invalid(std::format("{} kind must be pass or score", where));
+    }
+    if (score.note_) {
+      if (auto problem = text_problem(*score.note_, max_eval_note_bytes, true)) {
+        return invalid(std::format("{} note {}", where, *problem));
+      }
+    }
+    met = met && score.met_;
+  }
+  // The verdicts a scorer decides are checked here: a pass holds every scorer, a fail leaves one unmet.
+  if (value.verdict_ == "pass" && !met) {
+    return invalid("a case that passes holds every scorer");
+  }
+  if (value.verdict_ == "fail" && met) {
+    return invalid("a case that fails leaves a scorer unmet");
+  }
+  if ((value.verdict_ == "skipped") && !value.scores_.empty()) {
+    return invalid("a skipped case has no scores");
+  }
+  return {};
+}
+
+auto validate(eval_summary const& value) -> std::expected<void, error> {
+  if (std::ranges::find(eval_modes, value.mode_) == eval_modes.end()) {
+    return invalid("mode must be replay or live");
+  }
+  if (value.models_.size() > 3) {
+    return invalid("models names at most three vendors");
+  }
+  for (auto const& [vendor, model] : value.models_) {
+    if (std::ranges::find(turn_vendors, vendor) == turn_vendors.end()) {
+      return invalid("models names a vendor that is not anthropic, claude or codex");
+    }
+    if (auto problem = token_problem(model, 128)) {
+      return invalid(std::format("models {} {}", vendor, *problem));
+    }
+  }
+  if (!std::isfinite(value.spent_usd_) || value.spent_usd_ < 0) {
+    return invalid("spent must be a number of dollars, not negative");
+  }
+  if (value.ceiling_usd_ && (!std::isfinite(*value.ceiling_usd_) || *value.ceiling_usd_ < 0)) {
+    return invalid("ceiling must be a number of dollars, not negative");
+  }
+  auto const counts = std::array{value.cases_, value.passed_, value.failed_, value.errors_, value.skipped_};
+  for (auto const count : counts) {
+    if (count < 0 || count > static_cast<std::int64_t>(max_eval_cases)) {
+      return invalid(std::format("a count must be 0 to {}", max_eval_cases));
+    }
+  }
+  if (value.passed_ + value.failed_ + value.errors_ + value.skipped_ != value.cases_) {
+    return invalid("the counts of each verdict must add up to the cases");
+  }
+  if (digest_text_problem(value.eval_sha256_)) {
+    return invalid("eval_sha256 must be a SHA-256 in lowercase hexadecimal");
+  }
+  if (value.recordings_sha256_ && digest_text_problem(*value.recordings_sha256_)) {
+    return invalid("recordings_sha256 must be a SHA-256 in lowercase hexadecimal");
+  }
+  if (value.case_files_.size() > max_eval_cases) {
+    return invalid(std::format("case_files names at most {} files", max_eval_cases));
+  }
+  for (auto const& [file, sha] : value.case_files_) {
+    if (auto problem = token_problem(file, 256)) {
+      return invalid(std::format("a case file name {}", *problem));
+    }
+    if (digest_text_problem(sha)) {
+      return invalid("a case file's digest must be a SHA-256 in lowercase hexadecimal");
+    }
+  }
+  return {};
+}
+
+auto canonical(eval_case const& value) -> std::string {
+  json::writer out;
+  out.begin_object().key("name").value(std::string_view{value.name_}).key("verdict").value(std::string_view{value.verdict_});
+  out.key("scores");
+  write_eval_scores(out, value.scores_);
+  if (value.note_) {
+    out.key("note").value(std::string_view{*value.note_});
+  }
+  out.end_object();
+  return text_of(out);
+}
+
+auto digest(eval_case const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+auto canonical(eval_summary const& value) -> std::string {
+  json::writer out;
+  out.begin_object().key("mode").value(std::string_view{value.mode_}).key("models").begin_object();
+  for (auto const& [vendor, model] : value.models_) {
+    out.key(vendor).value(std::string_view{model});
+  }
+  out.end_object().key("spent_usd").value(value.spent_usd_);
+  if (value.ceiling_usd_) {
+    out.key("ceiling_usd").value(*value.ceiling_usd_);
+  }
+  out.key("cases")
+      .value(value.cases_)
+      .key("passed")
+      .value(value.passed_)
+      .key("failed")
+      .value(value.failed_)
+      .key("errors")
+      .value(value.errors_)
+      .key("skipped")
+      .value(value.skipped_)
+      .key("eval_sha256")
+      .value(std::string_view{value.eval_sha256_})
+      .key("case_files")
+      .begin_object();
+  for (auto const& [file, sha] : value.case_files_) {
+    out.key(file).value(std::string_view{sha});
+  }
+  out.end_object();
+  if (value.recordings_sha256_) {
+    out.key("recordings_sha256").value(std::string_view{*value.recordings_sha256_});
+  }
+  out.end_object();
+  return text_of(out);
+}
+
+auto digest(eval_summary const& value) -> std::string {
+  return digest_of(canonical(value));
+}
+
+auto put_eval_case(database& target, std::string_view run_id, std::string_view writer_run_id, std::int64_t position,
+                   eval_case const& value) -> std::expected<put_result, error> {
+  if (auto checked = check_writer_identity(run_id, writer_run_id); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (position < 1 || position > static_cast<std::int64_t>(max_eval_cases)) {
+    return invalid(std::format("position must be 1 to {}", max_eval_cases));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record an eval case"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto stored =
+      find_digest(*connection, "select sha256 from eval_cases where run_id = ?1 and writer_run_id = ?2 and position = ?3",
+                  {run_id, writer_run_id, position}, "look for the eval case");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict(std::format("eval case {}", position), std::format("run {} by writer {}", run_id, writer_run_id));
+  }
+  auto const scores = eval_scores_text(value.scores_);
+  if (auto inserted = execute(*connection,
+                              "insert into eval_cases (run_id, writer_run_id, position, name, verdict, scores_json, note, "
+                              "sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                              {run_id, writer_run_id, position, std::string_view{value.name_}, std::string_view{value.verdict_},
+                               std::string_view{scores}, nullable(value.note_), std::string_view{sha256}, now_ms()},
+                              "record an eval case");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record an eval case"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto put_eval_summary(database& target, std::string_view run_id, std::string_view writer_run_id, eval_summary const& value)
+    -> std::expected<put_result, error> {
+  if (auto checked = check_writer_identity(run_id, writer_run_id); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record an eval summary"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto stored = find_digest(*connection, "select sha256 from eval_summaries where run_id = ?1 and writer_run_id = ?2",
+                            {run_id, writer_run_id}, "look for the eval summary");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict("the eval summary", std::format("run {} by writer {}", run_id, writer_run_id));
+  }
+  auto const models = string_map_text(value.models_);
+  auto const files  = string_map_text(value.case_files_);
+  if (auto inserted = execute(
+          *connection,
+          "insert into eval_summaries (run_id, writer_run_id, mode, models_json, spent_usd, ceiling_usd, cases, passed, failed, "
+          "errors, skipped, eval_sha256, case_files_json, recordings_sha256, sha256, recorded_at_ms) "
+          "values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+          {run_id, writer_run_id, std::string_view{value.mode_}, std::string_view{models}, value.spent_usd_,
+           optional_real(value.ceiling_usd_), value.cases_, value.passed_, value.failed_, value.errors_, value.skipped_,
+           std::string_view{value.eval_sha256_}, std::string_view{files}, nullable(value.recordings_sha256_),
+           std::string_view{sha256}, now_ms()},
+          "record an eval summary");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record an eval summary"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto list_eval_cases(database& source, std::string_view run_id) -> std::expected<std::vector<stored_eval_case>, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return invalid(std::format("run id {}", *problem));
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<stored_eval_case>(
+      *connection, "eval_cases",
+      std::format("select {} from eval_cases where run_id = ?1 order by position, recorded_at_ms, writer_run_id",
+                  eval_case_columns),
+      {run_id}, "read the eval cases of a run", stored_eval_case_of);
+}
+
+auto get_eval_summary(database& source, std::string_view run_id) -> std::expected<std::optional<stored_eval_summary>, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return invalid(std::format("run id {}", *problem));
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<stored_eval_summary>(
+      *connection, "eval_summaries",
+      std::format("select {} from eval_summaries where run_id = ?1 order by recorded_at_ms limit 1", eval_summary_columns),
+      {run_id}, "read the eval summary of a run", stored_eval_summary_of));
+}
+
 } // namespace centurion::store

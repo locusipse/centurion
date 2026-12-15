@@ -20,8 +20,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0014_model_calls).
-constexpr auto migration_count = 14;
+/// How many migrations the store has (0001_plan to 0015_eval_records).
+constexpr auto migration_count = 15;
 
 /// A directory that exists for one test.
 class directory {
@@ -505,8 +505,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0015_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0015_later.down.sql", "drop table later;");
+    scripts.emplace_back("0016_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0016_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -956,8 +956,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0015_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0015_later.down.sql", "drop table later;");
+      scripts.emplace_back("0016_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0016_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2980,7 +2980,8 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0009") || script.first.starts_with("0010") || script.first.starts_with("0011") ||
-             script.first.starts_with("0012") || script.first.starts_with("0013") || script.first.starts_with("0014");
+             script.first.starts_with("0012") || script.first.starts_with("0013") || script.first.starts_with("0014") ||
+             script.first.starts_with("0015");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3176,7 +3177,7 @@ TEST_CASE("a store that predates the Codex call table has recorded no tokens", "
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0011") || script.first.starts_with("0012") || script.first.starts_with("0013") ||
-             script.first.starts_with("0014");
+             script.first.starts_with("0014") || script.first.starts_with("0015");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3287,8 +3288,9 @@ TEST_CASE("a store from before migration 0013 reads its turns' rows without thei
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts,
-                  [](auto const& script) { return script.first.starts_with("0013") || script.first.starts_with("0014"); });
+    std::erase_if(scripts, [](auto const& script) {
+      return script.first.starts_with("0013") || script.first.starts_with("0014") || script.first.starts_with("0015");
+    });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -3338,11 +3340,12 @@ TEST_CASE("migration 0014 goes down and up again, and its table starts empty", "
   CHECK(scalar(*db, "select count(*) from model_calls") == 1);
 
   auto const set = migrator_for(owned_scripts());
-  auto       out = set.revert(*db);
+  REQUIRE(set.revert(*db).has_value()); // 0015 first
+  auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count);
+  CHECK(out->value_or(0) == migration_count - 1);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'model_calls'") == 0);
-  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 1);
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 2);
 
   REQUIRE(store::migrate(*db).has_value());
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
@@ -3425,7 +3428,8 @@ TEST_CASE("a store from before migration 0014 has recorded no model call", "[sto
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0014"); });
+    std::erase_if(scripts,
+                  [](auto const& script) { return script.first.starts_with("0014") || script.first.starts_with("0015"); });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -3501,4 +3505,180 @@ TEST_CASE("model calls are summed by vendor and model, replays apart and free", 
   auto const none = store::summarize_model_calls({});
   CHECK(none.groups_.empty());
   CHECK(none.total_.calls_ == 0);
+}
+
+namespace {
+
+auto eval_score_pass(std::string name, bool passed) -> store::eval_score {
+  auto score    = store::eval_score{};
+  score.name_   = std::move(name);
+  score.kind_   = "pass";
+  score.passed_ = passed;
+  score.met_    = passed;
+  return score;
+}
+
+auto eval_case_of(std::string name, std::string verdict, std::vector<store::eval_score> scores = {}) -> store::eval_case {
+  auto value     = store::eval_case{};
+  value.name_    = std::move(name);
+  value.verdict_ = std::move(verdict);
+  value.scores_  = std::move(scores);
+  return value;
+}
+
+auto eval_summary_of() -> store::eval_summary {
+  auto value         = store::eval_summary{};
+  value.mode_        = "replay";
+  value.cases_       = 3;
+  value.passed_      = 1;
+  value.failed_      = 1;
+  value.errors_      = 0;
+  value.skipped_     = 1;
+  value.eval_sha256_ = std::string(64, 'a');
+  value.case_files_  = {{"one.json", std::string(64, 'b')}};
+  return value;
+}
+
+} // namespace
+
+TEST_CASE("migration 0015 goes down and up again, and its tables start empty", "[store][migrate][eval]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  REQUIRE(
+      store::put_eval_case(*db, "root-1", "writer-1", 1, eval_case_of("a", "pass", {eval_score_pass("s", true)})).has_value());
+  CHECK(scalar(*db, "select count(*) from eval_cases") == 1);
+
+  auto const set = migrator_for(owned_scripts());
+  auto       out = set.revert(*db);
+  REQUIRE(out.has_value());
+  CHECK(out->value_or(0) == migration_count);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('eval_cases', 'eval_summaries')") == 0);
+
+  REQUIRE(store::migrate(*db).has_value());
+  CHECK(scalar(*db, "select count(*) from eval_cases") == 0);
+  CHECK(scalar(*db, "select count(*) from eval_summaries") == 0);
+}
+
+TEST_CASE("an eval's cases and summary are recorded once and read back in order", "[store][eval]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto const second = eval_case_of("second", "fail", {eval_score_pass("holds", false)});
+  auto const first  = eval_case_of("first", "pass", {eval_score_pass("holds", true)});
+  REQUIRE(store::put_eval_case(*db, "root-1", "writer-1", 2, second).has_value());
+  auto put = store::put_eval_case(*db, "root-1", "writer-1", 1, first);
+  REQUIRE(put.has_value());
+  CHECK(put->created_);
+
+  SECTION("the same case again changes nothing") {
+    auto again = store::put_eval_case(*db, "root-1", "writer-1", 1, first);
+    REQUIRE(again.has_value());
+    CHECK_FALSE(again->created_);
+    CHECK(scalar(*db, "select count(*) from eval_cases") == 2);
+  }
+  SECTION("another case in the same place is a conflict and changes nothing") {
+    auto refused = store::put_eval_case(*db, "root-1", "writer-1", 1, second);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == store::error_code::record_conflict);
+    auto rows = store::list_eval_cases(*db, "root-1");
+    REQUIRE(rows.has_value());
+    CHECK(rows->at(0).content_.name_ == "first");
+  }
+  SECTION("the places run from 1 to 64") {
+    CHECK_FALSE(store::put_eval_case(*db, "root-1", "writer-1", 0, first).has_value());
+    CHECK_FALSE(store::put_eval_case(*db, "root-1", "writer-1", 65, first).has_value());
+    CHECK(store::put_eval_case(*db, "root-1", "writer-1", 64, first).has_value());
+  }
+
+  auto rows = store::list_eval_cases(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() >= 2);
+  CHECK(rows->at(0).position_ == 1);
+  CHECK(rows->at(0).content_.name_ == "first");
+  CHECK(rows->at(0).content_.scores_.at(0).met_);
+  CHECK(rows->at(1).content_.verdict_ == "fail");
+  auto none = store::list_eval_cases(*db, "root-2");
+  REQUIRE(none.has_value());
+  CHECK(none->empty());
+
+  REQUIRE(store::put_eval_summary(*db, "root-1", "writer-1", eval_summary_of()).has_value());
+  auto summary = store::get_eval_summary(*db, "root-1");
+  REQUIRE(summary.has_value());
+  REQUIRE(summary->has_value());
+  CHECK((*summary)->content_.cases_ == 3);
+  CHECK((*summary)->content_.case_files_.at("one.json") == std::string(64, 'b'));
+  CHECK_FALSE((*summary)->content_.recordings_sha256_.has_value());
+  auto other    = eval_summary_of();
+  other.passed_ = 2;
+  other.failed_ = 0;
+  auto refused  = store::put_eval_summary(*db, "root-1", "writer-1", other);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == store::error_code::record_conflict);
+}
+
+TEST_CASE("an eval record that breaks a rule is refused before it is written", "[store][eval]") {
+  SECTION("a pass verdict needs every scorer met") {
+    CHECK_FALSE(store::validate(eval_case_of("a", "pass", {eval_score_pass("s", false)})).has_value());
+  }
+  SECTION("a fail verdict needs one unmet scorer") {
+    CHECK_FALSE(store::validate(eval_case_of("a", "fail", {eval_score_pass("s", true)})).has_value());
+  }
+  SECTION("a skipped case has no scores") {
+    CHECK_FALSE(store::validate(eval_case_of("a", "skipped", {eval_score_pass("s", true)})).has_value());
+    CHECK(store::validate(eval_case_of("a", "skipped")).has_value());
+  }
+  SECTION("a score is from 0 to 1 and met agrees with its threshold") {
+    auto score       = store::eval_score{};
+    score.name_      = "s";
+    score.kind_      = "score";
+    score.score_     = 0.4;
+    score.threshold_ = 0.5;
+    score.met_       = true;
+    CHECK_FALSE(store::validate(eval_case_of("a", "pass", {score})).has_value());
+    score.met_ = false;
+    CHECK(store::validate(eval_case_of("a", "fail", {score})).has_value());
+    score.score_ = 1.5;
+    CHECK_FALSE(store::validate(eval_case_of("a", "fail", {score})).has_value());
+  }
+  SECTION("an unknown verdict, an empty name and too long a note") {
+    CHECK_FALSE(store::validate(eval_case_of("a", "maybe")).has_value());
+    CHECK_FALSE(store::validate(eval_case_of("", "pass")).has_value());
+    auto noted  = eval_case_of("a", "error");
+    noted.note_ = std::string(store::max_eval_note_bytes + 1, 'x');
+    CHECK_FALSE(store::validate(noted).has_value());
+  }
+  SECTION("a summary's counts add up to its cases and its digests are hex") {
+    auto summary    = eval_summary_of();
+    summary.passed_ = 2;
+    CHECK_FALSE(store::validate(summary).has_value());
+    summary       = eval_summary_of();
+    summary.mode_ = "elsewhere";
+    CHECK_FALSE(store::validate(summary).has_value());
+    summary              = eval_summary_of();
+    summary.eval_sha256_ = "XYZ";
+    CHECK_FALSE(store::validate(summary).has_value());
+    CHECK(store::validate(eval_summary_of()).has_value());
+  }
+}
+
+TEST_CASE("a store from before migration 0015 has recorded no eval", "[store][eval]") {
+  directory const dir;
+  {
+    auto scripts = owned_scripts();
+    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0015"); });
+    auto set = migrator_for(scripts);
+    auto db  = raw_open(dir.path());
+    REQUIRE(set.run(db).has_value());
+  }
+  auto opened = store::open_reader(dir.path(), identity);
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->has_value());
+  auto rows = store::list_eval_cases((*opened)->connection_, "root-1");
+  REQUIRE(rows.has_value());
+  CHECK(rows->empty());
+  auto summary = store::get_eval_summary((*opened)->connection_, "root-1");
+  REQUIRE(summary.has_value());
+  CHECK_FALSE(summary->has_value());
 }

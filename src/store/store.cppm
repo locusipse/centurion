@@ -686,6 +686,123 @@ export struct model_call_metrics {
 /// @return The groups and the totals.
 export [[nodiscard]] auto summarize_model_calls(std::span<model_call_row const> rows) -> model_call_metrics;
 
+/// The most cases of one eval: the engine's ceiling on the children of one run tree (ADR-0125 section 3).
+export inline constexpr std::size_t max_eval_cases = 64;
+/// The most scorers one case records.
+export inline constexpr std::size_t max_eval_scores = 32;
+/// The most bytes of a scorer's note, and of a case's.
+export inline constexpr std::size_t max_eval_note_bytes = 512;
+
+/// One scorer's outcome for a case (ADR-0125 section 2): a pass (`kind` `pass`, with `passed_`) or a score (`kind` `score`,
+/// with `score_` from 0 to 1 and, when the eval names one, its `threshold_`).
+export struct eval_score {
+  std::string                name_;        ///< The scorer's name, 1 to 64 bytes.
+  std::string                kind_;        ///< `pass` or `score`.
+  std::optional<bool>        passed_{};    ///< A pass's outcome.
+  std::optional<double>      score_{};     ///< A score, 0 to 1.
+  std::optional<double>      threshold_{}; ///< The threshold a score had to meet, 0 to 1.
+  bool                       met_{false};  ///< Whether the scorer held: the pass, or the score against its threshold.
+  std::optional<std::string> note_{};      ///< What the scorer said, at most `max_eval_note_bytes`.
+};
+
+/// One case of an eval run, as the eval workflow records it (ADR-0125 section 6).
+export struct eval_case {
+  std::string                name_;    ///< The case's name, 1 to 128 bytes.
+  std::string                verdict_; ///< `pass`, `fail`, `error` or `skipped`.
+  std::vector<eval_score>    scores_;  ///< One outcome for each scorer that ran, at most `max_eval_scores`.
+  std::optional<std::string> note_{};  ///< Why the case is `error` or `skipped`, at most `max_eval_note_bytes`.
+};
+
+/// A case as stored, with the identity it was written under.
+export struct stored_eval_case {
+  std::string  run_id_;         ///< The root run.
+  std::string  writer_run_id_;  ///< The eval workflow's run.
+  std::int64_t position_;       ///< The case's place in the eval, from 1.
+  std::string  sha256_;         ///< The digest of the case.
+  std::int64_t recorded_at_ms_; ///< When it was first written.
+  eval_case    content_;        ///< The case.
+};
+
+/// What an eval run came to as a whole (ADR-0125 section 6).
+export struct eval_summary {
+  std::string                                     mode_;          ///< `replay` or `live`.
+  std::map<std::string, std::string, std::less<>> models_;        ///< The vendor's model that replaced the grant's (`--model`).
+  double                                          spent_usd_{};   ///< What the eval's real calls cost.
+  std::optional<double>                           ceiling_usd_{}; ///< What this eval was allowed to spend (`--max-usd`).
+  std::int64_t                                    cases_{};       ///< The cases of the eval, 0 to `max_eval_cases`.
+  std::int64_t                                    passed_{};      ///< Cases with verdict `pass`.
+  std::int64_t                                    failed_{};      ///< Cases with verdict `fail`.
+  std::int64_t                                    errors_{};      ///< Cases with verdict `error`.
+  std::int64_t                                    skipped_{};     ///< Cases with verdict `skipped`.
+  std::string                                     eval_sha256_;   ///< The SHA-256 of the eval file.
+  std::map<std::string, std::string, std::less<>> case_files_;    ///< Each case file's SHA-256, by name.
+  std::optional<std::string> recordings_sha256_{};                ///< The SHA-256 of the recordings file, when there is one.
+};
+
+/// A summary as stored, with the identity it was written under.
+export struct stored_eval_summary {
+  std::string  run_id_;         ///< The root run.
+  std::string  writer_run_id_;  ///< The eval workflow's run.
+  std::string  sha256_;         ///< The digest of the summary.
+  std::int64_t recorded_at_ms_; ///< When it was written.
+  eval_summary content_;        ///< The summary.
+};
+
+/// Checks a case: name, verdict, scores and notes.
+/// @param value The case.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(eval_case const& value) -> std::expected<void, error>;
+/// Checks a summary: mode, models, spend, counts (which must add up to the cases) and digests.
+/// @param value The summary.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(eval_summary const& value) -> std::expected<void, error>;
+/// The canonical serialization of a case, which its digest is over.
+/// @param value The case.
+/// @return Minified JSON, keys in a fixed order.
+export [[nodiscard]] auto canonical(eval_case const& value) -> std::string;
+/// The lowercase SHA-256 of `canonical(value)`.
+/// @param value The case.
+/// @return Sixty-four hex digits.
+export [[nodiscard]] auto digest(eval_case const& value) -> std::string;
+/// The canonical serialization of a summary, which its digest is over.
+/// @param value The summary.
+/// @return Minified JSON, keys in a fixed order.
+export [[nodiscard]] auto canonical(eval_summary const& value) -> std::string;
+/// The lowercase SHA-256 of `canonical(value)`.
+/// @param value The summary.
+/// @return Sixty-four hex digits.
+export [[nodiscard]] auto digest(eval_summary const& value) -> std::string;
+
+/// Records case @p position of an eval run. The same digest again changes nothing; another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The eval workflow's run.
+/// @param position The case's place, 1 to `max_eval_cases`.
+/// @param value The case.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_eval_case(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                        std::int64_t position, eval_case const& value) -> std::expected<put_result, error>;
+/// Records the summary of an eval run. The same digest again changes nothing; another digest is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param writer_run_id The eval workflow's run.
+/// @param value The summary.
+/// @return The digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_eval_summary(database& target, std::string_view run_id, std::string_view writer_run_id,
+                                           eval_summary const& value) -> std::expected<put_result, error>;
+/// The cases of a root run by position. A store without the table, one written before migration 0015, has none.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The cases, or `invalid_input` or `storage`.
+export [[nodiscard]] auto list_eval_cases(database& source, std::string_view run_id)
+    -> std::expected<std::vector<stored_eval_case>, error>;
+/// The summary of a root run, when it has one. A store without the table has none.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The summary, none when not recorded, or `invalid_input` or `storage`.
+export [[nodiscard]] auto get_eval_summary(database& source, std::string_view run_id)
+    -> std::expected<std::optional<stored_eval_summary>, error>;
+
 /// The most bytes of a pull request's title.
 export inline constexpr std::size_t max_pull_request_title_bytes = 200;
 /// The most bytes of a pull request's body.

@@ -1040,3 +1040,95 @@ TEST_CASE("a delivery record that breaks its shape, its bounds or its key is ref
   CHECK(probe->puts_.load() == 0);
   CHECK_FALSE(fs::exists(file));
 }
+
+namespace {
+
+/// The JSON text of an eval case value with one pass scorer and one score.
+auto eval_case_value(std::string_view name = "first", std::string_view verdict = "pass", bool passed = true) -> std::string {
+  return std::format(
+      R"({{"name":"{}","verdict":"{}","scores":[{{"name":"exact","kind":"pass","passed":{},"met":{}}},{{"name":"close","kind":"score","score":0.75,"threshold":0.5,"met":true,"note":"near"}}]}})",
+      name, verdict, passed ? "true" : "false", passed ? "true" : "false");
+}
+
+/// The JSON text of an eval summary value.
+auto eval_summary_value(int passed = 1, int failed = 0) -> std::string {
+  return std::format(
+      R"({{"mode":"replay","models":{{}},"spent_usd":0,"cases":{},"passed":{},"failed":{},"errors":0,"skipped":0,"eval_sha256":"{}","case_files":{{"one.json":"{}"}}}})",
+      passed + failed, passed, failed, std::string(64, 'a'), std::string(64, 'b'));
+}
+
+} // namespace
+
+TEST_CASE("a granted bundle records an eval's cases and its summary under their own keys, once", "[host][store][eval]") {
+  auto       test = bench{};
+  auto const run  = test.run(calls_input(
+      {put_input(eval_case_value(), "1", "eval_case"), put_input(eval_case_value("second", "fail", false), "2", "eval_case"),
+       put_input(eval_case_value(), "1", "eval_case"), put_input(eval_summary_value(1, 1), "summary", "eval_summary")}));
+  INFO(run.error_json_.value_or("") << run.result_json_.value_or(""));
+  REQUIRE(run.status_ == engine::store::run_status::completed);
+  auto const result = parse(*run.result_json_);
+  CHECK(text_at(result, "/replies/0/record") == "eval_case");
+  CHECK(flag(result, "/replies/0/created"));
+  CHECK(flag(result, "/replies/1/created"));
+  CHECK_FALSE(flag(result, "/replies/2/created"));
+  CHECK(text_at(result, "/replies/3/record") == "eval_summary");
+
+  auto reader = store::open_reader(test.store_file(), engine_identity(test.store_file()));
+  REQUIRE(reader.has_value());
+  REQUIRE(reader->has_value());
+  auto& connection = (*reader)->connection_;
+  auto  cases      = store::list_eval_cases(connection, run.id_);
+  REQUIRE(cases.has_value());
+  REQUIRE(cases->size() == 2);
+  CHECK(cases->at(0).writer_run_id_ == run.id_);
+  CHECK(cases->at(0).content_.name_ == "first");
+  CHECK(cases->at(0).content_.scores_.at(1).score_ == std::optional<double>{0.75});
+  CHECK(cases->at(1).content_.verdict_ == "fail");
+  auto summary = store::get_eval_summary(connection, run.id_);
+  REQUIRE(summary.has_value());
+  REQUIRE(summary->has_value());
+  CHECK((*summary)->content_.failed_ == 1);
+}
+
+TEST_CASE("an eval record that breaks its shape, its rules or its key is refused and nothing is written", "[host][store][eval]") {
+  auto const space = directory{};
+  auto const file  = space.path("store.db");
+  auto const probe = std::make_shared<sc::probe>();
+  auto       store = sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = probe});
+  auto const grant = R"({"records":["eval_case","eval_summary"]})";
+  auto const code  = [&](std::string_view input) {
+    auto const outcome = invoke(*store, input, grant);
+    REQUIRE_FALSE(outcome.has_value());
+    return outcome.error().code_;
+  };
+  SECTION("a case") {
+    CHECK(code(put_input(R"({"name":"a","verdict":"pass"})", "1", "eval_case")) == "invalid_input");
+    CHECK(code(put_input(R"({"name":"a","verdict":"pass","scores":[],"extra":1})", "1", "eval_case")) == "invalid_input");
+    CHECK(code(put_input(R"({"name":"a","verdict":"maybe","scores":[]})", "1", "eval_case")) == "invalid_input");
+    // A verdict that the scores do not bear out.
+    CHECK(code(put_input(eval_case_value("a", "pass", false), "1", "eval_case")) == "invalid_input");
+    CHECK(code(put_input(R"({"name":"a","verdict":"pass","scores":[{"name":"s","kind":"score","score":2,"met":true}]})", "1",
+                         "eval_case")) == "invalid_input");
+    // The key is the place: 1 to 64, no leading zero.
+    CHECK(code(put_input(eval_case_value(), "0", "eval_case")) == "invalid_input");
+    CHECK(code(put_input(eval_case_value(), "65", "eval_case")) == "invalid_input");
+    CHECK(code(put_input(eval_case_value(), "01", "eval_case")) == "invalid_input");
+    CHECK(code(put_input(eval_case_value(), "summary", "eval_case")) == "invalid_input");
+  }
+  SECTION("a summary") {
+    CHECK(code(put_input(eval_summary_value(), "1", "eval_summary")) == "invalid_input");
+    // Counts that do not add up to the cases.
+    CHECK(
+        code(put_input(
+            R"({"mode":"replay","models":{},"spent_usd":0,"cases":3,"passed":1,"failed":0,"errors":0,"skipped":0,"eval_sha256":")" +
+                std::string(64, 'a') + R"(","case_files":{}})",
+            "summary", "eval_summary")) == "invalid_input");
+    CHECK(code(put_input(R"({"mode":"replay"})", "summary", "eval_summary")) == "invalid_input");
+  }
+  SECTION("a kind the grant does not name") {
+    auto const refused = invoke(*store, put_input(eval_case_value(), "1", "eval_case"), R"({"records":["plan"]})");
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code_ == "record_not_granted");
+  }
+  CHECK(probe->puts_.load() == 0);
+}

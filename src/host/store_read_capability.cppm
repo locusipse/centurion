@@ -5,7 +5,8 @@
 ///
 /// A call is scoped to the calling run's root. A gate answer is also limited to the gates the caller itself opened, and a
 /// steering note to the notes whose target is the caller. A row outside the scope is reported as missing, never as
-/// forbidden, so a run cannot probe other runs.
+/// forbidden, so a run cannot probe other runs. `model_calls` has one key, `total`: the tree's calls summed (ADR-0125
+/// section 3, the eval workflow's spend).
 export module centurion.host.store_read_capability;
 
 import std;
@@ -51,7 +52,7 @@ export [[nodiscard]] auto result_schema_sha256() -> std::string;
 export [[nodiscard]] auto limits_schema_sha256() -> std::string;
 
 /// Validates the grant limits of `store.read`: exactly `records`, a non-empty list of kinds a workflow may read
-/// (`gate_answer`, `steering_note`), without repeats.
+/// (`gate_answer`, `steering_note`, `model_calls`), without repeats.
 /// @param limits_json The grant's limits object.
 /// @return The limits, or a fixed reason that never repeats the caller's text.
 export [[nodiscard]] auto validate_limits(std::string_view limits_json) -> std::expected<store_capability::limits, std::string>;

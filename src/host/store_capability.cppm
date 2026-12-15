@@ -31,6 +31,9 @@ export enum class record_kind : std::uint8_t {
   gate_answer,        ///< An attempt to answer a gate. Written by the CLI; a workflow reads it with `store.read`.
   steering_note,      ///< A steering note for a run. Written by the CLI; a workflow reads it with `store.read`.
   workspace_snapshot, ///< A snapshot of a run's worktree (ADR-0095). Written by the workspace capability alone.
+  eval_case,          ///< A case of an eval run (ADR-0125), keyed by its position. Written by a workflow.
+  eval_summary,       ///< The summary of an eval run (ADR-0125), keyed `summary`. Written by a workflow.
+  model_calls, ///< A root run's model calls summed (ADR-0126), keyed `total`. Written by the capabilities; a workflow reads it.
 };
 
 /// The name a record kind has in a call and in a grant.
@@ -45,14 +48,13 @@ export [[nodiscard]] auto record_kind_named(std::string_view name) -> std::optio
 
 /// Whether a workflow may write a kind through `store.put`.
 /// @param kind The kind.
-/// @return `true` for `plan`, `gate`, `gate_settlement`, `delivery_request`, `pull_request`, `review` and `decision`; `false`
-///         for the kinds the
-///         CLI or a capability writes.
+/// @return `true` for `plan`, `gate`, `gate_settlement`, `delivery_request`, `pull_request`, `review`, `decision`,
+///         `eval_case` and `eval_summary`; `false` for the kinds the CLI or a capability writes.
 export [[nodiscard]] auto workflow_writes(record_kind kind) -> bool;
 
 /// Whether a workflow may read a kind through `store.read`.
 /// @param kind The kind.
-/// @return `true` for `gate_answer` and `steering_note`.
+/// @return `true` for `gate_answer`, `steering_note` and `model_calls`.
 export [[nodiscard]] auto workflow_reads(record_kind kind) -> bool;
 
 /// The canonical (minified) input schema of `centurion.store@1`. Its SHA-256 is the descriptor's input digest.
