@@ -1,0 +1,148 @@
+/// @file
+/// @brief `centurion run metrics` (ADR-0126 section 2): what a run tree's model turns and agent calls came to.
+///
+/// The command reads the `model_calls` rows of Centurion's store, which `turn.call` and `agent.run` write when a call ends,
+/// and sums them by vendor and model. It never migrates the store. When an engine is reachable it asks that engine one thing,
+/// whether the invocation's principal owns the run; the metrics go only to the root's owner. A row holds ids, a model,
+/// counts, a cost and a latency, never a prompt or a reply.
+module centurion.cmd.centurion.application;
+
+import std;
+import centurion.engine.cli;
+import centurion.engine.commands;
+import centurion.engine.json;
+import centurion.store;
+
+namespace centurion::cmd::centurion {
+namespace {
+
+using engine::commands::exit_code;
+
+void write_count(engine::json::writer& out, std::string_view key, std::optional<std::uint64_t> count) {
+  out.key(key);
+  if (count) {
+    out.value(*count);
+  } else {
+    out.null();
+  }
+}
+
+void write_totals(engine::json::writer& out, store::model_call_totals const& totals) {
+  out.key("calls").value(totals.calls_).key("replayed_calls").value(totals.replayed_calls_).key("outcomes").begin_object();
+  for (auto const& [name, count] : totals.outcomes_) {
+    out.key(name).value(count);
+  }
+  out.end_object().key("tokens").begin_object();
+  write_count(out, "input", totals.input_tokens_);
+  write_count(out, "output", totals.output_tokens_);
+  write_count(out, "cache_read", totals.cache_read_tokens_);
+  write_count(out, "cache_write", totals.cache_write_tokens_);
+  out.end_object().key("cost_usd").value(totals.cost_usd_).key("unpriced_calls").value(totals.unpriced_calls_);
+  out.key("latency_ms").begin_object();
+  write_count(out, "p50", totals.latency_p50_ms_);
+  write_count(out, "p95", totals.latency_p95_ms_);
+  out.end_object();
+}
+
+void write_json(engine::commands::context& invocation, std::string_view root, store::model_call_metrics const& metrics) {
+  auto out = engine::json::writer{};
+  out.begin_object().key("format").value("centurion.run_metrics.v1").key("root_run_id").value(root).key("models").begin_array();
+  for (auto const& group : metrics.groups_) {
+    out.begin_object().key("vendor").value(std::string_view{group.vendor_}).key("model").value(std::string_view{group.model_});
+    write_totals(out, group);
+    out.end_object();
+  }
+  out.end_array().key("total").begin_object();
+  write_totals(out, metrics.total_);
+  out.end_object().end_object();
+  invocation.out_ << out.finish().value_or("{}") << '\n';
+}
+
+auto tokens_text(store::model_call_totals const& totals) -> std::string {
+  auto const part = [](std::string_view name, std::optional<std::uint64_t> count) {
+    return count ? std::format("{} {}", name, *count) : std::format("{} -", name);
+  };
+  return std::format("{}, {}, {}, {}", part("in", totals.input_tokens_), part("out", totals.output_tokens_),
+                     part("cache read", totals.cache_read_tokens_), part("cache write", totals.cache_write_tokens_));
+}
+
+void write_block(engine::commands::context& invocation, std::string_view heading, store::model_call_totals const& totals) {
+  invocation.out_ << std::format("  {}: {} call{}", heading, totals.calls_, totals.calls_ == 1 ? "" : "s");
+  if (totals.replayed_calls_ > 0) {
+    invocation.out_ << std::format(", {} replayed", totals.replayed_calls_);
+  }
+  invocation.out_ << '\n';
+  if (totals.calls_ == 0) {
+    return;
+  }
+  auto outcomes = std::string{};
+  for (auto const& [name, count] : totals.outcomes_) {
+    outcomes += std::format("{}{} {}", outcomes.empty() ? "" : ", ", display(name), count);
+  }
+  invocation.out_ << std::format("    outcomes: {}\n    tokens: {}\n", outcomes, tokens_text(totals));
+  invocation.out_ << std::format("    cost: {:.6f} USD ({} unpriced call{})\n", totals.cost_usd_, totals.unpriced_calls_,
+                                 totals.unpriced_calls_ == 1 ? "" : "s");
+  invocation.out_ << std::format("    latency: p50 {} ms, p95 {} ms\n", totals.latency_p50_ms_.value_or(0),
+                                 totals.latency_p95_ms_.value_or(0));
+}
+
+void write_text(engine::commands::context& invocation, std::string_view root, store::model_call_metrics const& metrics) {
+  if (metrics.groups_.empty()) {
+    invocation.out_ << std::format("No model call of run {} is recorded. A run made before Centurion's store kept model calls "
+                                   "has none, and a run that made none has none.\n",
+                                   display(root));
+    return;
+  }
+  invocation.out_ << std::format("Model calls of run {}\n", display(root));
+  for (auto const& group : metrics.groups_) {
+    write_block(invocation, std::format("{} {}", display(group.vendor_), display(group.model_)), group);
+  }
+  write_block(invocation, "all", metrics.total_);
+}
+
+} // namespace
+
+auto run_metrics(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
+  auto const root  = std::string{*args.value("run")};
+  auto const where = store::environment_location(invocation.options_.database_.path_);
+  if (!where) {
+    invocation.err_ << "error: no store configured: the database is in memory and CENTURION_STORE is not set\n";
+    return exit_code::failure;
+  }
+  auto opened = store::open_reader(*where, store::identity_of(invocation.options_.database_.path_));
+  if (!opened) {
+    invocation.err_ << "error: " << display(opened.error().message()) << '\n';
+    return store_exit_code(opened.error());
+  }
+  auto const visibility = engine_run_visibility(invocation, root);
+  if (!visibility) {
+    invocation.err_ << "error: " << display(visibility.error()) << '\n';
+    return exit_code::failure;
+  }
+  if (*visibility == run_visibility::absent) {
+    invocation.err_ << std::format("error: workflow run {} not found\n", display(root));
+    return exit_code::failure;
+  }
+  auto rows = std::vector<store::model_call_row>{};
+  // A store that does not exist yet, or one from before migration 0014, has recorded no call.
+  if (*opened) {
+    if (!(*opened)->warning_.empty()) {
+      invocation.err_ << "warning: " << display((*opened)->warning_) << '\n';
+    }
+    auto found = store::model_calls((*opened)->connection_, root);
+    if (!found) {
+      invocation.err_ << "error: " << display(found.error().message()) << '\n';
+      return exit_code::failure;
+    }
+    rows = std::move(*found);
+  }
+  auto const metrics = store::summarize_model_calls(rows);
+  if (invocation.json_) {
+    write_json(invocation, root, metrics);
+  } else {
+    write_text(invocation, root, metrics);
+  }
+  return exit_code::ok;
+}
+
+} // namespace centurion::cmd::centurion

@@ -250,6 +250,9 @@ Register every new README or spec in this table or from a linked document.
   every vendor, `centurion.turn_progress.v2`, which Explorer's live view
   polls; ADR-0123;
   [ADR-0116](https://github.com/locusipse/products/blob/9f82e4847c73b16e9601557dffaf3e4859117dd5/centurion/adrs/0116-the-anthropic-api-vendor.md) section 10),
+  `run metrics` (the `model_calls` rows of a root run summed by vendor and
+  model, read without migrating and only for the root's owner,
+  `centurion.run_metrics.v1`; ADR-0126),
   `open_store_writer` (a command's store open: it migrates only when no daemon
   serves the database, ADR-0094, and refuses an action, `store_write::action`,
   as `daemon_serves` while one does, ADR-0102 section 6) and `version`.
