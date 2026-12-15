@@ -53,7 +53,7 @@ minutes and 16 attempts. `centurion delivery start <bundle> --input JSON` starts
 a run of an installed bundle like `run start` does, with the delivery budget for
 that start only: a 24-hour run deadline, 4096 attempts, 16 MiB each of input,
 result and evidence, a 256 MiB effect log and 4 live attempts
-([ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
+(ADR-0091
 section 2, proposed). The deadline is absolute from the run's creation and counts
 the time spent at a gate. Other starts keep the defaults. `--wait` with
 `--local` returns at the first gate; `centurion serve` continues the run after the
@@ -61,7 +61,7 @@ gate is answered.
 
 ## Run a build or test with `centurion.check@1`
 
-[`centurion.check@1`](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0087-check-activity-and-process-exec-contract.md)
+`centurion.check@1` (ADR-0087)
 runs one granted command in the run's worktree and says whether it passed.
 It needs a `process.exec` grant in the bundle (see
 [the grant block](validation.md#grant-processexec-for-centurioncheck1)).
@@ -78,7 +78,7 @@ Input is a JSON object. Unknown keys are refused with `invalid_input`.
 | `stdin` | Optional. UTF-8, at most 1 MiB. Absent, the program reads `/dev/null`. |
 | `deadline_ms` | Optional. At most the grant's `max_deadline_ms`, which is also the default. |
 | `name` | Optional. A string of at most 128 bytes, returned unchanged as `name`. Use it to label the check in results. |
-| `remove_new_files` | Optional boolean, default `false` ([ADR-0117](https://github.com/locusipse/products/blob/main/centurion/adrs/0117-check-outputs-stay-out-of-commits.md)). When `true`, the check lists the worktree's untracked paths that git does not ignore before and after the command, removes the ones that appeared, and names them, sorted, in `removed`. A tracked file the command changed, an ignored file and an untracked file that was already there are left alone. The grant must also hold `git`. A listing cut short raises `untracked_unreadable`, and a failed git call raises `git_failed`. Use it when a commit follows, so test caches and build outputs stay out of it. |
+| `remove_new_files` | Optional boolean, default `false` (ADR-0117). When `true`, the check lists the worktree's untracked paths that git does not ignore before and after the command, removes the ones that appeared, and names them, sorted, in `removed`. A tracked file the command changed, an ignored file and an untracked file that was already there are left alone. The grant must also hold `git`. A listing cut short raises `untracked_unreadable`, and a failed git call raises `git_failed`. Use it when a commit follows, so test caches and build outputs stay out of it. |
 
 Output is a JSON object with `name` (the input's, or `null`), `passed`,
 `exit_status`, `signal`, `timed_out`, `stdout` and `stderr`. `passed` is
@@ -93,7 +93,7 @@ A check that fails is in the logs and the trace: `check failed`, and the
 exit status on its `process.exec` span, which names `centurion.check@1` as
 its activity. The name, the command and the output are not: they stay in
 the effect row
-([ADR-0121](https://github.com/locusipse/products/blob/4e556de47a3598c402463b3e1310aff2380bf08c/centurion/adrs/0121-a-failed-check-is-in-the-logs-and-the-trace.md)).
+(ADR-0121).
 
 ```lua
 local build = json.decode(workflow.activity("build", "centurion.check@1",
@@ -124,7 +124,7 @@ test script this way and fails the workflow with the failing step's code.
 
 ## Commit a step with `centurion.commit@1`
 
-[`centurion.commit@1`](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
+`centurion.commit@1` (ADR-0091)
 (proposed) commits the run's worktree once and says which commit it made. It is
 the only way a workflow runs `git`: the input is data, never argv, and every
 git call runs with hooks, the file-system monitor and signing off, as Centurion,
@@ -243,8 +243,8 @@ non-`completed` outcome means, as the example does with `workflow.fail`.
 ### Version 2: Claude Code or Codex, and commands
 
 `centurion.agent@2` takes the same input with three changes
-([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md),
-[ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)).
+(ADR-0106,
+ADR-0107).
 The workflow library makes every call through it, so a bundle that uses
 `wf.agent` and `wf.parallel` sets these as options rather than input fields.
 
@@ -303,13 +303,13 @@ read-only sandbox.
 
 `require("centurion.workflow")` offers Claude Code's dynamic workflow calls
 over the agent activity and child runs
-([ADR-0088](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0088-the-workflow-library.md)). The host
+(ADR-0088). The host
 embeds it, so a bundle needs no copy. It needs `lua-5.5-v11` and an
 `agent.run` grant, and a `parallel` call also needs the child bundle
 [`centurion-agent-call@2`](../library/agent-call/bundle.json) installed beside
 the bundle. Every call goes through `centurion.agent@2` and runs on Claude Code
 or on Codex, so one run may mix the two
-([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md)
+(ADR-0106
 section 7). A bundle whose grant is version 1's (Claude alone) keeps working
 when reinstalled: its calls run on Claude with the same limits, and gain no
 Codex and no commands. [`library/agent-call-v1`](../library/agent-call-v1/bundle.json)
@@ -343,7 +343,7 @@ default, so a Codex call with no model and no `wf.defaults` model is refused
 Codex call), `deadline_ms` (default 600000) and `commands` (a boolean, default
 false: `true` lets the call run commands under the grant's `commands` entry
 for its vendor,
-[ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)).
+ADR-0107).
 Each must lie within the grant for the call's vendor, as the table in the
 [agent activity](#the-agent-activity) section says; a call outside it ends the
 run `agent_input_refused`. A Codex call's `schema` must be in the strict subset
@@ -404,7 +404,7 @@ rewritten this way.
 ### Gates and steering
 
 `wf.gate` and `wf.steering` let a person stop and steer a run
-([ADR-0089](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0089-gates-steering-and-the-workspace-snapshot.md),
+(ADR-0089,
 proposed). Both are sequential calls with keys from the same counter
 (`phase-N.gate-M`, `phase-N.steer-M`), so replay makes the same calls. Neither
 may run inside a `parallel` thunk (`gate_in_thunk`, `steering_in_thunk`), and
@@ -480,7 +480,7 @@ local notes = wf.steering()
 - **`wf.ready()`** reads the `spec.ready` signals sent to the run, oldest
   first, as `{verdict_id, blob}`, without waiting, up to 32 a call. `centurion
   spec ready` (the operation `centurion.spec.ready`,
-  [ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md) section 3)
+  ADR-0102 section 3)
   records a ready verdict on the conductor's current spec version in
   Centurion's store and signals the conductor with the ids only. A run that
   waits at the spec gate keeps waiting: ready is a verdict, not an answer, and
@@ -501,7 +501,7 @@ local notes = wf.steering()
   <run> --json` is `centurion.gates.v1`, from the store. When `centuriond`
   serves the database, both commands are its operations `centurion.gate.answer`
   and `centurion.steer`
-  ([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)):
+  (ADR-0102):
   the caller's actor must hold `begin` (the `spec` gate), `gate.answer` (any
   other gate) or `steer`, the store records who acted under which grant, and
   `gate approve|reject` take only those two decisions. The daemon withholds
@@ -514,7 +514,7 @@ local notes = wf.steering()
 
 `wf.changes(label)` reads what the run's agents changed in the shared worktree,
 read-only
-([ADR-0089](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0089-gates-steering-and-the-workspace-snapshot.md)
+(ADR-0089
 section 7, proposed). It is one `centurion.workspace@1` call under the key
 `phase-N.changes-M`, which it also passes as the snapshot's key, and the bundle's manifest needs a second grant,
 `workspace.changes`, with the same repository as `agent.run`:
@@ -537,7 +537,7 @@ local approved = wf.gate("build", "Review the change before the merge step")
   (`invalid_changes`); it names the snapshot in the store, and it is not an input
   to git.
 - **The store is the record**
-  ([ADR-0095](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0095-workspace-snapshots-in-the-store.md),
+  (ADR-0095,
   proposed). A successful snapshot is written to Centurion's store by the
   capability, under the root run, this run and the key; the first snapshot under
   a key stays, so a repeated call returns it. `centurion workspace history ROOT
@@ -574,7 +574,7 @@ local approved = wf.gate("build", "Review the change before the merge step")
 
 `centurion.store-read@1` reads rows of Centurion's own store that a workflow
 cannot write: a gate's answers and steering notes
-([ADR-0094](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0094-gates-answers-and-steering-in-the-store.md)
+(ADR-0094
 section 2, proposed). `wf.gate` and `wf.steering` will use it; a bundle that calls
 it directly declares the grant
 
@@ -605,7 +605,7 @@ local read = json.decode(body)  -- {record, run_id, items = {{key, sha256, value
 
 A chain that lets a person comment on a spec records each version of it in Centurion's
 store, opens its gate to a `revise` answer and reads the comments from the store
-([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md),
+(ADR-0092,
 proposed). The bundle's manifest needs the grant `store.document` with the same
 repository as `agent.run`. The activity `centurion.store-document@1` writes each version to Centurion's
 store, a file the host names and no bundle can change, and reads a stored batch from it.
@@ -708,7 +708,7 @@ end
   it, counts as sent (`already answered`). A test stores a batch with
   `centurion.store`'s `put_spec_batch` under the run's id as root and conductor.
 - **The revision loop** is the delivery conductor's use of these calls
-  ([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md)
+  (ADR-0092
   section 7, and the [delivery chain reference](delivery-chain.md#comment-on-the-spec)).
   Copy its shape for a gate that revises something else: record the version, open the gate with `{revise = true}`
   (only while revisions are left: the gate after the last drops the option), on `revise` read the stored batch with `wf.spec_batch`, validate
@@ -725,7 +725,7 @@ end
 A workflow may comment on a spec, mark a version ready or answer a gate, as a
 reviewer, through the activity `centurion.review@1` over the capability
 `spec.review`
-([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)
+(ADR-0102
 section 4, proposed). The manifest needs the grant `{"capability":
 "spec.review"}` with no limits; a grant with limits is refused when the run
 starts.
@@ -768,10 +768,10 @@ local reply = json.decode(body)   -- the operation's result, or {error, reason, 
 ## Model turns and tools
 
 A model turn is one call of `centurion.turn@1` over the `turn.call`
-capability ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), names from [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md)): one turn of Claude Code or Codex
+capability (ADR-0110, names from ADR-0112): one turn of Claude Code or Codex
 with no tool of the vendor's own, in an empty private directory. The workflow
 holds the conversation; Centurion's tools are activities the workflow runs
-when the model asks for them ([ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md)). The
+when the model asks for them (ADR-0111). The
 [read-and-answer example](../examples/read-and-answer/main.lua) is a loop
 with the read tool.
 
@@ -841,7 +841,7 @@ local result = wf.tool_loop({
   its turns across the run tree.
 - **The Anthropic API** takes the same request with `vendor = "anthropic"`
   and a full model id, such as `claude-opus-5-5`
-  ([ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)): Centurion calls the Messages API itself, streaming,
+  (ADR-0116): Centurion calls the Messages API itself, streaming,
   with the key from `ANTHROPIC_API_KEY` in the environment of `centurion`
   or `centuriond` (never in Lua, the bundle or the history). The effort is
   `low`, `medium`, `high`, `xhigh` or `max`; `max_budget_usd` is optional
@@ -874,7 +874,7 @@ local result = wf.tool_loop({
 ## Evals
 
 An eval is `<name>_eval.lua` beside the bundle it checks, run by `centurion eval`
-([ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md);
+(ADR-0125;
 [guide](../../../../../docs/guides/write-an-eval.md)). The file returns
 `{target?, cases | cases_from, scorers, thresholds?, grants?, concurrency?}` and
 runs in the sandbox with `require("centurion.workflow")` and
@@ -909,7 +909,7 @@ present, is `{activity = "type@N"}`; `target.bundle` is refused.
 
 ## The delivery chain's module and stage bundles
 
-[`require("centurion.delivery")`](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
+`require("centurion.delivery")` (ADR-0091)
 (ADR-0091 sections 4 and 5) is the pure data layer of the delivery
 chain: the schemas the stages pass to the agent, fail-closed validators and
 `decide`. The host embeds it beside `centurion.workflow`. Its functions never
