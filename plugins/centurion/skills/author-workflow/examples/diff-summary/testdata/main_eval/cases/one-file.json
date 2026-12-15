@@ -1,0 +1,9 @@
+{
+  "name": "one-file",
+  "input": {
+    "diff": "diff --git a/src/clamp.c b/src/clamp.c\nindex 6a8cf9b..75afd65 100644\n--- a/src/clamp.c\n+++ b/src/clamp.c\n@@ -1,4 +1,5 @@\n int clamp(int v, int lo, int hi) {\n   if (v < lo) return lo;\n+  if (v > hi) return hi;\n   return v;\n }\n"
+  },
+  "files": [
+    "src/clamp.c"
+  ]
+}
