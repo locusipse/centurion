@@ -7,5 +7,19 @@
     "README.md",
     "docs/tides.txt",
     "src/clamp.c"
+  ],
+  "mentions": [
+    [
+      "datum"
+    ],
+    [
+      "upper",
+      "maximum",
+      "bound",
+      "limit",
+      "> hi",
+      "return hi",
+      "exceed"
+    ]
   ]
 }

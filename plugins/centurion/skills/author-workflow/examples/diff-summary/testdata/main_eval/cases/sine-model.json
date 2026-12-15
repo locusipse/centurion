@@ -6,5 +6,10 @@
   "files": [
     "README.md",
     "src/tide.lua"
+  ],
+  "mentions": [
+    [
+      "sin"
+    ]
   ]
 }

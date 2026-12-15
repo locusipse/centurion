@@ -5,5 +5,16 @@
   },
   "files": [
     "src/clamp.c"
+  ],
+  "mentions": [
+    [
+      "upper",
+      "maximum",
+      "bound",
+      "limit",
+      "> hi",
+      "return hi",
+      "exceed"
+    ]
   ]
 }
