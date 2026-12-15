@@ -45,7 +45,7 @@ and Centurion builds on them after its pin moves.
 | f | The `clock` capability | `src/` | ADR-0060 §2 |
 | g | `claude_call.lua`: arguments, parsing, content blocks, `model_calls` metrics | the Lua library folder | ADR-0059 |
 | h | Replay and recordings: a substitute `turn.call` labelled `replay`, the recordings file and `centurion recording export` (built in change P-165) | `src/host/`, `src/cmds/centurion/` | [ADR-0124](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0124-the-replay-backend.md) |
-| i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json`; then `claude_call_eval.lua` and its recordings | `src/`, the library folder | ADR-0061 |
+| i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json` (built in change P-165; the read-and-answer eval and the two-vendor example follow); then `claude_call_eval.lua` and its recordings | `src/`, the library folder | [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
 | j | `codex_call.lua` and `codex_call_eval.lua` | the library folder | ADR-0059, ADR-0061 |
 | k | `centurion run metrics <run>`, over a `model_calls` row per finished turn and agent call (built in change P-165) | `src/cmds/centurion/`, `src/store/` | [ADR-0126](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0126-model-call-metrics-in-the-store.md) |
 | l | The example loop: Claude summarises a diff, Codex lists what the summary missed, Claude revises once; with its eval, case diffs and recordings | the library folder | ADR-0061 |

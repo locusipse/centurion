@@ -871,6 +871,30 @@ local result = wf.tool_loop({
   that captured metadata only is refused by name). A replay runs over a
   database of its own, never `centuriond`'s.
 
+## Evals
+
+An eval is `<name>_eval.lua` beside the bundle it checks, run by `centurion eval`
+([ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md);
+[guide](../../../../../docs/guides/write-an-eval.md)). The file returns
+`{target?, cases | cases_from, scorers, thresholds?, grants?, concurrency?}` and
+runs in the sandbox with `require("centurion.workflow")` and
+`require("centurion.eval")` available; any other key is refused.
+
+- A case is `{name, input, ...}`; `input` must satisfy the target's input
+  contract. At most 64 cases. `cases_from` lists JSON files under
+  `testdata/<name>_eval/`.
+- A scorer is `function(case, output) return pass_or_score, note end`: a boolean
+  or a number from 0 to 1, and an optional note (at most 512 bytes). It may
+  call `wf.model` as a judge; that turn is recorded and replayed like the
+  target's, so a judge needs the same grant (`turn.call`) as the target.
+- The sandbox has no string patterns and no `string.find`, so a scorer compares
+  with `==`, `#` and `string.sub`.
+- The eval holds the grants, not the target: a child run holds its parent's
+  grants narrowed. `grants` in the file replace the target bundle's; a
+  relative `repository` limit resolves against `testdata/<name>_eval/`.
+- Scorers run in the eval's own run, after the case's child run completes, with
+  fixed keys, so replay of the eval makes the same calls.
+
 ## The delivery chain's module and stage bundles
 
 [`require("centurion.delivery")`](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)

@@ -4,6 +4,33 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `centurion eval` runs evals written in Lua beside the code (P-165,
+  ADR-0125). An eval is a `<name>_eval.lua` file next to the bundle it tests (or
+  one that names `target = {bundle = ...}` or `{activity = ...}`): it returns
+  `cases` (or `cases_from`, one JSON object per file under
+  `testdata/<name>_eval/`), `scorers` (functions of the case and the output that
+  return a pass or a score from 0 to 1 and a note, and may judge with a model
+  turn through `wf.model`), `thresholds`, `grants` and `concurrency`. `centurion
+  eval [PACKAGE...] [--run REGEX] [--out DIR] [--concurrency N]` finds the files
+  (`./...` by default; folders starting with `.` or `_` and `testdata` are
+  skipped), replays each case against `testdata/<name>_eval/recordings.jsonl`
+  and spends nothing. Each eval file gets a runtime, an engine database and a
+  store of its own in the output directory (default `<home>/evals/<UTC time>/`),
+  never the daemon's: one root run, one child run for each case, `eval_case`
+  and `eval_summary` rows (store migration `0015_eval_records`) and a
+  `centurion.eval.v1` report (`report.json`, also on stdout with `--json`).
+  `--live` calls the models; a live eval that may bill `claude` or `anthropic`
+  needs `--max-usd`: the estimate from the recordings is printed, the run is
+  refused when it is above the ceiling, no case starts once the spend reaches
+  it (the rest are `skipped`) and the report states any overrun; Codex is
+  bounded by the grant's `max_run_tokens`. `--live` alone leaves the
+  recordings; `--live --update` rewrites them; `--model VENDOR=MODEL` swaps a
+  vendor's model for one live run. Exit 0 when every case passed, 1 when one
+  failed, errored or was skipped, 2 for a usage error or an eval that does not
+  load. Telemetry carries ids and counts only: the span `centurion.eval` and
+  the counter `centurion.eval.cases`. The store's `store.put` gains the kinds
+  `eval_case` and `eval_summary` and `store.read` gains `model_calls`, so their
+  schema digests changed.
 - Model turns can be replayed from recordings (P-165, ADR-0124). A replay
   runtime, built by `host::replay_runtime_options` over a database of its own
   and never registered in `centuriond`, answers `turn.call` from a recordings
