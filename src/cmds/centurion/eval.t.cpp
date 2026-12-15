@@ -954,7 +954,7 @@ TEST_CASE("the shipped evals pass replayed with no login, no key and no model", 
     int              turns_;
   };
   constexpr auto evals =
-      std::array{shipped{"lua", "lua/turn", 6, 6}, shipped{"examples/read-and-answer", "examples/read-and-answer/main", 2, 6},
+      std::array{shipped{"lua", "lua/turn", 6, 6}, shipped{"examples/read-and-answer", "examples/read-and-answer/main", 2, 4},
                  shipped{"examples/diff-summary", "examples/diff-summary/main", 3, 8}};
   for (auto const& each : evals) {
     SECTION(std::string{each.name_}) {

@@ -1,17 +1,41 @@
 -- The eval of the read-and-answer example (ADR-0125): two questions about a small repository checked in under
 -- testdata/main_eval/repo, which the eval's own grant names in place of the bundle's placeholder (a relative `repository`
--- resolves against testdata/main_eval/). The scorers check what needs no model: the answer, the files the loop named, and
--- the loop's cost against its budget.
+-- resolves against testdata/main_eval/). Each answer is literally in one file of that repository, so a real model can read it
+-- and say it. The scorers check structure and facts, not wording: the answer holds the fact, the files the loop names are
+-- files of the repository and include the one that holds it, the loop read before it answered, and its cost stayed inside the
+-- request's budget.
 --
 -- Run it replayed (no login, no key, no network): `centurion eval <this folder>`; it answers every turn from
 -- testdata/main_eval/recordings.jsonl. A `workspace.read` grant needs a git work tree and a checked-in folder cannot hold a
 -- `.git`, so run `git init -q testdata/main_eval/repo` first (the test of this eval does, in a copy of the example).
 --
 -- RECORDINGS FROM THE FAKES. testdata/main_eval/recordings.jsonl was made with `centurion eval --live --update` against the
--- repository's fake `claude` (src/host/testdata/fake-claude), never against a model. That is why each question ends in
--- `@turn:turn-loop`: only the fake reads it, and it makes the fake ask for two reads and then answer "teal". The real
--- recordings come from an observed live run on the owner's go-ahead (`centurion eval --live --update --max-usd N`, proposal
--- P-165 acceptance check 14); a real model ignores the marker, and the run rewrites the file from its own turns.
+-- repository's fake `claude` (src/host/testdata/fake-claude), never against a model: the fake asks for the file a question
+-- names and answers from the wording of the question, as a model would. The real recordings come from an observed live run on
+-- the owner's go-ahead (`centurion eval --live --update --max-usd N`, proposal P-165 acceptance check 14), which rewrites the
+-- file from the model's own turns.
+
+-- True when @p needle is in @p text. The sandbox has no string patterns, so this compares slices.
+local function contains(text, needle)
+  for at = 1, #text - #needle + 1 do
+    if string.sub(text, at, at + #needle - 1) == needle then
+      return true
+    end
+  end
+  return false
+end
+
+local function listed(names, name)
+  for _, each in ipairs(names) do
+    if each == name then
+      return true
+    end
+  end
+  return false
+end
+
+-- The files of the fixture repository.
+local FIXTURE = { "README.md", "src/main.c" }
 
 return {
   grants = {
@@ -29,31 +53,29 @@ return {
   },
   cases = {
     {
-      name = "colour-of-the-sky",
-      input = { question = "What colour is the sky over the harbour? @turn:turn-loop" },
-      expect = { answer = "teal", files = { "README.md", "src/main.c" } },
+      name = "colour-at-dusk",
+      input = { question = "According to the files in the repository, what colour is the sky over the harbour at dusk?" },
+      expect = { fact = "teal", file = "README.md" },
     },
     {
-      name = "which-files-say-so",
-      input = { question = "Which files say what colour the sky is? @turn:turn-loop" },
-      expect = { answer = "teal", files = { "README.md", "src/main.c" } },
+      name = "what-the-program-prints",
+      input = { question = "What text does the program under src print when it runs?" },
+      expect = { fact = "harbour lights on", file = "src/main.c" },
     },
   },
   scorers = {
+    -- The answer holds the fact the repository states.
     answer = function(case, output)
-      return output.answer == case.expect.answer, "the answer was " .. tostring(output.answer)
+      return contains(string.lower(output.answer), case.expect.fact), "the answer was " .. output.answer
     end,
-    -- Every file the loop names is a file it was asked to find, and none is left out.
+    -- Every file the loop names is a file of the repository, and the one with the fact is among them.
     files = function(case, output)
-      if #output.files ~= #case.expect.files then
-        return false, "the loop named " .. #output.files .. " files, not " .. #case.expect.files
-      end
-      for index, name in ipairs(case.expect.files) do
-        if output.files[index] ~= name then
-          return false, "file " .. index .. " was " .. tostring(output.files[index])
+      for _, name in ipairs(output.files) do
+        if not listed(FIXTURE, name) then
+          return false, name .. " is not a file of the repository"
         end
       end
-      return true, "the files are the expected ones"
+      return listed(output.files, case.expect.file), "the loop named " .. #output.files .. " file(s)"
     end,
     -- The loop reads before it answers, and stays inside its six turns.
     reads = function(case, output)

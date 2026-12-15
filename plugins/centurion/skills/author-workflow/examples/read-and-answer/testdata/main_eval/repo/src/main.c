@@ -1,7 +1,7 @@
-/* The harbour lights: prints the colour of the sky. */
+/* The harbour lights: prints a line when the tide table is ready. */
 #include <stdio.h>
 
 int main(void) {
-  puts("teal");
+  puts("harbour lights on");
   return 0;
 }
