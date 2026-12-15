@@ -29,8 +29,9 @@ Status (2026-12-09), from [the spec's implementation status](https://github.com/
   read run history; general pushed activity progress is planned.
 - Built in change P-165, tested offline: model-call metrics
   (`centurion run metrics`), replay from recordings (`centurion recording
-  export`) and Lua evals (`centurion eval`); their observed live run has not
-  been made.
+  export`) and Lua evals (`centurion eval`). An observed live run on
+  2026-12-15 passed the turn eval on Claude Code and Codex; two example evals
+  failed live on open findings.
 - Not built: model calls as Lua activities with the content-block format,
   the Codex and Anthropic API backends, write and exec tools in a sandbox, the Lua loop framework, `centuriond` on the
   engine, and the PR triage and build loops.
