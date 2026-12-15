@@ -1,16 +1,20 @@
 -- The eval of the model call, `centurion.turn@1` (ADR-0125 section 1; ADR-0110): a target that names the registered activity
 -- instead of a sibling file, because the turn's Lua is owned by the host. Each case is one turn's input, with Claude Code
 -- cases and Codex cases, and the scorers read the turn's result: its outcome, stop reason, answer and the call's metrics.
+-- The cases are written for a real model: a plain question, a choice among values the schema lists, and a request to use a
+-- tool. The scorers check structure (the choice is one the schema allows, the tool and its input are well formed) and a fact
+-- (the sky is blue), never exact wording. Replies that only a fake can produce on demand, such as an empty reply or a vendor
+-- that runs a shell of its own, are tested in the C++ suite (src/host/turn.t.cpp, src/cmds/centurion/tool_loop.t.cpp), not here.
 --
 -- Run it replayed (no login, no key, no network), from the repository root:
 --   centurion eval ./lua
 -- It answers every turn from testdata/turn_eval/recordings.jsonl.
 --
 -- RECORDINGS FROM THE FAKES. Every recording in testdata/turn_eval/ was made with `centurion eval --live --update` against
--- the repository's fake `claude` and `codex` (src/host/testdata/fake-claude and fake-codex), never against a model. That is
--- why a case's text ends in `@turn:<scenario>`: only the fakes read it, and it picks their canned reply. The real
--- recordings come from an observed live run on the owner's go-ahead (`centurion eval --live --update --max-usd N ./lua`,
--- proposal P-165 acceptance check 14); a real model ignores the marker, and the run rewrites the file from its own turns.
+-- the repository's fake `claude` and `codex` (src/host/testdata/fake-claude and fake-codex), never against a model: the fakes
+-- pick their reply from the wording of the turn, as a model would answer it. The real recordings come from an observed live
+-- run on the owner's go-ahead (`centurion eval --live --update --max-usd N ./lua`, proposal P-165 acceptance check 14), which
+-- rewrites the file from the models' own turns.
 
 local wf = require("centurion.workflow")
 
@@ -18,11 +22,19 @@ local function user(text)
   return { { role = "user", content = { { type = "text", text = text } } } }
 end
 
+-- The values the answer may take: a scorer checks the model's choice against this list, and the schema asks for it.
+local COLOURS = { "blue", "red", "green", "yellow", "grey" }
 local COLOUR = {
   type = "object",
   required = json.array({ "colour" }),
   additionalProperties = false,
-  properties = { colour = { type = "string" } },
+  properties = { colour = { type = "string", enum = json.array(COLOURS) } },
+}
+
+local READ_FILE = {
+  name = wf.tools.read_file.name,
+  description = wf.tools.read_file.description,
+  input_schema = wf.tools.read_file.input_schema,
 }
 
 -- A case's input is the turn's input. Claude needs a dollar budget per call; Codex has none and is bounded by the grant's
@@ -48,6 +60,23 @@ local function codex(messages, extra)
   return input
 end
 
+local HELLO = "Reply with the single word: hello"
+local SKY = "What colour is the sky on a clear day? Answer with one of the colours the schema lists."
+local READ = "Use the read_file tool to read README.md, then report what it says."
+
+local function block_of(output)
+  return output.content and output.content[1]
+end
+
+local function contains(text, needle)
+  for at = 1, #text - #needle + 1 do
+    if string.sub(text, at, at + #needle - 1) == needle then
+      return true
+    end
+  end
+  return false
+end
+
 return {
   target = { activity = wf.TURN_ACTIVITY },
   grants = {
@@ -64,67 +93,68 @@ return {
     },
   },
   cases = {
-    {
-      name = "claude-text",
-      input = claude(user("Say hello. @turn:turn-text")),
-      expect = { outcome = "completed", stop_reason = "end_turn", text = "hello" },
-    },
+    { name = "claude-text", input = claude(user(HELLO)), expect = { kind = "text", stop_reason = "end_turn" } },
     {
       name = "claude-structured",
-      input = claude(user("What colour is the sky? @turn:turn-answer"), { response_schema = COLOUR }),
-      expect = { outcome = "completed", stop_reason = "end_turn", colour = "teal" },
+      input = claude(user(SKY), { response_schema = COLOUR }),
+      expect = { kind = "colour", stop_reason = "end_turn", colour = "blue" },
     },
     {
       name = "claude-asks-for-a-tool",
-      input = claude(user("What does the README say? @turn:turn-read"), {
-        tools = json.array({ { name = wf.tools.read_file.name, description = wf.tools.read_file.description,
-                               input_schema = wf.tools.read_file.input_schema } }),
-      }),
-      expect = { outcome = "completed", stop_reason = "tool_use", tool = "read_file" },
+      input = claude(user(READ), { tools = json.array({ READ_FILE }) }),
+      expect = { kind = "tool", stop_reason = "tool_use", tool = "read_file", path = "README.md" },
     },
-    {
-      name = "claude-empty-reply",
-      input = claude(user("Say nothing. @turn:turn-empty"), { response_schema = COLOUR }),
-      expect = { outcome = "invalid_output" },
-    },
+    { name = "codex-text", input = codex(user(HELLO)), expect = { kind = "text", stop_reason = "end_turn" } },
     {
       name = "codex-structured",
-      input = codex(user("What colour is the sky? @turn:turn-answer"), { response_schema = COLOUR }),
-      expect = { outcome = "completed", stop_reason = "end_turn", colour = "teal" },
+      input = codex(user(SKY), { response_schema = COLOUR }),
+      expect = { kind = "colour", stop_reason = "end_turn", colour = "blue" },
     },
     {
-      name = "codex-uses-its-own-shell",
-      input = codex(user("What is in the hosts file? @turn:turn-shell"), { response_schema = COLOUR }),
-      expect = { outcome = "vendor_action_used" },
+      name = "codex-asks-for-a-tool",
+      input = codex(user(READ), { tools = json.array({ READ_FILE }) }),
+      expect = { kind = "tool", stop_reason = "tool_use", tool = "read_file", path = "README.md" },
     },
   },
   scorers = {
-    -- Every outcome is a value the workflow decides on, so each case names the one it must get.
-    outcome = function(case, output)
-      return output.outcome == case.expect.outcome, "the turn ended " .. tostring(output.outcome)
+    -- Every case is a turn that completes; a failure to is a value the workflow would decide on.
+    completed = function(case, output)
+      return output.outcome == "completed", "the turn ended " .. tostring(output.outcome)
     end,
-    -- The stop reason says whether the model answered or asked for a tool; a turn that did not complete has none to check.
+    -- The stop reason says whether the model answered or asked for a tool.
     stop_reason = function(case, output)
-      if case.expect.stop_reason == nil then
-        return true
-      end
       return output.stop_reason == case.expect.stop_reason, "the stop reason was " .. tostring(output.stop_reason)
     end,
-    -- The answer: the structured reply, the text, or the tool the model asked for.
-    answer = function(case, output)
-      if case.expect.colour ~= nil then
+    -- The reply has the shape the case asked for: some text, a choice the schema allows, or a well-formed tool call.
+    well_formed = function(case, output)
+      local block = block_of(output)
+      if case.expect.kind == "text" then
+        local ok = block ~= nil and block.type == "text" and type(block.text) == "string" and #block.text > 0
+        return ok, ok and "the reply is text" or "the reply has no text"
+      end
+      if case.expect.kind == "colour" then
         local got = output.structured and output.structured.colour
-        return got == case.expect.colour, "the answer was " .. tostring(got)
+        for _, allowed in ipairs(COLOURS) do
+          if got == allowed then
+            return true, "the choice " .. got .. " is one the schema allows"
+          end
+        end
+        return false, "the choice " .. tostring(got) .. " is not one the schema allows"
       end
-      if case.expect.text ~= nil then
-        local block = output.content and output.content[1]
-        local got = block and block.text
-        return got == case.expect.text, "the text was " .. tostring(got)
+      local ok = block ~= nil and block.type == "tool_use" and block.name == case.expect.tool and type(block.input) == "table"
+        and block.input.path == case.expect.path
+      return ok, ok and "the call names " .. case.expect.tool .. " and README.md" or "the tool call is not the one asked for"
+    end,
+    -- What the reply says: hello, or the sky's colour.
+    says = function(case, output)
+      local block = block_of(output)
+      if case.expect.kind == "text" then
+        local text = block and block.text or ""
+        return contains(string.lower(text), "hello"), "the text was " .. text
       end
-      if case.expect.tool ~= nil then
-        local block = output.content and output.content[1]
-        local got = block and block.name
-        return got == case.expect.tool, "the tool was " .. tostring(got)
+      if case.expect.kind == "colour" then
+        local got = output.structured and output.structured.colour
+        return got == case.expect.colour, "the sky was " .. tostring(got)
       end
       return true
     end,
