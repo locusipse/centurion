@@ -238,6 +238,17 @@ auto make_application(engine::runtime::runtime_options const& base, engine::comm
       !added) {
     return std::unexpected(std::move(added.error()));
   }
+  application.describe({"recording"}, "export a run's model turns as recordings for replay (ADR-0124)");
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"recording", "export"},
+          .help_        = "write a run tree's model turns from its effect log as a recordings file, one centurion.recording.v1 "
+                          "line each, sorted and unique; a turn recorded without its payloads is refused by name",
+          .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+          .options_     = {{.name_ = "out", .help_ = "write the file here (default: standard output)"}},
+          .handler_     = engine::commands::bind(base, globals, recording_export)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   application.describe({"gate"}, "list and answer the gates a run waits at (ADR-0089)");
   auto const key         = engine::cli::option_spec{.name_ = "key", .help_ = "idempotency key (default: a new one)"};
   auto const act_locally = engine::cli::option_spec{

@@ -860,6 +860,16 @@ local result = wf.tool_loop({
   API without the owner's go-ahead.
 - **Replay** reads every turn and every read from history: the vendor runs
   once per turn however often the workflow replays.
+- **Replaying a loop against recordings** is a new run, not `run replay`: its
+  Lua runs in full and only `turn.call` is answered, from a recordings file,
+  by the SHA-256 of the turn's input (without `max_budget_usd` and
+  `deadline_ms`); a turn the file lacks fails `not_recorded`, so any change to
+  the system text, messages, tools, schema, model or effort needs the
+  recordings refreshed. `agent.run` and `session.run` fail `not_replayable`:
+  a workflow that calls `wf.agent` is checked live only. `centurion recording
+  export RUN [--out FILE]` writes a finished run's turns as that file (a run
+  that captured metadata only is refused by name). A replay runs over a
+  database of its own, never `centuriond`'s.
 
 ## The delivery chain's module and stage bundles
 

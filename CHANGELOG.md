@@ -16,7 +16,10 @@ What changed in each tagged release of this repository, newest first.
   row with implementation `replay`, which keeps the recorded usage and cost and
   is counted apart in `run metrics`. The recordings file is JSON lines of
   `{"schema": "centurion.recording.v1", "input_sha256", "input", "result"}`,
-  sorted by key and unique.
+  sorted by key and unique. `centurion recording export RUN [--out FILE]`
+  writes a run tree's finished turns from its effect log as that file, for the
+  root's owner only; a turn recorded without its payloads (`capture: metadata`,
+  a pruned call, a call past the effect log's ceiling) is refused by name.
   Telemetry is unchanged.
 - A run's model calls are metered in Centurion's store (P-165, ADR-0126).
   Every finished model turn and agent call, of `claude`, `codex` or
