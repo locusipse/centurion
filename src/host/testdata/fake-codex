@@ -29,6 +29,8 @@
 #   @turn:turn-answer  an agent message holding {"answer":{"colour":"teal"},"tool_calls":null}
 #   @turn:turn-slow    an agent message, two seconds, then turn-answer's (ADR-0123: progress while it runs)
 #   @turn:turn-shell   one command_execution item (cat /etc/hosts), then the same answer: the vendor used its own shell
+# A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's check (proposal P-165): it
+# answers {"missed":[...]} from the diff's `diff --git` lines, as the block before the scenarios says.
 # When FAKE_CODEX_LOG names a file, each call appends its working directory, its argument vector, its environment, one
 # `home=<name> -> <link target>` line (or `home=<name>` for a file that is not a link) per entry of $CODEX_HOME and,
 # when it got --output-schema, that file's contents.
@@ -110,6 +112,22 @@ filler() {
     i=$((i + 1))
   done
 }
+
+# The diff-summary example's check (proposal P-165): a turn about a unified diff with no `@turn:` marker answers {"missed":[...]}.
+# With two or more changed files the summary missed the last one, which is named by its `diff --git a/<path> b/<path>` line;
+# with one it missed nothing. Paths must hold no space or quote.
+if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *"diff --git "*) true ;; *) false ;; esac; then
+  files=$(printf '%s\n' "$last" | sed -n 's/^diff --git a\/\([^ ]*\) b\/.*$/\1/p')
+  count=$(printf '%s\n' "$files" | grep -c .)
+  missed='[]'
+  if [ "$count" -ge 2 ]; then
+    missed="[\"The change to $(printf '%s\n' "$files" | tail -n 1) is not mentioned.\"]"
+  fi
+  line "$thread"; line "$started"
+  message "$(printf '{"answer":{"missed":%s},"tool_calls":null}' "$missed" | sed 's/"/\\"/g')" 0
+  completed 300 100 50
+  exit 0
+fi
 
 case "$last" in
 *@turn:turn-answer*)

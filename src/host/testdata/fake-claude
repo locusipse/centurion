@@ -33,6 +33,9 @@
 #   turn-empty          a structured reply with neither an answer nor tool calls
 #   turn-unknown-tool   a structured reply asking for write_file, which the turn did not list
 #   turn-loop-unknown   with no tool result in the transcript, asks for write_file; then answers {"answer":"told","files":[]}
+#
+# A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's (proposal P-165): the
+# answer follows the diff's `diff --git` lines, as the block before `stream_init` says.
 
 if [ "$1" = "--version" ]; then
   printf '%s (Claude Code)\n' "${FAKE_CLAUDE_VERSION:-2.1.339}"
@@ -382,6 +385,23 @@ case "$last" in
   exit 0
   ;;
 esac
+
+# The diff-summary example (proposal P-165; a turn about a unified diff, with no `@turn:` marker): the changed files are the
+# `diff --git a/<path> b/<path>` lines of the transcript, so each case's answer follows its diff. The first summary names
+# every file but the last when the diff changes two or more; a transcript that asks to "Revise the summary" is answered with
+# every file. Paths must hold no space or quote.
+if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *"diff --git "*) true ;; *) false ;; esac; then
+  files=$(printf '%s\n' "$last" | sed -n 's/^diff --git a\/\([^ ]*\) b\/.*$/\1/p')
+  count=$(printf '%s\n' "$files" | grep -c .)
+  shown=$files
+  if [ "$count" -ge 2 ]; then
+    case "$last" in *"Revise the summary"*) ;; *) shown=$(printf '%s\n' "$files" | sed '$d') ;; esac
+  fi
+  names=$(printf '%s\n' "$shown" | paste -sd, - | sed 's/,/, /g')
+  quoted=$(printf '%s\n' "$shown" | sed 's/.*/"&"/' | paste -sd, -)
+  emit_structured "{\"answer\":{\"summary\":\"Touches $names.\",\"files\":[$quoted]},\"tool_calls\":null}"
+  exit 0
+fi
 
 stream_init() {
   printf '{"type":"system","subtype":"init","session_id":"6f1b2c3d-0000-4000-8000-000000000001","tools":["Read","Bash"],"model":"claude-haiku-5-5"}\n'
