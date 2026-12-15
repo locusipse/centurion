@@ -15,6 +15,7 @@ import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.host.agent_run;
 import centurion.host.anthropic_turn;
+import centurion.host.recording;
 import centurion.host.store_capability;
 import centurion.host.store_read_capability;
 
@@ -126,5 +127,23 @@ export [[nodiscard]] auto runtime_options(std::filesystem::path const&          
                                           std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {},
                                           store_capability::options store = {}, anthropic_turn::settings anthropic = {})
     -> engine::runtime::runtime_options;
+
+/// The runtime options of a replay runtime (ADR-0124): `runtime_options` with `turn.call` answered from @p recordings by a
+/// substitute labelled `replay`, and `agent.run` and `session.run` replaced by substitutes that fail `not_replayable`. Every
+/// other capability (`workspace.read`, `workspace.changes`, `store.put` and the store's others) is as `runtime_options` has
+/// it, and `process.exec` and `clock` are added by `centurion::process::install` as for any runtime. A grant of `session.run`,
+/// which `runtime_options` refuses, is allowed here, because its substitute only refuses. No CLI is started and no connection
+/// is made: the real `turn.call` is not in the runtime, so there is no `anthropic` key either. The database must be one made
+/// for the replay, never one a daemon serves.
+/// @param database The replay runtime's own SQLite file, or `:memory:`.
+/// @param extensions The registry of activities the runtime serves.
+/// @param recordings The recordings that answer the turns; shared, never changed.
+/// @param agent Host settings of the capabilities that read a worktree.
+/// @param store Where `store.put` writes and `model_calls` rows of replayed turns go, as `runtime_options` takes it.
+/// @return The options.
+export [[nodiscard]] auto replay_runtime_options(std::filesystem::path const&                 database,
+                                                 std::shared_ptr<engine::extension::registry> extensions,
+                                                 std::shared_ptr<recording::file const> recordings, agent_run::options agent = {},
+                                                 store_capability::options store = {}) -> engine::runtime::runtime_options;
 
 } // namespace centurion::host

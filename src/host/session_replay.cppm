@@ -26,6 +26,10 @@ export struct record {
   outcome       result_{outcome::completed}; ///< Fixed outcome approved for replay.
 };
 
+/// The descriptor of the `session.run` replay implementation: the v1 contract, labelled `replay`.
+/// @return The descriptor.
+export [[nodiscard]] auto descriptor() -> engine::capability::capability_descriptor;
+
 /// Validates a session.run input and hashes its canonical JSON in lexicographic key order.
 /// @param input_json A bounded JSON document containing only the seven v1 input fields.
 /// @return The lowercase SHA-256 digest, or a fixed validation message.

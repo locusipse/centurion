@@ -135,7 +135,16 @@ Register every new README or spec in this table or from a linked document.
   finished call, from a turn's result or an agent call's receipt, and writes it
   (a failed write is logged and never fails the call); `agent_capability` and
   `turn_capability` call it when a call ends, each attempt writing its own row
-  (ADR-0126). `turn_contract` and `turn_capability` are `turn.call`
+  (ADR-0126). `recording` holds the key a turn is matched by (the SHA-256 of
+  its input as canonical JSON, without `max_budget_usd` and `deadline_ms`),
+  the recordings file (JSON lines, sorted and unique) and the export of an
+  effect log's turns, and `replay` the substitutes of the replay backend: a
+  `turn.call` labelled `replay` that answers from a recordings file and
+  fails `not_recorded` on a miss, and `agent.run` and `session.run`
+  substitutes that fail `not_replayable`; `host::replay_runtime_options`
+  swaps them into a runtime of its own, never `centuriond`'s
+  ([ADR-0124](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0124-the-replay-backend.md)).
+  `turn_contract` and `turn_capability` are `turn.call`
   behind `centurion.turn@1` ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md)): one turn with no vendor tool, run by
   `agent_run::run_turn` in an empty directory under `centurion.supervisor`,
   not a terminal, with the transcript on stdin and stderr kept as evidence,
@@ -256,7 +265,9 @@ Register every new README or spec in this table or from a linked document.
   [ADR-0116](https://github.com/locusipse/products/blob/9f82e4847c73b16e9601557dffaf3e4859117dd5/centurion/adrs/0116-the-anthropic-api-vendor.md) section 10),
   `run metrics` (the `model_calls` rows of a root run summed by vendor and
   model, read without migrating and only for the root's owner,
-  `centurion.run_metrics.v1`; ADR-0126),
+  `centurion.run_metrics.v1`; ADR-0126), `recording export` (a run tree's
+  finished `turn.call` rows from the engine's effect log, through the daemon or
+  in this process, as a recordings file, for the root's owner; ADR-0124),
   `open_store_writer` (a command's store open: it migrates only when no daemon
   serves the database, ADR-0094, and refuses an action, `store_write::action`,
   as `daemon_serves` while one does, ADR-0102 section 6) and `version`.

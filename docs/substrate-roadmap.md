@@ -44,7 +44,7 @@ and Centurion builds on them after its pin moves.
 | e | The `process.exec` capability, the supervisor from pull request #21 re-landed: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` | `src/` | ADR-0060 §1, §5 (revised 2026-12-08) |
 | f | The `clock` capability | `src/` | ADR-0060 §2 |
 | g | `claude_call.lua`: arguments, parsing, content blocks, `model_calls` metrics | the Lua library folder | ADR-0059 |
-| h | Replay and recordings | `src/`, the library folder | Not decided: ADR-0060 §3–4 are withdrawn, and ADR-0071 lists replay as open |
+| h | Replay and recordings: a substitute `turn.call` labelled `replay`, the recordings file and `centurion recording export` (built in change P-165) | `src/host/`, `src/cmds/centurion/` | [ADR-0124](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0124-the-replay-backend.md) |
 | i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json`; then `claude_call_eval.lua` and its recordings | `src/`, the library folder | ADR-0061 |
 | j | `codex_call.lua` and `codex_call_eval.lua` | the library folder | ADR-0059, ADR-0061 |
 | k | `centurion run metrics <run>`, over a `model_calls` row per finished turn and agent call (built in change P-165) | `src/cmds/centurion/`, `src/store/` | [ADR-0126](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0126-model-call-metrics-in-the-store.md) |

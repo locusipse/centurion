@@ -156,8 +156,8 @@ template <typename T> [[nodiscard]] auto field(json::value object, std::string_v
 
 using records = std::map<std::string, record, std::less<>>;
 
-class replay final : public cap::capability {
-  cap::capability_descriptor const _descriptor{
+[[nodiscard]] auto make_descriptor() -> cap::capability_descriptor {
+  return {
       .name_                 = "session.run",
       .version_              = contract_version,
       .input_schema_digest_  = engine::crypto::sha256_hex(input_schema),
@@ -166,7 +166,11 @@ class replay final : public cap::capability {
       .default_              = cap::call_default::once,
       .implementation_       = "replay",
   };
-  records const _approved;
+}
+
+class replay final : public cap::capability {
+  cap::capability_descriptor const _descriptor{make_descriptor()};
+  records const                    _approved;
 
 public:
   explicit replay(records approved) : _approved(std::move(approved)) {
@@ -202,6 +206,10 @@ public:
 } // namespace
 
 /// @cond implementation
+auto descriptor() -> engine::capability::capability_descriptor {
+  return make_descriptor();
+}
+
 auto input_digest(std::string_view input_json) -> std::expected<std::string, std::string> {
   if (input_json.size() > max_input_bytes) {
     return std::unexpected("the replay input exceeds its limit");

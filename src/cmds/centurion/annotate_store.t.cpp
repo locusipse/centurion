@@ -555,6 +555,10 @@ TEST_CASE("no spec reader of the command tree reads the engine's effect log, a c
     if (!entry.is_regular_file() || name.ends_with(".t.cpp") || !(name.ends_with(".cpp") || name.ends_with(".cppm"))) {
       continue;
     }
+    // `recording export` is not a spec reader: it reads the effect log's `turn.call` rows by design (ADR-0124 section 6).
+    if (name == "recording_export.cpp") {
+      continue;
+    }
     ++inspected;
     INFO(name);
     auto const text = file_bytes(entry.path());

@@ -336,6 +336,17 @@ auto turn_progress(engine::cli::arguments const& args, engine::commands::context
 ///         when no store is configured or the run is not the principal's; 2 for a store written by a newer Centurion.
 auto run_metrics(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
+/// Writes a run tree's model turns, from its effect log, as a recordings file (`recording export`, ADR-0124 section 6): one
+/// `centurion.recording.v1` line per finished `turn.call`, sorted by the SHA-256 of its canonical input and unique. It reads the
+/// engine, through the daemon that serves the database or in this process, and only for the root's owner. A turn recorded
+/// without its payloads (`capture: metadata`, a pruned call, a call past the effect log's ceiling) is refused by name. The
+/// text goes to standard output, or to `--out`.
+/// @param args The root run, and `--out`.
+/// @param invocation The database, principal and output streams.
+/// @return 0 with the recordings; 1 when the run is not the principal's, the engine cannot be read or a turn cannot be
+///         exported.
+auto recording_export(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
 /// Shows the pull request a delivery run recorded in Centurion's store (`pr show`, ADR-0096 section 3; `--json` is
 /// `centurion.pull_request.v1`). It reads the store alone: no daemon, no engine database. When the root run has pull
 /// requests from more than one conductor run and `--writer` names none, it lists the writers and fails.

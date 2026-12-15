@@ -12,6 +12,8 @@ import centurion.host.agent_capability;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
 import centurion.host.anthropic_turn;
+import centurion.host.recording;
+import centurion.host.replay;
 import centurion.host.store_capability;
 import centurion.host.store_read_capability;
 import centurion.host.spec_annotations;
@@ -257,17 +259,26 @@ auto migrate_store(std::filesystem::path const& database, store_capability::opti
   return {};
 }
 
-auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
-                     agent_run::options agent, store_capability::options store, anthropic_turn::settings anthropic)
-    -> engine::runtime::runtime_options {
-  // The store sits beside the engine's database unless a file is given (ADR-0093 section 3). The capability is built from
-  // the path the caller passes, so a fixture and the binary, which pre-resolves `--database`, name the same file.
+namespace {
+
+// The store sits beside the engine's database unless a file is given (ADR-0093 section 3). The capability is built from
+// the path the caller passes, so a fixture and the binary, which pre-resolves `--database`, name the same file.
+auto resolved_store(std::filesystem::path const& database, store_capability::options store) -> store_capability::options {
   if (!store.file_) {
     store.file_ = centurion::store::environment_location(database);
   }
   if (store.identity_.empty()) {
     store.identity_ = centurion::store::identity_of(database);
   }
+  return store;
+}
+
+} // namespace
+
+auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
+                     agent_run::options agent, store_capability::options store, anthropic_turn::settings anthropic)
+    -> engine::runtime::runtime_options {
+  store = resolved_store(database, std::move(store));
   return engine::runtime::runtime_options{
       .database_   = {.path_ = database.string()},
       .extensions_ = std::move(extensions),
@@ -340,6 +351,33 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
         }
         return {};
       }};
+}
+
+auto replay_runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
+                            std::shared_ptr<recording::file const> recordings, agent_run::options agent,
+                            store_capability::options store) -> engine::runtime::runtime_options {
+  store        = resolved_store(database, std::move(store));
+  auto options = runtime_options(database, std::move(extensions), std::move(agent), store);
+  // The real capabilities that start a CLI or make a connection leave the runtime: `turn.call`, and `agent.run`, which is
+  // refused instead. The registry has no other of those names.
+  std::erase_if(options.capabilities_, [](auto const& each) {
+    auto const& name = each->descriptor().name_;
+    return name == turn_contract::capability_name || name == agent_contract::capability_name;
+  });
+  options.capabilities_.push_back(replay::make_turn(std::move(recordings), std::move(store)));
+  for (auto& refusal : replay::make_refusals()) {
+    options.capabilities_.push_back(std::move(refusal));
+  }
+  // `session.run` is reserved for the session workflow in a live runtime; here its substitute only refuses, so a grant of it
+  // is allowed and its call fails `not_replayable`.
+  options.grant_policy_ = [inner = std::move(options.grant_policy_)](
+                              std::string_view                                 principal,
+                              std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
+    auto kept = std::vector<engine::store::capability_grant>{};
+    std::ranges::copy_if(grants, std::back_inserter(kept), [](auto const& grant) { return grant.capability_ != "session.run"; });
+    return inner(principal, kept);
+  };
+  return options;
 }
 
 } // namespace centurion::host
