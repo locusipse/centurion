@@ -65,7 +65,9 @@ runtime, engine database and store of its own in `--out` (default
 `<home>/evals/<UTC time>/`, which must be new or empty), in
 `NN-<name>/`; the daemon's database is never opened. The results are the
 `eval_case` and `eval_summary` rows of that store and `report.json`
-(`centurion.eval.v1`), which `--json` also prints. Exit 0 when every case
+(`centurion.eval.v1`), which `--json` also prints. A case's row holds its
+verdict, scores, notes and the run id of the case's own run (none for a case
+that was skipped); the report's run ids are the rows'. Exit 0 when every case
 passed, 1 when a case failed, errored or was skipped, 2 for a usage error or an
 eval that does not load.
 

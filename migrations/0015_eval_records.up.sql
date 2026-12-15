@@ -10,7 +10,9 @@
 -- scorer held, `fail` when one did not, `error` when the case's run did not
 -- complete or a scorer raised, and `skipped` when the cost ceiling stopped the
 -- eval before the case started. scores_json holds each scorer's outcome as
--- {name, kind, passed | score, threshold, met, note}.
+-- {name, kind, passed | score, threshold, met, note}. case_run_id is the identifier of
+-- the case's own run, the child of the root run, opaque text; it is null for a case
+-- whose run never started (`skipped`, or refused before it began).
 create table eval_cases (
     run_id text not null check (length(run_id) between 1 and 128),
     writer_run_id text not null check (length(writer_run_id) between 1 and 128),
@@ -19,6 +21,7 @@ create table eval_cases (
     verdict text not null check (verdict in ('pass', 'fail', 'error', 'skipped')),
     scores_json text not null check (length(cast(scores_json as blob)) <= 65536),
     note text check (note is null or length(cast(note as blob)) between 1 and 512),
+    case_run_id text check (case_run_id is null or length(case_run_id) between 1 and 128),
     sha256 text not null check (length(sha256) = 64),
     recorded_at_ms integer not null,
     primary key (run_id, writer_run_id, position)

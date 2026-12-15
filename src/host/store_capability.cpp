@@ -563,8 +563,10 @@ auto parse_decision(json::value const& element) -> std::expected<store::decision
   return value;
 }
 
-// The value of an eval case: {name, verdict, scores: [{name, kind, passed | score, threshold?, met, note?}], note?}. Closed keys
-// and types are checked here; the bounds and the rules between the fields are the store's.
+// The value of an eval case: {name, verdict, scores: [{name, kind, passed | score, threshold?, met, note?}], note?, child_group?,
+// child_item?}. Closed keys and types are checked here; the bounds and the rules between the fields are the store's. The two
+// `child_` members name the child group and the item that ran the case; the capability replaces them with the run's
+// identifier (`case_run_id`), which the workflow cannot see.
 auto eval_keys_within(json::value const& element, std::initializer_list<std::string_view> keys, std::string_view where)
     -> std::expected<void, std::string> {
   auto const object = element.get_object();
@@ -656,13 +658,22 @@ auto parse_eval_score(json::value const& element, std::string_view where) -> std
   return value;
 }
 
-auto parse_eval_case(json::value const& element) -> std::expected<store::eval_case, std::string> {
-  if (auto closed = eval_keys_within(element, {"name", "verdict", "scores", "note"}, "value"); !closed) {
+// A case as a workflow writes it: the case and, when it names the run that ran it, the child group and item to look up.
+struct parsed_eval_case {
+  store::eval_case                                   value_;
+  std::optional<std::pair<std::string, std::string>> run_;
+};
+
+auto parse_eval_case(json::value const& element) -> std::expected<parsed_eval_case, std::string> {
+  if (auto closed = eval_keys_within(element, {"name", "verdict", "scores", "note", "child_group", "child_item"}, "value");
+      !closed) {
     return std::unexpected(std::move(closed.error()));
   }
   auto       name    = text_at(element, "name", "value");
   auto       verdict = text_at(element, "verdict", "value");
   auto       note    = eval_optional_text(element, "note", "value");
+  auto       group   = eval_optional_text(element, "child_group", "value");
+  auto       item    = eval_optional_text(element, "child_item", "value");
   auto const scores  = element.at_key("scores").and_then([](json::value const& v) { return v.get_array(); });
   if (!name) {
     return std::unexpected(std::move(name.error()));
@@ -673,6 +684,15 @@ auto parse_eval_case(json::value const& element) -> std::expected<store::eval_ca
   if (!note) {
     return std::unexpected(std::move(note.error()));
   }
+  if (!group) {
+    return std::unexpected(std::move(group.error()));
+  }
+  if (!item) {
+    return std::unexpected(std::move(item.error()));
+  }
+  if (group->has_value() != item->has_value()) {
+    return std::unexpected("value child_group and child_item are given together or not at all");
+  }
   if (!scores) {
     return std::unexpected("value scores must be a list");
   }
@@ -682,14 +702,18 @@ auto parse_eval_case(json::value const& element) -> std::expected<store::eval_ca
   auto value =
       store::eval_case{.name_ = std::move(*name), .verdict_ = std::move(*verdict), .scores_ = {}, .note_ = std::move(*note)};
   auto position = std::size_t{0};
-  for (auto const item : *scores) {
-    auto score = parse_eval_score(item, std::format("scores[{}]", ++position));
+  for (auto const each : *scores) {
+    auto score = parse_eval_score(each, std::format("scores[{}]", ++position));
     if (!score) {
       return std::unexpected(std::move(score.error()));
     }
     value.scores_.push_back(std::move(*score));
   }
-  return value;
+  auto parsed = parsed_eval_case{.value_ = std::move(value), .run_ = std::nullopt};
+  if (group->has_value()) {
+    parsed.run_ = std::pair{std::move(**group), std::move(**item)};
+  }
+  return parsed;
 }
 
 // The value of an eval summary: {mode, models: {vendor: model}, spent_usd, ceiling_usd?, cases, passed, failed, errors, skipped,
@@ -977,7 +1001,8 @@ public:
     }
 
     // One branch per kind; each has its own parser and table.
-    auto content = std::expected<record_value, std::string>{};
+    auto content  = std::expected<record_value, std::string>{};
+    auto case_run = std::optional<std::pair<std::string, std::string>>{};
     switch (*kind) {
     case record_kind::plan: {
       auto parsed_plan = parse_plan(*body);
@@ -1082,13 +1107,19 @@ public:
       if (!parsed_case) {
         co_return refuse("invalid_input", std::move(parsed_case.error()));
       }
-      if (auto valid = store::validate(*parsed_case); !valid) {
+      if (parsed_case->run_) {
+        if (!_settings.children_ || !_settings.children_->bound()) {
+          co_return refuse("invalid_input", "this runtime does not name the runs of an eval's cases");
+        }
+        case_run = std::move(parsed_case->run_);
+      }
+      if (auto valid = store::validate(parsed_case->value_); !valid) {
         co_return refuse("invalid_input", std::string{valid.error().message()});
       }
       if (!position_of(*key)) {
         co_return refuse("invalid_input", "key must be the case's position: digits from 1 to 64, no leading zero");
       }
-      content = record_value{std::move(*parsed_case)};
+      content = record_value{std::move(parsed_case->value_)};
       break;
     }
     case record_kind::eval_summary: {
@@ -1115,6 +1146,11 @@ public:
       _settings.probe_->puts_.fetch_add(1);
     }
     co_await async::resume_on(pool());
+    if (case_run) {
+      // On the capability's own pool: the lookup reads the engine's child groups.
+      std::get<store::eval_case>(*content).case_run_id_ =
+          _settings.children_->find(context.root_run_id_, case_run->first, case_run->second);
+    }
     co_return write(*kind, context.root_run_id_, context.run_id_, *key, *content);
   }
 };
@@ -1122,6 +1158,26 @@ public:
 } // namespace
 
 /// @cond implementation
+void child_runs::bind(lookup found) {
+  auto const guard = std::scoped_lock{_mutex};
+  _lookup          = std::move(found);
+}
+
+auto child_runs::bound() const -> bool {
+  auto const guard = std::scoped_lock{_mutex};
+  return static_cast<bool>(_lookup);
+}
+
+auto child_runs::find(std::string_view root_run_id, std::string_view group, std::string_view item) const
+    -> std::optional<std::string> {
+  auto found = lookup{};
+  {
+    auto const guard = std::scoped_lock{_mutex};
+    found            = _lookup;
+  }
+  return found ? found(root_run_id, group, item) : std::nullopt;
+}
+
 auto record_name(record_kind kind) -> std::string_view {
   switch (kind) {
   case record_kind::plan:

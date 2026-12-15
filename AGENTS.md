@@ -109,7 +109,10 @@ Register every new README or spec in this table or from a linked document.
   which sums a run tree's rows by vendor and model
   ([ADR-0126](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0126-model-call-metrics-in-the-store.md):
   migration `0014_model_calls`; a reader of a store from before 0014 finds
-  none), the eval records, one `eval_cases` row for each scored case and one
+  none), the eval records, one `eval_cases` row for each scored case (with its
+  own run's id, which the store capability looks up from the eval runtime's
+  child groups: `store.put` takes `child_group` and `child_item`, never a run
+  id) and one
   `eval_summaries` row for each eval run
   ([ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md):
   migration `0015_eval_records`; `store.put` writes them as `eval_case` and

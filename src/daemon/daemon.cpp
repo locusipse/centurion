@@ -543,8 +543,9 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
   } else {
     // An eval's store is its own file, never the one `CENTURION_STORE` names.
-    auto store  = host::store_capability::options{};
-    store.file_ = eval->store_file_;
+    auto store      = host::store_capability::options{};
+    store.file_     = eval->store_file_;
+    store.children_ = eval->children_;
     if (eval->replay_) {
       auto recordings = host::recording::file{};
       if (std::error_code missing; std::filesystem::exists(eval->recordings_, missing)) {

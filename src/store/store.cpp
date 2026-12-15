@@ -5032,7 +5032,7 @@ auto optional_real(std::optional<double> const& value) -> argument {
 }
 
 constexpr auto eval_case_columns =
-    std::string_view{"run_id, writer_run_id, position, name, verdict, scores_json, note, sha256, recorded_at_ms"};
+    std::string_view{"run_id, writer_run_id, position, name, verdict, scores_json, note, sha256, recorded_at_ms, case_run_id"};
 
 auto stored_eval_case_of(sqlite3_stmt* row) -> std::expected<stored_eval_case, error> {
   auto scores = eval_scores_of(column_text(row, 5));
@@ -5045,10 +5045,11 @@ auto stored_eval_case_of(sqlite3_stmt* row) -> std::expected<stored_eval_case, e
       .position_       = sqlite3_column_int64(row, 2),
       .sha256_         = column_text(row, 7),
       .recorded_at_ms_ = sqlite3_column_int64(row, 8),
-      .content_        = eval_case{.name_    = column_text(row, 3),
-                                   .verdict_ = column_text(row, 4),
-                                   .scores_  = std::move(*scores),
-                                   .note_    = is_null(row, 6) ? std::nullopt : std::optional<std::string>{column_text(row, 6)}}};
+      .content_ = eval_case{.name_        = column_text(row, 3),
+                            .verdict_     = column_text(row, 4),
+                            .scores_      = std::move(*scores),
+                            .note_        = is_null(row, 6) ? std::nullopt : std::optional<std::string>{column_text(row, 6)},
+                            .case_run_id_ = is_null(row, 9) ? std::nullopt : std::optional<std::string>{column_text(row, 9)}}};
 }
 
 constexpr auto eval_summary_columns = std::string_view{
@@ -5096,6 +5097,11 @@ auto validate(eval_case const& value) -> std::expected<void, error> {
   if (value.note_) {
     if (auto problem = text_problem(*value.note_, max_eval_note_bytes, true)) {
       return invalid(std::format("note {}", *problem));
+    }
+  }
+  if (value.case_run_id_) {
+    if (auto problem = token_problem(*value.case_run_id_, max_identifier_bytes)) {
+      return invalid(std::format("case_run_id {}", *problem));
     }
   }
   if (value.scores_.size() > max_eval_scores) {
@@ -5198,6 +5204,9 @@ auto canonical(eval_case const& value) -> std::string {
   if (value.note_) {
     out.key("note").value(std::string_view{*value.note_});
   }
+  if (value.case_run_id_) {
+    out.key("case_run_id").value(std::string_view{*value.case_run_id_});
+  }
   out.end_object();
   return text_of(out);
 }
@@ -5281,9 +5290,10 @@ auto put_eval_case(database& target, std::string_view run_id, std::string_view w
   auto const scores = eval_scores_text(value.scores_);
   if (auto inserted = execute(*connection,
                               "insert into eval_cases (run_id, writer_run_id, position, name, verdict, scores_json, note, "
-                              "sha256, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                              "sha256, recorded_at_ms, case_run_id) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                               {run_id, writer_run_id, position, std::string_view{value.name_}, std::string_view{value.verdict_},
-                               std::string_view{scores}, nullable(value.note_), std::string_view{sha256}, now_ms()},
+                               std::string_view{scores}, nullable(value.note_), std::string_view{sha256}, now_ms(),
+                               nullable(value.case_run_id_)},
                               "record an eval case");
       !inserted) {
     return std::unexpected(storage(inserted.error()));

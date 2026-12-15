@@ -15,6 +15,7 @@ import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.engine.transport;
 import centurion.engine.wire;
+import centurion.host.store_capability;
 import centurion.store;
 
 namespace centurion::daemon {
@@ -117,6 +118,8 @@ export struct eval_runtime {
   std::filesystem::path store_file_;   ///< Centurion's store of this eval, whatever `CENTURION_STORE` says.
   /// A live runtime's model for each vendor, in place of the one a turn asks for (`--model`).
   std::map<std::string, std::string, std::less<>> models_;
+  /// Where the store capability finds each case's own run; the caller binds it once its runtime is open.
+  std::shared_ptr<host::store_capability::child_runs> children_;
 };
 
 /// Composes Centurion for an eval's own database, as `compose` does for the daemon's, except for `turn.call`: a replay runtime

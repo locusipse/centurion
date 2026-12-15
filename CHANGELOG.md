@@ -17,7 +17,8 @@ What changed in each tagged release of this repository, newest first.
   and spends nothing. Each eval file gets a runtime, an engine database and a
   store of its own in the output directory (default `<home>/evals/<UTC time>/`),
   never the daemon's: one root run, one child run for each case, `eval_case`
-  and `eval_summary` rows (store migration `0015_eval_records`) and a
+  rows (each with its case's run id) and an `eval_summary` row (store
+  migration `0015_eval_records`) and a
   `centurion.eval.v1` report (`report.json`, also on stdout with `--json`).
   `--live` calls the models; a live eval that may bill `claude` or `anthropic`
   needs `--max-usd`: the estimate from the recordings is printed, the run is

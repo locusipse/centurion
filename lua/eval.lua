@@ -331,6 +331,8 @@ function eval.run()
   -- A ceiling runs the cases in waves of `concurrency`, so the spend is read between them; without one, in one group.
   local wave = ceiling ~= nil and input.concurrency or math.max(total, 1)
   local verdicts = {}
+  -- The child group that ran each case: the host names the case's own run from it, which the workflow cannot see.
+  local groups = {}
   local counts = { pass = 0, fail = 0, error = 0, skipped = 0 }
   local first = 1
   local group = 0
@@ -362,6 +364,7 @@ function eval.run()
       grants = json.array(input.child_grants),
     })
     for index = first, last do
+      groups[index] = name
       local status, body = workflow.child_result(name, "case-" .. index)
       local record
       if status ~= "completed" then
@@ -383,6 +386,10 @@ function eval.run()
   for index = 1, total do
     local record = verdicts[index]
     counts[record.verdict] = counts[record.verdict] + 1
+    if groups[index] ~= nil then
+      record.child_group = groups[index]
+      record.child_item = "case-" .. index
+    end
     put("eval.case-" .. index, "eval_case", tostring(index), record)
   end
   local final = spent("eval.spend.final")

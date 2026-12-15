@@ -1132,3 +1132,72 @@ TEST_CASE("an eval record that breaks its shape, its rules or its key is refused
   }
   CHECK(probe->puts_.load() == 0);
 }
+
+TEST_CASE("an eval case names the group and the item that ran it, and the capability records that run's identifier",
+          "[host][store][eval]") {
+  auto const space    = directory{};
+  auto const file     = space.path("store.db");
+  auto const children = std::make_shared<sc::child_runs>();
+  auto const grant    = R"({"records":["eval_case"]})";
+  auto const named    = [](std::string_view name, std::string_view group, std::string_view item) {
+    auto const value = eval_case_value(name);
+    return put_input(value.substr(0, value.size() - 1) + std::format(R"(,"child_group":"{}","child_item":"{}"}})", group, item),
+                     "1", "eval_case");
+  };
+
+  SECTION("a runtime that cannot name the runs refuses the case, and writes nothing") {
+    auto       store   = sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = nullptr});
+    auto const refused = invoke(*store, named("first", "cases-1", "case-1"), grant);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code_ == "invalid_input");
+    CHECK_FALSE(fs::exists(file));
+  }
+  SECTION("a lookup that answers is asked under the root run, and its answer is the row's case run") {
+    auto asked = std::vector<std::string>{};
+    children->bind([&asked](std::string_view root, std::string_view group, std::string_view item) -> std::optional<std::string> {
+      asked.push_back(std::format("{}/{}/{}", root, group, item));
+      return item == "case-1" ? std::optional<std::string>{"child-run-1"} : std::nullopt;
+    });
+    auto store =
+        sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = nullptr, .children_ = children});
+    REQUIRE(invoke(*store, named("first", "cases-1", "case-1"), grant).has_value());
+    auto const again = invoke(*store, named("first", "cases-1", "case-1"), grant);
+    REQUIRE(again.has_value());
+    CHECK(asked ==
+          std::vector<std::string>{std::format("{}/cases-1/case-1", root_id), std::format("{}/cases-1/case-1", root_id)});
+
+    auto reader = store::open_reader(file, engine_identity(file));
+    REQUIRE(reader.has_value());
+    REQUIRE(reader->has_value());
+    auto const rows = store::list_eval_cases((*reader)->connection_, root_id);
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 1);
+    CHECK(rows->at(0).content_.case_run_id_ == std::optional<std::string>{"child-run-1"});
+  }
+  SECTION("an item that never started a run is recorded without one") {
+    children->bind([](std::string_view, std::string_view, std::string_view) { return std::optional<std::string>{}; });
+    auto store =
+        sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = nullptr, .children_ = children});
+    REQUIRE(invoke(*store, named("first", "cases-1", "case-9"), grant).has_value());
+    auto reader = store::open_reader(file, engine_identity(file));
+    REQUIRE(reader.has_value());
+    REQUIRE(reader->has_value());
+    auto const rows = store::list_eval_cases((*reader)->connection_, root_id);
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 1);
+    CHECK_FALSE(rows->at(0).content_.case_run_id_.has_value());
+  }
+  SECTION("the group and the item come together, and a case gives no run of its own") {
+    children->bind([](std::string_view, std::string_view, std::string_view) { return std::optional<std::string>{"child"}; });
+    auto store =
+        sc::make(sc::options{.file_ = file, .identity_ = engine_identity(file), .probe_ = nullptr, .children_ = children});
+    auto const only_group =
+        put_input(R"({"name":"a","verdict":"skipped","scores":[],"child_group":"cases-1"})", "1", "eval_case");
+    auto const own = put_input(R"({"name":"a","verdict":"skipped","scores":[],"case_run_id":"forged"})", "1", "eval_case");
+    for (auto const& input : {only_group, own}) {
+      auto const refused = invoke(*store, input, grant);
+      REQUIRE_FALSE(refused.has_value());
+      CHECK(refused.error().code_ == "invalid_input");
+    }
+  }
+}

@@ -711,6 +711,8 @@ export struct eval_case {
   std::string                verdict_; ///< `pass`, `fail`, `error` or `skipped`.
   std::vector<eval_score>    scores_;  ///< One outcome for each scorer that ran, at most `max_eval_scores`.
   std::optional<std::string> note_{};  ///< Why the case is `error` or `skipped`, at most `max_eval_note_bytes`.
+  /// The identifier of the case's own run, a child of the root run, 1 to 128 bytes; none for a case whose run never started.
+  std::optional<std::string> case_run_id_{};
 };
 
 /// A case as stored, with the identity it was written under.

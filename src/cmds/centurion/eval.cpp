@@ -24,6 +24,7 @@ import centurion.engine.telemetry;
 import centurion.engine.workflow;
 import centurion.engine.commands.handlers.shared;
 import centurion.host.recording;
+import centurion.host.store_capability;
 import centurion.store;
 
 namespace centurion::cmd::centurion {
@@ -740,9 +741,20 @@ auto verdict_count(file_result& result) -> void {
   }
 }
 
-/// Reads the eval's own store and engine after its run: the verdicts, the model-call sums and each case's run.
-auto read_results(file_result& result, prepared const& each, fs::path const& store_file, std::string const& identity,
-                  engine::runtime::runtime& host) -> void {
+/// Unbinds the lookup of the cases' runs when the runtime it reads is about to go.
+struct unbinder {
+  std::shared_ptr<host::store_capability::child_runs> children_;
+  unbinder(unbinder const&)                    = delete;
+  auto operator=(unbinder const&) -> unbinder& = delete;
+  explicit unbinder(std::shared_ptr<host::store_capability::child_runs> children) : children_(std::move(children)) {
+  }
+  ~unbinder() {
+    children_->bind({});
+  }
+};
+
+/// Reads the eval's own store after its run: the verdicts, the model-call sums and each case's run.
+auto read_results(file_result& result, prepared const& each, fs::path const& store_file, std::string const& identity) -> void {
   auto stored  = std::vector<store::stored_eval_case>{};
   auto opened  = store::open_reader(store_file, identity);
   auto summary = std::optional<store::stored_eval_summary>{};
@@ -758,22 +770,6 @@ auto read_results(file_result& result, prepared const& each, fs::path const& sto
     }
   }
   result.spent_usd_ = result.metrics_.total_.cost_usd_;
-  // The child run of each case, from the engine's group items: case k of the eval is item `case-k` of some group.
-  auto runs = std::map<std::string, std::string, std::less<>>{};
-  for (auto group = 1; group <= static_cast<int>(store::max_eval_cases); ++group) {
-    auto const key   = std::format("cases-{}", group);
-    auto const found = host.workflows().child_group(result.root_run_id_, key);
-    if (!found || !*found) {
-      break;
-    }
-    if (auto items = host.workflows().child_items(result.root_run_id_, key)) {
-      for (auto const& item : *items) {
-        if (item.child_run_id_) {
-          runs.emplace(item.item_key_, *item.child_run_id_);
-        }
-      }
-    }
-  }
   for (std::size_t index = 0; index < each.cases_.size(); ++index) {
     auto entry          = case_result{};
     entry.name_         = each.cases_[index].name_;
@@ -783,12 +779,10 @@ auto read_results(file_result& result, prepared const& each, fs::path const& sto
       entry.verdict_ = row->content_.verdict_;
       entry.note_    = row->content_.note_;
       entry.scores_  = row->content_.scores_;
+      entry.run_id_  = row->content_.case_run_id_;
     } else {
       entry.verdict_ = "error";
       entry.note_    = std::format("no verdict was recorded: the eval's run ended {}", result.status_);
-    }
-    if (auto const run = runs.find(std::format("case-{}", position)); run != runs.end()) {
-      entry.run_id_ = run->second;
     }
     result.cases_.push_back(std::move(entry));
   }
@@ -828,9 +822,12 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
   }
   auto const database   = directory / "centurion.db";
   auto const store_file = directory / "store.db";
-  auto       composed   = daemon::compose_eval(
-      database,
-      {.replay_ = !chosen.live_, .recordings_ = each.recordings_, .store_file_ = store_file, .models_ = chosen.models_});
+  auto const children   = std::make_shared<host::store_capability::child_runs>();
+  auto       composed   = daemon::compose_eval(database, {.replay_     = !chosen.live_,
+                                                          .recordings_ = each.recordings_,
+                                                          .store_file_ = store_file,
+                                                          .models_     = chosen.models_,
+                                                          .children_   = children});
   if (!composed) {
     return fail(composed.error());
   }
@@ -842,6 +839,20 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
   if (auto recovered = host->recover(); !recovered) {
     return fail(std::string{recovered.error().message()});
   }
+  // The store capability names each case's own run from the engine's child groups, which only this runtime can read.
+  children->bind([&host](std::string_view root, std::string_view group, std::string_view item) -> std::optional<std::string> {
+    auto const items = host->workflows().child_items(root, group);
+    if (!items) {
+      return std::nullopt;
+    }
+    for (auto const& each_item : *items) {
+      if (each_item.item_key_ == item) {
+        return each_item.child_run_id_;
+      }
+    }
+    return std::nullopt;
+  });
+  auto const unbind      = unbinder{children};
   auto const identifiers = [&host] { return host->new_identifier(); };
   auto       installs    = std::vector<fs::path>{directory / "bundles"};
   if (each.target_dir_) {
@@ -877,7 +888,7 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
       result.failure_ = failure_text(waited->run_->error_json_);
     }
   }
-  read_results(result, each, store_file, store::identity_of(database), *host);
+  read_results(result, each, store_file, store::identity_of(database));
 
   // --update: the live run's turns, from its effect log, become the recordings; only a run in which every case ran.
   if (chosen.update_ && result.status_ == "completed") {

@@ -3586,6 +3586,28 @@ TEST_CASE("an eval's cases and summary are recorded once and read back in order"
     REQUIRE(rows.has_value());
     CHECK(rows->at(0).content_.name_ == "first");
   }
+  SECTION("a case's own run is part of its digest and reads back; a case with none reads back with none") {
+    auto const run = [&](std::string id) {
+      auto value         = first;
+      value.case_run_id_ = std::move(id);
+      return value;
+    };
+    REQUIRE(store::put_eval_case(*db, "root-1", "writer-1", 3, run("child-3")).has_value());
+    auto again = store::put_eval_case(*db, "root-1", "writer-1", 3, run("child-3"));
+    REQUIRE(again.has_value());
+    CHECK_FALSE(again->created_);
+    auto other = store::put_eval_case(*db, "root-1", "writer-1", 3, run("child-4"));
+    REQUIRE_FALSE(other.has_value());
+    CHECK(other.error().code() == store::error_code::record_conflict);
+    CHECK_FALSE(store::put_eval_case(*db, "root-1", "writer-1", 4, run("")).has_value());
+    CHECK_FALSE(store::put_eval_case(*db, "root-1", "writer-1", 4, run(std::string(129, 'x'))).has_value());
+    auto rows = store::list_eval_cases(*db, "root-1");
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 3);
+    CHECK_FALSE(rows->at(0).content_.case_run_id_.has_value());
+    CHECK(rows->at(2).position_ == 3);
+    CHECK(rows->at(2).content_.case_run_id_ == std::optional<std::string>{"child-3"});
+  }
   SECTION("the places run from 1 to 64") {
     CHECK_FALSE(store::put_eval_case(*db, "root-1", "writer-1", 0, first).has_value());
     CHECK_FALSE(store::put_eval_case(*db, "root-1", "writer-1", 65, first).has_value());

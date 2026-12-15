@@ -102,6 +102,35 @@ export struct probe {
   std::atomic<std::int64_t> fail_after_commit_{0}; ///< How many next writes fail after they commit, as an unclear call would.
 };
 
+/// How the capability learns a case's own run for an `eval_case` (ADR-0125 section 6): the host that serves the eval binds
+/// a lookup over the engine's child groups once its runtime is open, and the capability asks it when a case names the
+/// group and the item that ran it. The workflow cannot see a child's identifier, so the row never takes one from it.
+export class child_runs {
+public:
+  /// The identifier of the run that ran @p item of the child group @p group of the root run @p root_run_id, or none when
+  /// there is no such item or it never started a run.
+  using lookup =
+      std::function<std::optional<std::string>(std::string_view root_run_id, std::string_view group, std::string_view item)>;
+
+  /// Binds the lookup, or unbinds it with an empty one.
+  /// @param found The lookup.
+  void bind(lookup found);
+  /// Whether a lookup is bound.
+  /// @return `true` once `bind` was given one.
+  [[nodiscard]] auto bound() const -> bool;
+  /// Asks the lookup.
+  /// @param root_run_id The root run.
+  /// @param group The child group's command key.
+  /// @param item The item's key.
+  /// @return The run's identifier, or none.
+  [[nodiscard]] auto find(std::string_view root_run_id, std::string_view group, std::string_view item) const
+      -> std::optional<std::string>;
+
+private:
+  mutable std::mutex _mutex;
+  lookup             _lookup;
+};
+
 /// Where the capability writes and what it reports to a test.
 export struct options {
   /// The store's file. Empty disables the store: a call fails `store_unavailable`.
@@ -112,6 +141,9 @@ export struct options {
   std::string identity_;
   /// A probe, shared with the test that made it; null in production.
   std::shared_ptr<probe> probe_;
+  /// Where an `eval_case` finds its own run's identifier; null where no eval is served, and a case that names its run is then
+  /// refused.
+  std::shared_ptr<child_runs> children_{};
 };
 
 /// Builds the `store.put` v1 capability. A call opens a connection of its own, writes in one transaction and commits
