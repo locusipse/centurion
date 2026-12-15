@@ -14,6 +14,7 @@ import centurion.cmd.centurion.application;
 import centurion.engine.commands;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.log;
 import centurion.engine.runtime;
 import centurion.engine.telemetry;
 import centurion.store;
@@ -24,6 +25,7 @@ namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
 namespace json   = centurion::engine::json;
+namespace elog   = centurion::engine::log;
 namespace otel   = centurion::engine::telemetry;
 namespace store  = centurion::store;
 
@@ -776,6 +778,7 @@ TEST_CASE("telemetry carries ids and counts, and no name, input, output or note"
     std::mutex                      mutex_;
     std::vector<otel::span>         spans_;
     std::vector<otel::metric_point> points_;
+    std::vector<otel::log_record>   logs_;
   };
   struct capture final : otel::exporter {
     std::shared_ptr<captured> into_;
@@ -791,20 +794,49 @@ TEST_CASE("telemetry carries ids and counts, and no name, input, output or note"
       into_->points_.insert(into_->points_.end(), batch.begin(), batch.end());
       return true;
     }
-    auto export_logs(std::span<otel::log_record const>, std::chrono::steady_clock::time_point) -> bool override {
+    auto export_logs(std::span<otel::log_record const> batch, std::chrono::steady_clock::time_point) -> bool override {
+      auto const lock = std::scoped_lock{into_->mutex_};
+      into_->logs_.insert(into_->logs_.end(), batch.begin(), batch.end());
       return true;
     }
   };
 
   auto const tree = space{};
-  write_ask(tree, "ask", ask_eval("", "PLANTED-NOTE"));
+  // The ask eval, with a judge on each case: its reply ("teal", structured) is what its scorer's note carries.
+  write_ask(tree, "ask", R"lua(
+local wf = require("centurion.workflow")
+return {
+  cases = {
+    { name = "first", input = { scenario = "turn-answer", tag = "PLANTED-TAG-1" }, expect = "teal" },
+    { name = "second", input = { scenario = "turn-answer", tag = "PLANTED-TAG-2" }, expect = "teal" },
+    { name = "third", input = { scenario = "turn-answer", tag = "PLANTED-TAG-3" }, expect = "teal" },
+  },
+  scorers = {
+    colour = function(case, output) return output.colour == case.expect, "PLANTED-NOTE" end,
+    judged = function(case, output)
+      local reply = wf.model({
+        vendor = "claude", model = "sonnet", effort = "low", deadline_ms = 60000, max_budget_usd = 0.4,
+        messages = { { role = "user", content = { { type = "text", text = "PLANTED-JUDGE-PROMPT " .. case.name .. " @turn:turn-answer" } } } },
+        response_schema = {
+          type = "object", required = json.array({ "colour" }), additionalProperties = false,
+          properties = { colour = { type = "string" } },
+        },
+      })
+      return reply.structured ~= nil and reply.structured.colour == "teal", "PLANTED-JUDGE-REPLY " .. tostring(reply.structured and reply.structured.colour)
+    end,
+  },
+}
+)lua");
   REQUIRE(tree.eval({"--live", "--update", "--max-usd", "1", "--out", "record", "ask"}).code_ == 0);
 
   auto const seen     = std::make_shared<captured>();
   auto const pipeline = std::make_shared<otel::pipeline>(std::make_unique<capture>(seen));
   otel::install(pipeline);
+  // The engine's log records reach the pipeline only through the OTLP log sink, as `centuriond` installs it: do the same.
+  elog::set_sink(otel::log_sink(elog::stderr_sink()));
   auto const result = tree.eval({"--out", "out", "ask"});
   REQUIRE(pipeline->flush(std::chrono::seconds{5}));
+  elog::set_sink({});
   otel::install({});
   CHECK(result.code_ == 0);
 
@@ -854,8 +886,15 @@ TEST_CASE("telemetry carries ids and counts, and no name, input, output or note"
     everything += point.name_ + "\n";
     add(point.attributes_);
   }
+  // The logs exported are checked the same way: their body and their fields. The eval's runtime exports some, so the check
+  // is not over nothing.
+  CHECK_FALSE(seen->logs_.empty());
+  for (auto const& record : seen->logs_) {
+    everything += record.body_ + "\n";
+    add(record.attributes_);
+  }
   for (auto const forbidden :
-       {"PLANTED-NOTE", "PLANTED-TAG", "first", "second", "third", "teal", "main_eval", "ask/main", "Colour"}) {
+       {"PLANTED-NOTE", "PLANTED-TAG", "PLANTED-JUDGE", "first", "second", "third", "teal", "main_eval", "ask/main", "Colour"}) {
     INFO(forbidden);
     CHECK_FALSE(everything.contains(forbidden));
   }
