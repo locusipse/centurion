@@ -27,33 +27,16 @@ void write_count(engine::json::writer& out, std::string_view key, std::optional<
   }
 }
 
-void write_totals(engine::json::writer& out, store::model_call_totals const& totals) {
-  out.key("calls").value(totals.calls_).key("replayed_calls").value(totals.replayed_calls_).key("outcomes").begin_object();
-  for (auto const& [name, count] : totals.outcomes_) {
-    out.key(name).value(count);
-  }
-  out.end_object().key("tokens").begin_object();
-  write_count(out, "input", totals.input_tokens_);
-  write_count(out, "output", totals.output_tokens_);
-  write_count(out, "cache_read", totals.cache_read_tokens_);
-  write_count(out, "cache_write", totals.cache_write_tokens_);
-  out.end_object().key("cost_usd").value(totals.cost_usd_).key("unpriced_calls").value(totals.unpriced_calls_);
-  out.key("latency_ms").begin_object();
-  write_count(out, "p50", totals.latency_p50_ms_);
-  write_count(out, "p95", totals.latency_p95_ms_);
-  out.end_object();
-}
-
 void write_json(engine::commands::context& invocation, std::string_view root, store::model_call_metrics const& metrics) {
   auto out = engine::json::writer{};
   out.begin_object().key("format").value("centurion.run_metrics.v1").key("root_run_id").value(root).key("models").begin_array();
   for (auto const& group : metrics.groups_) {
     out.begin_object().key("vendor").value(std::string_view{group.vendor_}).key("model").value(std::string_view{group.model_});
-    write_totals(out, group);
+    write_model_call_totals(out, group);
     out.end_object();
   }
   out.end_array().key("total").begin_object();
-  write_totals(out, metrics.total_);
+  write_model_call_totals(out, metrics.total_);
   out.end_object().end_object();
   invocation.out_ << out.finish().value_or("{}") << '\n';
 }
@@ -101,6 +84,23 @@ void write_text(engine::commands::context& invocation, std::string_view root, st
 }
 
 } // namespace
+
+void write_model_call_totals(engine::json::writer& out, store::model_call_totals const& totals) {
+  out.key("calls").value(totals.calls_).key("replayed_calls").value(totals.replayed_calls_).key("outcomes").begin_object();
+  for (auto const& [name, count] : totals.outcomes_) {
+    out.key(name).value(count);
+  }
+  out.end_object().key("tokens").begin_object();
+  write_count(out, "input", totals.input_tokens_);
+  write_count(out, "output", totals.output_tokens_);
+  write_count(out, "cache_read", totals.cache_read_tokens_);
+  write_count(out, "cache_write", totals.cache_write_tokens_);
+  out.end_object().key("cost_usd").value(totals.cost_usd_).key("unpriced_calls").value(totals.unpriced_calls_);
+  out.key("latency_ms").begin_object();
+  write_count(out, "p50", totals.latency_p50_ms_);
+  write_count(out, "p95", totals.latency_p95_ms_);
+  out.end_object();
+}
 
 auto run_metrics(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
   auto const root  = std::string{*args.value("run")};

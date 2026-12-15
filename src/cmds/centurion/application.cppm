@@ -13,8 +13,10 @@ export module centurion.cmd.centurion.application;
 import std;
 import centurion.engine.cli;
 import centurion.engine.commands;
+import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.daemon;
+import centurion.host.recording;
 import centurion.store;
 
 namespace centurion::cmd::centurion {
@@ -275,8 +277,8 @@ export [[nodiscard]] auto plugin_beside_executable() -> std::optional<std::files
 ///         conflict with an installed bundle of another repository.
 auto delivery_install(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
-/// Runs @p application on @p argv, after joining a repeated `--check` of `delivery install` into one comma-separated value
-/// (the engine's options hold one value each).
+/// Runs @p application on @p argv, after joining a repeated `--check` of `delivery install`, and the repeated `--model` and the
+/// packages of `eval`, into one value each (the engine's options hold one value each).
 /// @param application The command tree.
 /// @param argv The command line, including the program name.
 /// @param out Standard output.
@@ -346,6 +348,31 @@ auto run_metrics(engine::cli::arguments const& args, engine::commands::context& 
 /// @return 0 with the recordings; 1 when the run is not the principal's, the engine cannot be read or a turn cannot be
 ///         exported.
 auto recording_export(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// The finished `turn.call` rows of every run in a root's tree, from the effect logs of a runtime open in this process (an eval's
+/// own). The rows are not exported yet: `host::recording::export_turns` does that.
+/// @param host The runtime.
+/// @param principal The root's owner.
+/// @param root The root run.
+/// @return The turns, or what the engine said.
+auto local_turns(engine::runtime::runtime& host, std::string_view principal, std::string_view root)
+    -> std::expected<std::vector<host::recording::logged_turn>, std::string>;
+
+/// Writes one `model_calls` sum as the members of an object `run metrics` and `eval` reports share: calls, replayed calls,
+/// outcomes, tokens, cost, unpriced calls and latency.
+/// @param out A writer inside an object.
+/// @param totals The sum.
+void write_model_call_totals(engine::json::writer& out, store::model_call_totals const& totals);
+
+/// Runs the evals beside the code (`eval`, ADR-0125 section 4; `--json` is `centurion.eval.v1`): each `<name>_eval.lua` found
+/// under the packages, in a runtime, database and store of its own in `--out` (never the database a daemon serves), against
+/// recorded model replies, or live with `--live`. The report is also written to `--out`. `run_command_line` joins repeated
+/// packages and repeated `--model`.
+/// @param args `packages`, `--live`, `--update`, `--model`, `--max-usd`, `--concurrency`, `--run` and `--out`.
+/// @param invocation The principal, `--json` and the output streams; its database is not used.
+/// @return 0 when every case passes, 1 when any fails, errors or is skipped, 2 for a usage error or an eval that does not
+///         load.
+auto eval(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
 /// Shows the pull request a delivery run recorded in Centurion's store (`pr show`, ADR-0096 section 3; `--json` is
 /// `centurion.pull_request.v1`). It reads the store alone: no daemon, no engine database. When the root run has pull

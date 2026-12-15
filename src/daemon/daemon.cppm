@@ -110,6 +110,25 @@ export struct composition {
 /// @return The composition, or the first registration's error.
 export [[nodiscard]] auto compose(std::filesystem::path const& database) -> std::expected<composition, std::string>;
 
+/// How an eval's own runtime differs from `centuriond`'s (ADR-0125 section 3).
+export struct eval_runtime {
+  bool                  replay_{true}; ///< A replay runtime answers turns from `recordings_` and calls no model; otherwise live.
+  std::filesystem::path recordings_;   ///< A replay runtime's recordings file; a file that is not there holds no recording.
+  std::filesystem::path store_file_;   ///< Centurion's store of this eval, whatever `CENTURION_STORE` says.
+  /// A live runtime's model for each vendor, in place of the one a turn asks for (`--model`).
+  std::map<std::string, std::string, std::less<>> models_;
+};
+
+/// Composes Centurion for an eval's own database, as `compose` does for the daemon's, except for `turn.call`: a replay runtime
+/// has the replay substitute (ADR-0124) and no CLI or API key, and `agent.run` and `session.run` fail `not_replayable`; a live
+/// runtime has the real capability, with the `--model` overrides in front of it. The runtime is never `centuriond`'s: the
+/// caller names a database nothing else serves, and the store is its own file.
+/// @param database The eval's engine database.
+/// @param eval How it differs.
+/// @return The composition, or the first registration's error, or the recordings' error.
+export [[nodiscard]] auto compose_eval(std::filesystem::path const& database, eval_runtime const& eval)
+    -> std::expected<composition, std::string>;
+
 /// The read operation that answers the caller's own actor and its grants (ADR-0101 section 3): `{}` to `{"actor": ...}`.
 export inline constexpr std::string_view actor_grants_operation = "centurion.actor.grants";
 /// The read operation that lists every actor and its grants (ADR-0101 section 5): `{}` to `{"actors": [...]}`.

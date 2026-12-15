@@ -35,12 +35,98 @@ auto select_database(std::span<char const* const> argv) -> std::expected<std::st
   return daemon::select_database(argv);
 }
 
+namespace {
+
+// The options of `eval` that take a value, and the engine's global options that do: the words after them are not packages.
+auto takes_value(std::string_view word) -> bool {
+  for (auto const name : {"--model", "--max-usd", "--concurrency", "--run", "--out", "--database", "--principal", "--daemon",
+                          "--timeout", "--socket"}) {
+    if (word == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// `eval`'s command line with each repeated `--model` joined by commas and the packages by one separator character.
+auto join_eval_words(std::span<char const* const> argv, std::size_t command) -> std::vector<std::string> {
+  auto words    = std::vector<std::string>{};
+  auto models   = std::optional<std::size_t>{};
+  auto packages = std::optional<std::size_t>{};
+  for (std::size_t index = 0; index < argv.size(); ++index) {
+    auto const word = std::string_view{argv[index]};
+    if (index <= command) {
+      words.emplace_back(word);
+      continue;
+    }
+    if (word == "--") {
+      for (++index; index < argv.size(); ++index) {
+        auto const package = std::string{argv[index]};
+        if (packages) {
+          words[*packages] += '\x1f' + package;
+        } else {
+          packages = words.size();
+          words.emplace_back("--packages=" + package);
+        }
+      }
+      break;
+    }
+    auto const equal = word.starts_with("--model=");
+    if ((word == "--model" && index + 1 < argv.size()) || equal) {
+      auto const value = equal ? std::string{word.substr(8)} : std::string{argv[++index]};
+      if (models) {
+        words[*models] += "," + value;
+      } else {
+        models = words.size();
+        words.emplace_back("--model=" + value);
+      }
+      continue;
+    }
+    if (word.starts_with("-") && word.size() > 1) {
+      words.emplace_back(word);
+      if (takes_value(word) && index + 1 < argv.size()) {
+        words.emplace_back(argv[++index]);
+      }
+      continue;
+    }
+    if (packages) {
+      words[*packages] += '\x1f' + std::string{word};
+    } else {
+      packages = words.size();
+      words.emplace_back("--packages=" + std::string{word});
+    }
+  }
+  return words;
+}
+
+} // namespace
+
 auto run_command_line(engine::cli::application const& application, std::span<char const* const> argv, std::ostream& out,
                       std::ostream& err) -> int {
-  // `delivery install --check A --check B` is `--check A,B`: the engine's options keep one value each.
+  // `delivery install --check A --check B` is `--check A,B`: the engine's options keep one value each. So are the repeated
+  // `--model` and the packages of `eval`.
   auto installs = false;
+  auto evals    = std::optional<std::size_t>{};
   for (std::size_t index = 1; index + 1 < argv.size(); ++index) {
     installs = installs || (std::string_view{argv[index]} == "delivery" && std::string_view{argv[index + 1]} == "install");
+  }
+  for (std::size_t index = 1; index < argv.size() && !evals; ++index) {
+    auto const word = std::string_view{argv[index]};
+    if (word == "eval") {
+      evals = index;
+    } else if (word.starts_with("-")) {
+      index += takes_value(word) && index + 1 < argv.size() ? 1 : 0;
+    } else {
+      break;
+    }
+  }
+  if (evals) {
+    auto words    = join_eval_words(argv, *evals);
+    auto pointers = std::vector<char const*>{};
+    for (auto const& word : words) {
+      pointers.push_back(word.c_str());
+    }
+    return application.run(pointers, out, err);
   }
   if (!installs) {
     return application.run(argv, out, err);
@@ -235,6 +321,29 @@ auto make_application(engine::runtime::runtime_options const& base, engine::comm
                           "store (--json for centurion.run_metrics.v1)",
           .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
           .handler_     = engine::commands::bind(base, globals, run_metrics)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  application.describe({"eval"}, "run the evals beside the code (ADR-0125)");
+  if (auto added = application.add(engine::cli::command{
+          .path_ = {"eval"},
+          .help_ = "run every <name>_eval.lua under the packages (default ./...) against recorded model replies, in a "
+                   "runtime, database and store of its own in --out, never a daemon's; exit 0 when every case passes, "
+                   "1 when any fails, errors or is skipped, 2 for a usage error or an eval that does not load",
+          .positionals_ =
+              {{.name_ = "package", .help_ = "a directory, dir/... or an eval file (default ./...)", .required_ = false}},
+          .options_ =
+              {{.name_ = "live", .help_ = "call the models for real; a vendor billed in USD needs --max-usd", .flag_ = true},
+               {.name_ = "update",
+                .help_ = "with --live, rewrite each eval's recordings from the run's effect log",
+                .flag_ = true},
+               {.name_ = "model", .help_ = "with --live, use MODEL for VENDOR in every turn (VENDOR=MODEL; repeatable)"},
+               {.name_ = "max-usd", .help_ = "with --live, the most the eval may spend, in dollars"},
+               {.name_ = "concurrency", .help_ = "cases run at once, 1 to 64 (default: the eval's, else 4)"},
+               {.name_ = "run", .help_ = "only the evals whose name, or cases whose name:case, match this regular expression"},
+               {.name_ = "out", .help_ = "the output directory, new or empty (default: <home>/evals/<UTC time>)"},
+               {.name_ = "packages", .help_ = "(set by the command line: the packages, joined)"}},
+          .handler_ = engine::commands::bind(base, globals, eval)});
       !added) {
     return std::unexpected(std::move(added.error()));
   }
