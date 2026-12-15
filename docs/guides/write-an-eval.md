@@ -48,6 +48,33 @@ return {
   against `testdata/<name>_eval/`. `concurrency` (default 4, up to 64) is
   how many cases run at once; `--concurrency` overrides it.
 
+## The evals that ship
+
+Three evals are checked in, each with its recordings, and `centurion eval ./...`
+passes them replayed with no login and no key; `make test` runs them with the
+model CLIs out of reach.
+
+- [`lua/turn_eval.lua`](../../lua/turn_eval.lua) evaluates the model call
+  itself: `target = { activity = "centurion.turn@1" }`, with its own `grants`,
+  four Claude Code cases and two Codex cases, and scorers on the turn's
+  outcome, stop reason, answer and metering. Use it as the model of an eval
+  of a host-owned activity.
+- [`read-and-answer/main_eval.lua`](../../plugins/centurion/skills/author-workflow/examples/read-and-answer/main_eval.lua)
+  evaluates a tool loop over a small repository checked in under its testdata
+  (the grant names it relative to `testdata/main_eval/`). A `workspace.read`
+  grant needs a git work tree, which a checked-in folder cannot hold, so run
+  `git init -q testdata/main_eval/repo` before the eval.
+- [`diff-summary/main_eval.lua`](../../plugins/centurion/skills/author-workflow/examples/diff-summary/main_eval.lua)
+  evaluates the two-vendor loop of that example with `cases_from`: three small
+  diffs, each a JSON file under `testdata/main_eval/cases/`.
+
+Their recordings come from the repository's fake `claude` and `codex`
+(`src/host/testdata/`), which pick a reply from a marker such as
+`@turn:turn-answer` in the transcript, or, for a diff, from its
+`diff --git` lines. They keep the replayed evals honest about the loop's
+shape, not about what a real model says. An observed live run, on the owner's
+go-ahead, replaces them: `centurion eval --live --update --max-usd N ./...`.
+
 ## Run it
 
 ```sh

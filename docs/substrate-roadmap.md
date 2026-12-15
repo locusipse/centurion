@@ -45,10 +45,10 @@ and Centurion builds on them after its pin moves.
 | f | The `clock` capability | `src/` | ADR-0060 §2 |
 | g | `claude_call.lua`: arguments, parsing, content blocks, `model_calls` metrics | the Lua library folder | ADR-0059 |
 | h | Replay and recordings: a substitute `turn.call` labelled `replay`, the recordings file and `centurion recording export` (built in change P-165) | `src/host/`, `src/cmds/centurion/` | [ADR-0124](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0124-the-replay-backend.md) |
-| i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json` (built in change P-165; the read-and-answer eval and the two-vendor example follow); then `claude_call_eval.lua` and its recordings | `src/`, the library folder | [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
+| i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json` (built in change P-165), and its evals: `lua/turn_eval.lua` for the model call (Claude Code and Codex cases, replacing `claude_call_eval.lua`), the read-and-answer example's eval and the two-vendor example's eval, with recordings made against the fakes until an observed live run refreshes them | `src/`, the library folder | [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
 | j | `codex_call.lua` and `codex_call_eval.lua` | the library folder | ADR-0059, ADR-0061 |
 | k | `centurion run metrics <run>`, over a `model_calls` row per finished turn and agent call (built in change P-165) | `src/cmds/centurion/`, `src/store/` | [ADR-0126](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0126-model-call-metrics-in-the-store.md) |
-| l | The example loop: Claude summarises a diff, Codex lists what the summary missed, Claude revises once; with its eval, case diffs and recordings | the library folder | ADR-0061 |
+| l | The example loop: Claude summarises a diff, Codex lists what the summary missed, Claude revises once; with its eval, case diffs and recordings (built in change P-165 as the [diff-summary example](../plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua); its recordings come from the fakes until the live run) | the examples folder | [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
 
 The agent activity (`centurion.agent@1`, headless Claude Code on any prompt in
 a run's worktree) is piece a of the delivery chain in the products
@@ -74,6 +74,7 @@ decisions stay in the workflow, and each step is one activity call. It uses
 structured output (`response_schema`) instead of tools, so it needs nothing
 from step 3. Its eval scores what is checkable without a model: every changed
 file is mentioned, no file is invented, and the summary stays short.
+It also checks that the revision happened exactly when Codex listed a miss.
 
 ## Colours session acceptance
 

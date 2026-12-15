@@ -35,7 +35,7 @@ gRPC.
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | The agent activity's two vendors (Claude Code, Codex) and commands under a grant: the version 2 input, grant and result, and a run that mixes them | [Lua reference: version 2](plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands), [the version 2 grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands), [build-then-review example](plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua), [agent activity guide](docs/guides/agent-activity.md), [ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md), [ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md) |
-| Model turns with no vendor tool (Claude Code, Codex, or the Anthropic API as vendor `anthropic`), Centurion's tools and the tool loop: `centurion.turn@1`, `centurion.read_file@1`, `wf.model`, `wf.tool_loop` | [Lua reference: model turns and tools](plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools), [the grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-model-turns-and-file-reads), [read-and-answer example](plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua), [ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), [ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md), [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md), [ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md) |
+| Model turns with no vendor tool (Claude Code, Codex, or the Anthropic API as vendor `anthropic`), Centurion's tools and the tool loop: `centurion.turn@1`, `centurion.read_file@1`, `wf.model`, `wf.tool_loop` | [Lua reference: model turns and tools](plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools), [the grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-model-turns-and-file-reads), [read-and-answer example](plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua), [diff-summary example](plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua) (Claude, Codex, Claude in one run), [ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), [ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md), [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md), [ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md) |
 | Loading the installed plugin into Claude Code and Codex, where it is in an install and a checkout, what the translator needs | [Plugin README](plugins/centurion/README.md), [ADR-0115](https://github.com/locusipse/products/blob/a43848b5ba564d245ee942a5741f184feefdb48c/centurion/adrs/0115-the-plugin-ships-with-the-install.md) |
 | Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py), [ADR-0090](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0090-the-workflow-translator.md) |
 | Installing and starting the delivery chain: `delivery install` and its placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md), [ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md) |
@@ -47,7 +47,7 @@ gRPC.
 | How the product is tested and verified | [centurion/verification](https://github.com/locusipse/products/tree/main/centurion/verification) |
 | How-to guides: authoring, evals, watching runs, commenting on a spec, Centurion's store, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
 | Why an agent call failed or was blocked: the run page, the refusal records, the span, the effect row, the stream | [docs/guides/why-did-an-agent-call-fail.md](docs/guides/why-did-an-agent-call-fail.md) |
-| Writing and running an eval: `_eval.lua`, cases, scorers, recordings, the cost ceiling, the report | [docs/guides/write-an-eval.md](docs/guides/write-an-eval.md), [Lua reference: evals](plugins/centurion/skills/author-workflow/references/lua.md#evals), [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
+| Writing and running an eval: `_eval.lua`, cases, scorers, recordings, the cost ceiling, the report | [docs/guides/write-an-eval.md](docs/guides/write-an-eval.md) (with the three evals that ship: `lua/turn_eval.lua` and the read-and-answer and diff-summary examples' `main_eval.lua`, whose recordings come from the fakes), [Lua reference: evals](plugins/centurion/skills/author-workflow/references/lua.md#evals), [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
 | What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
@@ -77,7 +77,10 @@ Register every new README or spec in this table or from a linked document.
   in the `process` library at build time. `workflow.lua` and `delivery.lua` are
   the `centurion.workflow` and `centurion.delivery` modules, and `eval.lua` is
   `centurion.eval` (the loader and the workflow `centurion eval` installs,
-  ADR-0125), embedded in the `host` library (ADR-0088, ADR-0091).
+  ADR-0125), embedded in the `host` library (ADR-0088, ADR-0091). `turn_eval.lua`
+  is not a module: it is the eval of `centurion.turn@1`, run by `centurion eval
+  ./lua`, with its recordings in `lua/testdata/turn_eval/` (made against the
+  fake `claude` and `codex` until an observed live run refreshes them).
 - `plugins/centurion/delivery/`: the delivery chain's conductor and stage
   bundles (spec, plan, build, review, decide, and revise for spec comments,
   ADR-0092) and their install guide (ADR-0091).
@@ -288,6 +291,11 @@ Register every new README or spec in this table or from a linked document.
   `open_store_writer` (a command's store open: it migrates only when no daemon
   serves the database, ADR-0094, and refuses an action, `store_write::action`,
   as `daemon_serves` while one does, ADR-0102 section 6) and `version`.
+- `plugins/centurion/skills/author-workflow/examples/`: one folder per example
+  bundle (`bundle.json`, `main.lua`). `read-and-answer` and `diff-summary` also
+  hold `main_eval.lua` and `testdata/main_eval/` (recordings and cases; the
+  first a fixture repository that needs `git init`); `eval.t.cpp` replays the
+  three shipped evals with no login, key or model CLI.
 - `plugins/centurion/` is installed by `cmake --install` under
   `share/centurion/plugins/centurion` beside the marketplace file in
   `share/centurion/.claude-plugin/`, without the translator's `test_*.py` and

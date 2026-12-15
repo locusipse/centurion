@@ -4,6 +4,22 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- The evals themselves, and a second example that calls both vendors (P-165,
+  ADR-0125). `lua/turn_eval.lua` evaluates the model call, `centurion.turn@1`,
+  with four Claude Code cases (text, a structured answer, a tool request, an
+  empty reply) and two Codex cases (a structured answer, and a turn that used
+  its own shell); the read-and-answer example has `main_eval.lua` with two
+  questions over a small checked-in repository; and the new `diff-summary`
+  example is one run in which Claude summarises a diff, Codex lists what the
+  summary missed and Claude revises once (the revision is skipped when nothing
+  was missed), with an eval over three case diffs. Each eval has its
+  `testdata/<name>_eval/recordings.jsonl`, and `centurion eval ./...` passes
+  all of them replayed with no login and no key; a test in `make test` runs
+  them with the model CLIs out of reach. The recordings were made against the
+  repository's fake `claude` and `codex`, which now also answer a turn about a
+  unified diff from its `diff --git` lines; they are placeholders until an
+  observed live run, on the owner's go-ahead, rewrites them with
+  `centurion eval --live --update --max-usd N`.
 - `centurion eval` runs evals written in Lua beside the code (P-165,
   ADR-0125). An eval is a `<name>_eval.lua` file next to the bundle it tests (or
   one that names `target = {activity = ...}`): it returns

@@ -65,7 +65,9 @@ grants both vendors: Claude builds and runs `make test`, then Codex reviews.
 For a model that answers from files it asks for, with no tool of the vendor's
 own, use `wf.tool_loop` with `wf.tools.read_file`, as the
 [read-and-answer example](examples/read-and-answer/main.lua) and the
-[Lua reference](references/lua.md#model-turns-and-tools) show. For fan-out (several calls at once, then a join), use the workflow library:
+[Lua reference](references/lua.md#model-turns-and-tools) show. For two vendors in one loop with no tool of their own (one drafts, the other
+checks, the first revises), the [diff-summary example](examples/diff-summary/main.lua) is the model. Ship an eval beside a loop, as those two
+do ([`main_eval.lua`](examples/diff-summary/main_eval.lua) and the [Lua reference](references/lua.md#evals)). For fan-out (several calls at once, then a join), use the workflow library:
 `require("centurion.workflow")` with `parallel` and `phase`, as the
 [Lua reference](references/lua.md#the-workflow-library) and the
 [review example](examples/review/main.lua) show. Install its child bundle,
