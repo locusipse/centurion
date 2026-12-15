@@ -1157,6 +1157,13 @@ return workflow.complete(json.encode(out))
     CHECK(std::filesystem::exists(worktree / "BUILT.txt"));
     CHECK(launches(bench.log_) == 1);
     CHECK(launches(bench.codex_log_) == 1);
+    // Both calls are `model_calls` rows of the run, one for each vendor, and `run metrics` reports both (ADR-0126).
+    auto const metrics = bench.cli({"--json", "run", "metrics", text_field(doc, "/id")});
+    INFO(metrics.out_ << metrics.err_);
+    REQUIRE(metrics.code_ == 0);
+    CHECK(metrics.out_.contains(R"("vendor":"claude")"));
+    CHECK(metrics.out_.contains(R"("vendor":"codex")"));
+    CHECK(metrics.out_.contains(R"("total":{"calls":2,)"));
     // The run's history shows both vendors on the two calls.
     auto const history = bench.cli({"--json", "run", "history", text_field(doc, "/id")});
     INFO(history.out_ << history.err_);
@@ -1258,6 +1265,20 @@ return workflow.complete(json.encode(outcomes))
     REQUIRE(store.has_value());
     REQUIRE(store->has_value());
     CHECK(centurion::store::codex_tokens((*store)->connection_, text_field(doc, "/id")) == std::uint64_t{1200});
+    // Each finished call is also a `model_calls` row (ADR-0126); the third, refused before it launched, is none.
+    auto rows = centurion::store::model_calls((*store)->connection_, text_field(doc, "/id"));
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 2);
+    for (auto const& row : *rows) {
+      CHECK(row.kind_ == "agent");
+      CHECK(row.vendor_ == "codex");
+      CHECK(row.outcome_ == "completed");
+      CHECK(row.billing_ == "tokens_only");
+      CHECK_FALSE(row.cost_usd_.has_value());
+      CHECK(row.input_tokens_ == 500);
+      CHECK(row.output_tokens_ == 100);
+    }
+    CHECK((*rows)[0].attempt_id_ != (*rows)[1].attempt_id_);
   }
   SECTION("without a ceiling every call launches") {
     auto const ran = bench.start("codex-unbounded", R"({"prompt":"x"})");

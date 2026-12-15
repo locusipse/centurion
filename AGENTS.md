@@ -101,7 +101,13 @@ Register every new README or spec in this table or from a linked document.
   section 10: migration `0012_turn_progress`), with its vendor, the last
   4 KiB of its text, its tool uses with their targets and its usage
   (ADR-0123 section 4: migration `0013_turn_progress_content`; a reader of a
-  store from before 0013 reads the row without them), and the writer and reader open rules (a
+  store from before 0013 reads the row without them), one `model_calls` row
+  for each finished model turn and agent call, with its vendor, model,
+  outcome, tokens, cost, billing and latency, and `summarize_model_calls`,
+  which sums a run tree's rows by vendor and model
+  ([ADR-0126](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0126-model-call-metrics-in-the-store.md):
+  migration `0014_model_calls`; a reader of a store from before 0014 finds
+  none), and the writer and reader open rules (a
   reader never migrates). It never names an engine table or calls the
   engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
@@ -125,7 +131,11 @@ Register every new README or spec in this table or from a linked document.
   version 2 Codex call, `codex exec --json` (`agent.run/codex-exec@1`,
   ADR-0106 section 5), whose fake is `testdata/fake-codex`; `agent_capability`
   checks a Codex call against the grant's `max_run_tokens` from the store
-  before it launches. `turn_contract` and `turn_capability` are `turn.call`
+  before it launches. `model_call_record` builds the `model_calls` row of a
+  finished call, from a turn's result or an agent call's receipt, and writes it
+  (a failed write is logged and never fails the call); `agent_capability` and
+  `turn_capability` call it when a call ends, each attempt writing its own row
+  (ADR-0126). `turn_contract` and `turn_capability` are `turn.call`
   behind `centurion.turn@1` ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md)): one turn with no vendor tool, run by
   `agent_run::run_turn` in an empty directory under `centurion.supervisor`,
   not a terminal, with the transcript on stdin and stderr kept as evidence,
@@ -244,6 +254,9 @@ Register every new README or spec in this table or from a linked document.
   every vendor, `centurion.turn_progress.v2`, which Explorer's live view
   polls; ADR-0123;
   [ADR-0116](https://github.com/locusipse/products/blob/9f82e4847c73b16e9601557dffaf3e4859117dd5/centurion/adrs/0116-the-anthropic-api-vendor.md) section 10),
+  `run metrics` (the `model_calls` rows of a root run summed by vendor and
+  model, read without migrating and only for the root's owner,
+  `centurion.run_metrics.v1`; ADR-0126),
   `open_store_writer` (a command's store open: it migrates only when no daemon
   serves the database, ADR-0094, and refuses an action, `store_write::action`,
   as `daemon_serves` while one does, ADR-0102 section 6) and `version`.

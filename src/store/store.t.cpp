@@ -20,8 +20,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0013_turn_progress_content).
-constexpr auto migration_count = 13;
+/// How many migrations the store has (0001_plan to 0014_model_calls).
+constexpr auto migration_count = 14;
 
 /// A directory that exists for one test.
 class directory {
@@ -258,6 +258,7 @@ TEST_CASE("a fresh store is migrated under its own version table", "[store][migr
                     "'decisions')") == 4);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'delivery_requests'") == 1);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('actors', 'action_grants')") == 2);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'model_calls'") == 1);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name like '%engine%' or name like '_sqlx%'") == 0);
   CHECK(scalar(*db, "select count(*) from pragma_database_list") == 1);
   CHECK(scalar(*db, "pragma foreign_keys") == 1);
@@ -385,7 +386,7 @@ TEST_CASE("reverting every migration and applying them again restores the tables
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('plans', 'plan_steps', 'gates', 'gate_answers')") == 0);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('gate_settlements', 'steering_notes', 'store_identity', "
                     "'workspace_snapshots', 'pull_requests', 'reviews', 'review_findings', 'decisions', 'delivery_requests', "
-                    "'actors', 'action_grants')") == 0);
+                    "'actors', 'action_grants', 'model_calls')") == 0);
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == 0);
 
   REQUIRE(store::migrate(*db).has_value());
@@ -504,8 +505,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0014_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0014_later.down.sql", "drop table later;");
+    scripts.emplace_back("0015_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0015_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -955,8 +956,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0014_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0014_later.down.sql", "drop table later;");
+      scripts.emplace_back("0015_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0015_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2979,7 +2980,7 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0009") || script.first.starts_with("0010") || script.first.starts_with("0011") ||
-             script.first.starts_with("0012") || script.first.starts_with("0013");
+             script.first.starts_with("0012") || script.first.starts_with("0013") || script.first.starts_with("0014");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3174,7 +3175,8 @@ TEST_CASE("a store that predates the Codex call table has recorded no tokens", "
   {
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
-      return script.first.starts_with("0011") || script.first.starts_with("0012") || script.first.starts_with("0013");
+      return script.first.starts_with("0011") || script.first.starts_with("0012") || script.first.starts_with("0013") ||
+             script.first.starts_with("0014");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3285,7 +3287,8 @@ TEST_CASE("a store from before migration 0013 reads its turns' rows without thei
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0013"); });
+    std::erase_if(scripts,
+                  [](auto const& script) { return script.first.starts_with("0013") || script.first.starts_with("0014"); });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -3302,4 +3305,200 @@ TEST_CASE("a store from before migration 0013 reads its turns' rows without thei
   CHECK(rows->front().output_tokens_ == 4);
   CHECK(rows->front().vendor_ == "anthropic");
   CHECK(rows->front().text_.empty());
+}
+
+// ---------------------------------------------------------------------------
+// The model calls of a run tree (ADR-0126)
+
+namespace {
+
+auto call_of(std::string_view run, std::string_view activity, std::string_view vendor, std::string_view model,
+             std::string_view outcome, std::uint64_t latency) -> store::model_call_row {
+  auto row           = store::model_call_row{};
+  row.run_id_        = run;
+  row.caller_run_id_ = "caller-1";
+  row.activity_id_   = activity;
+  row.attempt_id_    = "1";
+  row.kind_          = "model";
+  row.vendor_        = vendor;
+  row.model_         = model;
+  row.outcome_       = outcome;
+  row.latency_ms_    = latency;
+  row.ended_at_ms_   = 1000 + static_cast<std::int64_t>(latency);
+  return row;
+}
+
+} // namespace
+
+TEST_CASE("migration 0014 goes down and up again, and its table starts empty", "[store][migrate][model_calls]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  REQUIRE(store::put_model_call(*db, call_of("root-1", "act-1", "claude", "sonnet", "completed", 10)).has_value());
+  CHECK(scalar(*db, "select count(*) from model_calls") == 1);
+
+  auto const set = migrator_for(owned_scripts());
+  auto       out = set.revert(*db);
+  REQUIRE(out.has_value());
+  CHECK(out->value_or(0) == migration_count);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'model_calls'") == 0);
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 1);
+
+  REQUIRE(store::migrate(*db).has_value());
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
+  CHECK(scalar(*db, "select count(*) from model_calls") == 0);
+  REQUIRE(store::put_model_call(*db, call_of("root-1", "act-1", "claude", "sonnet", "completed", 10)).has_value());
+}
+
+TEST_CASE("a finished call is recorded once, each attempt apart, and read back with what was reported", "[store][model_calls]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto first               = call_of("root-1", "act-1", "anthropic", "claude-opus-5-5", "completed", 120);
+  first.input_tokens_      = 50;
+  first.output_tokens_     = 8;
+  first.cache_read_tokens_ = 0;
+  first.cost_usd_          = 0.0125;
+  first.billing_           = "api_list_price";
+  REQUIRE(store::put_model_call(*db, first).has_value());
+  auto retry        = first;
+  retry.attempt_id_ = "2";
+  REQUIRE(store::put_model_call(*db, retry).has_value());
+  REQUIRE(store::put_model_call(*db, call_of("root-2", "act-9", "codex", "gpt", "completed", 5)).has_value());
+
+  auto rows = store::model_calls(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 2);
+  auto const& read = rows->front();
+  CHECK(read.kind_ == "model");
+  CHECK(read.vendor_ == "anthropic");
+  CHECK(read.model_ == "claude-opus-5-5");
+  CHECK(read.input_tokens_ == 50);
+  CHECK(read.cache_read_tokens_ == 0);
+  CHECK_FALSE(read.cache_write_tokens_.has_value());
+  CHECK(read.cost_usd_ == 0.0125);
+  CHECK(read.billing_ == "api_list_price");
+  CHECK(read.latency_ms_ == 120);
+  CHECK(read.implementation_ == "real");
+  CHECK(read.ended_at_ms_ == 1120);
+  CHECK((*rows)[1].attempt_id_ == "2");
+
+  SECTION("an attempt ends once") {
+    CHECK(store::put_model_call(*db, first).error().code() == store::error_code::record_conflict);
+  }
+  SECTION("a call with no cost or billing keeps both empty") {
+    auto const unpriced = store::model_calls(*db, "root-2");
+    REQUIRE(unpriced.has_value());
+    REQUIRE(unpriced->size() == 1);
+    CHECK_FALSE(unpriced->front().cost_usd_.has_value());
+    CHECK_FALSE(unpriced->front().billing_.has_value());
+  }
+  SECTION("a row outside the bounds is refused and writes nothing") {
+    auto bad    = call_of("root-3", "act-1", "claude", "sonnet", "completed", 1);
+    bad.vendor_ = "openai";
+    CHECK(store::put_model_call(*db, bad).error().code() == store::error_code::invalid_input);
+    bad       = call_of("root-3", "act-1", "claude", "sonnet", "completed", 1);
+    bad.kind_ = "session";
+    CHECK(store::put_model_call(*db, bad).error().code() == store::error_code::invalid_input);
+    bad          = call_of("root-3", "act-1", "claude", "sonnet", "completed", 1);
+    bad.billing_ = "free";
+    CHECK(store::put_model_call(*db, bad).error().code() == store::error_code::invalid_input);
+    bad           = call_of("root-3", "act-1", "claude", "sonnet", "completed", 1);
+    bad.cost_usd_ = -0.5;
+    CHECK(store::put_model_call(*db, bad).error().code() == store::error_code::invalid_input);
+    bad                 = call_of("root-3", "act-1", "claude", "sonnet", "completed", 1);
+    bad.implementation_ = "dry";
+    CHECK(store::put_model_call(*db, bad).error().code() == store::error_code::invalid_input);
+    bad = call_of("root-3", "act-1", "claude", "", "completed", 1);
+    CHECK(store::put_model_call(*db, bad).error().code() == store::error_code::invalid_input);
+    CHECK(store::model_calls(*db, "root-3")->empty());
+  }
+  SECTION("the table's own checks hold beneath the writer") {
+    CHECK(sqlite3_exec(db->native_handle(),
+                       "insert into model_calls values ('r','c','a','1','model','claude','m','completed',-1,null,null,null,null,"
+                       "null,1,'real',1)",
+                       nullptr, nullptr, nullptr) != SQLITE_OK);
+  }
+}
+
+TEST_CASE("a store from before migration 0014 has recorded no model call", "[store][model_calls]") {
+  directory const dir;
+  {
+    auto scripts = owned_scripts();
+    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0014"); });
+    auto set = migrator_for(scripts);
+    auto db  = raw_open(dir.path());
+    REQUIRE(set.run(db).has_value());
+  }
+  auto opened = store::open_reader(dir.path(), identity);
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->has_value());
+  auto rows = store::model_calls((*opened)->connection_, "root-1");
+  REQUIRE(rows.has_value());
+  CHECK(rows->empty());
+}
+
+TEST_CASE("model calls are summed by vendor and model, replays apart and free", "[store][model_calls]") {
+  auto rows = std::vector<store::model_call_row>{};
+  auto add  = [&](std::string_view vendor, std::string_view model, std::string_view outcome, std::uint64_t latency,
+                  std::optional<double> cost, std::optional<std::uint64_t> input) {
+    auto row          = call_of("root-1", std::format("act-{}", rows.size()), vendor, model, outcome, latency);
+    row.cost_usd_     = cost;
+    row.input_tokens_ = input;
+    rows.push_back(row);
+  };
+  add("claude", "sonnet", "completed", 100, 0.5, 10);
+  add("claude", "sonnet", "completed", 300, 0.25, 20);
+  add("claude", "sonnet", "invalid_output", 200, 0.25, std::nullopt);
+  add("claude", "sonnet", "completed", 400, 0.25, 5);
+  add("codex", "gpt", "completed", 50, std::nullopt, 7);
+  add("codex", "gpt", "completed", 70, std::nullopt, 8);
+  auto replayed            = call_of("root-1", "act-r", "claude", "sonnet", "completed", 1);
+  replayed.implementation_ = "replay";
+  replayed.cost_usd_       = 99.0;
+  replayed.input_tokens_   = 1000;
+  rows.push_back(replayed);
+  auto only            = call_of("root-1", "act-o", "anthropic", "claude-opus-5-5", "completed", 1);
+  only.implementation_ = "replay";
+  rows.push_back(only);
+
+  auto const metrics = store::summarize_model_calls(rows);
+  REQUIRE(metrics.groups_.size() == 3);
+  auto const& api = metrics.groups_[0];
+  CHECK(api.vendor_ == "anthropic");
+  CHECK(api.calls_ == 0);
+  CHECK(api.replayed_calls_ == 1);
+  CHECK_FALSE(api.latency_p50_ms_.has_value());
+
+  auto const& claude = metrics.groups_[1];
+  CHECK(claude.vendor_ == "claude");
+  CHECK(claude.model_ == "sonnet");
+  CHECK(claude.calls_ == 4);
+  CHECK(claude.replayed_calls_ == 1);
+  CHECK(claude.outcomes_.at("completed") == 3);
+  CHECK(claude.outcomes_.at("invalid_output") == 1);
+  CHECK(claude.input_tokens_ == 35);
+  CHECK_FALSE(claude.output_tokens_.has_value());
+  CHECK(claude.cost_usd_ == 1.25);
+  CHECK(claude.unpriced_calls_ == 0);
+  // Nearest rank over 100, 200, 300 and 400: p50 is the 2nd, p95 the 4th.
+  CHECK(claude.latency_p50_ms_ == 200);
+  CHECK(claude.latency_p95_ms_ == 400);
+
+  auto const& codex = metrics.groups_[2];
+  CHECK(codex.calls_ == 2);
+  CHECK(codex.unpriced_calls_ == 2);
+  CHECK(codex.cost_usd_ == 0.0);
+  CHECK(codex.latency_p50_ms_ == 50);
+  CHECK(codex.latency_p95_ms_ == 70);
+
+  CHECK(metrics.total_.calls_ == 6);
+  CHECK(metrics.total_.replayed_calls_ == 2);
+  CHECK(metrics.total_.cost_usd_ == 1.25);
+  CHECK(metrics.total_.unpriced_calls_ == 2);
+  CHECK(metrics.total_.input_tokens_ == 50);
+
+  auto const none = store::summarize_model_calls({});
+  CHECK(none.groups_.empty());
+  CHECK(none.total_.calls_ == 0);
 }

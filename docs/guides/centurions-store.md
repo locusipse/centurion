@@ -29,7 +29,17 @@ request that started the run with its limits; `centurion.pull_request.v1`,
 `centurion plan show RUN [--revision N] [--json]` prints a recorded revision from
 the store alone, with no daemon and no engine database; `--json` is the
 `centurion.plan.v1` contract (exit 1: nothing recorded or no store configured; 2:
-store written by a newer Centurion). The
+store written by a newer Centurion). `centurion run metrics RUN [--json]` reports what a run's model turns and agent
+calls came to, from the `model_calls` rows that each finished call writes to the
+store: by vendor and model, the calls, their outcomes, tokens, cost (with the
+number of unpriced calls, such as every Codex call) and p50 and p95 latency, and
+the replayed calls, counted apart and never in the cost. `--json` is
+`centurion.run_metrics.v1`. It reads the store without migrating it, only for the
+root run's owner, and takes the root run's identifier. A run made before the
+store kept model calls has none, and the command says so; it never reads them
+back from the run's history. A reader that finds no store, or one from before
+the table, exits 0 with that message.
+The
 [spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#centurions-store) has the contract, and
 [ADR-0093](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0093-centurions-store-and-the-plan-table.md) and
 [ADR-0094](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0094-gates-answers-and-steering-in-the-store.md) (both

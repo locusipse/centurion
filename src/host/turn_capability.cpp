@@ -13,6 +13,7 @@ import centurion.host.agent_contract;
 import centurion.host.agent_run;
 import centurion.host.anthropic_turn;
 import centurion.host.https;
+import centurion.host.model_call_record;
 import centurion.host.session_stdout;
 import centurion.host.store_capability;
 import centurion.host.turn_contract;
@@ -128,6 +129,11 @@ auto show(session_stdout::live_progress const& now, centurion::store::turn_progr
   row.cache_write_tokens_ = now.usage_.cache_write_tokens_;
 }
 
+auto elapsed_ms(std::chrono::steady_clock::time_point since) -> std::uint64_t {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since).count());
+}
+
 auto refuse(std::string code, std::string message) -> cap::call_outcome {
   return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
 }
@@ -175,6 +181,8 @@ public:
   // An anthropic turn (ADR-0116): a coroutine that awaits its transfer on the HTTPS driver and holds no worker of the pool
   // while it waits; only the progress row's writes run on the pool.
   auto call_anthropic(cap::capability_context context, turn::input call) -> async::task<cap::call_outcome> {
+    auto const began        = std::chrono::steady_clock::now();
+    auto const vendor_model = std::pair{call.vendor_, call.model_};
     auto const own_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_};
     auto const deadline     = std::min(own_deadline, context.deadline_.value_or(std::chrono::steady_clock::time_point::max()));
     auto       progress     = std::make_shared<progress_row>();
@@ -233,6 +241,10 @@ public:
           turn_log.warn("turn progress not removed", {{"run_id", progress->row_.run_id_}});
         }
       }
+    }
+    // The finished turn's metrics row (ADR-0126): one per attempt, whatever the outcome.
+    if (auto const row = model_call_record::of_turn(context, vendor_model.first, vendor_model.second, text, elapsed_ms(began))) {
+      model_call_record::record(_store, *row);
     }
     auto value    = json::document::parse(text);
     auto recorded = json::document::parse(text);
@@ -300,12 +312,13 @@ public:
       }
     }
 
-    auto where = agent_run::scope{.root_run_id_ = context.root_run_id_,
-                                  .run_id_      = context.run_id_,
-                                  .activity_id_ = context.activity_id_,
-                                  .origin_      = "file",
-                                  .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
-                                  .stop_        = context.cancellation_};
+    auto       where = agent_run::scope{.root_run_id_ = context.root_run_id_,
+                                        .run_id_      = context.run_id_,
+                                        .activity_id_ = context.activity_id_,
+                                        .origin_      = "file",
+                                        .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
+                                        .stop_        = context.cancellation_};
+    auto const began = std::chrono::steady_clock::now();
     co_await async::resume_on(pool());
     // The progress row (ADR-0123 section 4): written on this thread, which runs the turn, at most once a second.
     auto progress         = progress_row{};
@@ -371,6 +384,10 @@ public:
     auto       text  = turn::to_result(*call_input, ran->result_, facts);
     if (!text) {
       co_return refuse("turn_result_refused", std::move(text.error()));
+    }
+    // The finished turn's metrics row (ADR-0126): one per attempt, whatever the outcome.
+    if (auto const row = model_call_record::of_turn(context, call_input->vendor_, call_input->model_, *text, elapsed_ms(began))) {
+      model_call_record::record(_store, *row);
     }
     auto value    = json::document::parse(*text);
     auto recorded = json::document::parse(*text);

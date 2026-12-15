@@ -326,6 +326,16 @@ auto workspace_history(engine::cli::arguments const& args, engine::commands::con
 ///         principal's; 2 for a store written by a newer Centurion.
 auto turn_progress(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
 
+/// Reports what a run tree's model turns and agent calls came to (`run metrics`, ADR-0126 section 2; `--json` is
+/// `centurion.run_metrics.v1`): the store's `model_calls` rows summed by vendor and model, with calls, outcomes, tokens, cost
+/// (and the calls that had none), and p50 and p95 latency; replayed calls are counted apart and add no cost. It reads the store
+/// without migrating it, and asks the engine only whether the principal owns the run, when an engine is reachable.
+/// @param args The root run.
+/// @param invocation The database (which locates the store), the principal, `--json` and the output streams.
+/// @return 0 with the report, which says so when nothing is recorded (a run from before the table, or one with no call); 1
+///         when no store is configured or the run is not the principal's; 2 for a store written by a newer Centurion.
+auto run_metrics(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code;
+
 /// Shows the pull request a delivery run recorded in Centurion's store (`pr show`, ADR-0096 section 3; `--json` is
 /// `centurion.pull_request.v1`). It reads the store alone: no daemon, no engine database. When the root run has pull
 /// requests from more than one conductor run and `--writer` names none, it lists the writers and fails.

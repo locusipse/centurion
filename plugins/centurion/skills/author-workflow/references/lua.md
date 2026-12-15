@@ -799,7 +799,10 @@ local result = wf.tool_loop({
   `tool_use`), `structured` (the answer when `response_schema` is given) and
   `model_calls`, a list of `{kind="model", vendor, model, usage, cost_usd,
   billing, latency_ms, backend_version}`. Codex reports no cost: its
-  `cost_usd` is null and `billing` is `tokens_only`.
+  `cost_usd` is null and `billing` is `tokens_only`. Each finished turn, and
+  each agent call, is also a row in Centurion's store, whatever the workflow
+  does with the reply; `centurion run metrics RUN` sums them by vendor and
+  model (calls, outcomes, tokens, cost, p50 and p95 latency).
 - **`wf.tool_loop(request, opts)`** repeats turns: each tool call the model
   asks for runs as its own activity, one after another, under
   `phase-<n>.loop-<k>.turn-<m>.call-<id>`, and the results go back in one user

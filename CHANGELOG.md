@@ -4,6 +4,18 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A run's model calls are metered in Centurion's store (P-165, ADR-0126).
+  Every finished model turn and agent call, of `claude`, `codex` or
+  `anthropic`, writes one `model_calls` row: its root run, calling run,
+  activity and attempt, kind, vendor, model, outcome, input, output,
+  cache-read and cache-write tokens (null when unreported), cost (null when
+  unpriced) and billing, latency and when it ended (store migration
+  `0014_model_calls`). A retried attempt writes its own row. `centurion run
+  metrics RUN [--json]` sums a root run's rows by vendor and model: calls,
+  outcomes, tokens, cost with the count of unpriced calls, and p50 and p95
+  latency, as `centurion.run_metrics.v1`. It reads the store without
+  migrating it, goes only to the root's owner, and says so when a run has no
+  rows, as a run made before the table has none. Telemetry is unchanged.
 - A model turn is watched while it runs (P-146, ADR-0123). Every model
   turn, of `claude`, `codex` or `anthropic`, keeps a progress row while it
   runs: its vendor, the last 4 KiB of the text it has written (never its

@@ -229,6 +229,15 @@ auto make_application(engine::runtime::runtime_options const& base, engine::comm
       !added) {
     return std::unexpected(std::move(added.error()));
   }
+  if (auto added = application.add(engine::cli::command{
+          .path_        = {"run", "metrics"},
+          .help_        = "show what a run tree's model turns and agent calls came to, by vendor and model, from Centurion's "
+                          "store (--json for centurion.run_metrics.v1)",
+          .positionals_ = {{.name_ = "run", .help_ = "the root run's identifier"}},
+          .handler_     = engine::commands::bind(base, globals, run_metrics)});
+      !added) {
+    return std::unexpected(std::move(added.error()));
+  }
   application.describe({"gate"}, "list and answer the gates a run waits at (ADR-0089)");
   auto const key         = engine::cli::option_spec{.name_ = "key", .help_ = "idempotency key (default: a new one)"};
   auto const act_locally = engine::cli::option_spec{

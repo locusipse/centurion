@@ -163,8 +163,8 @@ auto checks_text(plan_step const& step) -> std::string {
 // ---------------------------------------------------------------------------
 // Statements
 
-/// A bound value: text, an integer, or NULL (`std::monostate`).
-using argument = std::variant<std::monostate, std::string_view, std::int64_t>;
+/// A bound value: text, an integer, a real number, or NULL (`std::monostate`).
+using argument = std::variant<std::monostate, std::string_view, std::int64_t, double>;
 
 /// Text, or NULL when @p value is empty.
 auto nullable(std::optional<std::string> const& value) -> argument {
@@ -185,6 +185,10 @@ auto prepare(sqlite3* connection, sqlite::statement& statement, std::string_view
       }
     } else if (auto const* number = std::get_if<std::int64_t>(&value)) {
       if (sqlite3_bind_int64(statement.get(), index, *number) != SQLITE_OK) {
+        return std::unexpected(sqlite::sqlite_error(connection, context));
+      }
+    } else if (auto const* real = std::get_if<double>(&value)) {
+      if (sqlite3_bind_double(statement.get(), index, *real) != SQLITE_OK) {
         return std::unexpected(sqlite::sqlite_error(connection, context));
       }
     } else if (sqlite3_bind_null(statement.get(), index) != SQLITE_OK) {
@@ -2318,6 +2322,211 @@ auto turn_progress(database& source, std::string_view run_id) -> std::expected<s
                                             }
                                             return out;
                                           });
+}
+
+// ---------------------------------------------------------------------------
+// The model calls of a run tree (ADR-0126)
+
+namespace {
+
+constexpr auto call_kinds    = std::array{std::string_view{"model"}, std::string_view{"agent"}};
+constexpr auto call_billings = std::array{std::string_view{"cli_reported"}, std::string_view{"tokens_only"},
+                                          std::string_view{"api_list_price"}, std::string_view{"api_unpriced"}};
+constexpr auto call_origins  = std::array{std::string_view{"real"}, std::string_view{"replay"}};
+
+auto model_call_problem(model_call_row const& row) -> std::optional<std::string> {
+  auto const in = [](auto const& list, std::string_view value) { return std::ranges::find(list, value) != list.end(); };
+  if (!in(call_kinds, row.kind_)) {
+    return "kind is not model or agent";
+  }
+  if (!in(turn_vendors, row.vendor_)) {
+    return "vendor is not anthropic, claude or codex";
+  }
+  if (auto problem = token_problem(row.model_, 128)) {
+    return std::format("model {}", *problem);
+  }
+  if (auto problem = token_problem(row.outcome_, 64)) {
+    return std::format("outcome {}", *problem);
+  }
+  if (row.billing_ && !in(call_billings, *row.billing_)) {
+    return "billing is not cli_reported, tokens_only, api_list_price or api_unpriced";
+  }
+  if (!in(call_origins, row.implementation_)) {
+    return "implementation is not real or replay";
+  }
+  if (row.cost_usd_ && (!std::isfinite(*row.cost_usd_) || *row.cost_usd_ < 0)) {
+    return "cost is negative or not a number";
+  }
+  if (row.ended_at_ms_ < 0) {
+    return "the end time is negative";
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+auto put_model_call(database& target, model_call_row const& row) -> std::expected<void, error> {
+  auto const key = codex_call_key{.run_id_        = row.run_id_,
+                                  .caller_run_id_ = row.caller_run_id_,
+                                  .activity_id_   = row.activity_id_,
+                                  .attempt_id_    = row.attempt_id_};
+  if (auto checked = check_codex_key(key); !checked) {
+    return checked;
+  }
+  if (auto problem = model_call_problem(row)) {
+    return std::unexpected(error(error_code::invalid_input, *problem));
+  }
+  auto const input       = optional_count(row.input_tokens_);
+  auto const output      = optional_count(row.output_tokens_);
+  auto const cache_read  = optional_count(row.cache_read_tokens_);
+  auto const cache_write = optional_count(row.cache_write_tokens_);
+  auto const latency     = as_count(row.latency_ms_);
+  if (!input || !output || !cache_read || !cache_write || !latency) {
+    return std::unexpected(error(error_code::invalid_input, "a token count or the latency is too large"));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a model call"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto const present = first_of(query_rows<int>(
+      *connection, "select 1 from model_calls where run_id = ?1 and caller_run_id = ?2 and activity_id = ?3 and attempt_id = ?4",
+      {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_}, "look for a model call",
+      [](sqlite3_stmt*) -> std::expected<int, error> { return 1; }));
+  if (!present) {
+    return std::unexpected(present.error());
+  }
+  if (*present) {
+    return std::unexpected(error(error_code::record_conflict, "the model call is already recorded"));
+  }
+  auto const cost = row.cost_usd_ ? argument{*row.cost_usd_} : argument{std::monostate{}};
+  if (auto written =
+          execute(*connection,
+                  "insert into model_calls (run_id, caller_run_id, activity_id, attempt_id, kind, vendor, model, outcome, "
+                  "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, billing, latency_ms, "
+                  "implementation, ended_at_ms) "
+                  "values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                  {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, std::string_view{row.kind_},
+                   std::string_view{row.vendor_}, std::string_view{row.model_}, std::string_view{row.outcome_}, *input, *output,
+                   *cache_read, *cache_write, cost, nullable(row.billing_), *latency, std::string_view{row.implementation_},
+                   row.ended_at_ms_ == 0 ? now_ms() : row.ended_at_ms_},
+                  "record a model call");
+      !written) {
+    return std::unexpected(storage(written.error()));
+  }
+  return commit_write(transaction, "record a model call");
+}
+
+auto model_calls(database& source, std::string_view run_id) -> std::expected<std::vector<model_call_row>, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return std::unexpected(error(error_code::invalid_input, std::format("run id {}", *problem)));
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<model_call_row>(
+      *connection, "model_calls",
+      "select run_id, caller_run_id, activity_id, attempt_id, kind, vendor, model, outcome, input_tokens, output_tokens, "
+      "cache_read_tokens, cache_write_tokens, cost_usd, billing, latency_ms, implementation, ended_at_ms "
+      "from model_calls where run_id = ?1 order by ended_at_ms, caller_run_id, activity_id, attempt_id",
+      {run_id}, "read the model calls of a run", [](sqlite3_stmt* row) -> std::expected<model_call_row, error> {
+        auto out =
+            model_call_row{.run_id_             = column_text(row, 0),
+                           .caller_run_id_      = column_text(row, 1),
+                           .activity_id_        = column_text(row, 2),
+                           .attempt_id_         = column_text(row, 3),
+                           .kind_               = column_text(row, 4),
+                           .vendor_             = column_text(row, 5),
+                           .model_              = column_text(row, 6),
+                           .outcome_            = column_text(row, 7),
+                           .input_tokens_       = optional_count_of(row, 8),
+                           .output_tokens_      = optional_count_of(row, 9),
+                           .cache_read_tokens_  = optional_count_of(row, 10),
+                           .cache_write_tokens_ = optional_count_of(row, 11),
+                           .billing_            = optional_text(row, 13),
+                           .latency_ms_ = static_cast<std::uint64_t>(std::max<std::int64_t>(0, sqlite3_column_int64(row, 14))),
+                           .implementation_ = column_text(row, 15),
+                           .ended_at_ms_    = sqlite3_column_int64(row, 16)};
+        if (!is_null(row, 12)) {
+          out.cost_usd_ = sqlite3_column_double(row, 12);
+        }
+        return out;
+      });
+}
+
+namespace {
+
+/// The @p share percentile of @p sorted by nearest rank: the smallest value with at least that share at or below it.
+auto nearest_rank(std::vector<std::uint64_t> const& sorted, double share) -> std::optional<std::uint64_t> {
+  if (sorted.empty()) {
+    return std::nullopt;
+  }
+  auto const rank = static_cast<std::size_t>(std::ceil(share * static_cast<double>(sorted.size())));
+  return sorted[std::clamp<std::size_t>(rank, 1, sorted.size()) - 1];
+}
+
+void add_count(std::optional<std::uint64_t>& sum, std::optional<std::uint64_t> value) {
+  if (value) {
+    sum = sum.value_or(0) + *value;
+  }
+}
+
+/// What one group has seen: its totals so far and the latencies of its real calls.
+struct group_tally {
+  model_call_totals          totals_;
+  std::vector<std::uint64_t> latencies_;
+};
+
+void tally(group_tally& into, model_call_row const& row) {
+  if (row.implementation_ == "replay") {
+    ++into.totals_.replayed_calls_;
+    return;
+  }
+  auto& totals = into.totals_;
+  ++totals.calls_;
+  ++totals.outcomes_[row.outcome_];
+  add_count(totals.input_tokens_, row.input_tokens_);
+  add_count(totals.output_tokens_, row.output_tokens_);
+  add_count(totals.cache_read_tokens_, row.cache_read_tokens_);
+  add_count(totals.cache_write_tokens_, row.cache_write_tokens_);
+  if (row.cost_usd_) {
+    totals.cost_usd_ += *row.cost_usd_;
+  } else {
+    ++totals.unpriced_calls_;
+  }
+  into.latencies_.push_back(row.latency_ms_);
+}
+
+auto finish(group_tally& from) -> model_call_totals {
+  std::ranges::sort(from.latencies_);
+  from.totals_.latency_p50_ms_ = nearest_rank(from.latencies_, 0.50);
+  from.totals_.latency_p95_ms_ = nearest_rank(from.latencies_, 0.95);
+  return std::move(from.totals_);
+}
+
+} // namespace
+
+auto summarize_model_calls(std::span<model_call_row const> rows) -> model_call_metrics {
+  auto groups = std::map<std::pair<std::string, std::string>, group_tally>{};
+  auto all    = group_tally{};
+  for (auto const& row : rows) {
+    tally(groups[{row.vendor_, row.model_}], row);
+    tally(all, row);
+  }
+  auto out = model_call_metrics{};
+  for (auto& [name, group] : groups) {
+    auto entry                             = model_call_group{};
+    entry.vendor_                          = name.first;
+    entry.model_                           = name.second;
+    static_cast<model_call_totals&>(entry) = finish(group);
+    out.groups_.push_back(std::move(entry));
+  }
+  out.total_ = finish(all);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
