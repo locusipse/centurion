@@ -39,14 +39,14 @@ and Centurion builds on them after its pin moves.
 |---|---|---|---|
 | a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. | centurion-engine | engine ADR-0029 to ADR-0032 ([index](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md)) |
 | b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/main/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names, on `lua-5.5-v11`. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | the same |
-| c | Accept Centurion's decisions | here | [ADR-0059](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0060-process-execution-and-clock-capabilities-and-replay.md), [ADR-0061](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0061-lua-evals-beside-the-code.md) |
+| c | Accept Centurion's decisions | here | [ADR-0059](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0059-model-calls-as-lua-activities-and-content-blocks.md), [ADR-0060](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0060-process-execution-and-clock-capabilities-and-replay.md), ADR-0061 (withdrawn, never accepted; replaced by [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md)) |
 | d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | — |
 | e | The `process.exec` capability, the supervisor from pull request #21 re-landed: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` | `src/` | ADR-0060 §1, §5 (revised 2026-12-08) |
 | f | The `clock` capability | `src/` | ADR-0060 §2 |
-| g | `claude_call.lua`: arguments, parsing, content blocks, `model_calls` metrics | the Lua library folder | ADR-0059 |
+| g | `claude_call.lua`: arguments, parsing, content blocks. Not built: the model call is the host-owned activity `centurion.turn@1` (ADR-0110), and the `model_calls` metrics are piece k | the Lua library folder | ADR-0059 |
 | h | Replay and recordings: a substitute `turn.call` labelled `replay`, the recordings file and `centurion recording export` (built in change P-165) | `src/host/`, `src/cmds/centurion/` | [ADR-0124](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0124-the-replay-backend.md) |
 | i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json` (built in change P-165), and its evals: `lua/turn_eval.lua` for the model call (Claude Code and Codex cases, replacing `claude_call_eval.lua`), the read-and-answer example's eval and the two-vendor example's eval, with recordings made against the fakes until an observed live run refreshes them | `src/`, the library folder | [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
-| j | `codex_call.lua` and `codex_call_eval.lua` | the library folder | ADR-0059, ADR-0061 |
+| j | `codex_call.lua` and `codex_call_eval.lua`. Not built: Codex is a vendor of `centurion.turn@1`, and its cases are in `lua/turn_eval.lua` (piece i) | the library folder | ADR-0059, ADR-0125 |
 | k | `centurion run metrics <run>`, over a `model_calls` row per finished turn and agent call (built in change P-165) | `src/cmds/centurion/`, `src/store/` | [ADR-0126](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0126-model-call-metrics-in-the-store.md) |
 | l | The example loop: Claude summarises a diff, Codex lists what the summary missed, Claude revises once; with its eval, case diffs and recordings (built in change P-165 as the [diff-summary example](../plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua); its recordings come from the fakes until the live run) | the examples folder | [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
 
@@ -73,7 +73,8 @@ The example loop is a cross-vendor draft, review and revise. The loop's
 decisions stay in the workflow, and each step is one activity call. It uses
 structured output (`response_schema`) instead of tools, so it needs nothing
 from step 3. Its eval scores what is checkable without a model: every changed
-file is mentioned, no file is invented, and the summary stays short.
+file is mentioned, no file is invented, the summary states the change, and
+it stays short.
 It also checks that the revision happened exactly when Codex listed a miss.
 
 ## Colours session acceptance
