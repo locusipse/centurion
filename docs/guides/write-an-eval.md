@@ -56,8 +56,9 @@ model CLIs out of reach.
 
 - [`lua/turn_eval.lua`](../../lua/turn_eval.lua) evaluates the model call
   itself: `target = { activity = "centurion.turn@1" }`, with its own `grants`,
-  four Claude Code cases and two Codex cases, and scorers on the turn's
-  outcome, stop reason, answer and metering. Use it as the model of an eval
+  three Claude Code cases and three Codex cases (text, a choice from an enum,
+  a tool request), and scorers on the turn's outcome, stop reason, shape,
+  answer and metering. Use it as the model of an eval
   of a host-owned activity.
 - [`read-and-answer/main_eval.lua`](../../plugins/centurion/skills/author-workflow/examples/read-and-answer/main_eval.lua)
   evaluates a tool loop over a small repository checked in under its testdata
@@ -69,10 +70,15 @@ model CLIs out of reach.
   diffs, each a JSON file under `testdata/main_eval/cases/`.
 
 Their recordings come from the repository's fake `claude` and `codex`
-(`src/host/testdata/`), which pick a reply from a marker such as
-`@turn:turn-answer` in the transcript, or, for a diff, from its
-`diff --git` lines. They keep the replayed evals honest about the loop's
-shape, not about what a real model says. An observed live run, on the owner's
+(`src/host/testdata/`), which pick a reply from the wording of the turn, or,
+for a diff, from its `diff --git` lines and the first line it adds to each
+file. The cases carry no marker of the fakes' and are written so that a real
+model can pass them: the scorers check structure (a choice the schema allows,
+a well-formed tool call, files that exist) and facts present in the input,
+never wording. Replies only a fake can produce on demand (an empty reply, a
+vendor that runs a shell of its own) stay in the C++ tests. The recordings
+keep the replayed evals honest about the loop's shape, not about what a real
+model says. An observed live run, on the owner's
 go-ahead, replaces them: `centurion eval --live --update --max-usd N ./...`.
 
 ## Run it
