@@ -45,14 +45,14 @@ auto unknown(std::string message) -> act::execution_result {
 }
 
 struct identity {
-  st::activity_claim const&         claim;
-  cap::capability_descriptor const& descriptor;
-  std::string                       digest;
+  st::activity_claim const&         claim_;
+  cap::capability_descriptor const& descriptor_;
+  std::string                       digest_;
 
   auto matches(st::capability_call const& row) const -> bool {
-    return row.run_id_ == claim.activity_.run_id_ && row.activity_id_ == claim.activity_.id_ && row.position_ == 0 &&
-           row.capability_ == descriptor.name_ && row.capability_version_ == descriptor.version_ &&
-           row.implementation_ == descriptor.implementation_ && row.rule_ == st::call_rule::once && row.input_digest_ == digest;
+    return row.run_id_ == claim_.activity_.run_id_ && row.activity_id_ == claim_.activity_.id_ && row.position_ == 0 &&
+           row.capability_ == descriptor_.name_ && row.capability_version_ == descriptor_.version_ &&
+           row.implementation_ == descriptor_.implementation_ && row.rule_ == st::call_rule::once && row.input_digest_ == digest_;
   }
 };
 
@@ -67,7 +67,7 @@ auto earlier_receipt(std::span<st::capability_call const> rows, identity const& 
     -> std::expected<std::optional<std::int64_t>, std::string> {
   auto source = std::optional<std::int64_t>{};
   for (auto const& row : rows) {
-    if (!wanted.matches(row) || row.attempt_id_ == wanted.claim.attempt_.id_) {
+    if (!wanted.matches(row) || row.attempt_id_ == wanted.claim_.attempt_.id_) {
       return std::unexpected("the session call conflicts with recorded call identity");
     }
     if (has_receipt(row) && !source) {
@@ -81,7 +81,7 @@ auto earlier_receipt(std::span<st::capability_call const> rows, identity const& 
 
 auto confirmed(std::span<st::capability_call const> rows, identity const& wanted, std::optional<std::int64_t> earlier,
                std::string const& observed) -> bool {
-  auto const current = std::ranges::find(rows, wanted.claim.attempt_.id_, &st::capability_call::attempt_id_);
+  auto const current = std::ranges::find(rows, wanted.claim_.attempt_.id_, &st::capability_call::attempt_id_);
   if (current == rows.end() || current != std::prev(rows.end()) || !wanted.matches(*current)) {
     return false;
   }
@@ -132,11 +132,11 @@ public:
   auto permits(st::workflow_repository& workflows, identity const& wanted, std::string_view input, bool has_original_receipt)
       -> bool {
     auto const slot_digest =
-        _typed_requests ? session_replay::input_digest(input) : std::expected<std::string, std::string>{wanted.digest};
+        _typed_requests ? session_replay::input_digest(input) : std::expected<std::string, std::string>{wanted.digest_};
     if (!slot_digest) {
       return false;
     }
-    auto const projection = workflows.run(wanted.claim.activity_.run_id_);
+    auto const projection = workflows.run(wanted.claim_.activity_.run_id_);
     if (!projection || !*projection) {
       return false;
     }
@@ -153,12 +153,12 @@ public:
     }
     auto& used_by = approved->second.activity_id_;
     if (used_by) {
-      return has_original_receipt && *used_by == wanted.claim.activity_.id_;
+      return has_original_receipt && *used_by == wanted.claim_.activity_.id_;
     }
     if (has_original_receipt) {
       return false;
     }
-    used_by = wanted.claim.activity_.id_;
+    used_by = wanted.claim_.activity_.id_;
     return true;
   }
 };
@@ -262,9 +262,9 @@ auto reserve_database(std::filesystem::path const& path) -> std::expected<void, 
 }
 
 struct frozen_submission {
-  submission const&                candidate;
-  std::vector<rt::bundle_manifest> definitions;
-  std::string                      digest;
+  submission const&                candidate_;
+  std::vector<rt::bundle_manifest> definitions_;
+  std::string                      digest_;
 };
 
 auto freeze(submission const& candidate) -> std::expected<frozen_submission, std::string> {
@@ -310,12 +310,12 @@ auto freeze(submission const& candidate) -> std::expected<frozen_submission, std
     manifest->input_contract_sha256_ = engine::crypto::sha256_hex(manifest->input_contract_json_);
     add(bundle.manifest_);
     add(bundle.entry_);
-    snapshot.definitions.push_back(std::move(*manifest));
+    snapshot.definitions_.push_back(std::move(*manifest));
   }
   if (!root_present) {
     return std::unexpected("the selected root is absent from the submission");
   }
-  snapshot.digest = engine::crypto::sha256_hex(material);
+  snapshot.digest_ = engine::crypto::sha256_hex(material);
   return snapshot;
 }
 
@@ -334,18 +334,18 @@ auto retain(frozen_submission const& snapshot, std::filesystem::path const& data
   auto root = json::writer{}
                   .begin_object()
                   .key("name")
-                  .value(snapshot.candidate.root_name_)
+                  .value(snapshot.candidate_.root_name_)
                   .key("version")
-                  .value(snapshot.candidate.root_version_)
+                  .value(snapshot.candidate_.root_version_)
                   .end_object()
                   .finish();
-  if (!root || !write("root.json", *root) || !write("spec.md", snapshot.candidate.spec_) ||
-      !write("acceptance.md", snapshot.candidate.acceptance_) || !write("input.json", snapshot.candidate.input_json_) ||
-      !write("submission.sha256", snapshot.digest + "\n")) {
+  if (!root || !write("root.json", *root) || !write("spec.md", snapshot.candidate_.spec_) ||
+      !write("acceptance.md", snapshot.candidate_.acceptance_) || !write("input.json", snapshot.candidate_.input_json_) ||
+      !write("submission.sha256", snapshot.digest_ + "\n")) {
     return std::unexpected("could not retain the submission attachments");
   }
-  for (auto index = std::size_t{0}; index < snapshot.candidate.bundles_.size(); ++index) {
-    auto const& bundle = snapshot.candidate.bundles_[index];
+  for (auto index = std::size_t{0}; index < snapshot.candidate_.bundles_.size(); ++index) {
+    auto const& bundle = snapshot.candidate_.bundles_[index];
     if (!write(std::format("bundle-{}.json", index), bundle.manifest_) ||
         !write(std::format("bundle-{}.lua", index), bundle.entry_)) {
       return std::unexpected("could not retain the submission bundle bytes");
@@ -357,8 +357,8 @@ auto retain(frozen_submission const& snapshot, std::filesystem::path const& data
 auto install(rt::runtime& host, frozen_submission const& snapshot, std::string const& limits)
     -> std::expected<void, std::string> {
   auto const installed_at = rt::utc_now();
-  for (auto const& manifest : snapshot.definitions) {
-    auto const is_root = manifest.name_ == snapshot.candidate.root_name_;
+  for (auto const& manifest : snapshot.definitions_) {
+    auto const is_root = manifest.name_ == snapshot.candidate_.root_name_;
     auto grants    = is_root ? std::vector{st::capability_grant{capability_name, limits}} : std::vector<st::capability_grant>{};
     auto installed = host.bundles().install({
         .id_           = host.new_identifier(),
@@ -502,11 +502,11 @@ auto run_private(request const& invocation, frozen_submission const* submitted =
   }
   auto const effects = rt::run_effects{.capture_ = st::effect_capture::full, .unclear_ = st::unclear_call::fail};
   auto       started =
-      submitted ? rt::start_bundle_run(*host, rt::bundle_start{.name_        = submitted->candidate.root_name_,
-                                                               .version_     = submitted->candidate.root_version_,
-                                                               .input_json_  = submitted->candidate.input_json_,
+      submitted ? rt::start_bundle_run(*host, rt::bundle_start{.name_        = submitted->candidate_.root_name_,
+                                                               .version_     = submitted->candidate_.root_version_,
+                                                               .input_json_  = submitted->candidate_.input_json_,
                                                                .principal_   = principal_name,
-                                                               .request_key_ = submitted->digest,
+                                                               .request_key_ = submitted->digest_,
                                                                .auto_resume_ = false,
                                                                .effects_     = effects})
                 : rt::start_script_run(*host,
@@ -541,7 +541,7 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
 }
 
 auto submission_digest(submission const& candidate) -> std::expected<std::string, std::string> {
-  return freeze(candidate).transform([](frozen_submission&& snapshot) { return std::move(snapshot.digest); });
+  return freeze(candidate).transform([](frozen_submission&& snapshot) { return std::move(snapshot.digest_); });
 }
 
 auto preflight(submission const& candidate, preflight_request invocation)
@@ -550,7 +550,7 @@ auto preflight(submission const& candidate, preflight_request invocation)
   if (!snapshot) {
     return std::unexpected(snapshot.error());
   }
-  if (snapshot->digest != invocation.approved_sha256_) {
+  if (snapshot->digest_ != invocation.approved_sha256_) {
     return std::unexpected("submission differs from the approved digest");
   }
   if (invocation.concurrency_ == 0 || invocation.concurrency_ > invocation.slots_.size()) {
@@ -562,7 +562,7 @@ auto preflight(submission const& candidate, preflight_request invocation)
   }
   if (inputs.size() != invocation.slots_.size() || std::ranges::any_of(invocation.slots_, [&](dispatch_slot const& slot) {
         return !inputs.erase(slot.input_sha256_) ||
-               !std::ranges::contains(snapshot->definitions, slot.source_sha256_, &rt::bundle_manifest::source_sha256_);
+               !std::ranges::contains(snapshot->definitions_, slot.source_sha256_, &rt::bundle_manifest::source_sha256_);
       })) {
     return std::unexpected("preflight slots must match the frozen definitions and replay records");
   }
@@ -586,13 +586,13 @@ auto run_admitted(submission const& candidate, std::string_view approved_sha256,
   if (!snapshot) {
     return std::unexpected(snapshot.error());
   }
-  if (snapshot->digest != approved_sha256) {
+  if (snapshot->digest_ != approved_sha256) {
     return std::unexpected("live submission differs from the checked candidate digest");
   }
   if (!invocation.dispatch_slots_ || invocation.concurrency_ == 0 ||
       invocation.concurrency_ > invocation.dispatch_slots_->size() || invocation.bundles_ || !invocation.source_.empty() ||
       std::ranges::any_of(*invocation.dispatch_slots_, [&](dispatch_slot const& slot) {
-        return !std::ranges::contains(snapshot->definitions, slot.source_sha256_, &rt::bundle_manifest::source_sha256_);
+        return !std::ranges::contains(snapshot->definitions_, slot.source_sha256_, &rt::bundle_manifest::source_sha256_);
       })) {
     return std::unexpected("live submission requires bounded slots from its frozen inventory");
   }

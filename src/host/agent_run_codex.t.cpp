@@ -86,34 +86,34 @@ class fixture {
   std::filesystem::path _root;
 
 public:
-  std::filesystem::path repository;
-  std::filesystem::path worktrees;
-  std::filesystem::path evidence;
-  std::filesystem::path log;
-  runner::options       settings;
+  std::filesystem::path repository_;
+  std::filesystem::path worktrees_;
+  std::filesystem::path evidence_;
+  std::filesystem::path log_;
+  runner::options       settings_;
 
   fixture() {
     auto error = std::error_code{};
     _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
                  ("centurion-codex-run-" + centurion::engine::crypto::random_hex_token());
     REQUIRE(std::filesystem::create_directory(_root));
-    repository = _root / "repo";
-    worktrees  = _root / "state" / "worktrees";
-    evidence   = _root / "state" / "evidence";
-    log        = _root / "fake.log";
-    REQUIRE(std::filesystem::create_directories(repository));
+    repository_ = _root / "repo";
+    worktrees_  = _root / "state" / "worktrees";
+    evidence_   = _root / "state" / "evidence";
+    log_        = _root / "fake.log";
+    REQUIRE(std::filesystem::create_directories(repository_));
     {
-      auto out = std::ofstream(repository / "NOTES.md");
+      auto out = std::ofstream(repository_ / "NOTES.md");
       out << "The colour of the sky in this repo is teal.\n";
     }
-    auto const dir = repository.string();
+    auto const dir = repository_.string();
     REQUIRE(shell("git init -q -b main '" + dir + "' && git -C '" + dir + "' add -A && git -C '" + dir +
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
-    settings.codex_          = CENTURION_FAKE_CODEX;
-    settings.claude_         = CENTURION_FAKE_CLAUDE;
-    settings.worktrees_root_ = worktrees;
-    settings.evidence_root_  = evidence;
-    settings.environment_    = {{"FAKE_CODEX_LOG", log.string()}, {"FAKE_CODEX_PIDS", (_root / "pids").string()}};
+    settings_.codex_          = CENTURION_FAKE_CODEX;
+    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.worktrees_root_ = worktrees_;
+    settings_.evidence_root_  = evidence_;
+    settings_.environment_    = {{"FAKE_CODEX_LOG", log_.string()}, {"FAKE_CODEX_PIDS", (_root / "pids").string()}};
   }
   ~fixture() {
     auto error = std::error_code{};
@@ -127,7 +127,7 @@ public:
   }
 
   auto limits() const -> contract::limits {
-    auto checked = contract::validate_limits(R"({"repository":")" + repository.string() + grant_tail);
+    auto checked = contract::validate_limits(R"({"repository":")" + repository_.string() + grant_tail);
     REQUIRE(checked.has_value());
     return *checked;
   }
@@ -148,7 +148,7 @@ public:
   }
 
   auto run(runner::scope const& where, contract::input const& input) const -> contract::result {
-    auto result = runner::run(where, input, limits(), settings);
+    auto result = runner::run(where, input, limits(), settings_);
     REQUIRE(result.has_value());
     return *result;
   }
@@ -156,7 +156,7 @@ public:
   /// The calls the fake logged: each is its lines after `call`.
   auto calls() const -> std::vector<std::vector<std::string>> {
     auto out  = std::vector<std::vector<std::string>>{};
-    auto file = std::ifstream(log);
+    auto file = std::ifstream(log_);
     auto line = std::string{};
     while (std::getline(file, line)) {
       if (line == "call") {
@@ -288,16 +288,16 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   CHECK(result.vendor_ == "codex");
   CHECK(result.session_id_ == "0199a213-81c0-7800-8aa1-bbab2a035a53");
   REQUIRE(result.workspace_);
-  CHECK(result.workspace_->path_ == (f.worktrees / root).string());
+  CHECK(result.workspace_->path_ == (f.worktrees_ / root).string());
 
   auto const calls = f.calls();
   REQUIRE(calls.size() == 1);
   auto const& lines = calls.front();
-  CHECK(lines.at(0) == "cwd=" + (f.worktrees / root).string());
+  CHECK(lines.at(0) == "cwd=" + (f.worktrees_ / root).string());
 
   // The argv is the contract's, with the schema in a file outside the worktree.
-  auto const schema_file = f.evidence / where.run_id_ / (where.activity_id_ + ".schema.json");
-  auto       expected    = contract::codex_argv(CENTURION_FAKE_CODEX, input, f.worktrees / root, schema_file);
+  auto const schema_file = f.evidence_ / where.run_id_ / (where.activity_id_ + ".schema.json");
+  auto       expected    = contract::codex_argv(CENTURION_FAKE_CODEX, input, f.worktrees_ / root, schema_file);
   expected.erase(expected.begin());
   CHECK(with_prefix(lines, "arg=") == expected);
   auto const args = with_prefix(lines, "arg=");
@@ -306,7 +306,7 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
     return arg.starts_with("developer_instructions=\"Be brief.\\n\\nCommands run in a read-only sandbox");
   }));
   CHECK(with_prefix(lines, "schema=") == std::vector<std::string>{schema});
-  CHECK_FALSE(schema_file.string().starts_with((f.worktrees / root).string()));
+  CHECK_FALSE(schema_file.string().starts_with((f.worktrees_ / root).string()));
   CHECK(private_file(schema_file));
 
   // The environment is closed: no vendor credential, a private CODEX_HOME, the caches under the call's TMPDIR.
@@ -343,14 +343,14 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   CHECK_FALSE(std::filesystem::exists(*tmpdir));
 
   // The stream is kept as evidence beside the cast, mode 0600, and the result names it with its digest.
-  auto const jsonl = f.evidence / where.run_id_ / (where.activity_id_ + ".jsonl");
+  auto const jsonl = f.evidence_ / where.run_id_ / (where.activity_id_ + ".jsonl");
   REQUIRE(result.stream_);
   CHECK(result.stream_->path_ == jsonl.string());
   CHECK(result.stream_->sha256_ == centurion::engine::crypto::sha256_hex(read(jsonl)));
   CHECK(read(jsonl).starts_with(R"({"type":"thread.started")"));
   CHECK(private_file(jsonl));
   REQUIRE(result.recording_);
-  CHECK(result.recording_->path_ == (f.evidence / where.run_id_ / (where.activity_id_ + ".cast")).string());
+  CHECK(result.recording_->path_ == (f.evidence_ / where.run_id_ / (where.activity_id_ + ".cast")).string());
 }
 
 TEST_CASE("a Codex call that can write, or asked for commands, runs workspace-write", "[host][agent][codex]") {
@@ -372,10 +372,10 @@ TEST_CASE("a Codex call that can write, or asked for commands, runs workspace-wr
 
 TEST_CASE("each end of a Codex call maps to its outcome", "[host][agent][codex]") {
   struct row {
-    std::string_view   prompt;
-    outcome            expected;
-    std::optional<int> exit_code;
-    bool               schema{false};
+    std::string_view   prompt_;
+    outcome            expected_;
+    std::optional<int> exit_code_;
+    bool               schema_{false};
   };
   auto const rows = std::vector<row>{
       {"ok-text", outcome::completed, 0},
@@ -392,19 +392,19 @@ TEST_CASE("each end of a Codex call maps to its outcome", "[host][agent][codex]"
   };
   auto const schema = std::string{R"(,"schema":{"type":"object","properties":{},"required":[],"additionalProperties":false})"};
   for (auto const& entry : rows) {
-    CAPTURE(entry.prompt);
+    CAPTURE(entry.prompt_);
     auto const f      = fixture{};
-    auto const result = f.run(fixture::scope(uuid()), f.call(std::string{entry.prompt}, entry.schema ? schema : ""));
-    CHECK(result.outcome_ == entry.expected);
-    if (entry.exit_code) {
-      CHECK(result.exit_code_ == entry.exit_code);
+    auto const result = f.run(fixture::scope(uuid()), f.call(std::string{entry.prompt_}, entry.schema_ ? schema : ""));
+    CHECK(result.outcome_ == entry.expected_);
+    if (entry.exit_code_) {
+      CHECK(result.exit_code_ == entry.exit_code_);
     }
     CHECK(result.workspace_);
     CHECK(result.recording_);
     CHECK_FALSE(result.reason_);
     CHECK_FALSE(result.cost_usd_);
     CHECK(result.permission_denials_.empty());
-    if (entry.expected == outcome::completed) {
+    if (entry.expected_ == outcome::completed) {
       CHECK(result.answer_ == "the answer");
       REQUIRE(result.usage_);
       CHECK(result.usage_->input_tokens_ == 300U);
@@ -412,11 +412,11 @@ TEST_CASE("each end of a Codex call maps to its outcome", "[host][agent][codex]"
       CHECK(result.usage_->cache_read_tokens_ == 100U);
       CHECK_FALSE(result.usage_->cache_write_tokens_);
     }
-    if (entry.expected == outcome::answer_limit) {
+    if (entry.expected_ == outcome::answer_limit) {
       CHECK_FALSE(result.answer_);
     }
     // Every stream that was read whole is kept; one over the bound is not.
-    CHECK(result.stream_.has_value() == (entry.expected != outcome::output_limit));
+    CHECK(result.stream_.has_value() == (entry.expected_ != outcome::output_limit));
   }
 }
 
@@ -457,26 +457,26 @@ TEST_CASE("a Codex call past its deadline is stopped with its process group", "[
 
 TEST_CASE("a missing codex or one below the floor never launches", "[host][agent][codex]") {
   SECTION("codex_not_found") {
-    auto f            = fixture{};
-    f.settings.codex_ = f.root() / "missing" / "codex";
-    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    auto f             = fixture{};
+    f.settings_.codex_ = f.root() / "missing" / "codex";
+    auto const result  = f.run(fixture::scope(uuid()), f.call("ok-text"));
     CHECK(result.outcome_ == outcome::launch_failure);
     CHECK(result.reason_ == contract::launch_reason::codex_not_found);
-    CHECK_FALSE(std::filesystem::exists(f.worktrees));
+    CHECK_FALSE(std::filesystem::exists(f.worktrees_));
   }
   SECTION("codex_version") {
     auto f = fixture{};
-    f.settings.environment_.emplace_back("FAKE_CODEX_VERSION", "0.174.0");
+    f.settings_.environment_.emplace_back("FAKE_CODEX_VERSION", "0.174.0");
     auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
     CHECK(result.outcome_ == outcome::launch_failure);
     CHECK(result.reason_ == contract::launch_reason::codex_version);
     CHECK(f.calls().empty());
-    CHECK_FALSE(std::filesystem::exists(f.worktrees));
+    CHECK_FALSE(std::filesystem::exists(f.worktrees_));
   }
   SECTION("CENTURION_CODEX names it when the host option does not") {
     auto       f     = fixture{};
     auto const named = env_guard{"CENTURION_CODEX", CENTURION_FAKE_CODEX};
-    f.settings.codex_.clear();
+    f.settings_.codex_.clear();
     auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
     CHECK(result.outcome_ == outcome::completed);
     CHECK(f.calls().size() == 1);

@@ -23,17 +23,17 @@ constexpr auto limits_schema =
     R"({"type":"object","required":["vendor","mode","fixture","profile","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["codex","claude"]},"mode":{"enum":["interactive","headless"]},"fixture":{"type":"string"},"profile":{"type":"string"},"deadline_ms":{"type":"integer","minimum":1,"maximum":86400000}}})";
 
 struct scope {
-  std::string_view vendor;
-  std::string_view mode;
-  std::string_view fixture;
-  std::string_view profile;
-  std::uint64_t    deadline_ms;
+  std::string_view vendor_;
+  std::string_view mode_;
+  std::string_view fixture_;
+  std::string_view profile_;
+  std::uint64_t    deadline_ms_;
 };
 
 struct request {
-  scope            limits;
-  std::string_view task;
-  std::string_view task_sha256;
+  scope            limits_;
+  std::string_view task_;
+  std::string_view task_sha256_;
 };
 
 template <typename T> [[nodiscard]] auto field(json::value object, std::string_view key) -> std::optional<T> {
@@ -81,28 +81,28 @@ template <typename T> [[nodiscard]] auto field(json::value object, std::string_v
 [[nodiscard]] auto approved_by(request const& input, json::value limits) -> bool {
   auto const object = limits.get_object();
   auto const grant  = read_scope(limits);
-  return object && object->size() == 5 && grant && input.limits.vendor == grant->vendor && input.limits.mode == grant->mode &&
-         input.limits.fixture == grant->fixture && input.limits.profile == grant->profile &&
-         input.limits.deadline_ms <= grant->deadline_ms;
+  return object && object->size() == 5 && grant && input.limits_.vendor_ == grant->vendor_ &&
+         input.limits_.mode_ == grant->mode_ && input.limits_.fixture_ == grant->fixture_ &&
+         input.limits_.profile_ == grant->profile_ && input.limits_.deadline_ms_ <= grant->deadline_ms_;
 }
 
 [[nodiscard]] auto canonical_digest(request const& input) -> std::expected<std::string, json::error> {
   return json::writer{}
       .begin_object()
       .key("deadline_ms")
-      .value(input.limits.deadline_ms)
+      .value(input.limits_.deadline_ms_)
       .key("fixture")
-      .value(input.limits.fixture)
+      .value(input.limits_.fixture_)
       .key("mode")
-      .value(input.limits.mode)
+      .value(input.limits_.mode_)
       .key("profile")
-      .value(input.limits.profile)
+      .value(input.limits_.profile_)
       .key("task")
-      .value(input.task)
+      .value(input.task_)
       .key("task_sha256")
-      .value(input.task_sha256)
+      .value(input.task_sha256_)
       .key("vendor")
-      .value(input.limits.vendor)
+      .value(input.limits_.vendor_)
       .end_object()
       .finish()
       .transform([](std::string const& canonical) { return engine::crypto::sha256_hex(canonical); });
@@ -130,15 +130,15 @@ template <typename T> [[nodiscard]] auto field(json::value object, std::string_v
                         .key("outcome")
                         .value(outcome_name(state))
                         .key("vendor")
-                        .value(input.limits.vendor)
+                        .value(input.limits_.vendor_)
                         .key("mode")
-                        .value(input.limits.mode)
+                        .value(input.limits_.mode_)
                         .key("fixture")
-                        .value(input.limits.fixture)
+                        .value(input.limits_.fixture_)
                         .key("task")
-                        .value(input.task)
+                        .value(input.task_)
                         .key("profile")
-                        .value(input.limits.profile)
+                        .value(input.limits_.profile_)
                         .key("implementation")
                         .value(std::string_view{"replay"})
                         .end_object()
@@ -193,8 +193,8 @@ public:
     auto const hash = canonical_digest(*wanted);
     if (hash) {
       auto const match = _approved.find(*hash);
-      if (match != _approved.end() && match->second.task_sha256_ == wanted->task_sha256 &&
-          match->second.fixture_ == wanted->limits.fixture && match->second.profile_ == wanted->limits.profile) {
+      if (match != _approved.end() && match->second.task_sha256_ == wanted->task_sha256_ &&
+          match->second.fixture_ == wanted->limits_.fixture_ && match->second.profile_ == wanted->limits_.profile_) {
         co_return receipt(*wanted, match->second.result_);
       }
     }

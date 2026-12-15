@@ -52,39 +52,39 @@ class fixture {
   std::filesystem::path _root;
 
 public:
-  std::filesystem::path repository;
-  std::filesystem::path worktrees;
-  std::filesystem::path evidence;
-  std::filesystem::path log;
-  std::filesystem::path temp_root;
-  runner::options       settings;
+  std::filesystem::path repository_;
+  std::filesystem::path worktrees_;
+  std::filesystem::path evidence_;
+  std::filesystem::path log_;
+  std::filesystem::path temp_root_;
+  runner::options       settings_;
 
   fixture() {
     auto error = std::error_code{};
     _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
                  ("centurion-claude-commands-" + centurion::engine::crypto::random_hex_token());
     REQUIRE(std::filesystem::create_directory(_root));
-    repository = _root / "repo";
-    worktrees  = _root / "state" / "worktrees";
-    evidence   = _root / "state" / "evidence";
-    log        = _root / "fake.log";
-    REQUIRE(std::filesystem::create_directories(repository));
+    repository_ = _root / "repo";
+    worktrees_  = _root / "state" / "worktrees";
+    evidence_   = _root / "state" / "evidence";
+    log_        = _root / "fake.log";
+    REQUIRE(std::filesystem::create_directories(repository_));
     {
-      auto out = std::ofstream(repository / "NOTES.md");
+      auto out = std::ofstream(repository_ / "NOTES.md");
       out << "The colour of the sky in this repo is teal.\n";
     }
-    auto const dir = repository.string();
+    auto const dir = repository_.string();
     REQUIRE(shell("git init -q -b main '" + dir + "' && git -C '" + dir + "' add -A && git -C '" + dir +
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
-    settings.claude_         = CENTURION_FAKE_CLAUDE;
-    settings.worktrees_root_ = worktrees;
-    settings.evidence_root_  = evidence;
-    settings.environment_    = {{"FAKE_CLAUDE_LOG", log.string()}};
-    temp_root                = _root / "claude-tmp";
-    REQUIRE(std::filesystem::create_directories(temp_root / "other-session"));
-    REQUIRE(std::filesystem::create_directories(temp_root / "a-scratchpad"));
-    auto touched                = std::ofstream(temp_root / "a-file");
-    settings.claude_temp_roots_ = {temp_root};
+    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.worktrees_root_ = worktrees_;
+    settings_.evidence_root_  = evidence_;
+    settings_.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()}};
+    temp_root_                = _root / "claude-tmp";
+    REQUIRE(std::filesystem::create_directories(temp_root_ / "other-session"));
+    REQUIRE(std::filesystem::create_directories(temp_root_ / "a-scratchpad"));
+    auto touched                 = std::ofstream(temp_root_ / "a-file");
+    settings_.claude_temp_roots_ = {temp_root_};
   }
   ~fixture() {
     auto error = std::error_code{};
@@ -94,7 +94,7 @@ public:
   auto operator=(fixture const&) -> fixture& = delete;
 
   auto limits() const -> contract::limits {
-    auto checked = contract::validate_limits(R"({"repository":")" + repository.string() + grant_tail);
+    auto checked = contract::validate_limits(R"({"repository":")" + repository_.string() + grant_tail);
     REQUIRE(checked.has_value());
     return *checked;
   }
@@ -113,7 +113,7 @@ public:
   }
 
   auto run(runner::scope const& where, contract::input const& input) const -> contract::result {
-    auto result = runner::run(where, input, limits(), settings);
+    auto result = runner::run(where, input, limits(), settings_);
     REQUIRE(result.has_value());
     return *result;
   }
@@ -121,7 +121,7 @@ public:
   /// The calls the fake logged: each is its lines after `call`.
   auto calls() const -> std::vector<std::vector<std::string>> {
     auto out  = std::vector<std::vector<std::string>>{};
-    auto file = std::ifstream(log);
+    auto file = std::ifstream(log_);
     auto line = std::string{};
     while (std::getline(file, line)) {
       if (line == "call") {
@@ -188,7 +188,7 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   REQUIRE(call_dir);
   auto expected =
       contract::argv(CENTURION_FAKE_CLAUDE, input,
-                     contract::claude_sandbox_paths{*call_dir, {f.temp_root / "a-scratchpad", f.temp_root / "other-session"}});
+                     contract::claude_sandbox_paths{*call_dir, {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session"}});
   expected.erase(expected.begin());
   auto const args = with_prefix(lines, "arg=");
   CHECK(args == expected);
@@ -198,8 +198,8 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   CHECK(at("--tools") == "Read,Grep,Glob,Bash");
   CHECK(at("--allowedTools").contains("Bash(make test:*)"));
   CHECK(at("--settings")
-            .contains(R"("denyWrite":[")" + (f.temp_root / "a-scratchpad").string() + R"(",")" +
-                      (f.temp_root / "other-session").string() + R"("])"));
+            .contains(R"("denyWrite":[")" + (f.temp_root_ / "a-scratchpad").string() + R"(",")" +
+                      (f.temp_root_ / "other-session").string() + R"("])"));
 
   // The Bash timeouts, and the call's own TMPDIR with the caches under it (decision D13), gone after the call.
   CHECK(env_of(lines, "BASH_DEFAULT_TIMEOUT_MS") == "300000");
@@ -221,14 +221,14 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   }
 
   // The stream is stdout exactly, kept beside the cast, mode 0600; the cast is still the recording.
-  auto const jsonl = f.evidence / where.run_id_ / (where.activity_id_ + ".jsonl");
+  auto const jsonl = f.evidence_ / where.run_id_ / (where.activity_id_ + ".jsonl");
   REQUIRE(result.stream_);
   CHECK(result.stream_->path_ == jsonl.string());
   CHECK(result.stream_->sha256_ == centurion::engine::crypto::sha256_hex(read(jsonl)));
   CHECK(read(jsonl).starts_with(R"({"type":"system","subtype":"init")"));
   CHECK(private_file(jsonl));
   REQUIRE(result.recording_);
-  CHECK(result.recording_->path_ == (f.evidence / where.run_id_ / (where.activity_id_ + ".cast")).string());
+  CHECK(result.recording_->path_ == (f.evidence_ / where.run_id_ / (where.activity_id_ + ".cast")).string());
 }
 
 TEST_CASE("a Claude call with commands may write its own directory inside the sandbox", "[host][agent][commands]") {

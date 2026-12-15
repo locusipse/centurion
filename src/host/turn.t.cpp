@@ -116,8 +116,8 @@ class fixture {
   mutable int           _runs{0};
 
 public:
-  std::filesystem::path log;
-  runner::options       settings;
+  std::filesystem::path log_;
+  runner::options       settings_;
 
   fixture() {
     auto error = std::error_code{};
@@ -125,12 +125,12 @@ public:
                  ("centurion-turn-" + centurion::engine::crypto::random_hex_token());
     REQUIRE(std::filesystem::create_directories(_root / "codex-home"));
     std::ofstream(_root / "codex-home" / "auth.json") << R"({"tokens":"x"})";
-    log                      = _root / "fake.log";
-    settings.claude_         = CENTURION_FAKE_CLAUDE;
-    settings.codex_          = CENTURION_FAKE_CODEX;
-    settings.worktrees_root_ = _root / "state" / "worktrees";
-    settings.evidence_root_  = _root / "state" / "evidence";
-    settings.environment_    = {{"FAKE_CLAUDE_LOG", log.string()}, {"FAKE_CODEX_LOG", log.string()}};
+    log_                      = _root / "fake.log";
+    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.codex_          = CENTURION_FAKE_CODEX;
+    settings_.worktrees_root_ = _root / "state" / "worktrees";
+    settings_.evidence_root_  = _root / "state" / "evidence";
+    settings_.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()}, {"FAKE_CODEX_LOG", log_.string()}};
   }
   ~fixture() {
     auto error = std::error_code{};
@@ -140,7 +140,7 @@ public:
   auto operator=(fixture const&) -> fixture& = delete;
 
   [[nodiscard]] auto evidence() const -> std::filesystem::path {
-    return settings.evidence_root_;
+    return settings_.evidence_root_;
   }
   [[nodiscard]] auto codex_home() const -> std::filesystem::path {
     return _root / "codex-home";
@@ -152,7 +152,7 @@ public:
                                      .run_id_      = "run-1",
                                      .activity_id_ = "act-" + std::to_string(++_runs),
                                      .origin_      = "file"};
-    auto       ran   = runner::run_turn(where, turn::agent_input(call), settings);
+    auto       ran   = runner::run_turn(where, turn::agent_input(call), settings_);
     REQUIRE(ran.has_value());
     auto const text = turn::to_result(call, ran->result_, {ran->backend_version_, ran->latency_ms_, "c0ffee"});
     REQUIRE(text.has_value());
@@ -162,7 +162,7 @@ public:
   /// Each logged call's lines.
   [[nodiscard]] auto calls() const -> std::vector<std::vector<std::string>> {
     auto out  = std::vector<std::vector<std::string>>{};
-    auto file = std::ifstream(log);
+    auto file = std::ifstream(log_);
     auto line = std::string{};
     while (std::getline(file, line)) {
       if (line == "call") {
@@ -406,7 +406,7 @@ TEST_CASE("a turn from a definition that was not installed is refused", "[turn]"
                                                   .run_id_      = "run-1",
                                                   .activity_id_ = "act-1",
                                                   .origin_      = "generated"},
-                                    turn::agent_input(valid(request("claude", user("hi")))), f.settings);
+                                    turn::agent_input(valid(request("claude", user("hi")))), f.settings_);
   REQUIRE_FALSE(ran.has_value());
   CHECK(ran.error().code_ == "turn_admission_refused");
   CHECK(f.calls().empty());
@@ -508,7 +508,7 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
                                        .activity_id_ = std::string{"slow-"} + vendor,
                                        .origin_      = "file"};
     auto const started = clock::now();
-    auto       ran     = runner::run_turn(where, turn::agent_input(call), f.settings,
+    auto       ran     = runner::run_turn(where, turn::agent_input(call), f.settings_,
                                           [&](auto const& now) { seen.emplace_back(clock::now(), now); });
     auto const ended   = clock::now();
     REQUIRE(ran.has_value());
@@ -538,7 +538,7 @@ TEST_CASE("a Claude turn asks for partial messages, and its StructuredOutput rep
   auto const call  = valid(request("claude", user("@turn:turn-reply"), std::format(R"(,"tools":[{}])", read_tool)));
   auto const where = runner::scope{
       .root_run_id_ = "00000000-0000-4000-8000-000000000001", .run_id_ = "run-1", .activity_id_ = "reply", .origin_ = "file"};
-  auto ran = runner::run_turn(where, turn::agent_input(call), f.settings,
+  auto ran = runner::run_turn(where, turn::agent_input(call), f.settings_,
                               [&](auto const& now) { seen.emplace_back(clock::now(), now); });
   REQUIRE(ran.has_value());
   auto const calls = f.calls();

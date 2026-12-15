@@ -12,7 +12,7 @@ constexpr auto fixture    = "/fixture";
 constexpr auto guest_home = "/home/node";
 
 struct task {
-  std::string_view id, prompt, file;
+  std::string_view id_, prompt_, file_;
 };
 
 constexpr auto legacy_tasks = std::array{
@@ -38,7 +38,7 @@ auto tasks_for(fixture_revision revision) -> std::array<task, 4> const& {
 }
 
 struct profile {
-  std::string_view vendor, mode, id, version;
+  std::string_view vendor_, mode_, id_, version_;
 };
 
 constexpr auto profiles = std::array{
@@ -72,7 +72,7 @@ auto codex_arguments(bool interactive, bool retain_rollout, std::string_view pro
 }
 
 auto claude_arguments(bool interactive, task const& approved) -> std::vector<std::string> {
-  auto const path = std::format("/{}/{}", fixture, approved.file);
+  auto const path = std::format("/{}/{}", fixture, approved.file_);
   auto       args = std::vector<std::string>{"/usr/local/bin/claude",
                                              "--restricted",
                                              "--strict-mcp-config",
@@ -88,7 +88,7 @@ auto claude_arguments(bool interactive, task const& approved) -> std::vector<std
   if (!interactive) {
     args.insert(args.end(), {"-p", "--input-format", "text", "--output-format", "json", "--no-session-persistence",
                              "--permission-prompts", "none", "--"});
-    args.emplace_back(approved.prompt);
+    args.emplace_back(approved.prompt_);
   }
   return args;
 }
@@ -101,41 +101,41 @@ auto fixture_id(fixture_revision revision) -> std::string_view {
 
 auto output_name(std::string_view id, fixture_revision revision) -> std::optional<std::string_view> {
   auto const& tasks    = tasks_for(revision);
-  auto const  selected = std::ranges::find(tasks, id, &task::id);
-  return selected == tasks.end() ? std::nullopt : std::optional{selected->file};
+  auto const  selected = std::ranges::find(tasks, id, &task::id_);
+  return selected == tasks.end() ? std::nullopt : std::optional{selected->file_};
 }
 
 auto approved_task(std::string_view id, fixture_revision revision) -> std::optional<std::string_view> {
   auto const& tasks    = tasks_for(revision);
-  auto const  selected = std::ranges::find(tasks, id, &task::id);
+  auto const  selected = std::ranges::find(tasks, id, &task::id_);
   if (selected == tasks.end()) {
     return std::nullopt;
   }
-  return selected->prompt;
+  return selected->prompt_;
 }
 
 auto resolve(request const& wanted) -> std::expected<launch, std::string> {
-  auto const selected = std::ranges::find(profiles, wanted.profile_, &profile::id);
+  auto const selected = std::ranges::find(profiles, wanted.profile_, &profile::id_);
   auto const revision =
       wanted.fixture_ == fixture_id(fixture_revision::workbench) ? fixture_revision::workbench : fixture_revision::legacy;
-  if (selected == profiles.end() || selected->vendor != wanted.vendor_ || selected->mode != wanted.mode_ ||
-      wanted.fixture_ != fixture_id(revision) || (revision == fixture_revision::workbench && selected->vendor != "codex")) {
+  if (selected == profiles.end() || selected->vendor_ != wanted.vendor_ || selected->mode_ != wanted.mode_ ||
+      wanted.fixture_ != fixture_id(revision) || (revision == fixture_revision::workbench && selected->vendor_ != "codex")) {
     return std::unexpected("invalid Colours profile or fixture");
   }
   if (wanted.task_ == "T-004" && revision == fixture_revision::legacy && wanted.profile_ != "codex-interactive") {
     return std::unexpected("the legacy green task requires interactive Codex");
   }
   auto const& tasks    = tasks_for(revision);
-  auto const  approved = std::ranges::find(tasks, wanted.task_, &task::id);
-  if (approved == tasks.end() || engine::crypto::sha256_hex(approved->prompt) != wanted.task_sha256_) {
+  auto const  approved = std::ranges::find(tasks, wanted.task_, &task::id_);
+  if (approved == tasks.end() || engine::crypto::sha256_hex(approved->prompt_) != wanted.task_sha256_) {
     return std::unexpected("invalid Colours task or digest");
   }
   if (wanted.deadline_ms_ == 0 || wanted.deadline_ms_ > 60'000) {
     return std::unexpected("invalid Colours deadline");
   }
 
-  auto const interactive = selected->mode == "interactive";
-  auto const codex       = selected->vendor == "codex";
+  auto const interactive = selected->mode_ == "interactive";
+  auto const codex       = selected->vendor_ == "codex";
   auto       environment =
       std::vector<std::pair<std::string, std::string>>{{"HOME", guest_home}, {"PATH", "/usr/local/bin:/usr/bin:/bin"}};
   if (codex) {
@@ -145,11 +145,11 @@ auto resolve(request const& wanted) -> std::expected<launch, std::string> {
     environment.emplace_back("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1");
   }
   return launch{.cwd_         = fixture,
-                .argv_        = codex ? codex_arguments(interactive, revision == fixture_revision::workbench, approved->prompt)
+                .argv_        = codex ? codex_arguments(interactive, revision == fixture_revision::workbench, approved->prompt_)
                                       : claude_arguments(interactive, *approved),
                 .environment_ = std::move(environment),
-                .interactive_prompt_  = interactive ? std::optional{approved->prompt} : std::nullopt,
-                .vendor_version_      = selected->version,
+                .interactive_prompt_  = interactive ? std::optional{approved->prompt_} : std::nullopt,
+                .vendor_version_      = selected->version_,
                 .deadline_            = std::chrono::milliseconds{static_cast<std::int64_t>(wanted.deadline_ms_)},
                 .terminal_replies_    = interactive,
                 .inherit_environment_ = false};
