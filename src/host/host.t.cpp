@@ -155,7 +155,7 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   CHECK(host.has_value());
 }
 
-TEST_CASE("the workspace activity is registered, authorized and refused a second time", "[host][workspace]") {
+TEST_CASE("the workspace activity is registered, authorized and refused a second time", "[host][snapshot]") {
   auto executor   = engine::async::thread_executor{};
   auto extensions = centurion::host::make_extensions(executor);
   REQUIRE(extensions.has_value());
@@ -167,7 +167,7 @@ TEST_CASE("the workspace activity is registered, authorized and refused a second
   CHECK(host.has_value());
 }
 
-TEST_CASE("the regular Centurion runtime checks workspace.changes' limits", "[host][workspace]") {
+TEST_CASE("the regular Centurion runtime checks workspace.changes' limits", "[host][snapshot]") {
   auto const options = centurion::host::runtime_options(":memory:", nullptr);
   REQUIRE(options.grant_policy_);
   auto const grant = [](std::string limits) {

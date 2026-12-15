@@ -157,7 +157,7 @@ public:
 
 } // namespace
 
-TEST_CASE("the snapshot of an unchanged tree has no files and an empty diff", "[host][workspace]") {
+TEST_CASE("the snapshot of an unchanged tree has no files and an empty diff", "[host][snapshot]") {
   auto const tree = bench{};
   auto const text = snap::snapshot(tree.request());
   INFO(text);
@@ -170,7 +170,7 @@ TEST_CASE("the snapshot of an unchanged tree has no files and an empty diff", "[
   CHECK_FALSE(flag(doc, "truncated"));
 }
 
-TEST_CASE("a tracked change, a deleted file and a new file appear in the files and the diff", "[host][workspace]") {
+TEST_CASE("a tracked change, a deleted file and a new file appear in the files and the diff", "[host][snapshot]") {
   auto const tree = bench{};
   write(tree.worktree / "NOTES.md", "The colour of the sky is teal.\nAnd the grass is green.\n");
   write(tree.worktree / "src" / "new file.txt", "fresh\nlines\n");
@@ -203,7 +203,7 @@ TEST_CASE("a tracked change, a deleted file and a new file appear in the files a
   CHECK(seen["src/new file.txt"] == std::pair<std::uint64_t, std::uint64_t>{2, 0});
 }
 
-TEST_CASE("a file the agent staged is added, not untracked, and a binary file lists with zero counts", "[host][workspace]") {
+TEST_CASE("a file the agent staged is added, not untracked, and a binary file lists with zero counts", "[host][snapshot]") {
   auto const tree = bench{};
   write(tree.worktree / "staged.txt", "staged\n");
   REQUIRE(shell("git -C '" + tree.worktree.string() + "' add staged.txt") == 0);
@@ -215,7 +215,7 @@ TEST_CASE("a file the agent staged is added, not untracked, and a binary file li
   CHECK(field(doc, "diff").contains("Binary files"));
 }
 
-TEST_CASE("the base is where the worktree began, so a commit in it does not hide the change", "[host][workspace]") {
+TEST_CASE("the base is where the worktree began, so a commit in it does not hide the change", "[host][snapshot]") {
   auto const tree = bench{};
   auto const base = field(tree.take(), "base_commit");
   write(tree.worktree / "NOTES.md", "committed in the worktree\n");
@@ -229,7 +229,7 @@ TEST_CASE("the base is where the worktree began, so a commit in it does not hide
   CHECK(has(files, "? later.txt"));
 }
 
-TEST_CASE("reading a snapshot leaves the worktree index, its mtime and the repository objects alone", "[host][workspace]") {
+TEST_CASE("reading a snapshot leaves the worktree index, its mtime and the repository objects alone", "[host][snapshot]") {
   auto const tree = bench{};
   write(tree.worktree / "NOTES.md", "changed content that git would store as a new object\n");
   write(tree.worktree / "fresh.txt", "an untracked file git would store as another\n");
@@ -247,7 +247,7 @@ TEST_CASE("reading a snapshot leaves the worktree index, its mtime and the repos
   CHECK_FALSE(std::filesystem::exists(index.string() + ".lock"));
 }
 
-TEST_CASE("a filter named in .gitattributes or in the user's attributes does not run", "[host][workspace]") {
+TEST_CASE("a filter named in .gitattributes or in the user's attributes does not run", "[host][snapshot]") {
   auto const tree   = bench{};
   auto const home   = tree.root() / "home";
   auto const marker = tree.root() / "filter-ran";
@@ -278,7 +278,7 @@ TEST_CASE("a filter named in .gitattributes or in the user's attributes does not
   CHECK(has(files, "? attacker.dat"));
 }
 
-TEST_CASE("a hook in the repository is not run and a symlink in the worktree is not followed", "[host][workspace]") {
+TEST_CASE("a hook in the repository is not run and a symlink in the worktree is not followed", "[host][snapshot]") {
   auto const tree   = bench{};
   auto const marker = tree.root() / "hook-ran";
   auto const hook   = tree.repository / ".git" / "hooks" / "post-index-change";
@@ -293,7 +293,7 @@ TEST_CASE("a hook in the repository is not run and a symlink in the worktree is 
   CHECK(has(listed(doc), "? pointer"));
 }
 
-TEST_CASE("a missing worktree is no_worktree, and a git that fails or a foreign worktree is git_failed", "[host][workspace]") {
+TEST_CASE("a missing worktree is no_worktree, and a git that fails or a foreign worktree is git_failed", "[host][snapshot]") {
   auto const tree = bench{};
   SECTION("no worktree") {
     auto request      = tree.request();
@@ -347,7 +347,7 @@ TEST_CASE("a missing worktree is no_worktree, and a git that fails or a foreign 
   }
 }
 
-TEST_CASE("a large change is capped: files, paths, diff and the whole result", "[host][workspace]") {
+TEST_CASE("a large change is capped: files, paths, diff and the whole result", "[host][snapshot]") {
   auto const tree = bench{};
   // 300 new files with long names, and one that is large and full of characters JSON must escape.
   for (auto index = 0; index < 300; ++index) {
@@ -363,7 +363,7 @@ TEST_CASE("a large change is capped: files, paths, diff and the whole result", "
   CHECK(field(doc, "diff").size() <= snap::max_diff_bytes);
 }
 
-TEST_CASE("the diff is cut at 32 KiB without splitting a character", "[host][workspace]") {
+TEST_CASE("the diff is cut at 32 KiB without splitting a character", "[host][snapshot]") {
   auto const tree = bench{};
   auto       body = std::string{};
   while (body.size() < 100'000) {
@@ -378,14 +378,14 @@ TEST_CASE("the diff is cut at 32 KiB without splitting a character", "[host][wor
   CHECK(snap::sanitize_utf8(diff) == diff);
 }
 
-TEST_CASE("bytes that are not UTF-8 become U+FFFD", "[host][workspace]") {
+TEST_CASE("bytes that are not UTF-8 become U+FFFD", "[host][snapshot]") {
   auto const tree = bench{};
   write(tree.worktree / "latin1.txt", "caf\xE9\n");
   auto const doc = tree.take();
   CHECK(field(doc, "diff").contains("caf\xEF\xBF\xBD"));
 }
 
-TEST_CASE("encode cuts a path at 1,024 bytes on a character boundary and marks it", "[host][workspace]") {
+TEST_CASE("encode cuts a path at 1,024 bytes on a character boundary and marks it", "[host][snapshot]") {
   auto value         = snap::changes{};
   value.base_commit_ = std::string(40, 'a');
   value.head_        = std::string(40, 'b');
@@ -406,7 +406,7 @@ TEST_CASE("encode cuts a path at 1,024 bytes on a character boundary and marks i
   CHECK(flag(doc, "truncated"));
 }
 
-TEST_CASE("encode keeps any input within 65,536 bytes", "[host][workspace]") {
+TEST_CASE("encode keeps any input within 65,536 bytes", "[host][snapshot]") {
   auto value         = snap::changes{};
   value.base_commit_ = std::string(40, 'a');
   value.head_        = std::string(40, 'b');
@@ -429,7 +429,7 @@ TEST_CASE("encode keeps any input within 65,536 bytes", "[host][workspace]") {
   CHECK(snap::encode(small).size() <= snap::max_result_bytes);
 }
 
-TEST_CASE("cut_length ends on a character boundary", "[host][workspace]") {
+TEST_CASE("cut_length ends on a character boundary", "[host][snapshot]") {
   auto const text = std::string{"ab\xC3\xA9"}; // a b é
   CHECK(snap::cut_length(text, 10) == 4);
   CHECK(snap::cut_length(text, 3) == 2);
@@ -437,7 +437,7 @@ TEST_CASE("cut_length ends on a character boundary", "[host][workspace]") {
   CHECK(snap::cut_length(text, 0) == 0);
 }
 
-TEST_CASE("the contract's schemas are canonical JSON with stable digests", "[host][workspace]") {
+TEST_CASE("the contract's schemas are canonical JSON with stable digests", "[host][snapshot]") {
   for (auto const schema : {snap::input_schema_json(), snap::result_schema_json(), snap::limits_schema_json()}) {
     auto const parsed = json::document::parse(schema);
     REQUIRE(parsed.has_value());
@@ -448,7 +448,7 @@ TEST_CASE("the contract's schemas are canonical JSON with stable digests", "[hos
   CHECK(snap::limits_schema_sha256() != snap::result_schema_sha256());
 }
 
-TEST_CASE("grant limits are exactly a normalized absolute repository", "[host][workspace]") {
+TEST_CASE("grant limits are exactly a normalized absolute repository", "[host][snapshot]") {
   CHECK(snap::validate_limits(R"({"repository":"/work/repo"})")->repository_ == "/work/repo");
   CHECK_FALSE(snap::validate_limits(R"({})"));
   CHECK_FALSE(snap::validate_limits(R"({"repository":"/work/repo","models":["haiku"]})"));
@@ -462,7 +462,7 @@ TEST_CASE("grant limits are exactly a normalized absolute repository", "[host][w
   CHECK_FALSE(snap::validate_limits(""));
 }
 
-TEST_CASE("a snapshot call is exactly a label and a key", "[host][workspace]") {
+TEST_CASE("a snapshot call is exactly a label and a key", "[host][snapshot]") {
   auto const call = snap::validate_input(R"({"label":"before the review","key":"phase-1.changes-2"})");
   REQUIRE(call.has_value());
   CHECK(call->label_ == "before the review");
@@ -479,7 +479,7 @@ TEST_CASE("a snapshot call is exactly a label and a key", "[host][workspace]") {
   CHECK(snap::validate_input(R"({"label":")" + std::string(128, 'a') + R"(","key":"k"})"));
 }
 
-TEST_CASE("the key is a plain token of at most 64 characters", "[host][workspace]") {
+TEST_CASE("the key is a plain token of at most 64 characters", "[host][snapshot]") {
   CHECK(snap::validate_input(R"({"label":"","key":"a.B_c-9"})"));
   CHECK(snap::validate_input(R"({"label":"","key":")" + std::string(64, 'k') + R"("})"));
   CHECK_FALSE(snap::validate_input(R"({"label":"","key":""})"));
@@ -490,7 +490,7 @@ TEST_CASE("the key is a plain token of at most 64 characters", "[host][workspace
   CHECK_FALSE(snap::validate_input(R"({"label":"","key":"a","key":"b"})"));
 }
 
-TEST_CASE("the call input may carry a plain branch name to probe instead of a key", "[host][workspace][branch]") {
+TEST_CASE("the call input may carry a plain branch name to probe instead of a key", "[host][snapshot][branch]") {
   auto const call = snap::validate_input(R"({"label":"branch free","branch":"feat/chain"})");
   REQUIRE(call.has_value());
   CHECK(call->label_ == "branch free");
@@ -512,7 +512,7 @@ TEST_CASE("the call input may carry a plain branch name to probe instead of a ke
   CHECK_FALSE(snap::validate_input(R"({"label":"x","branch":"a","branch":"b"})"));
 }
 
-TEST_CASE("branch_exists answers from the repository's refs, with no worktree", "[host][workspace][branch]") {
+TEST_CASE("branch_exists answers from the repository's refs, with no worktree", "[host][snapshot][branch]") {
   auto const tree = bench{};
   REQUIRE(shell("git -C '" + tree.repository.string() + "' branch feat/chain") == 0);
   auto request = tree.request();
@@ -533,7 +533,7 @@ TEST_CASE("branch_exists answers from the repository's refs, with no worktree", 
 }
 
 TEST_CASE("branch_exists reads nothing it should not: a failing git, a foreign directory, a cancel and a passed deadline",
-          "[host][workspace][branch]") {
+          "[host][snapshot][branch]") {
   auto const tree = bench{};
   SECTION("a git that fails") {
     auto request = tree.request();

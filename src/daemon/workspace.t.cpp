@@ -215,7 +215,7 @@ auto paths(json::document const& document) -> std::set<std::string> {
 
 } // namespace
 
-TEST_CASE("the live tree lists tracked and untracked files, never ignored ones or .git", "[daemon][workspace]") {
+TEST_CASE("the live tree lists tracked and untracked files, never ignored ones or .git", "[daemon][snapshot]") {
   bench const here;
   write_file(here.worktree() / ".env", "SECRET=1\n");
   write_file(here.worktree() / "new.txt", "new\n");
@@ -262,7 +262,7 @@ TEST_CASE("the live tree lists tracked and untracked files, never ignored ones o
   }
 }
 
-TEST_CASE("a root with no worktree answers no_worktree, and its files are not found", "[daemon][workspace]") {
+TEST_CASE("a root with no worktree answers no_worktree, and its files are not found", "[daemon][snapshot]") {
   bench const here;
   fs::remove_all(here.worktree());
   auto const tree = parse(here.call(daemon::workspace_tree_operation, std::format(R"({{"run_id":"{}"}})", root)));
@@ -271,7 +271,7 @@ TEST_CASE("a root with no worktree answers no_worktree, and its files are not fo
   CHECK(code(here.file("keep.txt")) == wire::status::not_found);
 }
 
-TEST_CASE("a live file is read only inside the worktree and the file set", "[daemon][workspace]") {
+TEST_CASE("a live file is read only inside the worktree and the file set", "[daemon][snapshot]") {
   bench const here;
   write_file(here.worktree() / ".env", "SECRET=1\n");
   write_file(here.dir() / "outside.txt", "outside\n");
@@ -327,7 +327,7 @@ TEST_CASE("a live file is read only inside the worktree and the file set", "[dae
   }
 }
 
-TEST_CASE("at a spec version, each file answers from the store, from git, as a diff, or not at all", "[daemon][workspace]") {
+TEST_CASE("at a spec version, each file answers from the store, from git, as a diff, or not at all", "[daemon][snapshot]") {
   bench      here;
   auto const base = trimmed(here.git("rev-parse HEAD"));
   // A change committed at head, and one left uncommitted, then the snapshot and the version after it.
@@ -395,8 +395,7 @@ TEST_CASE("at a spec version, each file answers from the store, from git, as a d
   }
 }
 
-TEST_CASE("a truncated snapshot records no file but the spec, and a version before any snapshot has none",
-          "[daemon][workspace]") {
+TEST_CASE("a truncated snapshot records no file but the spec, and a version before any snapshot has none", "[daemon][snapshot]") {
   bench      here;
   auto const base = trimmed(here.git("rev-parse HEAD"));
   here.version(1, "First.\n");
