@@ -40,7 +40,10 @@ Check it only with the repository's fake `claude`
 (`src/host/testdata/fake-codex`). Never launch the real `claude` or `codex`;
 a live call is the operator's decision. The
 [build-then-review example](../skills/author-workflow/examples/build-then-review/main.lua)
-shows two vendors and commands in one run.
+shows two vendors and commands in one run, and the
+[diff-summary example](../skills/author-workflow/examples/diff-summary/main.lua)
+two vendors in turns with no tool of their own. A loop ships its eval beside it
+(`main_eval.lua`, [Lua reference](../skills/author-workflow/references/lua.md#evals)).
 
 For agent calls and fan-out, use the workflow library, `require("centurion.workflow")`
 ([Lua reference](../skills/author-workflow/references/lua.md#the-workflow-library)).

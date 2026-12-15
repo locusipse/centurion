@@ -48,6 +48,41 @@ return {
   against `testdata/<name>_eval/`. `concurrency` (default 4, up to 64) is
   how many cases run at once; `--concurrency` overrides it.
 
+## The evals that ship
+
+Three evals are checked in, each with its recordings, and `centurion eval ./...`
+passes them replayed with no login and no key; `make test` runs them with the
+model CLIs out of reach.
+
+- [`lua/turn_eval.lua`](../../lua/turn_eval.lua) evaluates the model call
+  itself: `target = { activity = "centurion.turn@1" }`, with its own `grants`,
+  three Claude Code cases and three Codex cases (text, a choice from an enum,
+  a tool request), and scorers on the turn's outcome, stop reason, shape,
+  answer and metering. Use it as the model of an eval
+  of a host-owned activity.
+- [`read-and-answer/main_eval.lua`](../../plugins/centurion/skills/author-workflow/examples/read-and-answer/main_eval.lua)
+  evaluates a tool loop over a small repository checked in under its testdata
+  (the grant names it relative to `testdata/main_eval/`). A `workspace.read`
+  grant needs a git work tree, which a checked-in folder cannot hold, so run
+  `git init -q testdata/main_eval/repo` before the eval.
+- [`diff-summary/main_eval.lua`](../../plugins/centurion/skills/author-workflow/examples/diff-summary/main_eval.lua)
+  evaluates the two-vendor loop of that example with `cases_from`: three small
+  diffs, each a JSON file under `testdata/main_eval/cases/`.
+
+The turn eval's recordings come from an observed live run on Claude Code and
+Codex (2026-12-15, all six cases passed). The two examples' recordings still
+come from the repository's fake `claude` and `codex`
+(`src/host/testdata/`), which pick a reply from the wording of the turn, or,
+for a diff, from its `diff --git` lines and the first line it adds to each
+file. The cases carry no marker of the fakes' and are written so that a real
+model can pass them: the scorers check structure (a choice the schema allows,
+a well-formed tool call, files that exist) and facts present in the input,
+never wording. Replies only a fake can produce on demand (an empty reply, a
+vendor that runs a shell of its own) stay in the C++ tests. The recordings
+keep the replayed evals honest about the loop's shape, not about what a real
+model says. An observed live run, on the owner's
+go-ahead, replaces them: `centurion eval --live --update --max-usd N ./...`.
+
 ## Run it
 
 ```sh

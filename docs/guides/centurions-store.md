@@ -1,6 +1,7 @@
 # Centurion's store
 
-Centurion keeps what it records about a delivery run in a SQLite file of its own,
+Centurion keeps what it records about its runs (a delivery run's plan, gates and
+records, each finished model call, an eval's cases and summary) in a SQLite file of its own,
 beside the engine's database: `$CENTURION_STORE` when that is set, otherwise
 `<database stem>-store.db` (`centurion-store.db` for the default `<home>/data/centurion.db`, where the home is
 `$CENTURION_HOME`, else `~/.centurion`).
@@ -11,11 +12,14 @@ migrates nothing and refuses a store a newer Centurion wrote. The store records
 which engine database it belongs to and refuses a writer for another one. A
 database of `:memory:` has no store unless `CENTURION_STORE` names one. Back up
 both files together. The `centurion.store@1` activity, over the `store.put`
-capability, writes a plan, a gate, a gate's outcome or a delivery record (request, pull
-request, review, decision) to it; a bundle that calls it declares
+capability, writes a plan, a gate, a gate's outcome, a delivery record (request, pull
+request, review, decision) or an eval's case and summary (`eval_case`,
+`eval_summary`, written by `centurion eval`) to it; a bundle that calls it declares
 `{"capability": "store.put", "limits": {"records": ["plan", "gate",
 "gate_settlement"]}}`, naming the kinds it writes. The `centurion.store-read@1` activity, over `store.read`,
-reads what the CLI recorded for the run (a gate's answers, steering notes); its
+reads what the CLI recorded for the run (a gate's answers, steering notes) and a
+run tree's model-call total (`model_calls`, which `centurion eval` reads to hold
+its spend ceiling); its
 grant is `{"capability": "store.read", "limits": {"records": ["gate_answer",
 "steering_note"]}}`.
 The `centurion.store-document@1` activity, over `store.document`, records each spec

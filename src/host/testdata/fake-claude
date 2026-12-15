@@ -33,6 +33,10 @@
 #   turn-empty          a structured reply with neither an answer nor tool calls
 #   turn-unknown-tool   a structured reply asking for write_file, which the turn did not list
 #   turn-loop-unknown   with no tool result in the transcript, asks for write_file; then answers {"answer":"told","files":[]}
+#
+# A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's (proposal P-165): the
+# answer follows the diff's `diff --git` lines, as the block before `stream_init` says. The shipped evals' other turns have no
+# marker either: they are answered by the wording of the transcript (the same block).
 
 if [ "$1" = "--version" ]; then
   printf '%s (Claude Code)\n' "${FAKE_CLAUDE_VERSION:-2.1.339}"
@@ -382,6 +386,63 @@ case "$last" in
   exit 0
   ;;
 esac
+
+# The shipped evals' turns (proposal P-165): a turn with no `@turn:` marker is answered by the wording of its transcript, as a
+# real model would answer it, so the evals carry no marker a real model would see. The phrases are the ones in lua/turn_eval.lua
+# and the read-and-answer example's main_eval.lua; a loop's later turn is known by the tool results in the transcript.
+if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *) true ;; esac; then
+  results=$(printf '%s' "$last" | grep -o '<block type="tool_result">' | wc -l | tr -d ' ')
+  case "$last" in
+  *"Reply with the single word: hello"*)
+    emit_text "hello"
+    exit 0
+    ;;
+  *"colour is the sky on a clear day"*)
+    emit_structured '{"answer":{"colour":"blue"},"tool_calls":null}'
+    exit 0
+    ;;
+  *"Use the read_file tool to read README.md"*)
+    emit_structured '{"answer":null,"tool_calls":[{"name":"read_file","input":{"path":"README.md","offset":null,"length":null}}]}'
+    exit 0
+    ;;
+  *"colour is the sky over the harbour"*)
+    if [ "$results" = 0 ]; then
+      emit_structured '{"answer":null,"tool_calls":[{"name":"read_file","input":{"path":"README.md","offset":null,"length":null}}]}'
+    else
+      emit_structured '{"answer":{"answer":"The sky over the harbour is teal at dusk.","files":["README.md"]},"tool_calls":null}'
+    fi
+    exit 0
+    ;;
+  *"text does the program under src print"*)
+    if [ "$results" = 0 ]; then
+      emit_structured '{"answer":null,"tool_calls":[{"name":"read_file","input":{"path":"src/main.c","offset":null,"length":null}}]}'
+    else
+      emit_structured '{"answer":{"answer":"The program prints: harbour lights on","files":["src/main.c"]},"tool_calls":null}'
+    fi
+    exit 0
+    ;;
+  esac
+fi
+
+# The diff-summary example (proposal P-165; a turn about a unified diff, with no `@turn:` marker): the changed files are the
+# `diff --git a/<path> b/<path>` lines of the transcript, so each case's answer follows its diff. The first summary names
+# every file but the last when the diff changes two or more; a transcript that asks to "Revise the summary" is answered with
+# every file. Paths must hold no space or quote.
+if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *"diff --git "*) true ;; *) false ;; esac; then
+  files=$(printf '%s\n' "$last" | sed -n 's/^diff --git a\/\([^ ]*\) b\/.*$/\1/p')
+  count=$(printf '%s\n' "$files" | grep -c .)
+  shown=$files
+  if [ "$count" -ge 2 ]; then
+    case "$last" in *"Revise the summary"*) ;; *) shown=$(printf '%s\n' "$files" | sed '$d') ;; esac
+  fi
+  # Each shown file is named with the first line the diff adds to it, as a summary of the change would quote it.
+  quoted=$(printf '%s\n' "$shown" | sed 's/.*/"&"/' | paste -sd, -)
+  added=$(printf '%s\n' "$last" | awk '/^diff --git /{f=$3; sub(/^a\//, "", f); seen=0; next} /^\+\+\+/{next} /^\+/ && !seen {t = substr($0, 2); sub(/^[ \t]+/, "", t); if (t != "") {print f ": " t; seen=1}}')
+  shown_count=$(printf '%s\n' "$shown" | grep -c .)
+  summary=$(printf '%s\n' "$added" | head -n "$shown_count" | sed 's/\\/\\\\/g; s/"/\\"/g' | paste -sd';' - | sed 's/;/; /g')
+  emit_structured "{\"answer\":{\"summary\":\"Changes $summary\",\"files\":[$quoted]},\"tool_calls\":null}"
+  exit 0
+fi
 
 stream_init() {
   printf '{"type":"system","subtype":"init","session_id":"6f1b2c3d-0000-4000-8000-000000000001","tools":["Read","Bash"],"model":"claude-haiku-5-5"}\n'

@@ -1,0 +1,15 @@
+{
+  "name": "sine-model",
+  "input": {
+    "diff": "diff --git a/README.md b/README.md\nindex a7c3121..6a323a2 100644\n--- a/README.md\n+++ b/README.md\n@@ -1,3 +1,3 @@\n # harbour\n \n-Tide tables for the harbour.\n+Tide tables for the harbour, from a sine model.\ndiff --git a/src/tide.lua b/src/tide.lua\nindex c5f7fe7..5869310 100644\n--- a/src/tide.lua\n+++ b/src/tide.lua\n@@ -1,7 +1,7 @@\n local M = {}\n \n function M.height(hour)\n-  return 2.0 + hour * 0.1\n+  return 2.0 + math.sin(hour / 12 * math.pi) * 1.5\n end\n \n return M\n"
+  },
+  "files": [
+    "README.md",
+    "src/tide.lua"
+  ],
+  "mentions": [
+    [
+      "sin"
+    ]
+  ]
+}

@@ -924,3 +924,65 @@ return {
     CHECK_FALSE(everything.contains(forbidden));
   }
 }
+
+// Acceptance check 10 of P-165: the three evals that ship with the repository pass replayed, with no login, no key and no model
+// CLI. Each is copied to a scratch tree as it is checked in, with its recordings (the turn eval's from a live run on the real
+// models, the examples' from the fake claude and codex); only the read-and-answer fixture needs a `.git` made, as its header
+// says.
+TEST_CASE("the shipped evals pass replayed with no login, no key and no model", "[eval][shipped]") {
+  auto const tree = space{};
+  auto const copy = [&](fs::path const& from, std::string_view to) {
+    fs::create_directories(tree.path(to).parent_path());
+    fs::copy(from, tree.path(to), fs::copy_options::recursive);
+  };
+  fs::create_directories(tree.path("lua"));
+  fs::copy_file(fs::path{CENTURION_LUA} / "turn_eval.lua", tree.path("lua/turn_eval.lua"));
+  copy(fs::path{CENTURION_LUA} / "testdata", "lua/testdata");
+  copy(fs::path{CENTURION_EXAMPLES} / "read-and-answer", "examples/read-and-answer");
+  copy(fs::path{CENTURION_EXAMPLES} / "diff-summary", "examples/diff-summary");
+  REQUIRE(std::system(
+              ("git init -q -b main '" + tree.path("examples/read-and-answer/testdata/main_eval/repo").string() + "'").c_str()) ==
+          0);
+
+  // The model CLIs are out of reach, as on a machine with no login: a replay starts none.
+  auto const no_claude = environment{"CENTURION_CLAUDE", "/nonexistent/claude"};
+  auto const no_codex  = environment{"CENTURION_CODEX", "/nonexistent/codex"};
+
+  struct shipped {
+    std::string_view package_;
+    std::string_view name_;
+    int              cases_;
+    int              turns_;
+  };
+  constexpr auto evals =
+      std::array{shipped{"lua", "lua/turn", 6, 6}, shipped{"examples/read-and-answer", "examples/read-and-answer/main", 2, 4},
+                 shipped{"examples/diff-summary", "examples/diff-summary/main", 3, 8}};
+  for (auto const& each : evals) {
+    SECTION(std::string{each.name_}) {
+      auto const result = tree.eval({"--out", "out", std::string{each.package_}});
+      INFO(result.out_ << result.err_);
+      CHECK(result.code_ == 0);
+      auto const report = reported(tree, "out");
+      CHECK(text_at(report, "/mode") == "replay");
+      CHECK(text_at(report, "/evals/0/name") == each.name_);
+      CHECK(number_at(report, "/totals/passed") == each.cases_);
+      CHECK(number_at(report, "/totals/failed") == 0);
+      CHECK(number_at(report, "/totals/errors") == 0);
+      CHECK(number_at(report, "/totals/skipped") == 0);
+      CHECK(number_at(report, "/evals/0/metrics/calls") == 0);
+      CHECK(number_at(report, "/evals/0/metrics/replayed_calls") == each.turns_);
+      CHECK(number_at(report, "/spent_usd") == 0);
+    }
+  }
+  SECTION("all of them in one command") {
+    auto const result = tree.eval({"--out", "out", "./..."});
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 0);
+    auto const report = reported(tree, "out");
+    CHECK(size_at(report, "/evals") == 3);
+    CHECK(number_at(report, "/totals/passed") == 11);
+    CHECK(number_at(report, "/totals/failed") == 0);
+    CHECK(number_at(report, "/totals/errors") == 0);
+  }
+  CHECK(tree.daemon_untouched());
+}

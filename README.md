@@ -27,9 +27,13 @@ Status (2026-12-09), from [the spec's implementation status](https://github.com/
   offline, and one authenticated Codex exec qualification has passed; the
   full four-profile Colours acceptance is open. The local TUI and Explorer
   read run history; general pushed activity progress is planned.
+- Built in change P-165, tested offline: model-call metrics
+  (`centurion run metrics`), replay from recordings (`centurion recording
+  export`) and Lua evals (`centurion eval`). An observed live run on
+  2026-12-15 passed the turn eval on Claude Code and Codex; two example evals
+  failed live on open findings.
 - Not built: model calls as Lua activities with the content-block format,
-  the Codex, replay and Anthropic API backends, the eval framework, write
-  and exec tools in a sandbox, the Lua loop framework, `centuriond` on the
+  the Codex and Anthropic API backends, write and exec tools in a sandbox, the Lua loop framework, `centuriond` on the
   engine, and the PR triage and build loops.
 
 The previous product's code, the old `centuriond` with its console, TUI and
@@ -67,7 +71,8 @@ make test-all
 | [Author a workflow from a spec](docs/guides/author-a-workflow.md) | The authoring skill and agent, and installing the plugin |
 | [Watch a run](docs/guides/watch-a-run.md) | `run watch`, live terminals and Explorer on a local run |
 | [Comment on a spec a run waits on](docs/guides/comment-on-a-spec.md) | `centurion annotate` at a delivery run's spec gate |
-| [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities and `plan`, `pr`, `review` and `request show` |
+| [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities, `plan`, `pr`, `review`, `request show` and `run metrics` |
+| [Write an eval](docs/guides/write-an-eval.md) | `centurion eval`: cases, scorers, recordings, replayed and live runs |
 | [Run Codex exec through Impulsor](docs/guides/codex-exec.md) | The authenticated Codex exec and interactive qualifications |
 | [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1` and `@2`: Claude Code, Codex and commands |
 | [Link a pull-request check to Explorer](docs/guides/explorer-link.md) | The `explorer-link` composite action |

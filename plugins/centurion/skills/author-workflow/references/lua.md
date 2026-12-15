@@ -895,6 +895,17 @@ present, is `{activity = "type@N"}`; `target.bundle` is refused.
   relative `repository` limit resolves against `testdata/<name>_eval/`.
 - Scorers run in the eval's own run, after the case's child run completes, with
   fixed keys, so replay of the eval makes the same calls.
+- The output a scorer gets is what the target completed with. A bundle that
+  ends in `wf.finish` completes with `{result, logs, phase}`; one that ends in
+  `workflow.complete(json.encode(value))` completes with `value`, which is the
+  easier shape to score.
+- Examples to copy: [`lua/turn_eval.lua`](../../../../../lua/turn_eval.lua) (an
+  activity target with its own grants, Claude Code and Codex cases),
+  [read-and-answer](../examples/read-and-answer/main_eval.lua) (a loop over a
+  fixture repository, which needs `git init` in its testdata folder) and
+  [diff-summary](../examples/diff-summary/main_eval.lua) (`cases_from`, scorers
+  that read a two-vendor loop). The turn eval's recordings are from a live run;
+  the examples' come from the fake `claude` and `codex`; see [the guide](../../../../../docs/guides/write-an-eval.md#the-evals-that-ship).
 
 ## The delivery chain's module and stage bundles
 
@@ -1007,6 +1018,15 @@ completes with `summary` `built`, `vendors` `["claude","codex"]` and the
 command in `commands`. A focus without a marker fails the run with
 `build_not_completed` before Codex launches, and
 `{"focus":"stream-build schema-unmet"}` fails it with `review_not_completed`.
+
+The [diff-summary](../examples/diff-summary/main.lua) example needs no
+repository: its grant is `turn.call` for both vendors. Install it from a fresh
+database and run it against both fakes with a diff of two files
+(`{"diff": "diff --git a/a.txt b/a.txt\n...\ndiff --git a/b.txt b/b.txt\n..."}`, whose lines the fakes read).
+The run completes with `revised` true and both files in `files`; with one changed
+file Codex's check finds nothing, `revised` is false and there are two turns,
+not three. `centurion eval` runs it over three case diffs
+([`main_eval.lua`](../examples/diff-summary/main_eval.lua)).
 
 The [agent-answer](../examples/agent-answer/main.lua) example needs a real
 repository path in its grant. Check a candidate with the repository's fake
