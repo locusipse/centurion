@@ -101,7 +101,13 @@ Register every new README or spec in this table or from a linked document.
   section 10: migration `0012_turn_progress`), with its vendor, the last
   4 KiB of its text, its tool uses with their targets and its usage
   (ADR-0123 section 4: migration `0013_turn_progress_content`; a reader of a
-  store from before 0013 reads the row without them), and the writer and reader open rules (a
+  store from before 0013 reads the row without them), one `model_calls` row
+  for each finished model turn and agent call, with its vendor, model,
+  outcome, tokens, cost, billing and latency, and `summarize_model_calls`,
+  which sums a run tree's rows by vendor and model
+  ([ADR-0126](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0126-model-call-metrics-in-the-store.md):
+  migration `0014_model_calls`; a reader of a store from before 0014 finds
+  none), and the writer and reader open rules (a
   reader never migrates). It never names an engine table or calls the
   engine's migrator.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,

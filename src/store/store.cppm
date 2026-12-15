@@ -615,6 +615,77 @@ export [[nodiscard]] auto end_turn_progress(database& target, turn_progress_key 
 export [[nodiscard]] auto turn_progress(database& source, std::string_view run_id)
     -> std::expected<std::vector<turn_progress_row>, error>;
 
+/// One finished model turn or agent call, as its `model_calls` row records it (ADR-0126 section 1). The key is the same four
+/// ids as a Codex call's: the root run, the run that made the call, its activity and its attempt.
+export struct model_call_row {
+  std::string                  run_id_;               ///< The root run of the tree.
+  std::string                  caller_run_id_;        ///< The run that made the call.
+  std::string                  activity_id_;          ///< The calling activity.
+  std::string                  attempt_id_;           ///< The attempt; a retried attempt writes its own row.
+  std::string                  kind_;                 ///< `model` for a turn, `agent` for an agent call.
+  std::string                  vendor_;               ///< `anthropic`, `claude` or `codex`.
+  std::string                  model_;                ///< The model the call used, 1 to 128 bytes.
+  std::string                  outcome_;              ///< The call's own outcome, such as `completed`, 1 to 64 bytes.
+  std::optional<std::uint64_t> input_tokens_{};       ///< Input tokens, when reported.
+  std::optional<std::uint64_t> output_tokens_{};      ///< Output tokens, when reported.
+  std::optional<std::uint64_t> cache_read_tokens_{};  ///< Input tokens read from cache, when reported.
+  std::optional<std::uint64_t> cache_write_tokens_{}; ///< Input tokens written to cache, when reported.
+  std::optional<double>        cost_usd_{};           ///< The cost in US dollars; empty when the call is unpriced.
+  /// `cli_reported`, `tokens_only`, `api_list_price` or `api_unpriced`; empty when no call reached the vendor.
+  std::optional<std::string> billing_{};
+  std::uint64_t              latency_ms_{};           ///< The call's duration.
+  std::string                implementation_{"real"}; ///< `real`, or `replay` for a call answered from a recording.
+  std::int64_t               ended_at_ms_{};          ///< When the call ended, in Unix milliseconds; 0 means now.
+};
+
+/// Records one finished call, in one transaction. A key already recorded is `record_conflict`: an attempt ends once.
+/// @param target A connection from `open_writer`.
+/// @param row The call.
+/// @return Success, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_model_call(database& target, model_call_row const& row) -> std::expected<void, error>;
+
+/// The recorded calls of a root run, oldest first. A store without the table, which is one written before migration 0014,
+/// has recorded none.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @return The rows, or `invalid_input` or `storage`.
+export [[nodiscard]] auto model_calls(database& source, std::string_view run_id)
+    -> std::expected<std::vector<model_call_row>, error>;
+
+/// What the real calls of one group came to (ADR-0126 section 2).
+export struct model_call_totals {
+  std::uint64_t calls_{}; ///< Calls to a vendor.
+  /// Calls by outcome, in name order.
+  std::map<std::string, std::uint64_t, std::less<>> outcomes_{};
+  std::optional<std::uint64_t> input_tokens_{};       ///< The sum of the reported input tokens; empty when none reported any.
+  std::optional<std::uint64_t> output_tokens_{};      ///< The sum of the reported output tokens.
+  std::optional<std::uint64_t> cache_read_tokens_{};  ///< The sum of the reported cache-read tokens.
+  std::optional<std::uint64_t> cache_write_tokens_{}; ///< The sum of the reported cache-write tokens.
+  double                       cost_usd_{};           ///< The sum of the priced calls' costs.
+  std::uint64_t                unpriced_calls_{};     ///< Calls with no cost.
+  std::optional<std::uint64_t> latency_p50_ms_{};     ///< The median latency (nearest rank); empty with no call.
+  std::optional<std::uint64_t> latency_p95_ms_{};     ///< The 95th percentile latency (nearest rank); empty with no call.
+  std::uint64_t                replayed_calls_{};     ///< Calls answered from a recording: counted apart, never in the rest.
+};
+
+/// The totals of one vendor and model.
+export struct model_call_group : model_call_totals {
+  std::string vendor_; ///< The vendor.
+  std::string model_;  ///< The model.
+};
+
+/// The metrics of a run tree's calls: one group per vendor and model, in that order, and the totals of all.
+export struct model_call_metrics {
+  std::vector<model_call_group> groups_; ///< By vendor, then model.
+  model_call_totals             total_;  ///< Every call together.
+};
+
+/// Sums @p rows by vendor and model. A replayed call is only counted, in `replayed_calls_`: it adds no tokens, cost or
+/// latency. Latencies are percentiles by nearest rank over the real calls.
+/// @param rows The calls of a run tree.
+/// @return The groups and the totals.
+export [[nodiscard]] auto summarize_model_calls(std::span<model_call_row const> rows) -> model_call_metrics;
+
 /// The most bytes of a pull request's title.
 export inline constexpr std::size_t max_pull_request_title_bytes = 200;
 /// The most bytes of a pull request's body.
