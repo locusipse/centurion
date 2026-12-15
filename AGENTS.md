@@ -249,11 +249,24 @@ Register every new README or spec in this table or from a linked document.
   grant, run and code the handler noted, plus the gate, steering, spec batch
   and ready records; a workspace call carries a path's SHA-256, never the path.
 - `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
-  `serve` is implied when its command line names no command.
+  `serve` is implied when its command line names no command. Its command
+  line is a compile-time etcli-cpp tree, `daemon::command_tree`
+  (`daemon.cppm`); `command-surface.txt` lists the commands, positionals and
+  options it had before the move to etcli-cpp (change P-195), and
+  `centuriond.t.cpp` requires the tree to equal that list.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
   families over Centurion's runtime options (`serve` is `centurion.daemon`'s,
   an alias of `centuriond`), with `--daemon auto` as its default
-  (`cli_defaults`, ADR-0100 section 4): a command that acts goes through the
+  (`defaults`, ADR-0100 section 4). The command line is one compile-time
+  etcli-cpp tree, `tree.cppm` (module `centurion.cmd.centurion.tree`): the
+  engine's families (`run` carries `run watch` and `run metrics` as extras of
+  the engine's family, engine ADR-0038), `serve`, and Centurion's own commands,
+  in a capacity profile sized to the tree, so its help texts are whole; its
+  constant needs `-fconstexpr-steps` (`CMakeLists.txt`). `application.cpp` binds
+  the typed handlers (`<command>_arguments`, read with `field<"--x">`) to the
+  tree's paths; `command-surface.txt` lists the commands, positionals and options
+  `centurion` had before the move to etcli-cpp (change P-195), and
+  `centurion.t.cpp` requires the tree to equal that list. A command that acts goes through the
   `centuriond` that serves the database, or one it starts on demand, and
   `--local` or `--daemon never` acts in-process, refused while a daemon
   serves (tests build the tree with `join`, so none starts a daemon unasked;
@@ -270,8 +283,7 @@ Register every new README or spec in this table or from a linked document.
   delivery budget, ADR-0091), `delivery install` (`delivery_install.cpp`: fills the
   placeholders of the seven delivery bundles and installs them with
   `centurion-agent-call@2` through the engine's `install_bundles`, from the plugin
-  beside the executable or `--from`; `run_command_line` joins a repeated
-  `--check`, ADR-0115), `plan show` (reads the store alone, ADR-0093),
+  beside the executable or `--from`; `--check` repeats, ADR-0115), `plan show` (reads the store alone, ADR-0093),
   `pr show`, `review show` and `request show` (the delivery records,
   ADR-0096), `workspace history` (the recorded snapshots, ADR-0095), `turn
   progress` (the progress rows of a root run's running model turns, of
@@ -284,8 +296,8 @@ Register every new README or spec in this table or from a linked document.
   with the engine's `check_script`, installs a generated eval bundle and runs it
   on a runtime of its own made by `daemon::compose_eval`, in replay over
   `recordings.jsonl` or live, with the cost ceiling, the `centurion.eval.v1`
-  report and the telemetry; `run_command_line` joins a repeated `--model` and
-  several packages because an option holds one value), `recording export` (a run tree's
+  report and the telemetry; `--model` repeats and the packages are a variadic
+  positional), `recording export` (a run tree's
   finished `turn.call` rows from the engine's effect log, through the daemon or
   in this process, as a recordings file, for the root's owner; ADR-0124),
   `open_store_writer` (a command's store open: it migrates only when no daemon

@@ -4,6 +4,19 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `centurion` and `centuriond` parse their command lines with
+  [etcli-cpp](https://github.com/locusipse/etcli-cpp) (P-195, engine ADR-0037
+  and ADR-0038). Each binary declares one compile-time command tree
+  (`centurion.cmd.centurion.tree`, `daemon::command_tree`), and a test requires
+  each tree to equal the command surface the binary had before
+  (`command-surface.txt`). The commands, options, exit codes and stderr text of
+  the commands are the same, and `run watch` and `run metrics` stay in the
+  engine's `run` group. What changes is what the parser says: a value of the
+  wrong kind (an integer, a duration, a choice) is a parse error with exit code
+  2 in etcli's words, before any handler runs, and `--help` pages are etcli's.
+  `--check`, `--model` and the packages of `eval` are repeated options and a
+  variadic positional, so the hidden `eval --packages` option is gone. The pin
+  of the engine moves to its P-195 branch ([docs/engine.md](docs/engine.md)).
 - The evals themselves, and a second example that calls both vendors (P-165,
   ADR-0125). `lua/turn_eval.lua` evaluates the model call, `centurion.turn@1`,
   with three Claude Code and three Codex cases (a text reply, a choice from
