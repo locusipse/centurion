@@ -8,8 +8,9 @@
 export module centurion.daemon;
 
 import std;
+import etcli;
+import etcli.run;
 import centurion.engine.async;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.extension;
 import centurion.engine.runtime;
@@ -66,15 +67,50 @@ export struct database_choice {
   database_source source_; ///< The step of the rule that chose it.
 };
 
-/// Returns Centurion's defaults for the engine's global options, the same for `centurion` and `centuriond`: the database
-/// `$CENTURION_DATABASE`, else `[daemon] database` of the home's `config.toml`, else `<home>/data/centurion.db`, as
-/// principal `local`; the daemon command `$CENTURIOND`, else `centuriond` (looked up beside the running binary, then on
-/// `PATH`); the on-demand cooldown, `[daemon] idle_exit` else five minutes; and `server_name`. A `config.toml` that cannot
-/// be read counts as absent here: `select_database` is where it is reported.
-/// @return The defaults.
-export [[nodiscard]] auto global_defaults() -> engine::commands::global_defaults;
+/// What the command line of `centurion` and `centuriond` takes from Centurion's home and its environment before it is parsed:
+/// the same for both binaries.
+export struct process_defaults {
+  std::string               database_variable_; ///< The variable that names the database: `CENTURION_DATABASE`.
+  std::string               database_file_;     ///< The database when that variable is unset or empty and no flag names one.
+  std::vector<std::string>  daemon_command_;    ///< The program `--daemon auto` starts: `$CENTURIOND`, else `centuriond`.
+  std::chrono::milliseconds daemon_idle_exit_;  ///< The cooldown of a daemon started on demand.
+  std::string               server_;            ///< `server_name()`.
+};
 
-/// The engine database a command line selects, resolved as the engine resolves it for `bind`: `--database X` or
+/// Returns Centurion's defaults, the same for `centurion` and `centuriond`: the database `$CENTURION_DATABASE`, else
+/// `[daemon] database` of the home's `config.toml`, else `<home>/data/centurion.db`; the daemon command `$CENTURIOND`, else
+/// `centuriond` (looked up beside the running binary, then on `PATH`); the on-demand cooldown, `[daemon] idle_exit` else five
+/// minutes; and `server_name`. A `config.toml` that cannot be read counts as absent here: `select_database` is where it is
+/// reported.
+/// @return The defaults.
+export [[nodiscard]] auto global_defaults() -> process_defaults;
+
+/// The part of Centurion's defaults a `session` of the engine's commands takes: the daemon `--daemon auto` starts, its cooldown
+/// and the name and version it reports.
+/// @return The daemon defaults (`global_defaults`'s `daemon_command_`, `daemon_idle_exit_` and `server_`).
+export [[nodiscard]] auto daemon_defaults() -> engine::commands::daemon_defaults;
+
+/// The environment a command line of either binary is parsed against: the process's, and, where it names no database, the one
+/// the command line selects as the value of `CENTURION_DATABASE`. The database's default is the home's `config.toml` or the
+/// home's own file, which are read when the command line runs, so the tree declares none and the runner finds it here, below the
+/// flag and the variable (ADR-0114).
+export class environment {
+public:
+  /// Makes the environment for one command line.
+  /// @param argv The command line, including the program name.
+  explicit environment(std::span<char const* const> argv);
+
+  /// Looks a variable up as the runner does.
+  /// @param name The variable's name.
+  /// @return Its value, or none.
+  [[nodiscard]] auto operator()(std::string_view name) const -> std::optional<std::string_view>;
+
+private:
+  std::string                           _database;
+  engine::commands::process_environment _process{};
+};
+
+/// The engine database a command line selects: `--database X` or
 /// `--database=X` among the words (the last before any `--`), else `$CENTURION_DATABASE` when it is not empty, else
 /// the home's `config.toml`, else `<home>/data/centurion.db`. The runtime options are built before the command line is
 /// parsed, so the store's file is derived from this.
@@ -528,25 +564,150 @@ auto log_write(std::string_view operation, std::string_view result_json) -> void
 /// @return The options.
 export [[nodiscard]] auto serve_options(std::filesystem::path const& database) -> engine::transport::serve_options;
 
-/// Adds `serve`, `serve status` and `serve stop` over @p base. `serve` takes the start lock (`<database>.centuriond.lock`,
-/// held until it exits; another `centuriond` starting or serving the database makes it exit 1 with `conflict` at once),
-/// migrates Centurion's store, then takes the daemon lock, recovers, and serves `serve_options` until interrupted, stopped
-/// with `daemon.stop`, or idle for `--idle-exit` (engine ADR-0026). A store it cannot migrate (written by a newer Centurion,
-/// or of another engine database) exits 2 before the daemon lock is taken. `serve status` and `serve stop` reach the daemon that
-/// serves the database, as the engine's do.
-/// @param application The application; declare the global options first, with @p defaults.
-/// @param base The composition every invocation starts from.
-/// @param defaults The binary's defaults (`global_defaults`).
-/// @return Success, or the first registration failure.
-export [[nodiscard]] auto add_serve_commands(engine::cli::application& application, engine::runtime::runtime_options const& base,
-                                             engine::commands::global_defaults const& defaults)
-    -> std::expected<void, std::string>;
+/// The values of `serve`, read from its command line.
+struct serve_values {
+  std::optional<std::string_view>          socket_;            ///< `--socket`, when given.
+  std::uint64_t                            max_frame_bytes_{}; ///< `--max-frame-bytes`.
+  std::optional<std::chrono::milliseconds> idle_exit_;         ///< `--idle-exit`, when given.
+};
 
-/// Builds `centuriond`'s command tree: the global options and the `serve` commands.
+/// The values of `serve stop`.
+struct serve_stop_values {
+  std::uint64_t timeout_{}; ///< `--timeout`, in seconds.
+};
+
+/// Runs `serve`: takes the start lock (`<database>.centuriond.lock`, held until it exits; another `centuriond` starting or
+/// serving the database makes it exit 1 with `conflict` at once), migrates Centurion's store, then takes the daemon lock,
+/// recovers, and serves `serve_options` until interrupted, stopped with `daemon.stop`, or idle for `--idle-exit` (engine
+/// ADR-0026). A store it cannot migrate (written by a newer Centurion, or of another engine database) exits 2 before the
+/// daemon lock is taken.
+/// @param invocation The context.
+/// @param values The command's values.
+/// @return The command's exit code.
+auto serve(engine::commands::context& invocation, serve_values const& values) -> engine::commands::exit_code;
+
+/// Runs `serve status`: reaches the daemon that serves the database, as the engine's does.
+/// @param invocation The context.
+/// @return The command's exit code.
+auto serve_status(engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Runs `serve stop`: stops the daemon that serves the database and waits for it to exit, as the engine's does.
+/// @param invocation The context.
+/// @param values The command's values.
+/// @return The command's exit code.
+auto serve_stop(engine::commands::context& invocation, serve_stop_values const& values) -> engine::commands::exit_code;
+
+/// `serve`, `serve status` and `serve stop`, for a tree's root, in the capacity profile @p Caps: the commands of `centuriond`
+/// and, as an alias, of `centurion` (ADR-0100 section 5). Their handlers are `serve_handlers`.
+/// @tparam Caps The capacity profile of the tree; its `max_text_` holds `serve`'s help, 192 characters.
+/// @return The subtree.
+export template <etcli::capacities Caps> [[nodiscard]] consteval auto serve_family() -> etcli::command_tree<Caps> {
+  using profile = etcli::declaration_profile<Caps>;
+  return profile::cmd(
+      {.name_    = "serve",
+       .summary_ = "migrate Centurion's store, take the daemon lock, recover, then run workflows and serve the socket, with "
+                   "interaction.answer and run.signal withheld, until interrupted or, with --idle-exit, idle",
+       .options_ = profile::options(
+           profile::opt({.long_name_   = "--socket",
+                         .description_ = "socket path (default: <database>.sock)",
+                         .value_       = etcli::value_kind::path,
+                         .validator_   = engine::commands::non_empty}),
+           profile::opt({.long_name_     = "--max-frame-bytes",
+                         .description_   = "largest protocol frame, at most 64 MiB",
+                         .value_         = etcli::value_kind::unsigned_integer,
+                         .default_value_ = "8388608"}),
+           profile::opt({.long_name_ = "--idle-exit",
+                         .description_ =
+                             "retire once idle for this long, such as 0, 500ms, 60s or 5m (default: never, a long-running "
+                             "daemon)",
+                         .value_ = etcli::value_kind::duration})),
+       .subcommands_ = profile::subcommands(
+           profile::cmd({.name_    = "status",
+                         .summary_ = "show the daemon serving the database: its mode, why it is still up, and its holds"}),
+           profile::cmd({.name_    = "stop",
+                         .summary_ = "stop the daemon serving the database, held or busy, and wait for it to exit",
+                         .options_ = profile::options(profile::opt({.long_name_     = "--timeout",
+                                                                    .description_   = "seconds to wait for it to exit",
+                                                                    .value_         = etcli::value_kind::unsigned_integer,
+                                                                    .default_value_ = "30"}))}))});
+}
+
+/// The handlers of the `serve` commands, bound to @p host, for `engine::commands::handlers_of`. The tree must declare
+/// `serve_family()` under its root.
+/// @param host The session.
+/// @return The entries.
+export [[nodiscard]] inline auto serve_handlers(engine::commands::session& host) {
+  namespace cmd = engine::commands;
+  return std::tuple{
+      etcli::on<"serve">(cmd::handle(
+          host, &serve,
+          [](auto const& call) {
+            return serve_values{
+                .socket_          = cmd::given<"--socket">(call) ? std::optional{cmd::field<"--socket">(call)} : std::nullopt,
+                .max_frame_bytes_ = cmd::field<"--max-frame-bytes">(call),
+                .idle_exit_ =
+                    cmd::given<"--idle-exit">(call)
+                        ? std::optional{std::chrono::duration_cast<std::chrono::milliseconds>(cmd::field<"--idle-exit">(call))}
+                        : std::nullopt};
+          })),
+      etcli::on<"serve status">(cmd::handle(host, &serve_status)),
+      etcli::on<"serve stop">(
+          cmd::handle(host, &serve_stop, [](auto const& call) { return serve_stop_values{cmd::field<"--timeout">(call)}; })),
+  };
+}
+
+/// `centuriond`'s capacity profile: the root, `serve`, `serve status` and `serve stop`, with `serve`'s help whole.
+export inline constexpr etcli::capacities command_capacities{.max_text_          = 200,
+                                                             .max_aliases_       = 1,
+                                                             .max_candidates_    = 3,
+                                                             .max_options_       = 5,
+                                                             .max_positionals_   = 1,
+                                                             .max_group_members_ = 2,
+                                                             .max_constraints_   = 1,
+                                                             .max_children_      = 2,
+                                                             .max_nodes_         = 4};
+
+/// The declaration helpers of that profile.
+export using command_declare = engine::commands::declare_for<command_capacities>;
+
+/// `centuriond`'s defaults for the options in its tree: the database `$CENTURION_DATABASE` (its own default is read when the
+/// command line runs; see `environment`), as principal `local`, and `--daemon join`, which a `serve` command never reads.
+export inline constexpr engine::commands::tree_defaults command_defaults{.database_variable_ = "CENTURION_DATABASE",
+                                                                         .database_file_     = "",
+                                                                         .principal_         = "local",
+                                                                         .daemon_mode_ = engine::commands::daemon_mode::join};
+
+/// The command tree of `centuriond`: the global options and the `serve` commands. A constant, so a test can list its commands
+/// and options.
+export inline constexpr auto command_tree =
+    command_declare::cmd({.name_        = "centuriond",
+                          .summary_     = "Centurion's daemon: the engine's daemon over Centurion",
+                          .options_     = engine::commands::global_options<command_defaults, command_capacities>(),
+                          .subcommands_ = command_declare::subcommands(serve_family<command_capacities>())});
+
+/// A command line of `centuriond` over a runtime composition, to run.
+export class application {
+public:
+  /// Makes the application over @p base.
+  /// @param base The composition every invocation starts from (`compose`'s `options_`).
+  explicit application(engine::runtime::runtime_options base);
+
+  /// Runs the command line @p argv selects.
+  /// @param argv The program name, then its arguments (`serve_arguments` puts `serve` in place of an absent command).
+  /// @param out Standard output.
+  /// @param err Standard error.
+  /// @return The command's exit code (the engine's docs/cli.md, "Exit codes").
+  [[nodiscard]] auto run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int;
+
+private:
+  engine::runtime::runtime_options _base;
+};
+
+/// Builds `centuriond`'s application.
 /// @param base The composition every invocation starts from.
-/// @return The application, or the first registration failure.
+/// @return The application.
 export [[nodiscard]] auto make_application(engine::runtime::runtime_options const& base)
-    -> std::expected<engine::cli::application, std::string>;
+    -> std::expected<application, std::string>;
 
 /// Returns `centuriond`'s arguments with `serve` in place: a command line whose first word after its global options is not
 /// `serve`, such as the one a client that starts the daemon on demand gives (`centuriond --database X --idle-exit

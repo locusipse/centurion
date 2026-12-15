@@ -7,9 +7,9 @@ centurion_add_executable(centuriond
   DEPS
     centurion::daemon
     centurion::host
-    centurion_engine::cli
     centurion_engine::telemetry
   TEST_DEPS
+    etcli::etcli
     centurion::host
     centurion::store
     centurion_engine::async
@@ -21,5 +21,6 @@ centurion_add_executable(centuriond
 if(TARGET centuriond_tests)
   # The tests run the binary; the build order is not a link edge.
   add_dependencies(centuriond_tests centuriond)
-  target_compile_definitions(centuriond_tests PRIVATE CENTURIOND_BIN="$<TARGET_FILE:centuriond>")
+  target_compile_definitions(centuriond_tests PRIVATE CENTURIOND_BIN="$<TARGET_FILE:centuriond>"
+    CENTURIOND_SURFACE="${CMAKE_CURRENT_SOURCE_DIR}/command-surface.txt")
 endif()

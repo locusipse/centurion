@@ -12,7 +12,8 @@ import centurion.daemon;
 import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.capability;
-import centurion.engine.cli;
+import etcli;
+import etcli.run;
 import centurion.engine.commands;
 import centurion.engine.crypto;
 import centurion.engine.extension;
@@ -28,6 +29,76 @@ import centurion.host.colours_fixture;
 import centurion.host.live_terminal;
 import centurion.host.live_terminal_socket;
 import centurion.store;
+
+namespace {
+
+// The command surface a tree declares, one line for each command path, positional and option, in the format of
+// command-surface.txt.
+template <auto& Tree> auto surface_of_tree() -> std::vector<std::string> {
+  auto lines   = std::vector<std::string>{};
+  auto path_of = [](std::size_t node) {
+    auto words = std::vector<std::string_view>{};
+    for (auto current = node; current != etcli::npos && current != 0; current = Tree.nodes_[current].parent_) {
+      words.push_back(Tree.nodes_[current].name_.view());
+    }
+    std::ranges::reverse(words);
+    auto path = std::string{};
+    for (auto const word : words) {
+      path += (path.empty() ? "" : " ");
+      path += word;
+    }
+    return path;
+  };
+  for (std::size_t node = 0; node < Tree.size(); ++node) {
+    auto const& command = Tree.nodes_[node];
+    auto const  path    = node == 0 ? std::string{"(global)"} : path_of(node);
+    if (node != 0) {
+      lines.push_back("command " + path);
+    }
+    for (std::size_t index = 0; index < command.option_count_; ++index) {
+      auto const& option = command.options_[index];
+      auto        line   = std::format("option {} {}", path, option.long_name_.view());
+      if (!option.environment_.empty()) {
+        line += std::format(" env {}", option.environment_.view());
+      }
+      lines.push_back(std::move(line));
+    }
+    for (std::size_t index = 0; index < command.positional_count_; ++index) {
+      lines.push_back(std::format("positional {} <{}>", path, command.positionals_[index].name_.view()));
+    }
+  }
+  std::ranges::sort(lines);
+  return lines;
+}
+
+// The lines of a surface file: comments and blank lines dropped, a `[session]` line kept only when @p session is true, and a
+// `[retired]` line never (the tree must not have it).
+auto surface_of_file(std::string const& path, bool session, std::vector<std::string>* retired = nullptr)
+    -> std::vector<std::string> {
+  auto lines = std::vector<std::string>{};
+  auto input = std::ifstream{path};
+  REQUIRE(input.good());
+  for (auto line = std::string{}; std::getline(input, line);) {
+    if (line.empty() || line.front() == '#') {
+      continue;
+    }
+    if (line.starts_with("[session] ")) {
+      if (session) {
+        lines.push_back(line.substr(10));
+      }
+    } else if (line.starts_with("[retired] ")) {
+      if (retired != nullptr) {
+        retired->push_back(line.substr(10));
+      }
+    } else {
+      lines.push_back(line);
+    }
+  }
+  std::ranges::sort(lines);
+  return lines;
+}
+
+} // namespace
 
 namespace {
 
@@ -378,8 +449,9 @@ TEST_CASE("Colours does not schedule blue when red fails", "[centurion][commands
 TEST_CASE("the database defaults to <home>/data/centurion.db", "[centurion]") {
   auto const home     = scratch{};
   auto const variable = environment_variable{"CENTURION_HOME", home.path_.string()};
-  auto const defaults = app::cli_defaults();
+  auto const defaults = centurion::daemon::global_defaults();
   CHECK(defaults.database_variable_ == "CENTURION_DATABASE");
+  CHECK(app::defaults.database_variable_.view() == defaults.database_variable_);
   CHECK(defaults.database_file_ == (home.path_ / "data" / "centurion.db").string());
   // A daemon started on demand is centuriond, with the composition and server name `centurion serve` has (ADR-0100).
   CHECK(defaults.daemon_command_.size() == 1);
@@ -3795,8 +3867,8 @@ return workflow.complete(json.encode({ parent = mine.workspace.path, child = kid
 
 // ---------------------------------------------------------------------------
 // The store's location (ADR-0093 section 3). The runtime options, which build the store capability, are built before the
-// command line is parsed, so `main` resolves `--database` by the engine's rule. This runs a real handler, bound as the
-// commands are, and checks that the resolver and `bind` name the same database for each way of giving it.
+// command line is parsed, so `main` resolves `--database` by the engine's rule. This runs a real handler through the parser, as
+// the commands are, and checks that the resolver and the parser name the same database for each way of giving it.
 
 namespace {
 
@@ -3807,9 +3879,26 @@ struct database_case {
   std::string                config_{};    ///< The home's `config.toml`, when not empty.
 };
 
+/// The database the probe command's handler was given.
+std::string probed_database;
+
+/// The probe command: records the database its context carries.
+auto probe(centurion::engine::commands::context& invocation) -> centurion::engine::commands::exit_code {
+  probed_database = invocation.options_.database_.path_.string();
+  return centurion::engine::commands::exit_code::ok;
+}
+
+/// A tree of the application's own global options and one command, `probe`, which reports the database the options give a
+/// handler: the same machinery as the application's, over a tree small enough to carry a command a test adds.
+constexpr auto probe_tree = app::declare::cmd(
+    {.name_        = "centurion",
+     .summary_     = "the application's global options and a probe",
+     .options_     = centurion::engine::commands::global_options<app::defaults, app::capacities>(),
+     .subcommands_ = app::declare::subcommands(app::declare::cmd({.name_ = "probe", .summary_ = "report the database"}))});
+
 } // namespace
 
-TEST_CASE("the database main resolves before parsing is the one bind gives a handler", "[centurion][store]") {
+TEST_CASE("the database main resolves before parsing is the one the parser gives a handler", "[centurion][store]") {
   constexpr auto configured = std::string_view{"[daemon]\ndatabase = \"state/c.db\"\n"};
   auto const     cases      = std::vector<database_case>{
       {{"--database", "a.db"}, std::nullopt, "a.db"},
@@ -3840,22 +3929,10 @@ TEST_CASE("the database main resolves before parsing is the one bind gives a han
     CAPTURE(row.words_, row.environment_.value_or("<unset>"), expected, row.config_);
     auto const environment = environment_variable{"CENTURION_DATABASE", row.environment_};
     auto       base        = centurion::host::runtime_options(":memory:", nullptr);
-    auto       application = app::make_application(base, centurion::engine::commands::daemon_mode::join);
-    REQUIRE(application.has_value());
-
-    auto bound = std::string{};
-    auto probe = engine::cli::command{
-        .path_    = {"probe"},
-        .help_    = "report the database bind gives a handler",
-        .handler_ = engine::commands::bind(base, [&bound](engine::cli::arguments const&, engine::commands::context& invocation) {
-          bound = invocation.options_.database_.path_;
-          return engine::commands::exit_code::ok;
-        })};
-    REQUIRE(application->add(std::move(probe)).has_value());
 
     // The global is accepted before the command word and after it; run both placements of the row's words.
     for (auto const after : {false, true}) {
-      bound.clear();
+      probed_database.clear();
       auto words = std::vector<std::string>{"centurion"};
       if (after) {
         words.emplace_back("probe");
@@ -3868,13 +3945,22 @@ TEST_CASE("the database main resolves before parsing is the one bind gives a han
       for (auto const& word : words) {
         pointers.push_back(word.c_str());
       }
-      auto out  = std::ostringstream{};
-      auto err  = std::ostringstream{};
-      auto code = application->run(pointers, out, err);
+      auto out             = std::ostringstream{};
+      auto err             = std::ostringstream{};
+      auto host            = centurion::engine::commands::session{base, out, err, centurion::daemon::daemon_defaults()};
+      auto lookup          = centurion::daemon::environment{pointers};
+      auto options         = host.run_options();
+      options.environment_ = lookup;
+      auto const table     = centurion::engine::commands::handlers_of<probe_tree>(
+          etcli::on<"">(centurion::engine::commands::group(host)),
+          etcli::on<"probe">(centurion::engine::commands::handle(host, &probe)));
+      auto const code =
+          etcli::run(probe_tree, table,
+                     etcli::borrowed_arguments::from_process(static_cast<int>(pointers.size()), pointers.data()), options);
       INFO(err.str());
       REQUIRE(code == 0);
-      CHECK(bound == expected);
-      CHECK(app::resolve_database(pointers) == bound);
+      CHECK(probed_database == expected);
+      CHECK(app::resolve_database(pointers) == probed_database);
     }
   }
 }
@@ -4348,4 +4434,40 @@ TEST_CASE("a revise answer without the option, or with a batch that is not an id
   CHECK_FALSE(doc.root().at_pointer("/result/result/reason").has_value());
   CHECK_FALSE(doc.root().at_pointer("/result/result/batch").has_value());
 #endif
+}
+
+TEST_CASE("the tree declares the command surface centurion had before the move to etcli-cpp, and no other (P-195)",
+          "[centurion][surface]") {
+  constexpr auto& tree = app::tree;
+  constexpr auto  session =
+#ifdef CENTURION_IMPULSOR_SESSION
+      true;
+#else
+      false;
+#endif
+  auto       retired = std::vector<std::string>{};
+  auto const before  = surface_of_file(CENTURION_SURFACE, session, &retired);
+  auto const after   = surface_of_tree<tree>();
+  REQUIRE_FALSE(before.empty());
+  auto missing = std::vector<std::string>{};
+  auto added   = std::vector<std::string>{};
+  std::ranges::set_difference(before, after, std::back_inserter(missing));
+  std::ranges::set_difference(after, before, std::back_inserter(added));
+  INFO("missing from the tree: " << missing.size() << ", added by the tree: " << added.size());
+  for (auto const& line : missing) {
+    UNSCOPED_INFO("missing: " << line);
+  }
+  for (auto const& line : added) {
+    UNSCOPED_INFO("added: " << line);
+  }
+  CHECK(missing.empty());
+  CHECK(added.empty());
+  CHECK(before == after);
+  // A retired name is one the tree does not have.
+  REQUIRE_FALSE(retired.empty());
+  for (auto const& line : retired) {
+    CHECK(std::ranges::find(after, line) == after.end());
+  }
+  // The capacity profile is sized to the tree.
+  CHECK(tree.size() == app::capacities.max_nodes_);
 }

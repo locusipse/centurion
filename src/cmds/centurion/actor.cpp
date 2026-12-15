@@ -10,7 +10,6 @@ module centurion.cmd.centurion.application;
 
 import std;
 import centurion.daemon;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
@@ -103,15 +102,14 @@ auto print(engine::commands::context& invocation, std::string_view operation, st
 }
 
 /// Runs one actor operation through the daemon or, with `--local` or `--daemon never`, in this process.
-auto run_operation(engine::cli::arguments const& args, engine::commands::context& invocation, std::string_view operation,
-                   json::writer& request) -> exit_code {
+auto run_operation(engine::commands::context& invocation, std::optional<std::string_view> key, bool local,
+                   std::string_view operation, json::writer& request) -> exit_code {
   auto const reads = daemon::actor_operation_reads(operation);
   if (!reads) {
-    request.key("request_key").value(args.value("key").value_or(engine::crypto::random_hex_token()));
+    request.key("request_key").value(key ? std::string{*key} : engine::crypto::random_hex_token());
   }
   request.end_object();
   auto const args_json = request.finish().value_or("{}");
-  auto const local     = args.flag("local");
   if (auto refused = handlers::refuse_local(invocation, local)) {
     return *refused;
   }
@@ -141,62 +139,62 @@ auto run_operation(engine::cli::arguments const& args, engine::commands::context
 
 } // namespace
 
-auto actor_list(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
+auto actor_list(engine::commands::context& invocation, actor_list_arguments const& args) -> engine::commands::exit_code {
   auto request = json::writer{};
   request.begin_object();
-  return run_operation(args, invocation, daemon::actor_list_operation, request);
+  return run_operation(invocation, std::nullopt, args.local_, daemon::actor_list_operation, request);
 }
 
-auto actor_add(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const kind = store::parse_actor_kind(args.value("kind").value_or(""));
+auto actor_add(engine::commands::context& invocation, actor_add_arguments const& args) -> engine::commands::exit_code {
+  auto const kind = store::parse_actor_kind(args.kind_);
   if (!kind) {
     invocation.err_ << "error: the kind is person or workflow\n";
     return exit_code::usage;
   }
   auto const person    = *kind == store::actor_kind::person;
-  auto const principal = args.value("for-principal");
-  auto const bundle    = args.value("bundle");
+  auto const principal = args.for_principal_;
+  auto const bundle    = args.bundle_;
   if (person ? (!principal || bundle) : (!bundle || principal)) {
     invocation.err_ << (person ? "error: a person needs --for-principal and has no --bundle\n"
                                : "error: a workflow needs --bundle and has no --for-principal\n");
     return exit_code::usage;
   }
   auto request = json::writer{};
-  request.begin_object().key("kind").value(store::to_string(*kind)).key("name").value(*args.value("name"));
+  request.begin_object().key("kind").value(store::to_string(*kind)).key("name").value(args.name_);
   request.key(person ? "principal" : "bundle").value(person ? *principal : *bundle);
-  return run_operation(args, invocation, daemon::actor_add_operation, request);
+  return run_operation(invocation, args.key_, args.local_, daemon::actor_add_operation, request);
 }
 
 namespace {
 
-auto change_actions(engine::cli::arguments const& args, engine::commands::context& invocation, std::string_view operation)
+auto change_actions(engine::commands::context& invocation, actor_change_arguments const& args, std::string_view operation)
     -> exit_code {
-  auto const actions = split_actions(args.value("actions").value_or(""));
+  auto const actions = split_actions(args.actions_);
   if (actions.empty()) {
     invocation.err_ << "error: name at least one action, such as comment,ready\n";
     return exit_code::usage;
   }
   auto request = json::writer{};
-  request.begin_object().key("name").value(*args.value("name"));
-  if (auto const kind = args.value("kind")) {
-    request.key("kind").value(*kind);
+  request.begin_object().key("name").value(args.name_);
+  if (args.kind_) {
+    request.key("kind").value(*args.kind_);
   }
   request.key("actions").begin_array();
   for (auto const& action : actions) {
     request.value(action);
   }
   request.end_array();
-  return run_operation(args, invocation, operation, request);
+  return run_operation(invocation, args.key_, args.local_, operation, request);
 }
 
 } // namespace
 
-auto actor_grant(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  return change_actions(args, invocation, daemon::actor_grant_operation);
+auto actor_grant(engine::commands::context& invocation, actor_change_arguments const& args) -> engine::commands::exit_code {
+  return change_actions(invocation, args, daemon::actor_grant_operation);
 }
 
-auto actor_revoke(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  return change_actions(args, invocation, daemon::actor_revoke_operation);
+auto actor_revoke(engine::commands::context& invocation, actor_change_arguments const& args) -> engine::commands::exit_code {
+  return change_actions(invocation, args, daemon::actor_revoke_operation);
 }
 
 } // namespace centurion::cmd::centurion

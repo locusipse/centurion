@@ -8,7 +8,6 @@
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.store;
@@ -376,22 +375,19 @@ auto write_review_text(engine::commands::context& invocation, std::string_view r
   }
 }
 
-// The round `--round` names: digits only, from 1 to the most a run has.
-auto parse_round(std::string_view text) -> std::optional<std::int64_t> {
-  auto number             = std::int64_t{};
-  auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
-  if (text.empty() || error != std::errc{} || end != text.data() + text.size() || number < 1 || number > store::max_round ||
-      text.front() == '0') {
+// The round `--round` names: a whole number from 1 to the most a run has.
+auto parse_round(std::uint64_t number) -> std::optional<std::int64_t> {
+  if (number < 1 || number > static_cast<std::uint64_t>(store::max_round)) {
     return std::nullopt;
   }
-  return number;
+  return static_cast<std::int64_t>(number);
 }
 
 } // namespace
 
-auto pr_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const run    = *args.value("run");
-  auto const writer = args.value("writer");
+auto pr_show(engine::commands::context& invocation, writer_arguments const& args) -> engine::commands::exit_code {
+  auto const run    = args.run_;
+  auto const writer = args.writer_;
   if (writer && writer->empty()) {
     invocation.err_ << "error: --writer is a run identifier\n";
     return exit_code::usage;
@@ -430,9 +426,9 @@ auto pr_show(engine::cli::arguments const& args, engine::commands::context& invo
   return exit_code::ok;
 }
 
-auto request_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const run    = *args.value("run");
-  auto const writer = args.value("writer");
+auto request_show(engine::commands::context& invocation, writer_arguments const& args) -> engine::commands::exit_code {
+  auto const run    = args.run_;
+  auto const writer = args.writer_;
   if (writer && writer->empty()) {
     invocation.err_ << "error: --writer is a run identifier\n";
     return exit_code::usage;
@@ -471,16 +467,16 @@ auto request_show(engine::cli::arguments const& args, engine::commands::context&
   return exit_code::ok;
 }
 
-auto review_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const run    = *args.value("run");
-  auto const writer = args.value("writer");
+auto review_show(engine::commands::context& invocation, review_show_arguments const& args) -> engine::commands::exit_code {
+  auto const run    = args.run_;
+  auto const writer = args.writer_;
   auto       round  = std::optional<std::int64_t>{};
   if (writer && writer->empty()) {
     invocation.err_ << "error: --writer is a run identifier\n";
     return exit_code::usage;
   }
-  if (auto const text = args.value("round")) {
-    round = parse_round(*text);
+  if (args.round_) {
+    round = parse_round(*args.round_);
     if (!round) {
       invocation.err_ << std::format("error: --round is a whole number from 1 to {}\n", store::max_round);
       return exit_code::usage;

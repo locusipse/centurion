@@ -2,7 +2,7 @@
 # environment variable that fills an option. Taken from origin/main (2319452) with a one-off dump of
 # `daemon::make_application`'s registered commands and global options; the one variable is the database's. `serve` is the
 # command a command line that names none gets (`serve_arguments`). centuriond.t.cpp builds the same lines from the etcli tree
-# (`daemon::tree`) and requires the two to be equal.
+# (`daemon::command_tree`) and requires the two to be equal.
 #
 #   command <path words>
 #   positional <path words> <name>

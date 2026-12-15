@@ -252,15 +252,17 @@ private:
 
 TEST_CASE("the CLI's --daemon default is auto; everything else is centuriond's", "[centurion][daemon-mode]") {
   CHECK(app::defaults.daemon_mode_ == engine::commands::daemon_mode::automatic);
-  auto const joined = app::cli_defaults(engine::commands::daemon_mode::join);
-  CHECK(joined.daemon_mode_ == engine::commands::daemon_mode::join);
   auto const shared = centurion::daemon::global_defaults();
-  CHECK(joined.database_variable_ == shared.database_variable_);
-  CHECK(joined.database_file_ == shared.database_file_);
-  CHECK(joined.principal_ == shared.principal_);
-  CHECK(joined.daemon_command_ == shared.daemon_command_);
-  CHECK(joined.daemon_idle_exit_ == shared.daemon_idle_exit_);
-  CHECK(joined.server_ == shared.server_);
+  CHECK(app::defaults.database_variable_.view() == shared.database_variable_);
+  // The database's own default is read when the command line runs (`daemon::environment`), so the tree declares none.
+  CHECK(app::defaults.database_file_.view().empty());
+  CHECK(app::defaults.principal_.view() == centurion::daemon::command_defaults.principal_.view());
+  CHECK(app::defaults.database_variable_.view() == centurion::daemon::command_defaults.database_variable_.view());
+  CHECK(centurion::daemon::command_defaults.daemon_mode_ == engine::commands::daemon_mode::join);
+  auto const started = centurion::daemon::daemon_defaults();
+  CHECK(started.command_ == shared.daemon_command_);
+  CHECK(started.idle_exit_ == shared.daemon_idle_exit_);
+  CHECK(started.server_ == shared.server_);
 }
 
 TEST_CASE("with no daemon, an actor command starts centuriond and acts through it; in-process routes are refused while it "
