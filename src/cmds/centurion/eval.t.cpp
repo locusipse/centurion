@@ -500,6 +500,26 @@ TEST_CASE("a usage error or an eval that does not load exits 2 before anything r
   }
   SECTION("a file with an unknown key, no scorer, or no case") {
     write_double(
+  SECTION("a file that names another bundle as its target is refused as invalid input") {
+    write_double(
+        tree, "other",
+        R"lua(return { target = { bundle = "../ok" }, cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end } })lua");
+    auto const result = tree.eval({"--out", "out", "other"});
+    CHECK(result.code_ == 2);
+    CHECK(result.err_.contains("target.bundle is not supported"));
+    CHECK(result.err_.contains("target = {activity"));
+    CHECK_FALSE(fs::exists(tree.path("out")));
+  }
+  SECTION("a target that is not an activity string, or has another key") {
+    write_double(
+        tree, "plain",
+        R"lua(return { target = {}, cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end } })lua");
+    CHECK(tree.eval({"--out", "out", "plain"}).code_ == 2);
+    write_double(
+        tree, "extra",
+        R"lua(return { target = { activity = "centurion.read_file@1", bundle = "x" }, cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end } })lua");
+    CHECK(tree.eval({"--out", "out2", "extra"}).code_ == 2);
+  }
         tree, "key",
         R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end }, surprise = 1 })lua");
     CHECK(tree.eval({"--out", "out", "key"}).code_ == 2);

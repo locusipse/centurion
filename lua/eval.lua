@@ -142,14 +142,17 @@ function eval.describe()
 
   local target = declared.target
   if target ~= nil then
-    if type(target) ~= "table" or (target.bundle == nil) == (target.activity == nil) then
-      return invalid("target must name a bundle or an activity")
+    if type(target) ~= "table" then
+      return invalid("target must be a table naming an activity")
     end
-    if (target.bundle ~= nil and type(target.bundle) ~= "string") or (target.activity ~= nil and type(target.activity) ~= "string") then
-      return invalid("target must name a bundle or an activity as a string")
+    if target.bundle ~= nil then
+      return invalid("target.bundle is not supported: an eval tests the bundle beside it, or an activity named by target = {activity = \"type@N\"}")
+    end
+    if type(target.activity) ~= "string" then
+      return invalid("target must name an activity as a string")
     end
     for key in pairs(target) do
-      if key ~= "bundle" and key ~= "activity" then
+      if key ~= "activity" then
         return invalid("target has an unknown key: " .. tostring(key))
       end
     end

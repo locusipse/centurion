@@ -414,27 +414,21 @@ auto prepare(engine::runtime::runtime& loader, fs::path const& file, options con
 
   // The target.
   auto const target          = root.at_key("target");
-  auto const target_bundle   = target ? text_of(*target, "bundle") : std::nullopt;
   auto const target_activity = target ? text_of(*target, "activity") : std::nullopt;
   auto       manifest_grants = std::string{"[]"};
   if (target_activity) {
     out.target_json_ = std::format(R"({{"activity":{}}})", quote(*target_activity));
   } else {
-    auto directory = file.parent_path();
-    if (target_bundle) {
-      directory = (file.parent_path() / *target_bundle).lexically_normal();
-    }
-    auto manifest = engine::runtime::read_bundle(directory);
+    auto const directory = file.parent_path();
+    auto       manifest  = engine::runtime::read_bundle(directory);
     if (!manifest) {
-      return fail(target_bundle ? std::format("the target bundle {} cannot be read: {}", display(directory.string()),
-                                              display(std::string{manifest.error().message()}))
-                                : std::format("{} names no target and has no bundle beside it: name a bundle or an activity in "
-                                              "`target`",
-                                              display(out.name_)));
+      return fail(
+          std::format("{} names no target and has no bundle beside it: name an activity in `target`", display(out.name_)));
     }
-    if (!target_bundle && manifest->entry_ != stem + ".lua") {
-      return fail(std::format("the bundle beside {} runs {}, not {}.lua: name its target", display(out.name_),
-                              display(manifest->entry_), stem));
+    if (manifest->entry_ != stem + ".lua") {
+      return fail(std::format("the bundle beside {} runs {}, not {}.lua: name an activity in `target`, or move the eval "
+                              "beside the bundle it tests",
+                              display(out.name_), display(manifest->entry_), stem));
     }
     if (!std::ranges::contains(manifest->authorized_principals_, std::string{principal})) {
       return fail(std::format("the target bundle {} does not authorize the principal {}", display(manifest->name_),

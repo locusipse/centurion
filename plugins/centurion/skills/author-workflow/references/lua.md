@@ -878,7 +878,8 @@ An eval is `<name>_eval.lua` beside the bundle it checks, run by `centurion eval
 [guide](../../../../../docs/guides/write-an-eval.md)). The file returns
 `{target?, cases | cases_from, scorers, thresholds?, grants?, concurrency?}` and
 runs in the sandbox with `require("centurion.workflow")` and
-`require("centurion.eval")` available; any other key is refused.
+`require("centurion.eval")` available; any other key is refused. `target`, when
+present, is `{activity = "type@N"}`; `target.bundle` is refused.
 
 - A case is `{name, input, ...}`; `input` must satisfy the target's input
   contract. At most 64 cases. `cases_from` lists JSON files under

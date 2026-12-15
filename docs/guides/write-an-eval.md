@@ -24,10 +24,12 @@ return {
 }
 ```
 
-- `target` is optional. Without it the eval tests the bundle beside it. Name
-  another with `target = { bundle = "../other" }`, or one activity with
+- `target` is optional. Without it the eval tests the bundle beside it, whose
+  entry must be `<name>.lua`. Name one activity instead with
   `target = { activity = "centurion.read_file@1" }`; an activity target needs
-  `grants` in the eval file, because the eval holds the grants.
+  `grants` in the eval file, because the eval holds the grants. There is no
+  target that names another bundle: put the eval beside the bundle it tests.
+  An eval that names `target.bundle` is refused as invalid input.
 - A case has a `name` (unique, letters, digits, `_`, `.` and `-`), an `input`
   object that the target's input contract must accept, and any other fields the
   scorers want. At most 64 cases. `cases_from = { "cases/one.json" }` reads

@@ -6,7 +6,7 @@ What changed in each tagged release of this repository, newest first.
 
 - `centurion eval` runs evals written in Lua beside the code (P-165,
   ADR-0125). An eval is a `<name>_eval.lua` file next to the bundle it tests (or
-  one that names `target = {bundle = ...}` or `{activity = ...}`): it returns
+  one that names `target = {activity = ...}`): it returns
   `cases` (or `cases_from`, one JSON object per file under
   `testdata/<name>_eval/`), `scorers` (functions of the case and the output that
   return a pass or a score from 0 to 1 and a note, and may judge with a model
