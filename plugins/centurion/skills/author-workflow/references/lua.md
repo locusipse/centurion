@@ -904,8 +904,8 @@ present, is `{activity = "type@N"}`; `target.bundle` is refused.
   [read-and-answer](../examples/read-and-answer/main_eval.lua) (a loop over a
   fixture repository, which needs `git init` in its testdata folder) and
   [diff-summary](../examples/diff-summary/main_eval.lua) (`cases_from`, scorers
-  that read a two-vendor loop). Their recordings come from the fake `claude`
-  and `codex`; see [the guide](../../../../../docs/guides/write-an-eval.md#the-evals-that-ship).
+  that read a two-vendor loop). The turn eval's recordings are from a live run;
+  the examples' come from the fake `claude` and `codex`; see [the guide](../../../../../docs/guides/write-an-eval.md#the-evals-that-ship).
 
 ## The delivery chain's module and stage bundles
 

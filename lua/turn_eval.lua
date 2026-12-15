@@ -10,11 +10,10 @@
 --   centurion eval ./lua
 -- It answers every turn from testdata/turn_eval/recordings.jsonl.
 --
--- RECORDINGS FROM THE FAKES. Every recording in testdata/turn_eval/ was made with `centurion eval --live --update` against
--- the repository's fake `claude` and `codex` (src/host/testdata/fake-claude and fake-codex), never against a model: the fakes
--- pick their reply from the wording of the turn, as a model would answer it. The real recordings come from an observed live
--- run on the owner's go-ahead (`centurion eval --live --update --max-usd N ./lua`, proposal P-165 acceptance check 14), which
--- rewrites the file from the models' own turns.
+-- REAL RECORDINGS. testdata/turn_eval/recordings.jsonl was written by an observed live run on 2026-12-15
+-- (`centurion eval --live --update --max-usd 3`, proposal P-165 acceptance check 14): Claude Code (claude-sonnet-5-5) and
+-- Codex answered all six cases, and all six passed. The fake `claude` and `codex` (src/host/testdata/fake-claude and
+-- fake-codex) still answer the same turns by their wording, for the C++ tests that run them live against the fakes.
 
 local wf = require("centurion.workflow")
 

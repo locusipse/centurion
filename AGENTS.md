@@ -47,7 +47,7 @@ gRPC.
 | How the product is tested and verified | [centurion/verification](https://github.com/locusipse/products/tree/main/centurion/verification) |
 | How-to guides: authoring, evals, watching runs, commenting on a spec, Centurion's store, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
 | Why an agent call failed or was blocked: the run page, the refusal records, the span, the effect row, the stream | [docs/guides/why-did-an-agent-call-fail.md](docs/guides/why-did-an-agent-call-fail.md) |
-| Writing and running an eval: `_eval.lua`, cases, scorers, recordings, the cost ceiling, the report | [docs/guides/write-an-eval.md](docs/guides/write-an-eval.md) (with the three evals that ship: `lua/turn_eval.lua` and the read-and-answer and diff-summary examples' `main_eval.lua`, whose recordings come from the fakes), [Lua reference: evals](plugins/centurion/skills/author-workflow/references/lua.md#evals), [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
+| Writing and running an eval: `_eval.lua`, cases, scorers, recordings, the cost ceiling, the report | [docs/guides/write-an-eval.md](docs/guides/write-an-eval.md) (with the three evals that ship: `lua/turn_eval.lua` and the read-and-answer and diff-summary examples' `main_eval.lua`, whose recordings come from a live run for the turn eval and from the fakes for the two examples), [Lua reference: evals](plugins/centurion/skills/author-workflow/references/lua.md#evals), [ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md) |
 | What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/) and the tag `legacy/daemon-final` |
@@ -79,8 +79,8 @@ Register every new README or spec in this table or from a linked document.
   `centurion.eval` (the loader and the workflow `centurion eval` installs,
   ADR-0125), embedded in the `host` library (ADR-0088, ADR-0091). `turn_eval.lua`
   is not a module: it is the eval of `centurion.turn@1`, run by `centurion eval
-  ./lua`, with its recordings in `lua/testdata/turn_eval/` (made against the
-  fake `claude` and `codex` until an observed live run refreshes them).
+  ./lua`, with its recordings in `lua/testdata/turn_eval/` (from an observed
+  live run on Claude Code and Codex, 2026-12-15).
 - `plugins/centurion/delivery/`: the delivery chain's conductor and stage
   bundles (spec, plan, build, review, decide, and revise for spec comments,
   ADR-0092) and their install guide (ADR-0091).

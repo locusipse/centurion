@@ -14,6 +14,10 @@
 -- names and answers from the wording of the question, as a model would. The real recordings come from an observed live run on
 -- the owner's go-ahead (`centurion eval --live --update --max-usd N`, proposal P-165 acceptance check 14), which rewrites the
 -- file from the model's own turns.
+--
+-- LIVE RESULT, 2026-12-15: both cases failed on Claude Code (claude-sonnet-5-5). The model tried to call `read_file` as a
+-- tool of its own instead of returning it in the reply's `tool_calls`, read nothing and said it could not answer. The
+-- recordings stay the fakes' until that is fixed (an item in Centurion's inbox); a live run then refreshes them.
 
 -- True when @p needle is in @p text. The sandbox has no string patterns, so this compares slices.
 local function contains(text, needle)

@@ -69,7 +69,9 @@ model CLIs out of reach.
   evaluates the two-vendor loop of that example with `cases_from`: three small
   diffs, each a JSON file under `testdata/main_eval/cases/`.
 
-Their recordings come from the repository's fake `claude` and `codex`
+The turn eval's recordings come from an observed live run on Claude Code and
+Codex (2026-12-15, all six cases passed). The two examples' recordings still
+come from the repository's fake `claude` and `codex`
 (`src/host/testdata/`), which pick a reply from the wording of the turn, or,
 for a diff, from its `diff --git` lines and the first line it adds to each
 file. The cases carry no marker of the fakes' and are written so that a real
