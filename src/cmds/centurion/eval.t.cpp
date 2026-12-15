@@ -939,7 +939,8 @@ TEST_CASE("the shipped evals pass replayed with no login, no key and no model", 
   copy(fs::path{CENTURION_LUA} / "testdata", "lua/testdata");
   copy(fs::path{CENTURION_EXAMPLES} / "read-and-answer", "examples/read-and-answer");
   copy(fs::path{CENTURION_EXAMPLES} / "diff-summary", "examples/diff-summary");
-  REQUIRE(std::system(("git init -q -b main '" + tree.path("examples/read-and-answer/testdata/main_eval/repo").string() + "'").c_str()) ==
+  REQUIRE(std::system(
+              ("git init -q -b main '" + tree.path("examples/read-and-answer/testdata/main_eval/repo").string() + "'").c_str()) ==
           0);
 
   // The model CLIs are out of reach, as on a machine with no login: a replay starts none.
@@ -952,8 +953,9 @@ TEST_CASE("the shipped evals pass replayed with no login, no key and no model", 
     int              cases_;
     int              turns_;
   };
-  constexpr auto evals = std::array{shipped{"lua", "lua/turn", 6, 6}, shipped{"examples/read-and-answer", "examples/read-and-answer/main", 2, 6},
-                                    shipped{"examples/diff-summary", "examples/diff-summary/main", 3, 8}};
+  constexpr auto evals =
+      std::array{shipped{"lua", "lua/turn", 6, 6}, shipped{"examples/read-and-answer", "examples/read-and-answer/main", 2, 6},
+                 shipped{"examples/diff-summary", "examples/diff-summary/main", 3, 8}};
   for (auto const& each : evals) {
     SECTION(std::string{each.name_}) {
       auto const result = tree.eval({"--out", "out", std::string{each.package_}});
