@@ -113,6 +113,29 @@ filler() {
   done
 }
 
+# The shipped evals' turns (proposal P-165): a turn with no `@turn:` marker is answered by the wording of its transcript, as a
+# real model would answer it (the phrases of lua/turn_eval.lua).
+if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *) true ;; esac; then
+  case "$last" in
+  *"Reply with the single word: hello"*)
+    line "$thread"; line "$started"; message 'hello' 0; completed 300 100 50
+    exit 0
+    ;;
+  *"colour is the sky on a clear day"*)
+    line "$thread"; line "$started"
+    message '{\"answer\":{\"colour\":\"blue\"},\"tool_calls\":null}' 0
+    completed 300 100 50
+    exit 0
+    ;;
+  *"Use the read_file tool to read README.md"*)
+    line "$thread"; line "$started"
+    message '{\"answer\":null,\"tool_calls\":[{\"name\":\"read_file\",\"input\":{\"path\":\"README.md\",\"offset\":null,\"length\":null}}]}' 0
+    completed 300 100 50
+    exit 0
+    ;;
+  esac
+fi
+
 # The diff-summary example's check (proposal P-165): a turn about a unified diff with no `@turn:` marker answers {"missed":[...]}.
 # With two or more changed files the summary missed the last one, which is named by its `diff --git a/<path> b/<path>` line;
 # with one it missed nothing. Paths must hold no space or quote.
