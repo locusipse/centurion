@@ -71,7 +71,10 @@ runtime, engine database and store of its own in `--out` (default
 verdict, scores, notes and the run id of the case's own run (none for a case
 that was skipped); the report's run ids are the rows'. Exit 0 when every case
 passed, 1 when a case failed, errored or was skipped, 2 for a usage error or an
-eval that does not load.
+eval that does not load. The text report prints, for each file, its cases and
+then its model calls (real and replayed), cost, p50 and p95 latency and tokens
+(input, output, cache read and cache write; `-` where the vendor reported
+none); `--json` has the same figures under `metrics`.
 
 ## Record and spend
 

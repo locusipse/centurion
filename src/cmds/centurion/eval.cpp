@@ -71,6 +71,15 @@ auto write_text(fs::path const& path, std::string_view text) -> std::expected<vo
   return {};
 }
 
+/// The tokens of a file's model calls for the text report; a count the vendors did not report is `-`.
+auto tokens_text(store::model_call_totals const& totals) -> std::string {
+  auto const part = [](std::string_view name, std::optional<std::uint64_t> count) {
+    return count ? std::format("{} {}", name, *count) : std::format("{} -", name);
+  };
+  return std::format("{}, {}, {}, {}", part("in", totals.input_tokens_), part("out", totals.output_tokens_),
+                     part("cache read", totals.cache_read_tokens_), part("cache write", totals.cache_write_tokens_));
+}
+
 auto text_of(json::value node, std::string_view key) -> std::optional<std::string> {
   auto const found = node.at_key(key).and_then([](json::value v) { return v.get<std::string>(); });
   return found ? std::optional<std::string>{*found} : std::nullopt;
@@ -1098,6 +1107,7 @@ void write_text(engine::commands::context& invocation, report const& all, int co
     out << std::format("  model calls: {} real, {} replayed; cost {} ({} unpriced); latency p50 {} ms, p95 {} ms\n", total.calls_,
                        total.replayed_calls_, dollars(file.spent_usd_), total.unpriced_calls_, total.latency_p50_ms_.value_or(0),
                        total.latency_p95_ms_.value_or(0));
+    out << std::format("  tokens: {}\n", tokens_text(total));
     if (all.chosen_.live_) {
       out << std::format("  spent {} of {}{}\n", dollars(file.spent_usd_),
                          file.ceiling_usd_ ? dollars(*file.ceiling_usd_) : std::string{"no ceiling"},

@@ -372,6 +372,8 @@ return {
     INFO(result.out_ << result.err_);
     CHECK(result.code_ == 0);
     CHECK(result.out_.contains("PASS"));
+    CHECK(result.out_.contains("  model calls: 0 real, 0 replayed;"));
+    CHECK(result.out_.contains("  tokens: in -, out -, cache read -, cache write -\n"));
     auto const report = reported(tree, "out");
     CHECK(text_at(report, "/format") == "centurion.eval.v1");
     CHECK(text_at(report, "/mode") == "replay");
@@ -498,8 +500,6 @@ TEST_CASE("a usage error or an eval that does not load exits 2 before anything r
     CHECK(result.code_ == 2);
     CHECK(result.err_.contains("names no target"));
   }
-  SECTION("a file with an unknown key, no scorer, or no case") {
-    write_double(
   SECTION("a file that names another bundle as its target is refused as invalid input") {
     write_double(
         tree, "other",
@@ -520,6 +520,8 @@ TEST_CASE("a usage error or an eval that does not load exits 2 before anything r
         R"lua(return { target = { activity = "centurion.read_file@1", bundle = "x" }, cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end } })lua");
     CHECK(tree.eval({"--out", "out2", "extra"}).code_ == 2);
   }
+  SECTION("a file with an unknown key, no scorer, or no case") {
+    write_double(
         tree, "key",
         R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end }, surprise = 1 })lua");
     CHECK(tree.eval({"--out", "out", "key"}).code_ == 2);
@@ -659,6 +661,9 @@ TEST_CASE("live evals, recordings and replay: --live alone leaves them, --update
     CHECK(text_at(report, "/mode") == "replay");
     CHECK(number_at(report, "/evals/0/metrics/calls") == 0);
     CHECK(number_at(report, "/evals/0/metrics/replayed_calls") == 3);
+    // The text report prints the file's tokens as the JSON report has them.
+    CHECK(replayed.out_.contains("  model calls: 0 real, 3 replayed;"));
+    CHECK(replayed.out_.contains("  tokens: in "));
     CHECK(number_at(report, "/spent_usd") == 0);
     CHECK(text_at(report, "/evals/0/recordings/sha256") == engine::crypto::sha256_hex(written));
     auto connection = store_of(tree.path("replayed") / "01-ask-main");
