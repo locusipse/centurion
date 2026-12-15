@@ -1,10 +1,10 @@
 /// @file
 /// @brief Centurion's home directory and its `config.toml` (ADR-0114).
 ///
-/// The home is `$CENTURION_HOME` when it is set and not empty, else `~/.centurion`. Its `config.toml`, which the installer
-/// writes once, is read with a reader for the subset the installer uses: `[table]` headers, `key = value` lines with a basic
+/// The home is `$CENTURION_HOME` when it is set and not empty, else `~/.centurion`. Its `config.toml`, which an install
+/// writes once, is read with a reader for the subset an install uses: `[table]` headers, `key = value` lines with a basic
 /// string, an integer or a boolean, comments and blank lines. Anything else is an error that names the file and the line.
-/// Unknown tables and keys are not errors, so the installer can add settings for other programs. A missing file is an empty one.
+/// Unknown tables and keys are not errors, so an install can add settings for other programs. A missing file is an empty one.
 export module centurion.config;
 
 import std;
