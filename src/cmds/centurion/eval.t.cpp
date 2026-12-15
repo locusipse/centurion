@@ -390,6 +390,11 @@ return {
     CHECK(rows->at(0).content_.name_ == "two");
     CHECK(rows->at(0).content_.verdict_ == "pass");
     CHECK(rows->at(0).writer_run_id_ == root);
+    // Each row holds its case's own run, the child the engine made for it, and the report's run ids are the rows'.
+    CHECK(rows->at(0).content_.case_run_id_ == std::optional<std::string>{first});
+    CHECK(rows->at(1).content_.case_run_id_ == std::optional<std::string>{second});
+    CHECK(engine_count(database, "id = '" + first + "' and parent_run_id = '" + root + "'") == 1);
+    CHECK(engine_count(database, "id = '" + second + "' and parent_run_id = '" + root + "'") == 1);
     auto const summary = store::get_eval_summary(connection, root);
     REQUIRE(summary.has_value());
     REQUIRE(summary->has_value());
@@ -408,6 +413,40 @@ return {
     CHECK(number_at(report, "/totals/failed") == 1);
     CHECK(text_at(report, "/evals/0/cases/1/verdict") == "fail");
     CHECK(text_at(report, "/evals/0/cases/1/scores/0/note") == "wanted 7");
+  }
+  SECTION("a score under its threshold fails its case, though no boolean scorer failed") {
+    write_double(tree, "scored",
+                 R"lua(
+return {
+  cases = {
+    { name = "close", input = { n = 2 }, expect = 4 },
+    { name = "far", input = { n = 3 }, expect = 600 },
+  },
+  scorers = {
+    nearness = function(case, output) return math.min(output.doubled, case.expect) / math.max(output.doubled, case.expect), "near" end,
+  },
+  thresholds = { nearness = 0.9 },
+}
+)lua");
+    auto const result = tree.eval({"--out", "out", "scored"});
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 1);
+    CHECK(result.out_.contains("FAIL"));
+    auto const report = reported(tree, "out");
+    CHECK(number_at(report, "/totals/passed") == 1);
+    CHECK(number_at(report, "/totals/failed") == 1);
+    CHECK(text_at(report, "/evals/0/cases/0/verdict") == "pass");
+    CHECK(text_at(report, "/evals/0/cases/1/verdict") == "fail");
+    CHECK(text_at(report, "/evals/0/cases/1/scores/0/kind") == "score");
+    CHECK(text_at(report, "/evals/0/cases/1/scores/0/met") == "false");
+    CHECK(number_at(report, "/evals/0/cases/1/scores/0/score") < 0.9);
+    CHECK(number_at(report, "/evals/0/cases/1/scores/0/threshold") == 0.9);
+    auto       connection = store_of(tree.path("out") / "01-scored-main");
+    auto const rows       = store::list_eval_cases(connection, text_at(report, "/evals/0/root_run_id"));
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 2);
+    CHECK(rows->at(1).content_.verdict_ == "fail");
+    CHECK_FALSE(rows->at(1).content_.scores_.at(0).met_);
   }
   SECTION("a case whose run does not complete is an error, and so is a scorer that raises") {
     write_double(tree, "broken",
@@ -702,6 +741,18 @@ TEST_CASE("the cost ceiling: an estimate above it is refused, no case starts aft
     REQUIRE(summary->has_value());
     CHECK((*summary)->content_.ceiling_usd_ == std::optional<double>{0.005});
     CHECK((*summary)->content_.skipped_ == 2);
+    // A case that never started has no run: its row holds none, and neither does the report.
+    auto const rows = store::list_eval_cases(connection, text_at(report, "/evals/0/root_run_id"));
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 3);
+    CHECK(rows->at(0).content_.case_run_id_.has_value());
+    CHECK_FALSE(rows->at(1).content_.case_run_id_.has_value());
+    CHECK_FALSE(rows->at(2).content_.case_run_id_.has_value());
+    CHECK(text_at(report, "/evals/0/cases/0/run_id") == *rows->at(0).content_.case_run_id_);
+    CHECK_FALSE(report.root()
+                    .at_pointer("/evals/0/cases/1/run_id")
+                    .and_then([](json::value v) { return v.get<std::string_view>(); })
+                    .has_value());
   }
   SECTION("--update rewrites nothing when a case did not run") {
     auto const result = tree.eval({"--live", "--update", "--max-usd", "0.005", "--concurrency", "1", "--out", "out", "ask"});
