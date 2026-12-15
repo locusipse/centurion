@@ -4,6 +4,20 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Model turns can be replayed from recordings (P-165, ADR-0124). A replay
+  runtime, built by `host::replay_runtime_options` over a database of its own
+  and never registered in `centuriond`, answers `turn.call` from a recordings
+  file by a substitute with the implementation label `replay`. The workflow
+  and its Lua run in full and nothing is spent: no CLI is started and no
+  connection is made. A turn is matched by the SHA-256 of its input as canonical
+  JSON, without `max_budget_usd` and `deadline_ms`; a turn that is not in the
+  file fails `not_recorded`, naming the activity and the key. `agent.run` and
+  `session.run` fail `not_replayable`. A replayed turn writes a `model_calls`
+  row with implementation `replay`, which keeps the recorded usage and cost and
+  is counted apart in `run metrics`. The recordings file is JSON lines of
+  `{"schema": "centurion.recording.v1", "input_sha256", "input", "result"}`,
+  sorted by key and unique.
+  Telemetry is unchanged.
 - A run's model calls are metered in Centurion's store (P-165, ADR-0126).
   Every finished model turn and agent call, of `claude`, `codex` or
   `anthropic`, writes one `model_calls` row: its root run, calling run,
