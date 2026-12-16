@@ -1,8 +1,8 @@
 /// @file
 /// @brief Registers Centurion's process capabilities and the `centurion.check@1` and `centurion.commit@1` activities on a
-/// runtime's options (ADR-0087, ADR-0091).
+/// runtime's options.
 ///
-/// One call adds everything piece b contributes to a process: the Lua activity over `process.exec`, the `process.exec`
+/// One call adds everything this module contributes to a process: the Lua activity over `process.exec`, the `process.exec`
 /// and `clock` capabilities, and the check of their grants at root start. It adds to what the options already hold and
 /// never replaces it, so another feature's capabilities and grant policy stay in force.
 export module centurion.process.install;
@@ -28,7 +28,7 @@ export [[nodiscard]] auto check_input_schema_digest() -> std::string;
 /// @return Lowercase hexadecimal SHA-256.
 export [[nodiscard]] auto check_result_schema_digest() -> std::string;
 
-/// The qualified name of the commit activity (ADR-0091 section 3).
+/// The qualified name of the commit activity.
 export inline constexpr std::string_view commit_activity = "centurion.commit@1";
 
 /// The digest of `centurion.commit@1`'s input schema. A change to it is a new activity version.
@@ -45,7 +45,7 @@ export [[nodiscard]] auto commit_result_schema_digest() -> std::string;
 /// @param registry The registry the options serve. It must be the registry in `options.extensions_`.
 /// @param options The runtime composition to extend.
 /// @param exec How `process.exec` is built. A runtime that evaluates runs sets `worktree_for_root_run_` (the host's
-///        `worktree_resolver`), or a grant of `worktree: {"root_run": true, ...}` fails every call (ADR-0091 section 1).
+///        `worktree_resolver`), or a grant of `worktree: {"root_run": true, ...}` fails every call.
 /// @return Success, or the registry's refusal. On failure the options are unchanged.
 export [[nodiscard]] auto install(engine::extension::registry& registry, engine::runtime::runtime_options& options,
                                   exec::options exec = {}) -> std::expected<void, engine::extension::error>;

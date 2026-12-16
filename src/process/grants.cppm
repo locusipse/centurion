@@ -1,5 +1,5 @@
 /// @file
-/// @brief The grant limits of `process.exec` and `clock`, parsed and checked (ADR-0060 section 5, ADR-0087 sections 2 to 4).
+/// @brief The grant limits of `process.exec` and `clock`, parsed and checked.
 ///
 /// A grant's limits are checked twice: by the wrapped grant policy when a root run starts (`check_grants`), and by the
 /// capability on every call (`parse_exec_limits`). Every refusal is a message for `invalid_grant`. Unknown keys are
@@ -42,7 +42,7 @@ export struct env_limits {
 /// The limits of a `process.exec` grant, checked against the file system as they stood when they were parsed.
 export struct exec_limits {
   std::filesystem::path     worktree_; ///< `realpath` of a static worktree: an existing directory, never a root.
-  bool                      worktree_per_root_run_{false}; ///< `{"root_run": true, "repository": ...}` (ADR-0091 section 1).
+  bool                      worktree_per_root_run_{false}; ///< `{"root_run": true, "repository": ...}`.
   std::filesystem::path     repository_;   ///< With `worktree_per_root_run_`: the repository the run's worktree must belong to.
   std::vector<program>      programs_;     ///< One to `max_programs` entries.
   env_limits                env_;          ///< The environment.
@@ -78,7 +78,7 @@ export struct worktree_refusal {
   std::string message_; ///< A fixed text that names no path.
 };
 
-/// Checks the worktree a root-run grant resolved to, as `agent.run` checks the one it creates (ADR-0091 section 1). The
+/// Checks the worktree a root-run grant resolved to, as `agent.run` checks the one it creates. The
 /// candidate must be a real directory (not a symlink) that is not a filesystem root; its `.git` must be a regular file
 /// that names a linked work tree's admin directory; that directory's `gitdir` file must point back at this `.git`; and its
 /// `commondir` must resolve to the git common directory of `limits.repository_`. It reads files and runs no program.

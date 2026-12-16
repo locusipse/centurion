@@ -82,7 +82,7 @@ auto read_env(json::value value) -> std::expected<env_limits, std::string> {
   return result;
 }
 
-/// The object form of `worktree` (ADR-0091 section 1): exactly `{"root_run": true, "repository": "/abs/repo"}`. The
+/// The object form of `worktree`: exactly `{"root_run": true, "repository": "/abs/repo"}`. The
 /// repository is checked like `agent.run`'s: an absolute, normalized, real path of a work tree.
 auto read_root_run_worktree(json::value value) -> std::expected<fs::path, std::string> {
   auto const object = value.get_object();

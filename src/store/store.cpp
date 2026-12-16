@@ -1,6 +1,6 @@
 /// @file
-/// @brief Centurion's store: location, migration, identity, the plan record (ADR-0093), the gate and steering records
-/// (ADR-0094), the spec record (ADR-0092), and the actors and their action grants (ADR-0101).
+/// @brief Centurion's store: location, migration, identity, the plan record, the gate and steering records,
+/// the spec record, and the actors and their action grants.
 module;
 
 #include <sqlite3.h>
@@ -538,7 +538,7 @@ auto mismatch(std::string_view stored, std::string_view wanted) -> std::string {
   return std::format("the store belongs to the engine database {}, not {}", stored, wanted);
 }
 
-/// Centurion's store logs (ADR-0105 section 5): opened, migrated from and to a version, or failed to open. A record
+/// Centurion's store logs: opened, migrated from and to a version, or failed to open. A record
 /// names no file path.
 constexpr engine::log::logger store_log{"centurion.store"};
 
@@ -1053,7 +1053,7 @@ auto get_plan(database& source, std::string_view run_id, std::optional<std::int6
 }
 
 // ---------------------------------------------------------------------------
-// The gate and steering records (ADR-0094)
+// The gate and steering records
 
 auto validate(gate const& value) -> std::expected<void, error> {
   if (auto problem = name_problem(value.name_)) {
@@ -1310,8 +1310,7 @@ auto put_gate(database& target, std::string_view run_id, std::string_view gate_r
 namespace {
 
 /// Writes the action record of a row in the caller's transaction, in state @p state (`pending` for an operation that will act
-/// on a run, `recorded` for a row that reaches none); a record already there must name the same actor and action (ADR-0102
-/// section 2).
+/// on a run, `recorded` for a row that reaches none); a record already there must name the same actor and action.
 auto record_action(sqlite3* connection, std::string_view run_id, std::string_view record, std::string_view record_key,
                    action_attempt const& acted, std::string_view state = "pending") -> std::expected<void, error> {
   if (auto problem = token_problem(acted.actor_id_, max_identifier_bytes)) {
@@ -1723,7 +1722,7 @@ auto list_steering_notes(database& source, std::string_view run_id) -> std::expe
 }
 
 // ---------------------------------------------------------------------------
-// The workspace snapshot record (ADR-0095)
+// The workspace snapshot record
 
 namespace {
 
@@ -1958,7 +1957,7 @@ auto list_workspace_snapshots(database& source, std::string_view run_id, std::op
 }
 
 // ---------------------------------------------------------------------------
-// The Codex calls of a run tree (ADR-0106 section 6)
+// The Codex calls of a run tree
 
 namespace {
 
@@ -2092,7 +2091,7 @@ auto codex_tokens(database& source, std::string_view run_id) -> std::expected<st
 }
 
 // ---------------------------------------------------------------------------
-// The progress of running model turns (ADR-0116 section 10)
+// The progress of running model turns
 
 namespace {
 
@@ -2325,7 +2324,7 @@ auto turn_progress(database& source, std::string_view run_id) -> std::expected<s
 }
 
 // ---------------------------------------------------------------------------
-// The model calls of a run tree (ADR-0126)
+// The model calls of a run tree
 
 namespace {
 
@@ -2530,7 +2529,7 @@ auto summarize_model_calls(std::span<model_call_row const> rows) -> model_call_m
 }
 
 // ---------------------------------------------------------------------------
-// The delivery records (ADR-0096)
+// The delivery records
 
 namespace {
 
@@ -4304,7 +4303,7 @@ auto spec_history(database& source, std::string_view run_id) -> std::expected<sp
 }
 
 // ---------------------------------------------------------------------------
-// Actors and action grants (ADR-0101)
+// Actors and action grants
 
 namespace {
 
@@ -4634,7 +4633,7 @@ auto revoke_actions(database& target, std::string_view actor_id, std::span<std::
 }
 
 // ---------------------------------------------------------------------------
-// Action records (ADR-0102 section 2)
+// Action records
 
 namespace {
 
@@ -4775,7 +4774,7 @@ auto find_action_by_actor_request(database& source, std::string_view actor_id, s
 }
 
 // ---------------------------------------------------------------------------
-// Ready verdicts (ADR-0102 section 3)
+// Ready verdicts
 
 namespace {
 
@@ -4923,7 +4922,7 @@ auto ready_for_version(database& source, std::string_view run_id, std::string_vi
 }
 
 // ---------------------------------------------------------------------------
-// Eval records (ADR-0125 section 6)
+// Eval records
 
 namespace {
 

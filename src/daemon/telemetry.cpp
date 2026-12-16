@@ -1,11 +1,11 @@
 /// @file
-/// @brief The telemetry of Centurion's operations on `centuriond` (ADR-0105 sections 2, 3 and 5): each `centurion.*` call's
+/// @brief The telemetry of Centurion's operations on `centuriond`: each `centurion.*` call's
 /// span, duration and accepted-or-refused log record, and the logs of the write operations' effects (a gate answered,
 /// steering sent, a spec batch sent, a ready verdict recorded).
 ///
 /// A handler notes, on its own thread, the actor, the grant and the run it resolved; the wrapper reads the notes when the
 /// handler returns. Neither copies an argument or a result other than ids, names and counts: a gate's reason, a steering
-/// note, a comment and a path never leave the process (section 4).
+/// note, a comment and a path never leave the process.
 module centurion.daemon;
 
 import std;
@@ -103,7 +103,7 @@ auto complete(call_note& note, std::string_view args_json, std::optional<std::st
 }
 
 /// The SHA-256 of the `path` argument, when the call names one: a workspace operation's span carries it in place of the
-/// path (ADR-0103).
+/// path.
 auto path_digest_of(std::string_view args_json) -> std::string {
   auto args = json::document::parse(args_json);
   if (!args) {
@@ -247,7 +247,7 @@ auto observe_operations(std::vector<engine::transport::consumer_operation> serve
   return served;
 }
 
-/// Logs what an accepted write operation did (ADR-0105 section 5), with ids only: the gate's name and decision, the steering
+/// Logs what an accepted write operation did, with ids only: the gate's name and decision, the steering
 /// signal, the batch and its comment count, the verdict. Module-internal; `write_operation` calls it.
 auto log_write(std::string_view operation, std::string_view result_json) -> void {
   auto result = json::document::parse(result_json);

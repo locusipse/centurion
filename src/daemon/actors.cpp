@@ -1,5 +1,5 @@
 /// @file
-/// @brief Centurion's actor operations on `centuriond` (ADR-0101): who the caller is, the list of actors, and adding
+/// @brief Centurion's actor operations on `centuriond`: who the caller is, the list of actors, and adding
 /// actors and granting or revoking actions, which only a person holding `manage` may do.
 module centurion.daemon;
 

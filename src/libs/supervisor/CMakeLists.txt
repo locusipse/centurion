@@ -1,4 +1,4 @@
-# The process supervisor (ADR-0087 section 5): a blocking primitive that runs one command in its own process group
+# The process supervisor: a blocking primitive that runs one command in its own process group
 # under a deadline and returns bounded, scrubbed, encoded output. A library with no policy, daemon or event loop.
 centurion_add_module(supervisor
   LAYER lib

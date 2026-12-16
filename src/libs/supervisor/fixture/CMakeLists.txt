@@ -1,4 +1,4 @@
-# A scriptable program for the supervisor's tests (ADR-0060 section 5): it does what its flags say, in order, and
+# A scriptable program for the supervisor's tests: it does what its flags say, in order, and
 # needs no shell, network or vendor binary.
 centurion_add_executable(centurion_supervisor_fixture
   LAYER tool

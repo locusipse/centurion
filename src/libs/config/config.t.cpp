@@ -1,4 +1,4 @@
-// The home directory and the `config.toml` reader (ADR-0114).
+// The home directory and the `config.toml` reader.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdlib>
