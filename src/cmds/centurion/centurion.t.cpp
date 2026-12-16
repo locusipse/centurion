@@ -4468,6 +4468,6 @@ TEST_CASE("the tree declares the command surface centurion had before the move t
   for (auto const& line : retired) {
     CHECK(std::ranges::find(after, line) == after.end());
   }
-  // The capacity profile is sized to the tree.
-  CHECK(tree.size() == app::capacities.max_nodes_);
+  // The capacity profile is sized to the tree with the session commands (four more nodes than the tree without them).
+  CHECK(tree.size() == app::capacities.max_nodes_ - (session ? 0U : 4U));
 }
