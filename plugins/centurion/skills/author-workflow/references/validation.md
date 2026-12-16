@@ -308,8 +308,7 @@ current manifest schema has grants, but no generic submission attachment or
 budget fields. Carry the artifact paths, scope and budget in the handoff to
 the submitter, and the grants and their limits as the bundle declares them.
 
-The live admission requirements (ADR-0067)
-include sandbox validation, a fake dry run, a cost estimate, policy ceilings,
+The live admission requirements (ADR-0067) include sandbox validation, a fake dry run, a cost estimate, policy ceilings,
 and a done check. Report unavailable gates as blockers for live submission.
 `session.run` is reserved for Centurion's trusted session workflow.
 Use the Colours replay preflight

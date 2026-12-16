@@ -1080,7 +1080,7 @@ request construction, capability routing, and the durable model activity come
 next.
 
 After the terminal CLI shipped, implementation of the containerized development
-stack accepted in adr/0003 (ADR-0003)
+stack accepted in ADR-0003
 completed its M1-M6 delivery sequence. A Linux container build of `centuriond`
 now joins CLIProxyAPI in `compose.yaml`, established the Linux toolchain CI will
 reuse (`docs/toolchain-parity.md`), and boots against a daemon-owned SQLite named volume (`centuriond-db`) that a

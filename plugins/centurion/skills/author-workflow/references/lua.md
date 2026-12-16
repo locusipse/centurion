@@ -61,8 +61,7 @@ gate is answered.
 
 ## Run a build or test with `centurion.check@1`
 
-`centurion.check@1` (ADR-0087)
-runs one granted command in the run's worktree and says whether it passed.
+`centurion.check@1` (ADR-0087) runs one granted command in the run's worktree and says whether it passed.
 It needs a `process.exec` grant in the bundle (see
 [the grant block](validation.md#grant-processexec-for-centurioncheck1)).
 Without the grant the attempt fails with `capability_not_granted` before Lua
@@ -124,8 +123,7 @@ test script this way and fails the workflow with the failing step's code.
 
 ## Commit a step with `centurion.commit@1`
 
-`centurion.commit@1` (ADR-0091)
-(proposed) commits the run's worktree once and says which commit it made. It is
+`centurion.commit@1` (ADR-0091, proposed) commits the run's worktree once and says which commit it made. It is
 the only way a workflow runs `git`: the input is data, never argv, and every
 git call runs with hooks, the file-system monitor and signing off, as Centurion,
 without a sign-off line. It never fetches, pushes or names a remote. It needs
@@ -909,8 +907,7 @@ present, is `{activity = "type@N"}`; `target.bundle` is refused.
 
 ## The delivery chain's module and stage bundles
 
-`require("centurion.delivery")` (ADR-0091)
-(ADR-0091 sections 4 and 5) is the pure data layer of the delivery
+`require("centurion.delivery")` (ADR-0091 sections 4 and 5) is the pure data layer of the delivery
 chain: the schemas the stages pass to the agent, fail-closed validators and
 `decide`. The host embeds it beside `centurion.workflow`. Its functions never
 raise for bad data: a validator returns the normalized value, or `nil` and a
