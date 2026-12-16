@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Superseded 2026-12-05 by [direction.md](../direction.md). Historical; not authoritative.**
+**Superseded 2026-12-05; see the [legacy README](README.md). Historical; not authoritative.**
 
 Accepted Centurion-only runtime-extraction design, governed by
 ADR-0042, which
@@ -506,6 +506,6 @@ runs proceed.
 ## Cross-references
 
 - [Consumer integration guide](consumer-integration.md)
-- [Daemon composition map](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/src/cmd/daemon/README.md)
+- [Daemon composition map](https://github.com/locusipse/centurion/blob/legacy/daemon-final/src/cmd/daemon/README.md)
 - [Data model](data-model.md)
 - [Roadmap](roadmap.md)

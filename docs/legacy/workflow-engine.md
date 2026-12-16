@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Moved to centurion-engine.** See its [architecture](https://github.com/locumipsum/centurion-engine/blob/master/docs/architecture.md) and [ADRs](https://github.com/locumipsum/centurion-engine/blob/master/docs/adr/README.md); this copy is historical and not authoritative.
+**Moved to centurion-engine.** See its [documentation](https://github.com/locusipse/centurion-engine/tree/main/docs); this copy is historical and not authoritative.
 
 This document is the source of truth for the **deterministic workflow replay
 engine**: how a frozen workflow definition becomes a durable run, how that run

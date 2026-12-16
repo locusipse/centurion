@@ -1,8 +1,7 @@
 # Substrate construction plan
 
-The order of these steps and their status are kept in the maintainers' roadmap
-(a design document they keep privately). This document is the construction
-plan: what each step builds, where, and what it depends on. What Centurion
+This document is the construction plan: what each step builds, where, and
+what it depends on. The maintainers set the order of the steps. What Centurion
 does and how it is built are in the README and the guides. The previous
 product's roadmap, [roadmap.md](legacy/roadmap.md), is superseded.
 
@@ -10,61 +9,54 @@ product's roadmap, [roadmap.md](legacy/roadmap.md), is superseded.
 
 | # | What it builds | Depends on |
 |---|---|---|
-| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md) phase P5), per ADR-0058: retire the old product, then rebuild on the engine. | — |
-| 2 | Model calls as Lua activities over the process-execution capability, with replay from recorded calls. The pieces are in [Agent calls, metrics and evals](#agent-calls-metrics-and-evals). | The engine pieces a and b below; ADR-0059 and ADR-0060 (proposed) |
-| 2b | Centurion's Impulsor-backed session capability and four-mode [Colours acceptance](#colours-session-acceptance). | Impulsor's library-only consumer entry and the bounded session contract (ADR-0073) |
+| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md) phase P5): retire the old product, then rebuild on the engine. | — |
+| 2 | Model calls as Lua activities over the process-execution capability, with replay from recorded calls. The pieces are in [Agent calls, metrics and evals](#agent-calls-metrics-and-evals). | The engine pieces a and b below, and Centurion's decisions on the content-block format and the process-execution capability |
+| 2b | Centurion's Impulsor-backed session capability and four-mode [Colours acceptance](#colours-session-acceptance). | Impulsor's library-only consumer entry and the bounded session contract |
 | 3 | A tool-call activity, starting from the existing `workspace.read_file.v1` definition. | The tool-call activity's interface, still to design; the file-read capability |
 | 4 | One short Lua loop that uses both. | Steps 2 and 3. A loop without tools needs only step 2 (piece l below). |
-| 4b | `centuriond` on the engine (ADR-0058 decision 7): `centuriond` composes the engine's socket transport and on-demand lifecycle with Centurion's activities. The CLI runs a loop in-process, in an on-demand daemon with an idle cooldown, or in a long-running one. | The engine's socket transport (engine ADR-0014) and on-demand lifecycle, which land in the engine first |
-| 5 | A live TUI that watches that run, as a client of `centuriond`'s run-event stream (ADR-0070). | Pushed activity progress from the engine ([Notes](#notes)) |
+| 4b | `centuriond` on the engine: `centuriond` composes the engine's socket transport and on-demand lifecycle with Centurion's activities. The CLI runs a loop in-process, in an on-demand daemon with an idle cooldown, or in a long-running one. Built. | The engine's socket transport and on-demand lifecycle, which land in the engine first |
+| 5 | A live TUI that watches that run, as a client of `centuriond`'s run-event stream. | Pushed activity progress from the engine ([Notes](#notes)) |
 | 6 | The Anthropic API adapter, so the loop can run in CI: a Lua activity over an HTTP capability. | The HTTP capability, which this step adds |
 | 7 | The PR triage loop in shadow mode on centurion-engine's own pull requests, as one CI step. | |
 | 8 | A web run page that the pull-request comment links to. | |
 | 9 | Loop authoring skills and agent: author a loop from a spec bundle and submit the loop and the bundle together, starting with a loop of step 4's kind. | What the bundle must carry |
 
-The content-block format for step 2 is proposed in
-ADR-0059.
+Step 2 uses version 2 of the content-block format, which is decided.
 
 ## Agent calls, metrics and evals
 
 Individual Claude and Codex calls, an example workflow, metrics for those
-calls, and an eval framework in Lua with `<name>_eval.lua` beside the code
-(ADR-0062 to ADR-0070). The pieces
+calls, and an eval framework in Lua with `<name>_eval.lua` beside the code. The pieces
 cover step 2 with Codex added, a loop *without* tools (part of step 4), and
 evals. Capabilities, Lua activities and the effect log are engine features,
 and Centurion builds on them after its pin moves.
 
-| # | Piece | Where | Decided by |
+| # | Piece | Where | Status |
 |---|---|---|---|
-| a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. | centurion-engine | engine ADR-0029 to ADR-0032 |
-| b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/main/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names, on `lua-5.5-v11`. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | the same |
-| c | Accept Centurion's decisions | here | ADR-0059, ADR-0060, ADR-0061 (withdrawn, never accepted; replaced by ADR-0125) |
-| d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | — |
-| e | The `process.exec` capability, the supervisor from pull request #21 re-landed: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` | `src/` | ADR-0060 §1, §5 (revised 2026-12-08) |
-| f | The `clock` capability | `src/` | ADR-0060 §2 |
-| g | `claude_call.lua`: arguments, parsing, content blocks. Not built: the model call is the host-owned activity `centurion.turn@1` (ADR-0110), and the `model_calls` metrics are piece k | the Lua library folder | ADR-0059 |
-| h | Replay and recordings: a substitute `turn.call` labelled `replay`, the recordings file and `centurion recording export` (built in change P-165) | `src/host/`, `src/cmds/centurion/` | ADR-0124 |
-| i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json` (built in change P-165), and its evals: `lua/turn_eval.lua` for the model call (Claude Code and Codex cases, replacing `claude_call_eval.lua`), the read-and-answer example's eval and the two-vendor example's eval, with the turn eval's recordings from an observed live run (2026-12-15) and the examples' made against the fakes until their live findings are fixed | `src/`, the library folder | ADR-0125 |
-| j | `codex_call.lua` and `codex_call_eval.lua`. Not built: Codex is a vendor of `centurion.turn@1`, and its cases are in `lua/turn_eval.lua` (piece i) | the library folder | ADR-0059, ADR-0125 |
-| k | `centurion run metrics <run>`, over a `model_calls` row per finished turn and agent call (built in change P-165) | `src/cmds/centurion/`, `src/store/` | ADR-0126 |
-| l | The example loop: Claude summarises a diff, Codex lists what the summary missed, Claude revises once; with its eval, case diffs and recordings (built in change P-165 as the [diff-summary example](../plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua); its recordings come from the fakes until its live finding is settled) | the examples folder | ADR-0125 |
+| a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. | centurion-engine | Done |
+| b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/main/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names, on `lua-5.5-v11`. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | Built |
+| c | Accept Centurion's decisions: the content-block format, the `process.exec` and `clock` capabilities, and evals in Lua (a first eval design was withdrawn and replaced by the one piece i builds) | here | Partly: the model call and its content-block format are accepted |
+| d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | Done |
+| e | The `process.exec` capability, the supervisor from pull request #21 re-landed: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` and `agent.run` | `src/` | Built |
+| f | The `clock` capability | `src/` | Built |
+| g | `claude_call.lua`: arguments, parsing, content blocks | the Lua library folder | Not built: the model call is the host-owned activity `centurion.turn@1`, and the `model_calls` metrics are piece k |
+| h | Replay and recordings: a substitute `turn.call` labelled `replay`, the recordings file and `centurion recording export` | `src/host/`, `src/cmds/centurion/` | Built |
+| i | `centurion eval`: discovery, the `eval` workflow (a child run per case), scorers, the report and `--json`, and its evals: `lua/turn_eval.lua` for the model call (Claude Code and Codex cases, replacing `claude_call_eval.lua`), the read-and-answer example's eval and the two-vendor example's eval | `src/`, the library folder | Built; the turn eval's recordings come from an observed live run (2026-12-15), the examples' from the fakes until their live findings are fixed |
+| j | `codex_call.lua` and `codex_call_eval.lua` | the library folder | Not built: Codex is a vendor of `centurion.turn@1`, and its cases are in `lua/turn_eval.lua` (piece i) |
+| k | `centurion run metrics <run>`, over a `model_calls` row per finished turn and agent call | `src/cmds/centurion/`, `src/store/` | Built |
+| l | The example loop: Claude summarises a diff, Codex lists what the summary missed, Claude revises once; with its eval, case diffs and recordings | the examples folder | Built as the [diff-summary example](../plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua); its recordings come from the fakes until its live finding is settled |
 
 The agent activity (`centurion.agent@1`, headless Claude Code on any prompt in
-a run's worktree) is piece a of the delivery chain in the maintainers'
-roadmap, not piece a of the table above. It is built as
-ADR-0085 decided, runs through its own
+a run's worktree) is the first piece of the delivery chain, not piece a of
+the table above. It runs through its own
 `agent.run` capability beside `session.run`, and is described in the
 [agent activity guide](guides/agent-activity.md). Its live smoke is not run yet.
-Change P-86 adds `centurion.agent@2` over the same capability: Codex as a
+`centurion.agent@2` adds, over the same capability: Codex as a
 second vendor, so one run can mix the two, and commands under the grant
-inside the vendor's sandbox
-(ADR-0106,
-ADR-0107),
+inside the vendor's sandbox,
 with the
 [build-then-review example](../plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua);
-its live check waits for the owner.
-The delivery chain's status flips in products, in a pull request linked to the
-one that built it.
+its live check waits for the maintainers.
 
 The example loop is a cross-vendor draft, review and revise. The loop's
 decisions stay in the workflow, and each step is one activity call. It uses
@@ -77,14 +69,15 @@ It also checks that the revision happened exactly when Codex listed a miss.
 ## Colours session acceptance
 
 Centurion's step 2b acceptance runs Colours as a Centurion workflow through
-its Impulsor-backed session capability. The fixture comes from the earlier
-herdr-backed T-071 runs and the Planar Colours test. Each case gets its own
-temporary copy. The workflow starts T-001 (red) and T-003 (count) independently
-and starts T-002 (blue) after T-001 succeeds. The fixture must end with `red`
+its Impulsor-backed session capability. The fixture comes from Impulsor's
+earlier herdr-backed Colours scenario and Planar's Colours test. Each case
+gets its own temporary copy. The workflow's three tasks are named in the
+fixture ([colours bundle](../src/host/testdata/bundles/colours/worker/main.lua)):
+it starts T-001 (red) and T-003 (count) independently and starts T-002 (blue)
+after T-001 succeeds. The fixture must end with `red`
 and `blue` in `NOTES.md` and exactly `2` in `COLOURS.md`.
-[Impulsor T-071 on Codex](https://github.com/locusipse/impulsor/tree/main/scenarios/t071) ·
-[Impulsor T-071 on Claude Code](https://github.com/locusipse/impulsor/tree/main/scenarios/t071-claude) ·
-[Planar fixture tests](https://github.com/locusipse/planar/blob/24b2c312e5ac4c6c45669c83621b562b12edeae4/evals/planar/cases/cross-host-handoff/fixture/home/projects/colours/testing-spec.md)
+[Impulsor's Colours scenario on Codex](https://github.com/locusipse/impulsor/tree/main/scenarios/t071) ·
+[on Claude Code](https://github.com/locusipse/impulsor/tree/main/scenarios/t071-claude)
 
 | Case | How Centurion invokes the agent |
 |---|---|
@@ -97,7 +90,7 @@ All four cases check the task order and exact fixture changes. They also
 check that Centurion identifies the vendor and mode and can associate the
 terminal evidence with the run. The interactive cases observe the submitted
 turn and its completion. The headless cases observe output and exit without
-sending interactive input. The historical K7 refusal remains a separate
+sending interactive input. The refusal of an unsupported surface remains a separate
 case: an unsupported execution surface refuses before dispatch and leaves
 the fixture untouched.
 
@@ -109,7 +102,6 @@ exercise Impulsor's transport and the one-turn prompt gate separately.
 The file oracle checks the exact notes and count checkpoints, rejects
 unexpected fixture entries, and requires regular files. Live acceptance
 requires the four vendor profiles and the file oracle together.
-ADR-0073
 
 The Herdr campaigns bootstrapped trust for the exact disposable fixture
 before launch and restored the previous setting at teardown. Apply that
@@ -150,7 +142,6 @@ and verifies one submitted and completed vendor turn per task. The authenticated
 three-task run passed the exact fixture oracle and produced three different
 vendor turns. The TUI and Explorer opened all three projected screens, and
 the workflow finished after detaching the TUI.
-The decision is recorded in ADR-0077.
 
 The [guest image recipe](../src/host/testdata/colours-guest/Dockerfile)
 pins the client versions. The first test harness pins the exact local image
@@ -160,7 +151,6 @@ rejects that image until its identity has been reviewed and pinned.
 
 ## Notes
 
-- **Fan-out maps to engine child runs**
-  (engine ADR-0015).
+- **Fan-out maps to engine child runs.**
 - **Step 5 needs an engine piece.** Activity progress is recorded but not
   pushed; see [engine.md](engine.md).

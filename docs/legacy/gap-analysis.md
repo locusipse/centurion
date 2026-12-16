@@ -2,7 +2,7 @@
 
 ## Status
 
-**Superseded 2026-12-05 by [direction.md](../direction.md). Historical; not authoritative.**
+**Superseded 2026-12-05; see the [legacy README](README.md). Historical; not authoritative.**
 
 Accepted design worklist. This document records gaps found during an adversarial
 review of the product, technical, data-model, and roadmap specifications. A gap

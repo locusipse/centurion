@@ -1,7 +1,7 @@
 # The Impulsor dependency
 
-ADR-0073 pins Impulsor as a
-first-party source submodule at `extern/impulsor`.
+Impulsor is pinned as a first-party, library-only source submodule at
+`extern/impulsor`.
 
 **Pinned:** `bb13e5f723132b8803b4045342c8d4763048bcbc`, the Impulsor commit
 that merged [the libghostty-vt version string](https://github.com/locusipse/impulsor/pull/84),
@@ -32,8 +32,7 @@ that component and puts the notices in `share/impulsor/licenses/`, beside the
 plugin's `share/centurion/`.
 
 `session_process::request` has an opt-in `stdout_sink_` for a caller that
-classifies its own stdout, which the agent runner
-(ADR-0085, proposed) uses: it receives the
+classifies its own stdout, which the agent runner uses: it receives the
 complete captured bytes once and `run` reports only the lifecycle. The Colours
 path leaves it empty, so its receipts still carry no output.
 

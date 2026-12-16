@@ -1,7 +1,6 @@
 # Write and run an eval
 
-An eval checks a loop against cases, in Lua, beside the code it checks
-(ADR-0125).
+An eval checks a loop against cases, in Lua, beside the code it checks.
 A run of `centurion eval` is a workflow of its own: one root run for each eval
 file and one child run for each case.
 
@@ -80,8 +79,8 @@ a well-formed tool call, files that exist) and facts present in the input,
 never wording. Replies only a fake can produce on demand (an empty reply, a
 vendor that runs a shell of its own) stay in the C++ tests. The recordings
 keep the replayed evals honest about the loop's shape, not about what a real
-model says. An observed live run, on the owner's
-go-ahead, replaces them: `centurion eval --live --update --max-usd N ./...`.
+model says. An observed live run, made deliberately because it calls the
+models and spends money, replaces them: `centurion eval --live --update --max-usd N ./...`.
 
 ## Run it
 

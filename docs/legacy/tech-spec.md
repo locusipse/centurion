@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-**Superseded 2026-12-05 by [direction.md](../direction.md). Historical; not authoritative.**
+**Superseded 2026-12-05; see the [legacy README](README.md). Historical; not authoritative.**
 
 Draft architecture for the durable Lua workflow and agent runtime. This
 specification defines the target boundaries and invariants so they can be
@@ -1400,7 +1400,7 @@ in their value, and the model-facing tool keys are emitted only when
 configured, operational, and authorized for the requesting principal on its
 ingress transport, so the default `workspace.tools.enabled = false` advertises
 no tool. Why presence differs by key is owned by
-[the daemon service README](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/src/lib/daemon_service/README.md).
+[the daemon service README](https://github.com/locusipse/centurion/blob/legacy/daemon-final/src/lib/daemon_service/README.md).
 The authorization axis withholds the model-facing tool keys from a caller with
 no authenticated principal and from the remote mutual-TLS surface; with one
 shared loopback bearer token it is enforced but cannot yet be observed to

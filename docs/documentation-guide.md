@@ -4,8 +4,8 @@ How to decide *where* a piece of documentation goes, *what voice* it uses, and
 *how to keep it from rotting*. This governs prose documentation — directory
 READMEs and `docs/` pages. It does **not** cover in-code comments or Doxygen
 (that policy lives in project-standards' [C++ guide](https://github.com/locusipse/project-standards/tree/main/cpp),
-which Centurion follows) or the ADR process
-(the maintainers keep the ADRs privately); it references both at the seam.
+which Centurion follows) or architecture decision records (ADRs), which the
+maintainers keep privately.
 
 This guide is itself normative and timeless — it describes rules, not an
 evolving implementation, so it carries no status matrix.
@@ -27,24 +27,26 @@ what each document is *for*:
 
 | Document | Voice | Changes when | Authority |
 |----------|-------|--------------|-----------|
-| **Spec** (`tech-spec`, `workflow-engine`, `transport`, …) | Target, timeless present tense | intent changes | Normative — what it *should* be |
-| **ADR** (`adr/NNNN-*`) | Point-in-time decision | never (immutable) | Normative — why, dated |
-| **Roadmap** (`roadmap`) | "what's real today" narrative | a material slice lands | Descriptive — current status |
-| **Gap analysis** (`gap-analysis`) | the explicit now→target delta | a gap opens/closes | The diff |
+| **Spec** (kept privately by the maintainers) | Target, timeless present tense | intent changes | Normative — what it *should* be |
+| **ADR** (kept privately by the maintainers) | Point-in-time decision | never (immutable) | Normative — why, dated |
+| **Construction plan** ([substrate-roadmap](substrate-roadmap.md)) | what each step builds and what is built | a step's status changes | Descriptive — current status |
+| **Guide** ([guides/](guides/)) | How to use what exists | the commands or contracts it shows change | Descriptive — how to |
 | **Directory README** | Orientation map | the directory's contract/layout changes | Descriptive — where things are |
 | **Code + tests** | — | every commit | Ground truth of as-built |
 
-"Is it built yet?" is answered by the roadmap, the gap register, and each spec's
-status matrix — never re-litigated in a spec's prose.
+"Is it built yet?" is answered by the README's status section, the construction
+plan, and each spec's status matrix — never re-litigated in a spec's prose.
 
 ## Which document do I write?
 
 - **About one directory's internal contract, layout, or orientation?** → a
   README in that directory.
-- **Spans directories, or describes intent / target / a cross-cutting
-  contract?** → a `docs/` spec.
-- **A significant, hard-to-reverse architecture decision?** → an ADR (the
-  maintainers keep the ADRs privately; cite one by its number).
+- **Spans directories, or describes how to use or build something?** → a
+  `docs/` page or a guide in `docs/guides/`.
+- **Describes intent, a target or a cross-cutting contract?** → the
+  maintainers' spec; propose it in an issue.
+- **A significant, hard-to-reverse architecture decision?** → an ADR, which
+  the maintainers write or ratify; say so in the issue or pull request.
 - **Recoverable by reading the code?** → an in-code comment, or nothing —
   not a document.
 
@@ -60,8 +62,8 @@ lands:
 ## Implementation status
 | Capability        | Status  | Reference |
 |-------------------|---------|-----------|
-| Command history   | Built   | M3        |
-| Lua host surface  | Partial | GAP-012   |
+| Command history   | Built   | step 2    |
+| Lua host surface  | Partial | #42       |
 | parallel_children | Planned | —         |
 
 ## Command history
@@ -70,8 +72,8 @@ worker returns the recorded result or schedules the command.
 ```
 
 - `Built` = implemented and exercised. `Partial` = a narrow slice exists; note
-  the delta in the referenced source/gap. `Planned` = specified, not yet built.
-- The `Reference` column points at the roadmap milestone, gap ID, ADR, or source
+  the delta in the referenced source or issue. `Planned` = specified, not yet built.
+- The `Reference` column points at the construction step, issue, or source
   file that is authoritative for that row.
 - **Narrow exception:** a subsection that is *wholly* future may tag its heading
   `## parallel_children [Planned]` rather than forcing it into the matrix.
@@ -80,7 +82,9 @@ worker returns the recorded result or schedules the command.
 
 ### Spec structure
 
-A `docs/` spec follows this shape (see `workflow-engine.md`, `transport.md`):
+A spec follows this shape (the retired product's
+[workflow-engine.md](legacy/workflow-engine.md) and
+[transport.md](legacy/transport.md) are examples):
 
 1. **Status and scope** — what this doc owns, and what it defers to siblings
    (with links). Be explicit about the boundary.
@@ -96,7 +100,7 @@ directory; it does not narrate how the code runs.
 
 **Include:** the directory's one-line purpose; what lives where (a short table);
 the layering / dependency direction; the load-bearing invariant(s); a reading
-order; links into the relevant `docs/` spec and ADRs.
+order; links into the relevant `docs/` page or guide.
 
 **Exclude:** line-by-line control flow, function-by-function description, and
 anything restated from a spec. Point at the code for mechanics and at `docs/` for
@@ -109,7 +113,7 @@ architecture — one source of truth per fact.
   directory. A build-constraint rationale that already lives in a `CMakeLists.txt`
   comment may not need a second home.
 - **Register it for discovery.** Every directory README and `docs/` spec is
-  linked from the CLAUDE.md routing table or from a parent doc. An unlinked
+  linked from the [AGENTS.md](../AGENTS.md) routing table or from a parent doc. An unlinked
   document is invisible and dies unread.
 - **Keep it short.** If it's growing a mechanics section, that content belongs in
   the code or a spec.
@@ -125,17 +129,17 @@ architecture — one source of truth per fact.
   (contracts, boundaries, invariants, intent) over docs that must change with
   every refactor (mechanics) — the latter belong in code.
 - **Update docs in the same change as the code they describe** when a contract,
-  boundary, status, or schema moves. Routing rules in CLAUDE.md name the specific
-  same-commit obligations (schema → data-model + migration; status → roadmap /
-  gaps).
+  boundary, status, or schema moves. The rules in [AGENTS.md](../AGENTS.md) name the
+  specific same-commit obligations (a schema change → the next migration pair;
+  a step's status → the construction plan).
 
 ## The reading-tier pattern
 
 For a subsystem, aim for three tiers a reader can descend:
 
 ```
-directory README   →   docs/ spec              →   tech-spec.md
-(where things are)     (how this subsystem works)   (whole-system architecture)
+directory README   →   docs/ page or guide      →   architecture
+(where things are)     (how this subsystem works)   (whole system; the maintainers')
 ```
 
 Each tier links down to the next; each answers a different question; none

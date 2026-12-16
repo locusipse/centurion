@@ -3,10 +3,7 @@
 This guide finds the cause of a failed or blocked agent call from what
 Centurion records. Each step below narrows the search, and you should not
 need to reproduce the call. Telemetry carries ids and names only. The
-targets, inputs and output are in the effect log and the evidence files
-(ADR-0105
-section 4,
-ADR-0120).
+targets, inputs and output are in the effect log and the evidence files.
 
 ## Before the run
 
@@ -91,8 +88,7 @@ jq -c 'select(.type == "assistant") | .message.content[] | select(.type == "tool
 A check that fails is a completed activity: the command ran, and its exit
 status says it failed. The logs name it with `check failed`, a warning
 with the run, attempt and position, the exit status or signal, and whether
-it timed out
-(ADR-0121):
+it timed out:
 
 ```logql
 {service_name=~"centurion.*"} | component="centurion.check" | detected_level="warn"
@@ -113,5 +109,5 @@ The check's name, command and output are only in the effect row.
 
 If you could not find the cause from these five steps, and needed a
 reproduction, a transcript or a guess, record it as a gap in Centurion's
-observability, in the pull request or ADR the run informs, and raise it as a
-change.
+observability, in the pull request or issue the run informs, and raise it
+as an issue on this repository.
