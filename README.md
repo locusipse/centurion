@@ -6,13 +6,12 @@ An agent-facing harness substrate: the building blocks a person or an agent
 uses to construct, run, watch and evaluate agent loops. Loops are Lua workflows
 on [centurion-engine](https://github.com/locusipse/centurion-engine); model
 calls and tools are activities, which may be Lua over native capabilities
-implemented here. The owning product is Centurion, in the products repository
-([centurion/prd.md](https://github.com/locusipse/products/blob/main/centurion/prd.md),
-private).
+implemented here. This repository is public and licensed under the MIT
+license.
 
 ## Status
 
-Status (2026-12-09), from [the spec's implementation status](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#implementation-status):
+Status (2026-12-15):
 
 - Works: the `centurion` command runs Lua bundles and scripts through the
   engine's command families with Centurion's activities registered, plus
@@ -48,7 +47,7 @@ The default arm64 macOS build also needs Zig 0.17.1 for Impulsor. See the
 and [Impulsor build options](docs/impulsor.md).
 
 ```sh
-git clone git@github.com:locusipse/centurion.git
+git clone https://github.com/locusipse/centurion.git
 cd centurion
 git submodule update --init extern/centurion-engine extern/impulsor
 make -C extern/impulsor git-setup
@@ -62,10 +61,9 @@ make test-all
 
 | Document | What it covers |
 |---|---|
-| [Spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md) | What Centurion does and what is built |
-| [Architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md) | How it is built |
+| [Agent guide](AGENTS.md) | How the repository is laid out and the rules a change follows |
 | [Construction plan](docs/substrate-roadmap.md) | What each next step builds |
-| [Decisions](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md) | Why choices were made |
+| [Documentation guide](docs/documentation-guide.md) | Where documentation goes, and how decisions (ADRs) are cited |
 | [Engine dependency](docs/engine.md) | The engine pin and how it builds |
 | [Impulsor](docs/impulsor.md) | The Impulsor session library pin, platform option and fixture test |
 | [Author a workflow from a spec](docs/guides/author-a-workflow.md) | The authoring skill and agent, and installing the plugin |
@@ -77,7 +75,11 @@ make test-all
 | [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1` and `@2`: Claude Code, Codex and commands |
 | [Link a pull-request check to Explorer](docs/guides/explorer-link.md) | The `explorer-link` composite action |
 | [Publish approved process output](docs/guides/publish-process-output.md) | `scripts/publish-attempt-output.py` |
-| [Documentation guide](docs/documentation-guide.md) | Where documentation goes and how it is written |
 | [Direction (pointer)](docs/direction.md) | Where each part of the former direction document went |
 | [Legacy](docs/legacy/) | The retired product's docs (history) |
 | [Changelog](CHANGELOG.md) | What changed in each release |
+| [Contributing](CONTRIBUTING.md) | How to build, test and send a change |
+
+## License
+
+MIT; see [LICENSE](LICENSE).

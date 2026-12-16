@@ -3,7 +3,7 @@
 The delivery chain turns a task into a branch of reviewed commits and a pull-request text, with a person at four gates.
 It is seven installed bundles, in the plugin's [`delivery/`](../../../delivery/README.md) directory: the conductor (the root run)
 and the stages spec, plan, build, review, decide and revise (the last answers a person's comments on the spec). The decisions and their reasons are in
-[ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md). The workflow
+ADR-0091. The workflow
 never pushes: its last gate presents the branch and the text, and a person pushes.
 
 ## Install it
@@ -95,12 +95,12 @@ centurion steer RUN "keep each step to one file"    # read before the next stage
 centurion serve                                      # continues a local run after each gate
 ```
 
-The commands go through `centuriond` by default (`--daemon auto`): the one that serves the database, or one they start on demand, which retires after five idle minutes. `gate approve|reject`, `steer`, `annotate send`, `spec ready` and `actor` are its operations `centurion.*`, which check your actor's grant and record it ([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)). `--local` (or `--daemon never`) runs the same handler in this process and is refused while a daemon holds the database, as a `--local` start is.
+The commands go through `centuriond` by default (`--daemon auto`): the one that serves the database, or one they start on demand, which retires after five idle minutes. `gate approve|reject`, `steer`, `annotate send`, `spec ready` and `actor` are its operations `centurion.*`, which check your actor's grant and record it (ADR-0102). `--local` (or `--daemon never`) runs the same handler in this process and is refused while a daemon holds the database, as a `--local` start is.
 
 ## Comment on the spec
 
 While the `spec` gate waits, a person can comment on the lines of the specification and have each comment answered
-([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md),
+(ADR-0092,
 proposed). The gate is opened with `wf.gate("spec", summary, {revise = true})`, which records the gate in Centurion's store
 with `revise` among the answers it takes (no line is added to the summary, and no code reads its text); the conductor has recorded the specification as version 1 (the git blob
 id of its bytes) through the `store.document` capability, which its manifest grants and which writes the version to Centurion's
@@ -116,7 +116,7 @@ centurion spec ready RUN                                      # or: the latest v
 ```
 
 `send` and `spec ready` are `centuriond`'s operations `centurion.spec.send` and `centurion.spec.ready`
-([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)), through `centuriond` by default, or with `--local` the same
+(ADR-0102), through `centuriond` by default, or with `--local` the same
 handler in this process: the caller's actor must hold `comment` or `ready`, and the store records who acted under which grant.
 A ready verdict on the current version is signalled to the conductor (`spec.ready`, ids only) and closes that version to
 comments at once (`send` is refused `version_ready`); the gate still waits for approve or reject. The conductor drains the

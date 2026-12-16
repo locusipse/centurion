@@ -6,7 +6,7 @@
 
 The library-consumption independent-consumer slice now reaches the public
 extension contract from outside this repository. `runtime_configuration::extensions_`
-([ADR-0052](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0052-host-composed-extension-runtime.md)) lets a host compose an
+(ADR-0052) lets a host compose an
 `extension::registry` it owns into the runtime's activity dispatch and its
 contract-resolving `lua-5.5-v3` surface, narrowing the activity worker's claim
 filter to exactly the contracts that host can resolve; with the field unset the
@@ -26,11 +26,11 @@ Centurion. Four consumer-surface gaps remain, all recorded in
 requires `centurion::store` *in a consumer's own host process* (task 6723) —
 though a consumer that ships no C++ at all no longer needs one, because the
 stock daemon installs bundles from a configured directory at startup
-([ADR-0055](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0055-configured-bundle-directory.md), task 6718); the owner-only Unix listener still
+(ADR-0055, task 6718); the owner-only Unix listener still
 cannot be started without the loopback TCP adapter; a bundle-admitted run still
 cannot be ANSWERED through any transport, because `AnswerInteraction` requires a
 selected console session (it can now be cancelled, paused and resumed by its
-admitting principal — [ADR-0057](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0057-bundle-admitted-run-control.md), task
+admitting principal — ADR-0057, task
 6576); and a run's terminal failure reason reaches
 no client surface at all, because the committed payload spells the code the
 store's way while the wire message expects the Protobuf enum name.
@@ -46,7 +46,7 @@ Durable reservation settlement and recovery remain tracked by ADR-0043.
 The library-consumption extension slice now persists an activity's frozen
 implementation contract as an immutable `activity_contracts` row referenced by a
 nullable `activities.contract_id`, under migration 0024 and
-[ADR-0044](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0044-persisted-activity-contract-references.md). A worker claims
+ADR-0044. A worker claims
 only pinned activities whose contract it resolves exactly, so a missing
 implementation blocks its own work without being claimed, dispatched, or failed
 while unrelated compatible runs proceed, and blocked contracts are inspectable
@@ -59,7 +59,7 @@ every earlier surface keeps emitting the legacy `pure`, contract-less command
 unchanged, and a replayed `durable_v3` command trusts the row already recorded
 for it rather than re-resolving against a possibly-changed live registry.
 That slice now also publishes fenced durable effect evidence under migration
-0025 and [ADR-0045](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0045-fenced-durable-extension-evidence.md). A handler
+0025 and ADR-0045. A handler
 commits an intent before it starts an effect, checkpoints typed process
 identity, and records terminal evidence; publication is idempotent on identity
 and content and refuses changed content. An obsolete generation cannot admit an
@@ -96,7 +96,7 @@ Evidence staging is swept by reference at startup, with the store answering the
 reference question and the service owning the deletion.
 
 Review of that slice found four rules ADR-0045 had left underspecified, and
-[ADR-0046](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0046-effect-evidence-admission-and-outcome-identity.md) now
+ADR-0046 now
 supersedes it while carrying its core forward. A terminal record's content *is*
 the activity result, bare, so a drained host and a host allowed to finish commit
 the same durable result instead of differing by an envelope. An unadmitted
@@ -112,7 +112,7 @@ unaccounted effect cannot hide behind the first's terminal evidence.
 
 The library-consumption client milestone now opens with generic non-console
 workflow admission under migrations 0026-0027 and
-[ADR-0047](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0047-host-installed-bundle-admission.md). A host process installs
+ADR-0047. A host process installs
 immutable `workflow_bundles` rows through `store::bundle_repository::install` —
 registration is deliberately not a wire operation, so a transport credential
 cannot install Lua into the execution authority — and `RunService.StartBundleRun`
@@ -171,7 +171,7 @@ is unchanged by this task and is called out as residual risk, not silently
 closed.
 
 The bundle lifecycle is now built, under migration 0028 and
-[ADR-0048](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0048-bundle-admission-lifecycle.md). `workflow_bundles` rows stay
+ADR-0048. `workflow_bundles` rows stay
 immutable, so everything decided after installation lives in a separate mutable
 `workflow_bundle_lifecycle` row per version: `installed`, `published`, or
 `retired`. `store::bundle_repository::publish`/`retire`/`uninstall` are the only
@@ -200,7 +200,7 @@ too, so a database migrated to 0027 reports the surface unsupported rather than
 advertising it and refusing every call.
 
 The on-demand shared host now has its startup half, under
-[ADR-0049](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0049-on-demand-shared-host-ownership.md) and `centurion::host`
+ADR-0049 and `centurion::host`
 (`src/lib/host/`). One startup owner per canonical protocol/state identity holds a
 kernel-owned `flock` for its whole process lifetime, so exclusivity is decided by
 a single syscall — there is no window in which two callers both believe they may
@@ -230,7 +230,7 @@ host gets started. "Another caller can recover" is therefore a property of
 publishing last: a failed launch releases ownership having published nothing. A
 live host whose profile or catalog a caller does not accept is reported and left
 running, never displaced. Idle retirement (task 6475) is now built
-([ADR-0050](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0050-host-retirement-and-admission-drain-serialization.md)) and
+(ADR-0050) and
 `host::lifecycle_state` is load-bearing rather than vocabulary. Admission is
 serialized against draining by a lease the durable write holds — not by a flag a
 caller reads — so a submission at the boundary is either durably committed or
@@ -247,7 +247,7 @@ parked interactions and passive watchers retain nothing, and evidence is read fr
 owns the session by value, which makes ADR-0049's retract-before-release ordering
 structural rather than conventional, and its report now records only the steps
 that ran and accumulates every failure. Bounded shutdown (task 6476) is now built
-too ([ADR-0051](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0051-bounded-shutdown-and-the-independent-force-deadline.md)).
+too (ADR-0051).
 The durable writes that take no admission lease are bounded by a *second* lease
 class rather than by reading the first one more strongly: `admission_gate::admit`
 is a decision and stays at the durable boundary, while `enter_write` is only a
@@ -290,9 +290,9 @@ outside `tests/`, the daemon supplied no `service::admission_probe`, and because
 an empty `std::function` probe permits everything by definition the shipped
 `centuriond` was uniformly ungated rather than subtly wrong: it never drained,
 never retired, and never armed a force deadline. The composition edge now exists
-([ADR-0053](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0053-daemon-composed-host-lifecycle.md), task 6740), and a
+(ADR-0053, task 6740), and a
 workflow can now take a hold of its own
-([ADR-0054](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0054-journaled-lua-liveness-holds.md), task 6739): `lua-5.5-v4`
+(ADR-0054, task 6739): `lua-5.5-v4`
 adds `workflow.hold`/`workflow.release` as **journaled decisions** rather than
 host functions, because the evaluator re-executes the whole script on every
 evaluation while `liveness_registry` counts rather than deduplicates, so a direct
@@ -356,9 +356,9 @@ Draft execution sequence for the product described in
 model before adding expensive model-driven behavior.
 
 The closing-contract milestone has accepted
-[ADR-0031](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+ADR-0031
 and
-[ADR-0032](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+ADR-0032
 and indexed both decisions. This satisfies the architecture prerequisite for
 later generalized-turn and complete-service-plane work. The additive common,
 generalized-turn inspection, and artifact-transfer wire schemas plus golden
@@ -516,7 +516,7 @@ capability, and a caller with no authenticated principal or on the remote
 mutual-TLS surface is withheld the model-facing tool keys. That third axis is
 enforced but not yet differentiating: one shared loopback bearer token means
 every authenticated caller resolves to the same principal (GAP-007).
-[ADR-0020](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0020-durable-read-only-workspace-tool-boundary.md) is
+ADR-0020 is
 accepted, its index/gap cross-links are recorded, and the additive
 `centurion.v1` workspace register/unregister/list/show/select schema plus
 generated C++ integration and compatibility fixtures have landed. The accepted
@@ -727,7 +727,7 @@ full-screen TUI is shipped with a reference-inspired flat Chat canvas and a
 second Runs tab. Chat presents the durable transcript, live activity context,
 turn state, and bordered composer without a permanent diagnostic sidebar; Runs
 separates active linked workflows from terminal history for the selected
-console. Ctrl-]/Ctrl-[ cycle those local projections, with Escape sharing the
+console. Ctrl-]/Ctrl- cycle those local projections, with Escape sharing the
 Ctrl-[ byte and Ctrl-Q retaining dedicated exit behavior. Tab/Shift-Tab traverse
 catalog completion forward/backward; all preserve daemon ownership. Compact terminals retain the same tab header,
 connection/session/run context, transcript, and composer. Its controls
@@ -770,7 +770,7 @@ ASan/UBSan, release, Doxygen, migration and Protobuf compatibility, Linux
 container/runtime, and isolated installed-distribution gates.
 
 Accepted
-[ADR-0017](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0017-sqlite-model-registry-and-discovery-readiness.md) now fixes
+ADR-0017 now fixes
 the next installed-chat architecture increment: Centurion-owned trusted model
 capabilities live in SQLite, ordinary CLIProxyAPI discovery is inventory
 evidence only, startup and authorized `/models refresh` share one serialized
@@ -839,7 +839,7 @@ verification has passed and closes GAP-009 and GAP-013; these results do not
 close the broader workflow model-routing or generalized tool-loop roadmap.
 
 Accepted
-[ADR-0018](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0018-durable-run-control-and-safe-quiescence.md) now freezes the
+ADR-0018 now freezes the
 next run-control architecture increment: request intent is distinct from proven
 `paused` status, pause/resume propagate by owned-tree lineage, cancellation
 atomically fences descendants and activities, ordered events remain the cursor
@@ -862,7 +862,7 @@ the source of truth. The remaining process-crash matrix is deferred to the next
 increment; no P0 gap is closed by this operator-surface increment alone.
 
 Accepted
-[ADR-0019](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0019-durable-workflow-interactions.md) now freezes the durable
+ADR-0019 now freezes the durable
 interaction increment: `lua-5.5-v2` emits one replay-checked normalized
 question/approval/choice, `waiting_user` retains no live Lua state, pending
 queries follow selected-console lineage and stable pagination, and one
@@ -1080,7 +1080,7 @@ request construction, capability routing, and the durable model activity come
 next.
 
 After the terminal CLI shipped, implementation of the containerized development
-stack accepted in [adr/0003](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0003-containerized-dev-stack-topology.md)
+stack accepted in ADR-0003
 completed its M1-M6 delivery sequence. A Linux container build of `centuriond`
 now joins CLIProxyAPI in `compose.yaml`, established the Linux toolchain CI will
 reuse (`docs/toolchain-parity.md`), and boots against a daemon-owned SQLite named volume (`centuriond-db`) that a
@@ -1113,7 +1113,7 @@ failures replay durably without rerunning the mutation; read/follow replay stays
 on scoped read connections. Client request IDs remain principal-scoped ledger
 keys rather than workflow domain IDs; `StartRun` generates independent UUIDv7
 run/event IDs, and invalid request UUID failures commit and replay from the
-ledger without a domain insertion. Accepted [ADR-0004](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0004-container-namespace-bind.md) resolves
+ledger without a domain insertion. Accepted ADR-0004 resolves
 the published-port-vs-loopback-bind contradiction ADR-0003/cycle A flagged: the
 daemon binds strictly `127.0.0.1` everywhere except inside a container that
 sets the `CENTURION_CONTAINER_BIND=1` opt-in (compose-only plumbing, no CLI
@@ -1129,7 +1129,7 @@ disconnect detection, and teardown are all handles/callbacks on that existing
 libuv loop; bounded admission rejects on saturation and the transport owns no
 accept or per-connection threads.
 
-Accepted [ADR-0006](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0006-container-runtime-identity.md) closes the Linux
+Accepted ADR-0006 closes the Linux
 credential-ownership failure in that topology: the supported Compose launcher
 maps the invoking Linux UID/GID, while macOS uses a fixed unprivileged Docker
 Desktop identity. A bounded entrypoint initializes the daemon-owned named
@@ -1161,9 +1161,9 @@ build-time `/src`
 tree; the same CI path also asserts that omitting libc++ produces a diagnosed
 dynamic-loader failure.
 
-Accepted [ADR-0007](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0007-installed-bundle-and-state-layout.md), as
+Accepted ADR-0007, as
 superseded for root and daemon mounts by
-[ADR-0008](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0008-unified-dot-directory-installation.md), now extends
+ADR-0008, now extends
 that checkout-bound development stack with a per-user release transaction.
 The installer builds and records the daemon's exact local image ID, installs
 the host-appropriate CLI and Linux runtime bundle, atomically selects immutable
@@ -1188,7 +1188,7 @@ addressing the operator's real installation or container-engine state.
 The unified dot-directory preserves or securely seeds the established daemon
 `config` and `token` files, while Compose binds only those two files into the
 daemon and structurally excludes the sibling provider-authentication tree.
-Accepted [ADR-0009](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0009-dedicated-cliproxyapi-host-ports.md) narrows the
+Accepted ADR-0009 narrows the
 shared Centurion CLIProxyAPI's long-lived host surface to API port `18317`.
 The installed and development stacks reserve no OAuth callback ports while the
 proxy is serving. Their guarded one-shot authentication lifecycle pauses the
@@ -1200,9 +1200,9 @@ now fails closed on an image override, rejects foreign predictable-name
 collisions, and removes only a captured one-shot ID whose Compose and random
 per-run ownership labels still match.
 
-Architecture decisions now live in [adr/](https://github.com/locusipse/products/tree/main/centurion/adrs); the Phase 0 ADRs that predate
-that directory are listed there as a retroactive backlog. Accepted
-[ADR-0010](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0010-command-owned-application-layers.md) resolves the
+Architecture decisions are now recorded as ADRs the maintainers keep
+privately; the Phase 0 ADRs that predate them were captured retroactively. Accepted
+ADR-0010 resolves the
 composition-root decision: the engine is daemon-private, command application
 layers remain under `src/cmd`, and `src/lib` contains command-neutral
 substrates. The engine facade now lives as a private daemon module, and the
@@ -1233,7 +1233,7 @@ command-neutral identity module supplies both commands and the store with one
 UUIDv7 generator and one builtin-definition identifier contract, so the CLI
 does not duplicate durable-store constants or identifier construction.
 
-Accepted [ADR-0016](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0016-ftxui-cli-terminal-renderer.md) resolves the
+Accepted ADR-0016 resolves the
 interactive console's terminal-library choice. FTXUI 7.0.0 is pinned and
 vendored as a release archive and linked only to the CLI-private application
 target. A pure CLI-private reducer now projects controller snapshots, linked-run

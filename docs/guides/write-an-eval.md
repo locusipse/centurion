@@ -1,7 +1,7 @@
 # Write and run an eval
 
 An eval checks a loop against cases, in Lua, beside the code it checks
-([ADR-0125](https://github.com/locusipse/products/blob/7b46fc3/centurion/adrs/0125-evals-in-lua-beside-the-code.md)).
+(ADR-0125).
 A run of `centurion eval` is a workflow of its own: one root run for each eval
 file and one child run for each case.
 

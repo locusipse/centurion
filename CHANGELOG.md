@@ -17,8 +17,11 @@ What changed in each tagged release of this repository, newest first.
   `--check`, `--model` and the packages of `eval` are repeated options and a
   variadic positional, so the hidden `eval --packages` option is gone. A leading
   zero in a number (`--revision 007`, `--round 03`, and the other integers) now
-  parses; the old parser refused it. The pin
-  of the engine moves to its P-195 branch ([docs/engine.md](docs/engine.md)).
+  parses; the old parser refused it. The engine
+  pin moves to `5f87a06` ([docs/engine.md](docs/engine.md)).
+- The repository is ready to be public (P-175): an MIT `LICENSE`, a
+  `CONTRIBUTING.md`, and guides, docs and the authoring plugin that cite the
+  maintainers' design documents by ADR number instead of linking them.
 - The evals themselves, and a second example that calls both vendors (P-165,
   ADR-0125). `lua/turn_eval.lua` evaluates the model call, `centurion.turn@1`,
   with three Claude Code and three Codex cases (a text reply, a choice from
@@ -150,7 +153,7 @@ What changed in each tagged release of this repository, newest first.
   limit of every delivery bundle's agent grant, before any stage runs. Before,
   it accepted up to 20 and the run failed at its first agent call (P-122).
 - The Anthropic API as a third vendor of `turn.call` (change P-110,
-  [ADR-0116](https://github.com/locusipse/products/blob/fe9177588535507839f6b10c17797d445f0d2a69/centurion/adrs/0116-the-anthropic-api-vendor.md)): `vendor = "anthropic"` calls the Messages API over the
+  ADR-0116): `vendor = "anthropic"` calls the Messages API over the
   system's libcurl (7.85.0 or later with HTTPS, now a build requirement),
   streamed on one driver thread, with the key from `ANTHROPIC_API_KEY`.
   Thinking blocks travel as `opaque` content blocks; usage is priced from a
@@ -198,7 +201,7 @@ Centurion rebuilt as a harness substrate on centurion-engine, from the tag
   else `$CENTURION_DATABASE`, else `[daemon] database`, else
   `<home>/data/centurion.db`, and its directory is created on first use; an
   on-demand `centuriond` retires after `[daemon] idle_exit`, else five minutes
-  ([ADR-0114](https://github.com/locusipse/products/blob/a43848b5ba564d245ee942a5741f184feefdb48c/centurion/adrs/0114-centurions-home-and-config-toml.md)).
+  (ADR-0114).
   A development build run with no flag, variable or home no longer writes
   `./centurion.db`; pass `--database`.
 - The plugin and the delivery chain in the install (change P-107):
@@ -210,14 +213,14 @@ Centurion rebuilt as a harness substrate on centurion-engine, from the tag
   `centurion-agent-call@2`, replacing the `sed` loop; the skill's references
   name files by their path inside the plugin, and the plugin's README says how
   to load it into Claude Code and Codex
-  ([ADR-0115](https://github.com/locusipse/products/blob/a43848b5ba564d245ee942a5741f184feefdb48c/centurion/adrs/0115-the-plugin-ships-with-the-install.md)).
+  (ADR-0115).
 - Model turns and tools (change P-96): `centurion.turn@1` over `turn.call`,
   one turn of Claude Code or Codex with no vendor tool, in content blocks
-  ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), names from [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md)); `centurion.read_file@1` over
+  (ADR-0110, names from ADR-0112); `centurion.read_file@1` over
   `workspace.read`; `wf.model` and `wf.tool_loop` in the workflow library
-  ([ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md)); the read-and-answer example. The strict-subset check refuses a `const` without a `type` beside it, which Codex's strict mode rejects, before a Codex turn or agent call launches.
+  (ADR-0111); the read-and-answer example. The strict-subset check refuses a `const` without a `type` beside it, which Codex's strict mode rejects, before a Codex turn or agent call launches.
 - The agent activity `centurion.agent@1` over the `agent.run` capability
-  ([ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md), #83).
+  (ADR-0085, #83).
 - `process.exec`, `clock` and the `centurion.check@1` activity (ADR-0060,
   ADR-0087, #85).
 - The workflow authoring skill and agent (#69); preflight of frozen workflow

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted for M1 of [ADR-0003](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0003-containerized-dev-stack-topology.md)
+Accepted for M1 of ADR-0003
 (containerized dev-stack topology). Covers the `toolchain` stage of
 [`docker/centuriond.Dockerfile`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/docker/centuriond.Dockerfile) and the
 `linux-container` CMake preset in
