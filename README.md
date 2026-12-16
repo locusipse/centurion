@@ -38,9 +38,8 @@ Status (2026-12-16):
   offline, and one authenticated Codex exec qualification has passed; the
   full four-profile Colours acceptance is open. `run watch` and Explorer read
   run history; general pushed activity progress is planned.
-- Not built: model calls as Lua activities with the content-block format,
-  write and exec tools in a sandbox, the Lua loop framework, and the PR triage
-  and build loops.
+- Not built: write and exec tools in a sandbox, the Lua loop framework, and the
+  PR triage and build loops.
 
 The previous product's code, the old `centuriond` with its console, TUI and
 gRPC contract, is at the tag `legacy/daemon-final`; its docs are in

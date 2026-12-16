@@ -35,7 +35,7 @@ and Centurion builds on them after its pin moves.
 |---|---|---|---|
 | a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. | centurion-engine | Done |
 | b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/main/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names, on `lua-5.5-v11`. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | Built |
-| c | Accept Centurion's decisions: the content-block format, the `process.exec` and `clock` capabilities, and evals in Lua (a first eval design was withdrawn and replaced by the one piece i builds) | here | Accepted |
+| c | Accept Centurion's decisions: the content-block format, the `process.exec` and `clock` capabilities, and evals in Lua (a first eval design was withdrawn and replaced by the one piece i builds) | here | Partly: the model call and its content-block format are accepted |
 | d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | Done |
 | e | The `process.exec` capability, the supervisor from pull request #21 re-landed: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` and `agent.run` | `src/` | Built |
 | f | The `clock` capability | `src/` | Built |
