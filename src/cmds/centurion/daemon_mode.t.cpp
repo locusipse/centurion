@@ -334,9 +334,12 @@ TEST_CASE("concurrent actor commands with no daemon start exactly one centuriond
 
   // Once the first centuriond runs, keep the race going for a second and a half. A centuriond that loses the start race
   // exits at once, but under load or a sanitizer "at once" can take a second, and the clients start more every half
-  // second, so how many run at one instant says nothing; the log, below, says which got past the start lock.
+  // second, so how many run at one instant says nothing; the log, below, says which got past the start lock. The wait for
+  // the first one is long, up to 30 s, because before any centuriond appears the client binaries must start, four of them,
+  // and under a full suite's load or a sanitizer the start of a binary that large (the debug `centurion` is over a
+  // gigabyte) can take several seconds.
   auto seen = std::set<::pid_t>{};
-  for (auto tries = 0; tries < 100 && seen.empty(); ++tries) {
+  for (auto tries = 0; tries < 600 && seen.empty(); ++tries) {
     std::this_thread::sleep_for(std::chrono::milliseconds{50});
     seen = here.daemons();
   }
