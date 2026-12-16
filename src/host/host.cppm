@@ -4,7 +4,7 @@
 ///
 /// Model calls and tools are activities registered on the engine's extension registry, native or Lua over native
 /// capabilities; agent loops are Lua workflows that call them (Centurion's architecture, in products). `make_extensions` builds
-/// the registry empty, and `add_agent_activity` adds the agent activity `centurion.agent@1` and `@2` (ADR-0085, ADR-0106), so the
+/// the registry empty, and `add_agent_activity` adds the agent activity `centurion.agent@1` and `@2`, so the
 /// Colours runtime, which builds its own registry from `make_extensions`, never serves it. The registry is passed to the runtime
 /// even when empty, because a registry turns on the engine's contract-resolving host surfaces.
 export module centurion.host;
@@ -30,8 +30,8 @@ export inline constexpr std::string_view worker_id = "centurion";
 export [[nodiscard]] auto make_extensions(engine::async::executor& on)
     -> std::expected<std::shared_ptr<engine::extension::registry>, engine::extension::error>;
 
-/// Registers and authorizes the agent activity in both its versions, `centurion.agent@1` (ADR-0085) and
-/// `centurion.agent@2` (ADR-0106): Lua activities over the one `agent.run` capability, which a runtime opened with
+/// Registers and authorizes the agent activity in both its versions, `centurion.agent@1` and
+/// `centurion.agent@2`: Lua activities over the one `agent.run` capability, which a runtime opened with
 /// `runtime_options` serves. Version 2's code adds `contract = 2` to its input. Each call passes `unclear = "fail"`, so
 /// an unclear once call fails with `effect_outcome_unknown` and never launches twice.
 /// @param registry The registry to add it to.
@@ -39,7 +39,7 @@ export [[nodiscard]] auto make_extensions(engine::async::executor& on)
 export [[nodiscard]] auto add_agent_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
-/// Registers and authorizes the workspace activity `centurion.workspace@1` (ADR-0089): a Lua activity over the read-only
+/// Registers and authorizes the workspace activity `centurion.workspace@1`: a Lua activity over the read-only
 /// `workspace.changes` capability, which a runtime opened with `runtime_options` serves. It reads the root run's existing
 /// worktree and creates none.
 /// @param registry The registry to add it to.
@@ -47,7 +47,7 @@ export [[nodiscard]] auto add_agent_activity(engine::extension::registry& regist
 export [[nodiscard]] auto add_workspace_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
-/// Registers and authorizes the store activity `centurion.store@1` (ADR-0093 section 5): a Lua activity over the `store.put`
+/// Registers and authorizes the store activity `centurion.store@1`: a Lua activity over the `store.put`
 /// capability, which a runtime opened with `runtime_options` serves. It writes one record to Centurion's own store under
 /// the call's root run and returns once the write is committed. It is idempotent: the same record again changes nothing.
 /// @param registry The registry to add it to.
@@ -55,7 +55,7 @@ export [[nodiscard]] auto add_workspace_activity(engine::extension::registry& re
 export [[nodiscard]] auto add_store_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
-/// Registers and authorizes the store-read activity `centurion.store-read@1` (ADR-0094 section 2): a Lua activity over the
+/// Registers and authorizes the store-read activity `centurion.store-read@1`: a Lua activity over the
 /// read-only `store.read` capability, which a runtime opened with `runtime_options` serves. It reads rows of Centurion's
 /// store that the CLI wrote (a gate's answers, a run's steering notes) for the calling run, and writes nothing. It is
 /// idempotent.
@@ -64,7 +64,7 @@ export [[nodiscard]] auto add_store_activity(engine::extension::registry& regist
 export [[nodiscard]] auto add_store_read_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
-/// Registers and authorizes the spec activity `centurion.store-document@1` (ADR-0092): a Lua activity over the `store.document`
+/// Registers and authorizes the spec activity `centurion.store-document@1`: a Lua activity over the `store.document`
 /// capability, which a runtime opened with `runtime_options` serves. Its `version` call reads one spec file of the root run's
 /// existing worktree and records it, with the answers it gives, as a version in Centurion's store; its `batch` call returns a
 /// comment batch the store holds for the calling run. It creates no worktree.
@@ -73,7 +73,7 @@ export [[nodiscard]] auto add_store_read_activity(engine::extension::registry& r
 export [[nodiscard]] auto add_store_document_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
-/// Registers and authorizes the read activity `centurion.read_file@1` (ADR-0111 section 2): a Lua activity over the
+/// Registers and authorizes the read activity `centurion.read_file@1`: a Lua activity over the
 /// `workspace.read` capability, which a runtime opened with `runtime_options` serves. It reads one regular file of the
 /// granted repository, never following a symbolic link, and writes nothing.
 /// @param registry The registry to add it to.
@@ -81,7 +81,7 @@ export [[nodiscard]] auto add_store_document_activity(engine::extension::registr
 export [[nodiscard]] auto add_read_file_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
-/// Registers and authorizes the turn activity `centurion.turn@1` (ADR-0110, ADR-0112): a Lua activity over the `turn.call`
+/// Registers and authorizes the turn activity `centurion.turn@1`: a Lua activity over the `turn.call`
 /// capability, which a runtime opened with `runtime_options` serves. It makes one model turn of headless Claude Code or
 /// Codex with no tool of the vendor's own, in an empty directory, and returns the reply in content blocks.
 /// @param registry The registry to add it to.
@@ -89,7 +89,7 @@ export [[nodiscard]] auto add_read_file_activity(engine::extension::registry& re
 export [[nodiscard]] auto add_turn_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
-/// The resolver of a root run's worktree, for `process.exec`'s root-run grant (ADR-0091 section 1): the directory
+/// The resolver of a root run's worktree, for `process.exec`'s root-run grant: the directory
 /// `agent.run` makes or reuses for that root run, from the same settings. It names a path and checks nothing; the
 /// capability checks the path on every call. Pass it to `centurion::process::install` for every runtime that evaluates
 /// runs, with the same @p agent given to `runtime_options`.
@@ -99,8 +99,8 @@ export [[nodiscard]] auto add_turn_activity(engine::extension::registry& registr
 export [[nodiscard]] auto worktree_resolver(agent_run::options agent)
     -> std::function<std::optional<std::filesystem::path>(std::string_view)>;
 
-/// Brings Centurion's store to this binary's version and records which engine database it belongs to (ADR-0094
-/// section 0). A host that serves a database calls it once when it starts, so a served database always has a current
+/// Brings Centurion's store to this binary's version and records which engine database it belongs to. A host
+/// that serves a database calls it once when it starts, so a served database always has a current
 /// store and a CLI writer, which may not migrate under a daemon, finds one. It does nothing when the store is
 /// disabled (`:memory:` with no `CENTURION_STORE`).
 /// @param database The engine database the process serves.
@@ -117,7 +117,7 @@ export [[nodiscard]] auto migrate_store(std::filesystem::path const& database, s
 ///        and the worktrees and evidence roots; an empty setting resolves from the environment.
 /// @param store Where `store.put` writes and `store.document` writes versions and reads batches. By default the file is `store::environment_location(database)`: `$CENTURION_STORE`,
 ///        else `<stem>-store.db` beside @p database, and none for `:memory:`. A given file replaces it.
-/// @param anthropic The `turn.call` vendor `anthropic`'s settings (ADR-0116): the API key read once at start, the base URL
+/// @param anthropic The `turn.call` vendor `anthropic`'s settings: the API key read once at start, the base URL
 ///        and a CA bundle; by default there is no key, so an `anthropic` turn is `backend_unavailable`.
 /// @return The database, registry, worker identity, the `agent.run`, `workspace.changes`, `store.document`, `store.put` and
 ///         `store.read` capabilities, and a grant policy that reserves `session.run` for the controlled workflow and checks the
@@ -128,7 +128,7 @@ export [[nodiscard]] auto runtime_options(std::filesystem::path const&          
                                           store_capability::options store = {}, anthropic_turn::settings anthropic = {})
     -> engine::runtime::runtime_options;
 
-/// The runtime options of a replay runtime (ADR-0124): `runtime_options` with `turn.call` answered from @p recordings by a
+/// The runtime options of a replay runtime: `runtime_options` with `turn.call` answered from @p recordings by a
 /// substitute labelled `replay`, and `agent.run` and `session.run` replaced by substitutes that fail `not_replayable`. Every
 /// other capability (`workspace.read`, `workspace.changes`, `store.put` and the store's others) is as `runtime_options` has
 /// it, and `process.exec` and `clock` are added by `centurion::process::install` as for any runtime. A grant of `session.run`,

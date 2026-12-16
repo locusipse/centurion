@@ -1,4 +1,4 @@
-// The `store.read` capability and `centurion.store-read@1` (ADR-0094 section 2): an installed bundle reads rows of Centurion's
+// The `store.read` capability and `centurion.store-read@1`: an installed bundle reads rows of Centurion's
 // store that the CLI wrote, scoped to its own root run and, for a gate answer or a steering note, to the run that asks. A
 // read changes nothing, a row outside the scope is missing, and a replayed or resumed run does not read again.
 #include <catch2/catch_test_macros.hpp>

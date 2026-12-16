@@ -1,5 +1,5 @@
 /// @file
-/// @brief Streaming HTTPS requests over the system's libcurl, on one driver thread (ADR-0116 section 6).
+/// @brief Streaming HTTPS requests over the system's libcurl, on one driver thread.
 ///
 /// The only code that includes curl's headers. Every transfer of the process runs on one driver thread that owns a curl
 /// multi handle; a coroutine awaits its transfer and holds no thread while it waits. The driver hands each chunk of a

@@ -1,4 +1,4 @@
--- A test bundle that plays the conductor for one stage (ADR-0091 section 5): it runs the stage bundle as a child run, with the
+-- A test bundle that plays the conductor for one stage: it runs the stage bundle as a child run, with the
 -- grants the stage needs and no more, and completes with the child's status and its result or error.
 -- Input: {"stage": "centurion-delivery-review@1", "input": {...}, "grants": ["agent.run", ...], "prepare": true}.
 -- With `prepare`, an agent call first makes the run's worktree and edits it (the fake claude's `edit-files`), so a stage

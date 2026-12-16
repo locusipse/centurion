@@ -1,7 +1,7 @@
 /// @file
-/// @brief The `store.put` capability (ADR-0093 section 5, ADR-0094 section 1): writes one record of a kind a workflow may
+/// @brief The `store.put` capability: writes one record of a kind a workflow may
 /// write to Centurion's own store, under the call's root run. The engine sees a name, a record kind, a key and an opaque
-/// value; the rows are Centurion's, in a file of its own (ADR-0084), and a reader reads that file, never the engine's
+/// value; the rows are Centurion's, in a file of its own, and a reader reads that file, never the engine's
 /// history. The record kinds, their writers and their readers are named here, for `store.read` too.
 export module centurion.host.store_capability;
 
@@ -18,22 +18,22 @@ export inline constexpr std::string_view implementation = "store.put/sqlite@1";
 /// The most bytes of one call's value, before parsing. A record kind may bound itself tighter.
 export inline constexpr std::size_t max_value_bytes = 262'144;
 
-/// The kinds of record the store keeps. Each later kind needs its own ADR and its own table. Who may write a kind is fixed
-/// (ADR-0094 section 1): a workflow through `store.put`, the CLI directly, or a capability alone.
+/// The kinds of record the store keeps. Each later kind needs its own ADR and its own table. Who may write a kind is fixed:
+/// a workflow through `store.put`, the CLI directly, or a capability alone.
 export enum class record_kind : std::uint8_t {
   plan,               ///< A delivery run's plan revision, keyed by its revision number. Written by a workflow.
   gate,               ///< A gate a workflow opens, keyed by the gate key. Written by a workflow.
   gate_settlement,    ///< The outcome of a gate, keyed by the gate key. Written by a workflow.
-  delivery_request,   ///< What a person asked a delivery run to do (ADR-0096 section 4), keyed `request`. Written by a workflow.
-  pull_request,       ///< The pull request text a delivery run presents (ADR-0096), keyed `pr`. Written by a workflow.
-  review,             ///< A delivery round's review and its findings (ADR-0096), keyed by the round. Written by a workflow.
-  decision,           ///< A delivery round's decision (ADR-0096), keyed by the round. Written by a workflow.
+  delivery_request,   ///< What a person asked a delivery run to do, keyed `request`. Written by a workflow.
+  pull_request,       ///< The pull request text a delivery run presents, keyed `pr`. Written by a workflow.
+  review,             ///< A delivery round's review and its findings, keyed by the round. Written by a workflow.
+  decision,           ///< A delivery round's decision, keyed by the round. Written by a workflow.
   gate_answer,        ///< An attempt to answer a gate. Written by the CLI; a workflow reads it with `store.read`.
   steering_note,      ///< A steering note for a run. Written by the CLI; a workflow reads it with `store.read`.
-  workspace_snapshot, ///< A snapshot of a run's worktree (ADR-0095). Written by the workspace capability alone.
-  eval_case,          ///< A case of an eval run (ADR-0125), keyed by its position. Written by a workflow.
-  eval_summary,       ///< The summary of an eval run (ADR-0125), keyed `summary`. Written by a workflow.
-  model_calls, ///< A root run's model calls summed (ADR-0126), keyed `total`. Written by the capabilities; a workflow reads it.
+  workspace_snapshot, ///< A snapshot of a run's worktree. Written by the workspace capability alone.
+  eval_case,          ///< A case of an eval run, keyed by its position. Written by a workflow.
+  eval_summary,       ///< The summary of an eval run, keyed `summary`. Written by a workflow.
+  model_calls,        ///< A root run's model calls summed, keyed `total`. Written by the capabilities; a workflow reads it.
 };
 
 /// The name a record kind has in a call and in a grant.
@@ -102,7 +102,7 @@ export struct probe {
   std::atomic<std::int64_t> fail_after_commit_{0}; ///< How many next writes fail after they commit, as an unclear call would.
 };
 
-/// How the capability learns a case's own run for an `eval_case` (ADR-0125 section 6): the host that serves the eval binds
+/// How the capability learns a case's own run for an `eval_case`: the host that serves the eval binds
 /// a lookup over the engine's child groups once its runtime is open, and the capability asks it when a case names the
 /// group and the item that ran it. The workflow cannot see a child's identifier, so the row never takes one from it.
 export class child_runs {
@@ -135,7 +135,7 @@ private:
 export struct options {
   /// The store's file. Empty disables the store: a call fails `store_unavailable`.
   std::optional<std::filesystem::path> file_;
-  /// The engine database this host serves, as `store::identity_of` names it (ADR-0094 section 0). `runtime_options` fills it
+  /// The engine database this host serves, as `store::identity_of` names it. `runtime_options` fills it
   /// from its `database`. A write to a store that belongs to another engine database fails `store_mismatch`; an empty
   /// identity fails `store_unavailable`.
   std::string identity_;

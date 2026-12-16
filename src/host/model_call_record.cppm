@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `model_calls` row of a finished turn or agent call (ADR-0126 section 1): what the `turn.call` and `agent.run`
+/// @brief The `model_calls` row of a finished turn or agent call: what the `turn.call` and `agent.run`
 /// capabilities write to Centurion's store when a call ends.
 ///
 /// A turn's row is read from the result the capability returns, so the row equals the recorded result: its outcome, the

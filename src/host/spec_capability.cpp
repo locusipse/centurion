@@ -71,7 +71,7 @@ class spec_annotations_capability final : public cap::capability {
   // transaction, commit, close. `store_unavailable` and `record_conflict` are results; an `answered` the store refuses (the batch
   // is not this conductor's, or the answers are not one for each comment) is an input outside the contract.
   //
-  // The writer names itself (ADR-0102 section 5): when the calling run's bundle maps to a workflow actor (the conductor's,
+  // The writer names itself: when the calling run's bundle maps to a workflow actor (the conductor's,
   // `centurion-delivery-conductor`, is created by migration 0009), the version is written with an action record that names
   // that actor under `revise_loop`, in state `recorded`; the loop's answers are part of the version, so the record names
   // their actor too. A bundle no actor maps from writes the version without one.
@@ -80,7 +80,7 @@ class spec_annotations_capability final : public cap::capability {
     if (_store.identity_.empty()) {
       return result_of(policy::error_json("store_unavailable"));
     }
-    // The host is the one writer that always migrates (ADR-0094 section 0). A store that belongs to another engine database
+    // The host is the one writer that always migrates. A store that belongs to another engine database
     // is never written: the call fails `store_mismatch` and the run ends.
     auto opened = store::open_writer(*_store.file_, _store.identity_);
     if (!opened) {
@@ -125,7 +125,7 @@ class spec_annotations_capability final : public cap::capability {
       }
     }
     if (answered) {
-      // ADR-0105 section 5: a spec batch answered, with ids and a count only; the answers' text stays in the store.
+      // A spec batch answered, logged with ids and a count only; the answers' text stays in the store.
       spec_log.in(engine::telemetry::run_trace(root_run_id, conductor_run_id))
           .info("spec batch answered", {{"run_id", conductor_run_id},
                                         {"root_run_id", root_run_id},

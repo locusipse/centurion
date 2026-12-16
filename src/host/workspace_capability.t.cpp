@@ -1,4 +1,4 @@
-// The `workspace.changes` capability (ADR-0095): a successful snapshot is recorded in Centurion's store under the root run,
+// The `workspace.changes` capability: a successful snapshot is recorded in Centurion's store under the root run,
 // the calling run and the call's key, and the first write wins. A reply that holds no snapshot (`no_worktree`,
 // `git_failed`, a branch probe) writes nothing, and a snapshot that cannot be recorded fails the call. The git reads
 // themselves are tested in workspace_changes.t.cpp.

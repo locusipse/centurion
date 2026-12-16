@@ -1,8 +1,8 @@
 /// @file
-/// @brief The `turn.call` capability behind `centurion.turn@1` (ADR-0110, names from ADR-0112): admits a call by the
+/// @brief The `turn.call` capability behind `centurion.turn@1`: admits a call by the
 /// provenance of its definitions, validates it against its grant, checks a Codex turn against the run's Codex token
 /// ceiling, runs one model turn through `agent_run::run_turn`, or for the `anthropic` vendor through
-/// `anthropic_turn::run` (ADR-0116), and returns the turn's result.
+/// `anthropic_turn::run`, and returns the turn's result.
 export module centurion.host.turn_capability;
 
 import std;

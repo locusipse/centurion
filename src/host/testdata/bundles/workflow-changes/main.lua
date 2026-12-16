@@ -1,4 +1,4 @@
--- The workflow library's workspace snapshot test bundle (ADR-0089 section 7): one main.lua, and the input's mode selects
+-- The workflow library's workspace snapshot test bundle: one main.lua, and the input's mode selects
 -- the case. Every agent call passes limits inside the bench grant. It runs against the fake claude, whose `edit-files`
 -- marker appends to NOTES.md, creates NEW.txt and creates an ignored build.log in the worktree.
 -- Input: {"mode": "..."}.
@@ -35,7 +35,7 @@ modes["twice"] = function()
 end
 
 -- The same capability key twice with an edit between: the second call returns the snapshot the first one recorded, because
--- the first write wins (ADR-0095 section 2). Raw activity calls, so both name the key themselves.
+-- the first write wins. Raw activity calls, so both name the key themselves.
 modes["repeat-key"] = function()
   wf.agent("ok-text", LIMITS)
   local first = json.decode(workflow.activity("snap-1", wf.WORKSPACE_ACTIVITY, json.encode({ label = "first", key = "same" })))

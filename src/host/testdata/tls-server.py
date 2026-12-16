@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A TLS server on 127.0.0.1 for the HTTPS module's tests (ADR-0116 section 6, check C2).
+"""A TLS server on 127.0.0.1 for the HTTPS module's tests.
 
 Usage: tls-server.py CERT KEY COUNT. It listens on a free port, prints the port on one line, answers COUNT POSTs with
 200 and a one-event stream, and exits; a handshake the client refuses is not counted. It exits after 30 seconds with

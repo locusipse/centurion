@@ -1,5 +1,5 @@
 /// @file
-/// @brief The model override of a live eval (ADR-0125 section 4): `--model VENDOR=MODEL` replaces that vendor's model in every
+/// @brief The model override of a live eval: `--model VENDOR=MODEL` replaces that vendor's model in every
 /// turn the eval makes.
 ///
 /// The override wraps the real `turn.call` in the eval's own runtime. It rewrites the `model` of a turn whose `vendor` has an

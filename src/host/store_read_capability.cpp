@@ -62,7 +62,7 @@ auto write_item(json::writer& out, found const& item) -> void {
         .value(answer->answered_at_ms_)
         .end_object();
   } else if (auto const* totals = std::get_if<store::model_call_totals>(&item.row_)) {
-    // A root run's calls summed: the real calls' count and cost, and the replayed calls apart (ADR-0126 section 2). The
+    // A root run's calls summed: the real calls' count and cost, and the replayed calls apart. The
     // digest is over the value, so a call that ended since gives a different one.
     auto value = json::writer{};
     value.begin_object()

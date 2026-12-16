@@ -1,5 +1,5 @@
-// The structural JSON Schema check the anthropic vendor applies to structured answers and tool inputs (ADR-0116
-// section 3): each keyword it checks, the pointer it reports, and keywords it leaves alone.
+// The structural JSON Schema check the anthropic vendor applies to structured answers and tool inputs: each
+// keyword it checks, the pointer it reports, and keywords it leaves alone.
 #include <catch2/catch_test_macros.hpp>
 
 import std;

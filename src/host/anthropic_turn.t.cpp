@@ -1,4 +1,4 @@
-// The anthropic vendor of `turn.call` (ADR-0116; proposal 0028, C2 to C6): the request body, the event stream, the
+// The anthropic vendor of `turn.call`: the request body, the event stream, the
 // assembled reply, the price table, and whole turns against a loopback fake of the Messages API that plays scripted
 // event streams and failures. No model is called and no network is used.
 #include <catch2/catch_test_macros.hpp>
@@ -499,7 +499,7 @@ TEST_CASE("anthropic: no key, an unpriced budgeted model and a remote http URL e
   CHECK(server.requests().empty());
 }
 
-TEST_CASE("anthropic: the live view keeps the text and the tool uses, never the thinking (ADR-0123)", "[anthropic]") {
+TEST_CASE("anthropic: the live view keeps the text and the tool uses, never the thinking", "[anthropic]") {
   auto       reply    = api::message{};
   auto const thinking = std::vector<std::string>{
       R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}})",

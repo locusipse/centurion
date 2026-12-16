@@ -1,6 +1,6 @@
-// Exercises the Codex runner, `agent.run/codex-exec@1` (ADR-0106 section 5), against the fake `codex` and a temporary
+// Exercises the Codex runner, `agent.run/codex-exec@1`, against the fake `codex` and a temporary
 // git repository: resolution and the version floor, the exact argv and the closed environment, the schema file and the
-// stream evidence, and every outcome. No model is called. Proposal 0017, C3 and C4; the companion check of C3 reads the
+// stream evidence, and every outcome. No model is called; the companion check reads the
 // installed `codex` (`features list`, `exec --help`) where there is one.
 #include <catch2/catch_test_macros.hpp>
 
@@ -204,7 +204,7 @@ TEST_CASE("codex --version must name codex-cli at or above the floor", "[host][a
 #ifdef CENTURION_IMPULSOR_SESSION
 
 TEST_CASE("a Codex call runs with a private home that holds only links to the owner's login", "[host][agent][codex]") {
-  // Proposal 0018 (P-88), C2: the live check C12 saw Codex load the owner's global AGENTS.md and skills from CODEX_HOME.
+  // A live run saw Codex load the owner's global AGENTS.md and skills from CODEX_HOME.
   auto const f    = fixture{};
   auto const host = f.root() / "owner-codex-home";
   REQUIRE(std::filesystem::create_directories(host / "skills" / "marker"));
@@ -325,7 +325,7 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
     CHECK_FALSE(entry.starts_with("CODEX_API_KEY"));
     CHECK_FALSE(entry.starts_with("CENTURION_"));
   }
-  // CODEX_HOME is the call's private home (ADR-0108 section 2), never the host's.
+  // CODEX_HOME is the call's private home, never the host's.
   REQUIRE(get("CODEX_HOME"));
   CHECK(get("CODEX_HOME") != "/somewhere/codex-home");
   CHECK(get("PATH") == "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
@@ -485,7 +485,7 @@ TEST_CASE("a missing codex or one below the floor never launches", "[host][agent
 
 #endif
 
-// The companion check of C3 (ADR-0106 section 5): where Codex is installed, its features list still has each feature the
+// The companion check: where Codex is installed, its features list still has each feature the
 // runner turns off, it turns on by default nothing outside that list and the features known to be harmless, and
 // `codex exec --help` still offers `-c` and `--disable`. It runs `codex` with no model call, and is skipped without one.
 TEST_CASE("the installed codex has the features and flags the runner relies on", "[host][agent][codex][codex-host]") {

@@ -47,20 +47,20 @@ export struct codex_turn {
 /// Reads one Codex JSONL turn: one `thread.started`, one `turn.started`, `item.*` events, then exactly one
 /// `turn.completed` (with usage) or `turn.failed`; a fatal `error` event may come before the end, and nonfatal `error`
 /// items may precede the turn. Unlike `classify` it keeps the last agent message and the commands, for the agent
-/// activity's Codex runner (ADR-0106 section 5), and it takes the caller's byte bound.
+/// activity's Codex runner, and it takes the caller's byte bound.
 /// @param bytes The entire captured stdout.
 /// @param bound Stdout over this many bytes is invalid.
 /// @return What the turn reported. Its outcome is `invalid` for a broken grammar.
 export [[nodiscard]] auto read_codex(std::string_view bytes, std::size_t bound) -> codex_turn;
 
-/// One Bash command a Claude `stream-json` stream reported (ADR-0107 section 6).
+/// One Bash command a Claude `stream-json` stream reported.
 export struct claude_command {
   std::string        command_;     ///< The `command` of the Bash tool call as Claude reported it, unbounded here.
   std::optional<int> exit_code_{}; ///< 0 for a result without error, N for an error result that begins `Exit code N`.
   std::string        status_;      ///< `ran` with an exit code, `denied` (in the result's denials) or `failed`.
 };
 
-/// The input fields a tool use's target is made from (ADR-0119, ADR-0120 section 2): no other field of its input is kept.
+/// The input fields a tool use's target is made from: no other field of its input is kept.
 export struct claude_tool_fields {
   std::optional<std::string> file_path_{};     ///< `file_path`, of Read, Write, Edit and MultiEdit.
   std::optional<std::string> notebook_path_{}; ///< `notebook_path`, of NotebookEdit.
@@ -77,7 +77,7 @@ export struct claude_tool_fields {
 /// @return The fields that are strings.
 export [[nodiscard]] auto tool_fields_of(engine::json::value input) -> claude_tool_fields;
 
-/// One tool use other than Bash that a Claude `stream-json` stream reported (ADR-0120 section 2).
+/// One tool use other than Bash that a Claude `stream-json` stream reported.
 export struct claude_tool {
   std::string        tool_;   ///< The tool's name.
   claude_tool_fields fields_; ///< The fields its target is made from.
@@ -92,7 +92,7 @@ export struct claude_stream {
   std::vector<claude_tool>    tools_{};      ///< Every other tool use, in order, then denied ones it never showed.
 };
 
-/// Reads one `claude -p --output-format stream-json --verbose` stream (ADR-0107 section 6): every line is one JSON
+/// Reads one `claude -p --output-format stream-json --verbose` stream: every line is one JSON
 /// object with unique top-level keys and a string `type`; the first is the `system` line of subtype `init`; then come
 /// `assistant` and `user` messages and any other non-result event; the last is the one `result` line. A stream with no
 /// `result` line, two, or one that is not last is broken. Each `tool_use` block named `Bash` in an assistant message is
@@ -106,14 +106,14 @@ export struct claude_stream {
 /// @return What the stream reported; `valid_` is false for a broken grammar.
 export [[nodiscard]] auto read_claude_stream(std::string_view bytes, std::size_t bound) -> claude_stream;
 
-/// The most bytes of text a running turn's progress keeps: its last 4 KiB (ADR-0123 section 4).
+/// The most bytes of text a running turn's progress keeps: its last 4 KiB.
 export inline constexpr std::size_t max_live_text_bytes = 4096;
 /// The most tool uses a running turn's progress lists.
 export inline constexpr std::size_t max_live_tools = 64;
 /// The most bytes of a structured reply a running turn's progress keeps whole; a longer one is kept as a partial tail.
 export inline constexpr std::size_t max_live_reply_bytes = 65'536;
 
-/// One tool use a running turn asked for, as its progress shows it (ADR-0123 section 4).
+/// One tool use a running turn asked for, as its progress shows it.
 export struct live_tool {
   std::string                tool_;    ///< The tool's name; `Bash` for a Claude command, `command` for a Codex one.
   claude_tool_fields         fields_;  ///< The fields its target is made from.
@@ -126,7 +126,7 @@ export struct live_tool {
 };
 
 /// What a running turn shows: the last of its text, the tool uses it asked for and its usage so far. Thinking text is
-/// never kept (ADR-0123 section 4).
+/// never kept.
 export struct live_progress {
   std::string            text_;                   ///< The last `max_live_text_bytes` of the text, cut at a UTF-8 boundary.
   std::vector<live_tool> tools_;                  ///< The tool uses, in order, at most `max_live_tools`.

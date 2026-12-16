@@ -1,6 +1,6 @@
 // Centurion's composition runs a Lua workflow through an activity registered on its registry: the registry
 // `make_extensions` builds accepts an activity, the runtime opened with `runtime_options` serves it, and a bundle
-// that calls it completes with its result (ADR-0058's exit criterion).
+// that calls it completes with its result.
 #include <catch2/catch_test_macros.hpp>
 
 import std;
@@ -136,7 +136,7 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   // The read-only workspace capability is served beside it, and a read repeats safely.
   CHECK(options.capabilities_[1]->descriptor().name_ == "workspace.changes");
   CHECK(options.capabilities_[1]->descriptor().default_ == engine::capability::call_default::run_again);
-  // So is the read-only spec capability (ADR-0092).
+  // So is the read-only spec capability.
   CHECK(options.capabilities_[2]->descriptor().name_ == "store.document");
   CHECK(options.capabilities_[2]->descriptor().default_ == engine::capability::call_default::run_again);
   // The store capability writes to Centurion's own store; the same record again changes nothing, so it repeats safely.
@@ -145,10 +145,10 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   // The store reader reads what the CLI recorded and changes nothing, so it repeats safely too.
   CHECK(options.capabilities_[4]->descriptor().name_ == "store.read");
   CHECK(options.capabilities_[4]->descriptor().default_ == engine::capability::call_default::run_again);
-  // The file read of `centurion.read_file@1` (ADR-0111) writes nothing, so it repeats safely.
+  // The file read of `centurion.read_file@1` writes nothing, so it repeats safely.
   CHECK(options.capabilities_[5]->descriptor().name_ == "workspace.read");
   CHECK(options.capabilities_[5]->descriptor().default_ == engine::capability::call_default::run_again);
-  // A model turn (ADR-0110) runs at most once, as an agent call does.
+  // A model turn runs at most once, as an agent call does.
   CHECK(options.capabilities_.back()->descriptor().name_ == "turn.call");
   CHECK(options.capabilities_.back()->descriptor().default_ == engine::capability::call_default::once);
   auto host = engine::runtime::runtime::open(options);

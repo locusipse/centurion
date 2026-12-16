@@ -25,7 +25,6 @@ namespace {
 namespace json = centurion::engine::json;
 using namespace std::chrono_literals;
 
-// ADR-0089 section 7.
 constexpr auto input_schema = std::string_view{
     R"({"type":"object","required":["label"],"additionalProperties":false,"properties":{"label":{"type":"string","maxLength":128},"key":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9._-]+$"},"branch":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._/-]*$"}},"oneOf":[{"required":["key"]},{"required":["branch"]}]})"};
 constexpr auto result_schema = std::string_view{
@@ -679,7 +678,7 @@ auto snapshot(request const& where) -> std::string {
     auto const names   = listing("--name-status");
     auto const numbers = listing("--numstat");
     auto const others  = tool.run({"ls-files", "--others", "--exclude-standard", "-z"}, tool.plain_);
-    // The paths where the worktree differs from HEAD: work no commit holds yet (ADR-0118 section 4).
+    // The paths where the worktree differs from HEAD: work no commit holds yet.
     auto const pending =
         tool.run({"diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", value.head_, "--"},
                  tool.private_);

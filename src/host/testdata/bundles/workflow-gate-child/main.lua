@@ -1,6 +1,6 @@
--- The child run of the workflow-gate test bundle's `child` mode (ADR-0089 section 1): a gate inside a child run. The
+-- The child run of the workflow-gate test bundle's `child` mode: a gate inside a child run. The
 -- input is {"name": "<gate name>"} and optionally {"drain": true}. It completes with the gate's decision, so the parent can read
--- it, and with the texts of the steering notes it drained after the gate when it was asked to (ADR-0094 section 6).
+-- it, and with the texts of the steering notes it drained after the gate when it was asked to.
 
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())

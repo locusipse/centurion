@@ -1,4 +1,4 @@
-// The model turn of `centurion.turn@1` (ADR-0110, names from ADR-0112; proposal 0023, C1 and C2): the grant, the content
+// The model turn of `centurion.turn@1`: the grant, the content
 // blocks and their pairing, the transcript byte for byte, the forced reply schema, the result, and one turn of each
 // vendor against the fake `claude` and `codex`. No model is called.
 #include <catch2/catch_test_macros.hpp>
@@ -284,7 +284,7 @@ TEST_CASE("the reply schema offers an answer or the listed tools, in the strict 
   CHECK(at(schema, "/required") == R"(["answer","tool_calls"])");
   CHECK(at(schema, "/properties/answer/anyOf/0/type") == "string");
   CHECK(at(schema, "/properties/tool_calls/anyOf/0/items/anyOf/0/properties/name/const") == "read_file");
-  // OpenAI's strict mode wants a type beside every const (seen live, proposal 0023 check C7).
+  // OpenAI's strict mode wants a type beside every const.
   CHECK(at(schema, "/properties/tool_calls/anyOf/0/items/anyOf/0/properties/name/type") == "string");
   // A Codex turn whose response schema leaves the strict subset is refused; a Claude turn takes it.
   auto const loose = R"(,"response_schema":{"type":"object","properties":{"x":{"type":"string"}}})";
@@ -314,7 +314,7 @@ TEST_CASE("a Claude turn runs with no tool in an empty directory and returns con
     auto const calls = f.calls();
     REQUIRE(calls.size() == 1);
     CHECK(value_after(calls.front(), "--tools") == "");
-    // Claude's event stream, as every version 2 Claude call reads it (ADR-0120, ADR-0123 section 3).
+    // Claude's event stream, as every version 2 Claude call reads it.
     CHECK(value_after(calls.front(), "--output-format") == "stream-json");
     CHECK(has(calls.front(), "arg=--verbose"));
     CHECK_FALSE(value_after(calls.front(), "--json-schema").has_value());
@@ -412,7 +412,7 @@ TEST_CASE("a turn from a definition that was not installed is refused", "[turn]"
   CHECK(f.calls().empty());
 }
 
-TEST_CASE("a turn's grant may name anthropic, alone or with the CLI vendors (ADR-0116)", "[turn][anthropic]") {
+TEST_CASE("a turn's grant may name anthropic, alone or with the CLI vendors", "[turn][anthropic]") {
   auto const alone = turn::validate_limits(
       R"({"vendors":["anthropic"],"models":{"anthropic":["claude-opus-5-5"]},"efforts":{"anthropic":["low","high"]},"max_deadline_ms":600000})");
   REQUIRE(alone);
@@ -496,7 +496,7 @@ TEST_CASE("an opaque block reaches no CLI vendor's transcript", "[turn][anthropi
   CHECK_FALSE(transcript->contains("secret"));
 }
 
-TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage (ADR-0123)", "[turn]") {
+TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage", "[turn]") {
   auto const f = fixture{};
   for (auto const* vendor : {"claude", "codex"}) {
     CAPTURE(vendor);
@@ -531,7 +531,7 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
   }
 }
 
-TEST_CASE("a Claude turn asks for partial messages, and its StructuredOutput reply arrives before it ends (ADR-0123)", "[turn]") {
+TEST_CASE("a Claude turn asks for partial messages, and its StructuredOutput reply arrives before it ends", "[turn]") {
   auto const f     = fixture{};
   using clock      = std::chrono::steady_clock;
   auto       seen  = std::vector<std::pair<clock::time_point, centurion::host::session_stdout::live_progress>>{};

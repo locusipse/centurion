@@ -1,5 +1,5 @@
-// The Codex part of the agent activity's version 2 contract (ADR-0106 sections 3 and 5): the exact `codex exec` argv, the
-// sandbox each call gets, and how a Codex JSONL stream maps to a result. Pure: no process. Proposal 0017, C3 and C4.
+// The Codex part of the agent activity's version 2 contract: the exact `codex exec` argv, the
+// sandbox each call gets, and how a Codex JSONL stream maps to a result. Pure: no process.
 #include <catch2/catch_test_macros.hpp>
 
 import std;
@@ -12,7 +12,7 @@ namespace contract = centurion::host::agent_contract;
 namespace stdout_  = centurion::host::session_stdout;
 using contract::outcome;
 
-// The read-only note of ADR-0109 section 4, pinned word for word.
+// The read-only note, pinned word for word.
 constexpr auto read_only_note =
     "Commands run in a read-only sandbox with no network. A command that writes, such as a build or a test run, fails "
     "because of the sandbox; such a failure is not a defect in the code under review.";
@@ -51,7 +51,7 @@ auto stream(std::initializer_list<std::string_view> lines) -> std::string {
 
 } // namespace
 
-TEST_CASE("A Codex call's argv follows ADR-0106 section 5 in order", "[host][agent_contract][codex]") {
+TEST_CASE("A Codex call's argv has its fixed order", "[host][agent_contract][codex]") {
   auto const call     = codex_call(R"(,"system":"Be \"brief\".\nNo shell.")");
   auto const args     = contract::codex_argv("/opt/bin/codex", call, "/state/worktrees/w1", "/state/evidence/r/a.schema.json");
   auto       expected = std::vector<std::string>{"/opt/bin/codex",
@@ -123,8 +123,7 @@ TEST_CASE("A Codex call runs read-only unless it can write or asked for commands
   CHECK(contract::codex_sandbox(codex_call(R"(,"commands":true)")) == "workspace-write");
 }
 
-TEST_CASE("Only a Codex call in the read-only sandbox carries the read-only note (ADR-0109 section 4)",
-          "[host][agent_contract][codex]") {
+TEST_CASE("Only a Codex call in the read-only sandbox carries the read-only note", "[host][agent_contract][codex]") {
   auto const instructions = [](contract::input const& call) {
     auto const args = contract::codex_argv("/opt/bin/codex", call, "/w", {});
     auto const found =
@@ -146,7 +145,7 @@ TEST_CASE("Text reaches a Codex configuration key as a TOML basic string", "[hos
   CHECK(contract::toml_string("é") == "\"é\"");
 }
 
-TEST_CASE("A Codex stream maps to its outcome in the order of ADR-0106 section 3", "[host][agent_contract][codex]") {
+TEST_CASE("A Codex stream maps to its outcome in a fixed order", "[host][agent_contract][codex]") {
   SECTION("completed with an answer, usage and the thread as session") {
     auto const result = contract::parse_codex(stream({thread, started, message("the answer"), done}), false, 0);
     CHECK(result.outcome_ == outcome::completed);

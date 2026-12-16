@@ -7,7 +7,7 @@ if(CENTURION_IMPULSOR_SESSION)
   set(_centurion_host_session_deps impulsor::session_library)
 endif()
 
-# The workflow library (ADR-0088, lua/workflow.lua) and the delivery chain's module (ADR-0091 section 4, lua/delivery.lua) are
+# The workflow library (lua/workflow.lua) and the delivery chain's module (lua/delivery.lua) are
 # embedded in generated sources; the host registers them as `centurion.workflow` and `centurion.delivery` on every runtime it
 # opens. They are written as arrays of bytes, not as string literals: a literal over 65536 characters is not portable C++ and
 # fails under -Woverlength-strings, and these modules grow. The array ends in a zero byte, so the size is `sizeof - 1`.
@@ -24,7 +24,7 @@ set(_centurion_workflow_cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp")
 centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/workflow.lua" centurion_host_workflow_lua "${_centurion_workflow_cpp}")
 set(_centurion_delivery_cpp "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp")
 centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/delivery.lua" centurion_host_delivery_lua "${_centurion_delivery_cpp}")
-# The eval workflow (ADR-0125, lua/eval.lua) is `centurion.eval`: `centurion eval` installs a bundle that requires it.
+# The eval workflow (lua/eval.lua) is `centurion.eval`: `centurion eval` installs a bundle that requires it.
 set(_centurion_eval_cpp "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp")
 centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/eval.lua" centurion_host_eval_lua "${_centurion_eval_cpp}")
 
@@ -33,7 +33,7 @@ centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/eval.lua" centurion_host_eval_lua
 set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_delivery_cpp}" "${_centurion_eval_cpp}" PROPERTIES COMPILE_OPTIONS "-Wno-overlength-strings")
 
 # Centurion's composition of the engine: the extension registry that serves its activities, and the runtime
-# options a Centurion process opens the engine with (ADR-0058).
+# options a Centurion process opens the engine with.
 centurion_add_module(host
   LAYER domain
   DOMAIN host

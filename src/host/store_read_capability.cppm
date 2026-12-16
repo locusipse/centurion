@@ -1,12 +1,12 @@
 /// @file
-/// @brief The `store.read` capability (ADR-0094 section 2): reads rows of Centurion's own store that the CLI wrote, for a
+/// @brief The `store.read` capability: reads rows of Centurion's own store that the CLI wrote, for a
 /// workflow that needs them, such as a gate's answer or a steering note. The engine sees a name, a record kind and a list
-/// of keys; the rows are Centurion's, in a file of its own (ADR-0084). A read never migrates or changes the store.
+/// of keys; the rows are Centurion's, in a file of its own. A read never migrates or changes the store.
 ///
 /// A call is scoped to the calling run's root. A gate answer is also limited to the gates the caller itself opened, and a
 /// steering note to the notes whose target is the caller. A row outside the scope is reported as missing, never as
-/// forbidden, so a run cannot probe other runs. `model_calls` has one key, `total`: the tree's calls summed (ADR-0125
-/// section 3, the eval workflow's spend).
+/// forbidden, so a run cannot probe other runs. `model_calls` has one key, `total`: the tree's calls summed (the eval
+/// workflow's spend).
 export module centurion.host.store_read_capability;
 
 import std;

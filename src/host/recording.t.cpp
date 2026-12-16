@@ -1,4 +1,4 @@
-// Recordings of model turns (ADR-0124): the key a turn is matched by, the recordings file, and the export of an effect log's
+// Recordings of model turns: the key a turn is matched by, the recordings file, and the export of an effect log's
 // turns. No model is called.
 #include <catch2/catch_test_macros.hpp>
 

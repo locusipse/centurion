@@ -1,4 +1,4 @@
--- The workflow library's gate and steering test bundle (ADR-0089, ADR-0094): one main.lua, and the input's mode selects the case.
+-- The workflow library's gate and steering test bundle: one main.lua, and the input's mode selects the case.
 -- Every agent call passes limits inside the bench grant (max_budget_usd 0.5, max_deadline_ms 120000).
 -- Input: {"mode": "..."}. It runs against the fake claude, whose marker in a prompt selects the answer.
 
@@ -64,7 +64,7 @@ modes["child"] = function()
 end
 
 -- A child that holds a gate and then drains its own steering notes, and the root's own drain after it: a note id sent to the child
--- that is another run's note is skipped there (ADR-0094 section 6).
+-- that is another run's note is skipped there.
 modes["steer-child"] = function()
   workflow.children("phase-0.gate-group", {
     workflow = "workflow-gate-child@1",
