@@ -4,11 +4,13 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
-- The repository is ready to be public (P-175): an MIT `LICENSE`, a
-  `CONTRIBUTING.md`, and guides, docs and the authoring plugin that cite the
-  maintainers' design documents by ADR number instead of linking them.
-- The evals themselves, and a second example that calls both vendors (P-165,
-  ADR-0125). `lua/turn_eval.lua` evaluates the model call, `centurion.turn@1`,
+- The repository is ready to be public: an MIT `LICENSE`, a
+  `CONTRIBUTING.md`, and guides, docs and the authoring plugin that state the
+  decisions they rely on instead of citing the maintainers' private design
+  documents. `docs/direction.md`, a pointer into those documents, is removed,
+  and the retired product's docs say where the decision records they cite
+  are kept.
+- The evals themselves, and a second example that calls both vendors. `lua/turn_eval.lua` evaluates the model call, `centurion.turn@1`,
   with three Claude Code and three Codex cases (a text reply, a choice from
   an enum, a tool request) written so a real model can pass them; the
   read-and-answer example has `main_eval.lua` with two questions whose answers
@@ -25,8 +27,7 @@ What changed in each tagged release of this repository, newest first.
   case) and a diff turn from its `diff --git` lines; they stay until the
   examples' live findings are settled, when `centurion eval --live --update
   --max-usd N` rewrites them.
-- `centurion eval` runs evals written in Lua beside the code (P-165,
-  ADR-0125). An eval is a `<name>_eval.lua` file next to the bundle it tests (or
+- `centurion eval` runs evals written in Lua beside the code. An eval is a `<name>_eval.lua` file next to the bundle it tests (or
   one that names `target = {activity = ...}`): it returns
   `cases` (or `cases_from`, one JSON object per file under
   `testdata/<name>_eval/`), `scorers` (functions of the case and the output that
@@ -53,7 +54,7 @@ What changed in each tagged release of this repository, newest first.
   the counter `centurion.eval.cases`. The store's `store.put` gains the kinds
   `eval_case` and `eval_summary` and `store.read` gains `model_calls`, so their
   schema digests changed.
-- Model turns can be replayed from recordings (P-165, ADR-0124). A replay
+- Model turns can be replayed from recordings. A replay
   runtime, built by `host::replay_runtime_options` over a database of its own
   and never registered in `centuriond`, answers `turn.call` from a recordings
   file by a substitute with the implementation label `replay`. The workflow
@@ -70,7 +71,7 @@ What changed in each tagged release of this repository, newest first.
   root's owner only; a turn recorded without its payloads (`capture: metadata`,
   a pruned call, a call past the effect log's ceiling) is refused by name.
   Telemetry is unchanged.
-- A run's model calls are metered in Centurion's store (P-165, ADR-0126).
+- A run's model calls are metered in Centurion's store.
   Every finished model turn and agent call, of `claude`, `codex` or
   `anthropic`, writes one `model_calls` row: its root run, calling run,
   activity and attempt, kind, vendor, model, outcome, input, output,
@@ -82,7 +83,7 @@ What changed in each tagged release of this repository, newest first.
   latency, as `centurion.run_metrics.v1`. It reads the store without
   migrating it, goes only to the root's owner, and says so when a run has no
   rows, as a run made before the table has none. Telemetry is unchanged.
-- A model turn is watched while it runs (P-146, ADR-0123). Every model
+- A model turn is watched while it runs. Every model
   turn, of `claude`, `codex` or `anthropic`, keeps a progress row while it
   runs: its vendor, the last 4 KiB of the text it has written (never its
   thinking), up to 64 tool uses with their targets and status, and its usage
@@ -92,19 +93,19 @@ What changed in each tagged release of this repository, newest first.
   `text`, `tools`, `tools_truncated`, `input_tokens`, `cache_read_tokens` and
   `cache_write_tokens`. The row goes only to the root run's owner, and none
   of it reaches telemetry.
-- A Claude model turn works again. Since P-126 a version 2 Claude call asks
+- A Claude model turn works again. Since agent calls began keeping their stream, a version 2 Claude call asks
   for `stream-json`, and a turn still read its stdout as one JSON object, so
   every real Claude turn failed `invalid_stdout`. A turn now reads the
   stream, and the fake streams as Claude does.
-- A failed check is in the logs and the trace (P-136, ADR-0121). The
+- A failed check is in the logs and the trace. The
   engine pin moves to `c321887`, whose capability context carries the
-  calling activity's type (engine ADR-0122). Every `centurion.capability`
+  calling activity's type. Every `centurion.capability`
   span names its `activity_type`, and every `process.exec` span carries
   `exit_status` or `signal` and `timed_out`. A `centurion.check@1` command
   that fails logs `check failed` (warn) with its run, attempt and position,
   and the counter `centurion.check.failures` counts it by reason. The
   check's name, command and output stay in the effect row.
-- An agent call is diagnosable from its logs and trace (P-126, ADR-0120).
+- An agent call is diagnosable from its logs and trace.
   Every version 2 Claude call keeps its event stream, with commands or
   without. Its result lists `tools`: each tool use other than Bash with its
   target and `ran`, `failed` or `denied`. Telemetry adds an `agent tool
@@ -115,30 +116,29 @@ What changed in each tagged release of this repository, newest first.
 - The delivery chain's step review is told each of the step's checks, its
   command and its exit status, and after a fix pass what that pass addressed.
   Before, it was not told the checks had passed, and in the first run on a
-  real repository it blocked a passing fix (change P-122, ADR-0118).
+  real repository it blocked a passing fix.
 - A refused tool use names its target. A version 2 agent result's
   `permission_denials` entries gain `target`: a file tool's path, or `Grep`'s
   and `Glob`'s pattern and path, cut at 512 bytes. A file's content and any
-  other input are never kept, and telemetry is unchanged (P-125, ADR-0119).
+  other input are never kept, and telemetry is unchanged.
 - A delivery build edit blocked by a refused tool use gets a fix pass told
   each refused tool, its target and why, instead of failing the step and
   costing the run a round. Every edit is told that its file tools work only
-  inside its working directory (P-125, ADR-0119).
+  inside its working directory.
 - A delivery fix pass is fed the first 1 KiB and the last 3 KiB of a failing
   check's output, with a line saying how much was left out. Before, it was
   fed the first 1,500 bytes, so a test runner's failure printed after its
-  build was lost (P-122, ADR-0118).
+  build was lost.
 - When a step fails, the `escalate` and `pr` gates list "Committed on the
   branch since its base" and "In the worktree, not committed" apart, the pull
   request text has an "In the worktree, not committed" section, and the
   conductor's result gains `uncommitted`; `files` now names only what the
   branch's commits hold. A `wf.changes` snapshot marks such a file
-  `uncommitted` (P-122, ADR-0118).
+  `uncommitted`.
 - The delivery conductor refuses a `max_call_usd` above 0.5, the per-call
   limit of every delivery bundle's agent grant, before any stage runs. Before,
-  it accepted up to 20 and the run failed at its first agent call (P-122).
-- The Anthropic API as a third vendor of `turn.call` (change P-110,
-  ADR-0116): `vendor = "anthropic"` calls the Messages API over the
+  it accepted up to 20 and the run failed at its first agent call.
+- The Anthropic API as a third vendor of `turn.call`: `vendor = "anthropic"` calls the Messages API over the
   system's libcurl (7.85.0 or later with HTTPS, now a build requirement),
   streamed on one driver thread, with the key from `ANTHROPIC_API_KEY`.
   Thinking blocks travel as `opaque` content blocks; usage is priced from a
@@ -150,10 +150,10 @@ What changed in each tagged release of this repository, newest first.
   lists a root run's rows.
 - `centurion.check@1` takes `remove_new_files`. When it is true, the check
   removes the untracked, unignored paths that appeared while its command ran,
-  and names them in `removed` (ADR-0117). The delivery chain's build stage and
+  and names them in `removed`. The delivery chain's build stage and
   conductor pass it for every check, so test caches and build outputs no
   longer reach a step's commit, the gates or the pull request text. Before,
-  the first live run committed `__pycache__/*.pyc` (P-118).
+  the first live run committed `__pycache__/*.pyc`.
 
 ## v0.2.2 (2026-12-13)
 
@@ -181,15 +181,14 @@ libghostty-vt refused to build from a tagged checkout.
 Centurion rebuilt as a harness substrate on centurion-engine, from the tag
 `legacy/daemon-final` onward.
 
-- One home (change P-107): `centurion` and `centuriond` read `$CENTURION_HOME`
+- One home: `centurion` and `centuriond` read `$CENTURION_HOME`
   (else `~/.centurion`) and its `config.toml`. The database is `--database`,
   else `$CENTURION_DATABASE`, else `[daemon] database`, else
   `<home>/data/centurion.db`, and its directory is created on first use; an
-  on-demand `centuriond` retires after `[daemon] idle_exit`, else five minutes
-  (ADR-0114).
+  on-demand `centuriond` retires after `[daemon] idle_exit`, else five minutes.
   A development build run with no flag, variable or home no longer writes
   `./centurion.db`; pass `--database`.
-- The plugin and the delivery chain in the install (change P-107):
+- The plugin and the delivery chain in the install:
   `cmake --install` puts the marketplace file and `plugins/centurion` (without
   the translator's tests and fixtures) under `share/centurion/`;
   `centurion delivery install --repository PATH` fills in the delivery
@@ -197,17 +196,12 @@ Centurion rebuilt as a harness substrate on centurion-engine, from the tag
   (the conductor and six stages) and
   `centurion-agent-call@2`, replacing the `sed` loop; the skill's references
   name files by their path inside the plugin, and the plugin's README says how
-  to load it into Claude Code and Codex
-  (ADR-0115).
-- Model turns and tools (change P-96): `centurion.turn@1` over `turn.call`,
-  one turn of Claude Code or Codex with no vendor tool, in content blocks
-  (ADR-0110, names from ADR-0112); `centurion.read_file@1` over
-  `workspace.read`; `wf.model` and `wf.tool_loop` in the workflow library
-  (ADR-0111); the read-and-answer example. The strict-subset check refuses a `const` without a `type` beside it, which Codex's strict mode rejects, before a Codex turn or agent call launches.
-- The agent activity `centurion.agent@1` over the `agent.run` capability
-  (ADR-0085, #83).
-- `process.exec`, `clock` and the `centurion.check@1` activity (ADR-0060,
-  ADR-0087, #85).
+  to load it into Claude Code and Codex.
+- Model turns and tools: `centurion.turn@1` over `turn.call`,
+  one turn of Claude Code or Codex with no vendor tool, in content blocks; `centurion.read_file@1` over
+  `workspace.read`; `wf.model` and `wf.tool_loop` in the workflow library; the read-and-answer example. The strict-subset check refuses a `const` without a `type` beside it, which Codex's strict mode rejects, before a Codex turn or agent call launches.
+- The agent activity `centurion.agent@1` over the `agent.run` capability (#83).
+- `process.exec`, `clock` and the `centurion.check@1` activity (#85).
 - The workflow authoring skill and agent (#69); preflight of frozen workflow
   bundles with scoped session replay (#71, #72); installed bundle source
   through the engine pin (#73).
@@ -229,8 +223,9 @@ Centurion rebuilt as a harness substrate on centurion-engine, from the tag
   and pull-request checks linked to hosted Explorer evidence (#64, #65, #66).
 - Engine pin bumps (#38, #84).
 - Decisions: the session capability links the Impulsor library (#37); whole
-  prompts reach a vendor's agent only through Impulsor (#39); ADR-0060
-  accepted (#81); ADR-0084, Centurion keeps its own store (#78, #79, #80).
+  prompts reach a vendor's agent only through Impulsor (#39); the
+  `process.exec` and `clock` capabilities accepted (#81); Centurion keeps its
+  own store (#78, #79, #80).
 - Docs: `direction.md` split by layer (#35); engine capabilities, Lua
   activities and the effect log recorded as built (#30, #34); owning product
   and inbox named (#33); web behaviour routed to Centurion Explorer (#40);
@@ -262,8 +257,8 @@ console, TUI and gRPC contract. Kept as reference only.
 
 First tagged release of the `centuriond` daemon.
 
-- Library consumption and registered extensions (M1, M2).
-- Headless client, bundle lifecycle and on-demand host ownership (M3, M4.1).
-- Authenticated gRPC transports: in-process, Unix and TLS (M5).
+- Library consumption and registered extensions.
+- Headless client, bundle lifecycle and on-demand host ownership.
+- Authenticated gRPC transports: in-process, Unix and TLS.
 - Artifact transfer, transport parity and deterministic agent simulator
   fixtures verified; closing release gates run.
