@@ -1,6 +1,6 @@
 /// @file
 /// @brief `centurion delivery install`: the delivery chain's seven stage bundles and `centurion-agent-call@2`, with their
-/// placeholders filled in, installed into the database (ADR-0115 section 3).
+/// placeholders filled in, installed into the database.
 ///
 /// The command fills a copy of the plugin's bundles, in a scratch directory, and installs that copy through the engine's
 /// `install_bundles`, the call `bundle install` makes, so an install that conflicts with an installed bundle fails as it does

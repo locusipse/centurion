@@ -1,5 +1,5 @@
--- centurion-delivery-review@1 (ADR-0091 section 5): an adversarial review of the whole change, by 1 to 3 lenses at once. Each
--- lens is one read-only agent call (Read, Grep, Glob) in a child run of centurion.workflow's parallel (ADR-0015); the
+-- centurion-delivery-review@1: an adversarial review of the whole change, by 1 to 3 lenses at once. Each
+-- lens is one read-only agent call (Read, Grep, Glob) in a child run of centurion.workflow's parallel; the
 -- reviewers are told that the diff is cut at 32 KiB and to Read the files. A lens's reply is validated against the findings
 -- schema (delivery.validate_findings); the findings of the lenses are merged, the same finding once, most severe first, at
 -- most 64, and the verdict names its actor.

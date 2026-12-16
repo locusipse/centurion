@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `turn.call` capability (ADR-0110, ADR-0112).
+/// @brief The `turn.call` capability.
 module centurion.host.turn_capability;
 
 import std;
@@ -36,7 +36,7 @@ auto digest(std::string_view text) -> std::string {
   return engine::crypto::sha256_hex(text);
 }
 
-// The progress row of one running anthropic turn (ADR-0116 section 10). Writes are posted to the turn pool from the HTTPS
+// The progress row of one running anthropic turn. Writes are posted to the turn pool from the HTTPS
 // driver's thread; the end of the turn deletes the row under the same lock, so a write that runs late finds it ended.
 struct progress_row {
   std::mutex                                mutex_;
@@ -49,13 +49,13 @@ struct progress_row {
 /// The most bytes of a tool's name in the progress row.
 constexpr std::size_t max_tool_name_bytes = 64;
 
-/// Copies what a CLI turn's stream shows into its progress row (ADR-0123 section 4): the text with any NUL made a space,
+/// Copies what a CLI turn's stream shows into its progress row: the text with any NUL made a space,
 /// each tool use with its target, and the usage so far.
 auto tool_name(std::string_view tool) -> std::string {
   return tool.size() <= max_tool_name_bytes && !tool.empty() && !tool.contains('\0') ? std::string{tool} : std::string{"unknown"};
 }
 
-/// A reply in the turn's shape (ADR-0110: an object with `answer` and `tool_calls`): its answer as text, a string as it is
+/// A reply in the turn's shape (an object with `answer` and `tool_calls`): its answer as text, a string as it is
 /// and anything else but null as its JSON, and each tool call as a tool use asked for.
 struct turn_reply {
   std::string                                       answer_;
@@ -98,7 +98,7 @@ auto reply_of(std::string_view text, std::size_t room) -> std::optional<turn_rep
 
 auto show(session_stdout::live_progress const& now, centurion::store::turn_progress_row& row) -> void {
   // The text so far, then the reply: what a reply in the turn's shape answers and asks for, else the reply as it came,
-  // else the part of it written so far (ADR-0123 section 4).
+  // else the part of it written so far.
   row.text_       = now.text_;
   auto const then = [&](std::string_view more) {
     if (!more.empty()) {
@@ -178,7 +178,7 @@ public:
     return std::optional<centurion::store::database>{std::move(*opened)};
   }
 
-  // An anthropic turn (ADR-0116): a coroutine that awaits its transfer on the HTTPS driver and holds no worker of the pool
+  // An anthropic turn: a coroutine that awaits its transfer on the HTTPS driver and holds no worker of the pool
   // while it waits; only the progress row's writes run on the pool.
   auto call_anthropic(cap::capability_context context, turn::input call) -> async::task<cap::call_outcome> {
     auto const began        = std::chrono::steady_clock::now();
@@ -242,7 +242,7 @@ public:
         }
       }
     }
-    // The finished turn's metrics row (ADR-0126): one per attempt, whatever the outcome.
+    // The finished turn's metrics row: one per attempt, whatever the outcome.
     if (auto const row = model_call_record::of_turn(context, vendor_model.first, vendor_model.second, text, elapsed_ms(began))) {
       model_call_record::record(_store, *row);
     }
@@ -280,7 +280,7 @@ public:
     }
     auto const codex = call_input->vendor_ == "codex";
 
-    // The per-run Codex token ceiling (ADR-0106 section 6): checked against finished calls before each launch.
+    // The per-run Codex token ceiling: checked against finished calls before each launch.
     auto       ledger = std::optional<centurion::store::database>{};
     auto const key    = centurion::store::codex_call_key{.run_id_        = context.root_run_id_,
                                                          .caller_run_id_ = context.run_id_,
@@ -320,7 +320,7 @@ public:
                                         .stop_        = context.cancellation_};
     auto const began = std::chrono::steady_clock::now();
     co_await async::resume_on(pool());
-    // The progress row (ADR-0123 section 4): written on this thread, which runs the turn, at most once a second.
+    // The progress row: written on this thread, which runs the turn, at most once a second.
     auto progress         = progress_row{};
     progress.row_         = centurion::store::turn_progress_row{.run_id_           = context.root_run_id_,
                                                                 .caller_run_id_    = context.run_id_,
@@ -332,7 +332,7 @@ public:
                                                                 .started_at_ms_    = 0,
                                                                 .last_event_at_ms_ = 0};
     progress.row_.vendor_ = call_input->vendor_;
-    // run_turn gives progress at most once a second (ADR-0123 section 2), so each one is written.
+    // run_turn gives progress at most once a second, so each one is written.
     auto const record = [&](session_stdout::live_progress const& now) {
       if (progress.ended_) {
         return;
@@ -385,7 +385,7 @@ public:
     if (!text) {
       co_return refuse("turn_result_refused", std::move(text.error()));
     }
-    // The finished turn's metrics row (ADR-0126): one per attempt, whatever the outcome.
+    // The finished turn's metrics row: one per attempt, whatever the outcome.
     if (auto const row = model_call_record::of_turn(context, call_input->vendor_, call_input->model_, *text, elapsed_ms(began))) {
       model_call_record::record(_store, *row);
     }

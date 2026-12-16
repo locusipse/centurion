@@ -1,4 +1,4 @@
-// The live workspace reads of `centuriond` (ADR-0103), `centurion.workspace.tree` and `centurion.workspace.file`, over a real
+// The live workspace reads of `centuriond`, `centurion.workspace.tree` and `centurion.workspace.file`, over a real
 // git worktree and a store on disk: the file set, confinement and its refusals, the size cap, the run's root, and a file at
 // a spec version from the store's text, from git, as a diff only, not recorded, or with no snapshot. And the watch,
 // `centurion.workspace.watch`, polled by hand: its tree, its changes, a touch that sends nothing, the worktree appearing
@@ -421,7 +421,7 @@ TEST_CASE("a truncated snapshot records no file but the spec, and a version befo
 }
 
 // ---------------------------------------------------------------------------
-// the watch (ADR-0103 section 5)
+// the watch
 
 namespace {
 

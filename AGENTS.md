@@ -230,7 +230,7 @@ Register every new README or spec in this table or from a linked document.
   `serve` is implied when its command line names no command. Its command
   line is a compile-time etcli-cpp tree, `daemon::command_tree`
   (`daemon.cppm`); `command-surface.txt` lists the commands, positionals and
-  options it had before the move to etcli-cpp (change P-195), and
+  options it had before the move to etcli-cpp, and
   `centuriond.t.cpp` requires the tree to equal that list.
 - `src/cmds/centurion/`: the `centurion` binary: the engine's command
   families over Centurion's runtime options (`serve` is `centurion.daemon`'s,
@@ -353,6 +353,10 @@ design documents are answered in the issue.
   documents (spec, architecture, ADRs) are the maintainers', kept privately,
   and change in step with the change here. One source of truth per fact: link,
   never duplicate.
+- **Comments state the reason in words.** A comment, a help text, a message or
+  a test name never cites a private document by its ID (an ADR or proposal
+  number, a check, requirement or section number): say the reason in a short
+  clause instead.
 - **Keep workflow authoring guidance in sync.** When a change affects the
   author-facing Lua surface, activity or capability contracts, grants,
   bundle format, or validation and submission commands, review the

@@ -1,5 +1,5 @@
 /// @file
-/// @brief The read-only workspace snapshot of `centurion.workspace@1` (ADR-0089 section 7): the contract of the
+/// @brief The read-only workspace snapshot of `centurion.workspace@1`: the contract of the
 /// `workspace.changes` capability and the bounded, hardened git read that fills it.
 ///
 /// The snapshot describes the root run's existing worktree: the files that differ from where the worktree began, with
@@ -76,7 +76,7 @@ export struct call_input {
   std::optional<std::string> branch_; ///< A probe's branch name; none for a snapshot.
 };
 
-/// Validates one call's input, which is exactly one of two shapes (ADR-0095 section 2):
+/// Validates one call's input, which is exactly one of two shapes:
 /// - a snapshot, `{label, key}`: `label` a UTF-8 string of at most 128 bytes without control characters, `key` 1 to 64
 ///   characters of letters, digits and `._-`, the workflow's key for the call, under which the snapshot is recorded;
 /// - a probe, `{label, branch}`: `branch` a plain branch name (a letter or digit first, then letters, digits and `._/-`, at
@@ -92,7 +92,7 @@ export struct file_change {
   char          status_{'M'};        ///< `A`, `M`, `D`, `T`, or `?` for an untracked file that is not ignored.
   std::uint64_t added_{0};           ///< Lines added; 0 for a binary file.
   std::uint64_t removed_{0};         ///< Lines removed; 0 for a binary file.
-  bool          uncommitted_{false}; ///< The worktree differs from HEAD at this path: no commit holds it (ADR-0118 section 4).
+  bool          uncommitted_{false}; ///< The worktree differs from HEAD at this path: no commit holds it.
 };
 
 /// What a snapshot holds before the caps are applied.
@@ -157,7 +157,7 @@ export [[nodiscard]] auto branch_exists(request const& where, std::string_view b
 
 /// The git blob id of @p bytes, in the object format of the repository the worktree belongs to (40 lowercase hex digits for
 /// SHA-1, 64 for SHA-256): what `git hash-object` prints, with no filter and no end-of-line conversion, so it equals the id
-/// the repository holds for a file with those bytes (ADR-0092 section 3). The worktree must be the top of a work tree of the
+/// the repository holds for a file with those bytes. The worktree must be the top of a work tree of the
 /// granted repository, as for `snapshot`. The bytes are written to a private temporary file; nothing is written in the
 /// worktree, its index or the repository, and git runs with the explicit environment of the snapshot. It never throws.
 /// @param where The worktree, the repository and the bounds.
@@ -176,8 +176,8 @@ export struct git_output {
 /// private empty HOME, no global or system configuration or attributes, the user's excludes off, hooks, the file-system
 /// monitor, the untracked cache and external diff off, and no optional locks. The worktree's own ignore rules apply. The
 /// caller passes the command and its arguments (such as `ls-files`, `ls-tree`, `cat-file` or a `diff` with
-/// `--no-ext-diff --no-textconv`); nothing here checks out, adds or diffs against the worktree, so no filter driver runs
-/// (ADR-0103 section 3). It blocks until git ends, at @p where's token or deadline, or after 60 s. It never throws.
+/// `--no-ext-diff --no-textconv`); nothing here checks out, adds or diffs against the worktree, so no filter driver runs.
+/// It blocks until git ends, at @p where's token or deadline, or after 60 s. It never throws.
 /// @param where The worktree (its real path), the git and the bounds; the repository is not used.
 /// @param arguments The command and its arguments, after git's global options.
 /// @param limit The most bytes of standard output kept.

@@ -1,4 +1,4 @@
--- A reviewer workflow for the `centurion.review@1` tests (ADR-0102 section 4). The input is {calls = {JSON text, ...}}: each
+-- A reviewer workflow for the `centurion.review@1` tests. The input is {calls = {JSON text, ...}}: each
 -- entry is the exact JSON text of one activity input, run in order under its own key. The run completes with one reply per
 -- call: the activity's result (the operation's result, or {error, reason, message}), or {failed = true, error = the raw
 -- failure text}.

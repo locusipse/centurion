@@ -1,4 +1,4 @@
--- centurion.workflow (ADR-0088): Claude Code's dynamic workflow calls over the agent activity and child runs.
+-- centurion.workflow: Claude Code's dynamic workflow calls over the agent activity and child runs.
 --
 --   local wf = require("centurion.workflow")
 --   local answer, reply = wf.agent("Summarise NOTES.md", { schema = { ... } })   -- reply.cost_usd is the recorded cost
@@ -14,17 +14,17 @@
 -- The host embeds this module, so a bundle reads it with require("centurion.workflow") and no copy is needed. It
 -- needs `lua-5.5-v11` (require and child grants) and an `agent.run` grant in the bundle's manifest. Every call that
 -- reaches the world is a `centurion.agent@2` activity or a child run, so each one is recorded and replays from history.
--- A call runs on Claude Code (`vendor = "claude"`, the default) or on Codex (`vendor = "codex"`), and one run may mix them
--- (ADR-0106 section 7); a version 1 grant, which names Claude alone, admits the Claude calls (ADR-0106 section 1).
+-- A call runs on Claude Code (`vendor = "claude"`, the default) or on Codex (`vendor = "codex"`), and one run may mix them;
+-- a version 1 grant, which names Claude alone, admits the Claude calls.
 -- The module keeps no state outside one evaluation: its counters restart with the run, so replay makes the same keys.
 --
 -- An agent outcome that is not `completed` is a value: wf.agent returns nil and the reply, and wf.parallel leaves a nil
 -- slot and lists the item in its failures. An infrastructure failure (an activity that failed, a child that did not
 -- complete) and a refused call end the run through workflow.fail, with the code, the logs and the phase in its record.
 -- Bounds (16 attempts, 4 live, 30 minutes, 1 MiB of results and of inputs, 64 owned children) are the engine's, tree
--- wide; this module counts none of them (ADR-0088 section 7).
+-- wide; this module counts none of them.
 --
--- A spec under review (ADR-0092): wf.spec_version records a spec file of the root run's worktree as a version, named by its
+-- A spec under review: wf.spec_version records a spec file of the root run's worktree as a version, named by its
 -- git blob id, through the `centurion.store-document@1` activity, which writes the version (and the answers that produced it) to
 -- Centurion's own store; wf.gate(name, summary, { revise = true }) lets a person answer `revise` and name a batch of comments;
 -- wf.spec_batch reads that batch from the same store. The store is the record: the engine carries the call and its result
@@ -33,51 +33,51 @@
 -- A gate (wf.gate) is recorded in Centurion's store, then asked as one engine `question` interaction whose prompt is a
 -- fixed reference, `centurion gate <key>`; a person answers it and the run waits in `waiting_user`, holding no worker and no
 -- lease. The store, not the engine, is the record of the gate's name and summary, of each answer (its reason and the
--- approver) and of the outcome (ADR-0094). A bundle that gates holds `store.put` for the records gate and gate_settlement and
+-- approver) and of the outcome. A bundle that gates holds `store.put` for the records gate and gate_settlement and
 -- `store.read` for gate_answer and steering_note, and is installed from a file. Steering (wf.steering) reads the
 -- `centurion.steer` signals sent to the run, each of which carries only the id of a note in the store, and reads the notes from
--- the store (ADR-0094 section 6). Both are sequential calls with keys from the same counter, refused inside a
--- parallel thunk, and allowed in a child run (ADR-0089).
+-- the store. Both are sequential calls with keys from the same counter, refused inside a
+-- parallel thunk, and allowed in a child run.
 
 local wf = {}
 
 -- The activity every agent call uses, and the bundle `parallel` runs once per item. It is installed beside the bundle
--- that calls parallel: `plugins/centurion/skills/author-workflow/library/agent-call` (ADR-0106 section 7).
+-- that calls parallel: `plugins/centurion/skills/author-workflow/library/agent-call`.
 wf.AGENT_ACTIVITY = "centurion.agent@2"
 wf.CHILD_BUNDLE = "centurion-agent-call@2"
 
 -- The version 1 activity, which wf.run_child() without a version still calls: `centurion-agent-call@1`, installed before
--- ADR-0106, keeps its meaning (`plugins/centurion/skills/author-workflow/library/agent-call-v1`).
+-- version 2, keeps its meaning (`plugins/centurion/skills/author-workflow/library/agent-call-v1`).
 wf.AGENT_ACTIVITY_V1 = "centurion.agent@1"
 
--- The activity wf.changes uses: a read-only snapshot of the root run's worktree (ADR-0089 section 7).
+-- The activity wf.changes uses: a read-only snapshot of the root run's worktree.
 wf.WORKSPACE_ACTIVITY = "centurion.workspace@1"
 
 -- The activity wf.spec_version and wf.spec_batch use: the record of a spec version and the read of a comment batch, both in
--- Centurion's store (ADR-0092 section 4).
+-- Centurion's store.
 wf.DOCUMENT_ACTIVITY = "centurion.store-document@1"
 
 -- Defaults for an agent call. A bundle's grant must allow them, or the call passes its own values, or wf.defaults sets the
--- bundle's own. The model and effort defaults are Claude's: Codex has no default model (ADR-0106 section 7).
+-- bundle's own. The model and effort defaults are Claude's: Codex has no default model.
 wf.DEFAULT_VENDOR = "claude"
 wf.DEFAULT_MODEL = "haiku"
 wf.DEFAULT_EFFORT = "low"
 wf.DEFAULT_BUDGET_USD = 1
 wf.DEFAULT_DEADLINE_MS = 600000
 
--- The attempt's timeout is the call's deadline plus this margin (centurion ADR-0085).
+-- The attempt's timeout is the call's deadline plus this margin.
 local ATTEMPT_MARGIN_MS = 60000
 
--- The activities a gate records and reads through (ADR-0094): the record is Centurion's store, never the engine's history.
+-- The activities a gate records and reads through: the record is Centurion's store, never the engine's history.
 wf.STORE_ACTIVITY = "centurion.store@1"
 wf.STORE_READ_ACTIVITY = "centurion.store-read@1"
 
--- Gates and steering (ADR-0089, ADR-0094).
+-- Gates and steering.
 local GATE_NAME_MAX_BYTES = 64
 local GATE_SUMMARY_MAX_BYTES = 16 * 1024 -- the store's bound on a gate's summary
 local GATE_ANSWER_ID_MAX_BYTES = 128 -- the store's bound on an answer attempt's identifier
 local GATE_ANSWERS = { "approve", "reject" }
-local GATE_REVISE_ANSWERS = { "approve", "reject", "revise" } -- a gate opened with { revise = true } (ADR-0092 section 5)
+local GATE_REVISE_ANSWERS = { "approve", "reject", "revise" } -- a gate opened with { revise = true }
 local STORE_ATTEMPT_TIMEOUT_MS = 60000
 -- The prompt of a gate's engine interaction: a fixed reference to the gate's key, never its name or summary. A reader finds
 -- a gate by the run and by exact equality with the reference, not by parsing the prompt.
@@ -87,7 +87,7 @@ wf.STEER_SIGNAL = STEER_SIGNAL
 local STEER_NOTES_PER_DRAIN = 32
 local STEER_NOTE_ID_MAX_BYTES = 128 -- the store's bound on a note's identifier
 local STEER_READ_ATTEMPTS = 2 -- attempts of the one store read of a drain (delivery.STEER_ATTEMPTS reserves them)
--- A ready verdict on a spec version (ADR-0102 section 3): `centurion.spec.ready` records it in Centurion's store and signals the
+-- A ready verdict on a spec version: `centurion.spec.ready` records it in Centurion's store and signals the
 -- conductor with `{verdict_id, blob}`, which wf.ready() drains.
 local READY_SIGNAL = "spec.ready"
 wf.READY_SIGNAL = READY_SIGNAL
@@ -100,7 +100,7 @@ local CHANGES_TIMEOUT_MS = 120000 -- the snapshot's git read ends within a minut
 local MAX_CONCURRENCY = 256
 local DEFAULT_CONCURRENCY = 4
 
--- The vendors an agent call can name (ADR-0106 section 2).
+-- The vendors an agent call can name.
 local VENDORS = { claude = true, codex = true }
 
 -- Options sent to the agent call.
@@ -204,7 +204,7 @@ local function default_for(vendor, key, builtin)
   return nil
 end
 
--- The closed request of centurion.agent@2 for one prompt and its options (ADR-0106 sections 2 and 7). The vendor is the
+-- The closed request of centurion.agent@2 for one prompt and its options. The vendor is the
 -- call's, else the bundle's default, else Claude. A Codex call needs a model and sends no budget: Codex has none.
 local function request_for(prompt, opts)
   if type(prompt) ~= "string" then
@@ -327,7 +327,7 @@ function wf.fail(code, message)
   return end_run(code, type(message) == "string" and message or code)
 end
 
--- Sets the bundle's own defaults for its agent calls (ADR-0106 section 7): `vendor` ("claude" or "codex"), and the `model`
+-- Sets the bundle's own defaults for its agent calls: `vendor` ("claude" or "codex"), and the `model`
 -- and `effort` of that vendor's calls. A call's own option wins, and a call on the other vendor gets that vendor's
 -- defaults (Claude's are wf.DEFAULT_MODEL and wf.DEFAULT_EFFORT; Codex has no default model). Call it once, before the
 -- first agent call or parallel: later it is refused `invalid_defaults`, so every call of a run reads the same defaults.
@@ -363,7 +363,7 @@ end
 -- An activity that failed, as a call outside the grant does (`agent_input_refused`), ends the run. Not allowed inside a
 -- parallel thunk, which only describes its call.
 -- @param opts vendor ("claude", the default, or "codex"), model, effort, tools, system, schema, max_budget_usd (Claude
--- only), deadline_ms, commands (true to run commands under the grant, ADR-0107); label and phase are logged, not sent.
+-- only), deadline_ms, commands (true to run commands under the grant); label and phase are logged, not sent.
 function wf.agent(prompt, opts)
   if collecting then
     refuse("agent_in_thunk", "agent() cannot run inside a parallel thunk: return the prompt and options instead")
@@ -424,8 +424,8 @@ end
 -- decision, and the ids that point at the record in Centurion's store (`{decision, interaction_id, answer_id}`). It fails
 -- closed: only `approve` or a JSON object naming approve approves; `reject`, `reject: <why>`, a JSON reject, a malformed
 -- object and any other text reject. A typo can stop a run and cannot approve one. Text after `reject:` and in any other
--- answer is not a reason: a reason comes from the store (ADR-0094 section 4).
--- When @p revise is true (the gate was opened with the option, ADR-0092 section 5) a JSON object `{"decision":"revise",
+-- answer is not a reason: a reason comes from the store.
+-- When @p revise is true (the gate was opened with the option) a JSON object `{"decision":"revise",
 -- "batch": <64 hex digits>, "interaction_id", "answer_id"}` is a third answer; without the option, or with a batch that is not
 -- an id, it is a reject. The batch is an id: its comments are in the store.
 local function parse_gate_answer(text, revise)
@@ -455,8 +455,8 @@ local function parse_gate_answer(text, revise)
   return { decision = "reject" }
 end
 
--- The note id a steering signal carries: the payload is `{note_id}`, an identifier that points at a note in Centurion's store
--- (ADR-0094 section 6). It is nil for any other payload (a raw text note, a payload with no id, an id that is not a plain
+-- The note id a steering signal carries: the payload is `{note_id}`, an identifier that points at a note in Centurion's store.
+-- It is nil for any other payload (a raw text note, a payload with no id, an id that is not a plain
 -- identifier of at most 128 bytes), which the drain skips: the text of a note is read from the store and never from a signal.
 local function steering_note_id(payload)
   local ok, document = pcall(json.decode, payload)
@@ -539,7 +539,7 @@ end
 -- and `gate_settlement` and `store.read` for `gate_answer` in the bundle's manifest, and a bundle installed from a file. A
 -- store that cannot be used ends the run `store_unavailable`, `record_conflict` or `store_mismatch`.
 --
--- With `opts.revise = true` (ADR-0092 section 5) the gate is recorded with `revise` among the decisions it accepts; the
+-- With `opts.revise = true` the gate is recorded with `revise` among the decisions it accepts; the
 -- summary is not changed, and no code reads a summary or a prompt as protocol: `centurion annotate send` finds such a gate by
 -- the decisions the store records. A third answer is read: `{"decision":"revise","batch":<id>,
 -- "interaction_id","answer_id"}` returns `false, answer` with `answer.decision` = "revise" and `answer.batch` the id of the
@@ -614,7 +614,7 @@ end
 
 -- The notes sent to this run with `centurion steer` since the last call, oldest first: a list of {note, by_claimed, note_id}.
 -- `centurion steer` records the note in Centurion's store and sends this run a `centurion.steer` signal that carries only the
--- note's id (ADR-0094 section 6). The drain reads the `centurion.steer` inbox with a receive that does not wait, under the keys
+-- note's id. The drain reads the `centurion.steer` inbox with a receive that does not wait, under the keys
 -- phase-N.steer-M, until the inbox is empty or 32 signals were read, and then reads every id it got in one `store.read` call
 -- under the key of the first signal plus `.notes` (none when no id arrived). A signal that carries no id (a raw text payload), a
 -- repeated id, and an id the store does not have for this run (another run's note, or no note) are logged and skipped. A note
@@ -704,7 +704,7 @@ local function ready_verdict(payload)
   return { verdict_id = id, blob = blob }
 end
 
--- The ready verdicts sent to this run since the last call, oldest first: a list of {verdict_id, blob} (ADR-0102 section 3). A
+-- The ready verdicts sent to this run since the last call, oldest first: a list of {verdict_id, blob}. A
 -- person or a reviewer workflow marks a spec version ready with `centurion.spec.ready`, which records the verdict in Centurion's
 -- store and, for the conductor's current version, signals the conductor `spec.ready` with the verdict's id and the version's
 -- blob. The run waits at the spec gate, an interaction, so the signal waits in the inbox: ready is a verdict, not an answer, and
@@ -755,7 +755,7 @@ local function valid_label(label)
   return true
 end
 
--- A snapshot of what the run's agents changed in the shared worktree, read-only (ADR-0089 section 7, ADR-0095). It calls the
+-- A snapshot of what the run's agents changed in the shared worktree, read-only. It calls the
 -- `centurion.workspace@1` activity under the key phase-N.changes-M and passes that key as the snapshot's key, and needs a
 -- `workspace.changes` grant in the bundle's manifest ({repository}, the same repository as `agent.run`). The capability
 -- records a successful snapshot in Centurion's store under the root run, this run and the key; the store is the record, and
@@ -822,7 +822,7 @@ end
 -- The number of spec versions this evaluation has recorded: the next version's number is one more.
 local spec_revisions = 0
 
--- Records one version of a spec (ADR-0092 sections 3 and 4): it reads @p path, a relative path in the root run's worktree,
+-- Records one version of a spec: it reads @p path, a relative path in the root run's worktree,
 -- through the `centurion.store-document@1` activity under the key phase-N.document-M, and the activity writes the version, with the answers
 -- when given, to Centurion's store in one transaction before it completes. It needs a `store.document` grant ({repository},
 -- the same repository as `agent.run`) in the bundle's manifest. It returns the version
@@ -865,7 +865,7 @@ function wf.spec_version(path, answered)
   return reply
 end
 
--- Reads the comment batch a person sent when they answered a gate `revise` (ADR-0092 sections 1 and 7): the batch the
+-- Reads the comment batch a person sent when they answered a gate `revise`: the batch the
 -- `centurion.store-document@1` activity holds in Centurion's store for this run's root and this run (the conductor), under the id the
 -- answer names, under the key phase-N.document-M. It is one activity call. The store checks that the batch hashes to its id, so
 -- what comes back is the batch as `centurion annotate send` stored it, unvalidated: delivery.validate_batch reads it against the
@@ -933,7 +933,7 @@ end
 
 -- Runs each thunk and returns their results, in order, once every call has finished. A thunk is a function that
 -- returns the prompt and, optionally, the options of one agent call; it runs in this run and must not call wf.agent.
--- Each call is a child run of wf.CHILD_BUNDLE, with the grant narrowed to agent.run (ADR-0030 section 2). The group
+-- Each call is a child run of wf.CHILD_BUNDLE, with the grant narrowed to agent.run. The group
 -- waits for all of them (collect_all).
 --
 -- Returns `results, failures, costs`. `results.n` is the number of thunks and a slot is nil when that call's outcome was not
@@ -943,7 +943,7 @@ end
 -- that did not complete (failed, refused, cancelled, nondeterministic) is an infrastructure failure: the run ends with
 -- parallel_child_failed, naming the item, its status and its error.
 --
--- An item may name either vendor (ADR-0106 section 7). Every child shares the root run's one worktree, so parallel calls
+-- An item may name either vendor. Every child shares the root run's one worktree, so parallel calls
 -- are for read-only tools or for writes to disjoint paths; an item with `commands`, or a Codex item with Edit or Write
 -- (which runs in Codex's workspace-write sandbox), can write as well, and two builds in one tree collide. A Codex call
 -- reports no cost, so its slot in `costs` is 0. Each item is one attempt of the tree's 16, across both vendors.
@@ -1038,9 +1038,9 @@ function wf.finish(value)
   return workflow.complete(json.encode({ result = value, logs = wf.logs(), phase = phase_title }))
 end
 
--- Model turns and Centurion's tools (ADR-0110, ADR-0111, names from ADR-0112). A model turn is one call of
+-- Model turns and Centurion's tools. A model turn is one call of
 -- `centurion.turn@1`: one turn of Claude Code or Codex with no tool of the vendor's own, or of the Anthropic API (vendor
--- `anthropic`, ADR-0116); the workflow holds the conversation in content blocks (`text`, `json`, `tool_use`,
+-- `anthropic`); the workflow holds the conversation in content blocks (`text`, `json`, `tool_use`,
 -- `tool_result`, and `opaque` for an anthropic thinking block, kept in place and sent back as it came). A tool is a definition the turn carries to
 -- the model and the activity that runs it. A bundle that makes turns holds a `turn.call` grant, and one that reads files a
 -- `workspace.read` grant naming the repository.
@@ -1081,7 +1081,7 @@ function wf.tool(definition)
 end
 
 -- Centurion's own tools. read_file reads one regular file of the repository the `workspace.read` grant names, never
--- following a symbolic link (ADR-0111 section 2).
+-- following a symbolic link.
 wf.tools = {
   read_file = wf.tool({
     name = "read_file",
@@ -1150,7 +1150,7 @@ local function check_turn_request(request, name)
   end
 end
 
--- One model turn (ADR-0110). @p request: vendor, model, effort, system, messages, tools (definitions from wf.tool or
+-- One model turn. @p request: vendor, model, effort, system, messages, tools (definitions from wf.tool or
 -- wf.tools), response_schema, max_budget_usd (required for Claude, optional for anthropic, refused for Codex) and
 -- deadline_ms. Returns the reply: `outcome`, `content`,
 -- `stop_reason`, `structured` (the answer when a response_schema was given) and `model_calls` (usage, cost, latency).
@@ -1178,7 +1178,7 @@ local function tool_failed(result)
   return type(result) == "table" and result.outcome ~= nil and result.outcome ~= "read" and result.outcome ~= "completed"
 end
 
--- The loop of ADR-0111 section 4. Each turn is a `centurion.turn@1` activity; each tool call the model asks for is its own
+-- The tool loop. Each turn is a `centurion.turn@1` activity; each tool call the model asks for is its own
 -- activity, run one after another in the order asked, keyed by the turn's key and the tool call's id; the results go back
 -- in one user message. An unknown tool, or a tool activity that failed, becomes an error result the model sees. The loop
 -- stops at an answer (`completed`), at `opts.max_turns` turns (`turn_limit`, default 8, at most 32), when the loop's

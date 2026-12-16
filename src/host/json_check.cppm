@@ -1,5 +1,5 @@
 /// @file
-/// @brief Checks a JSON value against a JSON Schema's structural keywords (ADR-0116 section 3).
+/// @brief Checks a JSON value against a JSON Schema's structural keywords.
 ///
 /// The `anthropic` vendor checks a structured answer against the turn's `response_schema` and each tool call's input
 /// against its tool's `input_schema`. The check covers the keywords those schemas use for shape: `type`, `enum`,

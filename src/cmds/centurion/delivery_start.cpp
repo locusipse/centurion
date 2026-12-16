@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion delivery start`: a bundle run with the delivery chain's budget (ADR-0091 section 2).
+/// @brief `centurion delivery start`: a bundle run with the delivery chain's budget.
 ///
 /// The command is `run start` with one difference: the run's budget is the delivery profile, set per start. In-process the
 /// profile goes in `bundle_start::budget_`; through a daemon it goes in the `budget` argument of `run.start_bundle`. No
@@ -21,7 +21,7 @@ namespace handlers = engine::commands::handlers;
 
 constexpr auto mebibyte = std::uint64_t{1} << 20U;
 
-// The profile of one delivery run (ADR-0091 section 2): a run that waits at gates for a day, and the attempts, bytes and
+// The profile of one delivery run: a run that waits at gates for a day, and the attempts, bytes and
 // effect log that a plan of steps with fix rounds needs. Every value is inside the engine's bounds (docs/cli.md).
 constexpr auto delivery_deadline    = std::chrono::hours{24};
 constexpr auto delivery_attempts    = std::uint64_t{4096};

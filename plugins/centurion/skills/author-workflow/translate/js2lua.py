@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translate a Claude Code dynamic workflow script into a Centurion bundle (ADR-0090).
+"""Translate a Claude Code dynamic workflow script into a Centurion bundle.
 
     js2lua.py SCRIPT.js --out DIR --repository ABSOLUTE_PATH [--name NAME] [--version N] [--json]
                 [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex]
@@ -7,10 +7,10 @@
 
 The script is JavaScript in the form Claude Code's workflow runner reads: `export const meta`, a body that calls
 `agent()`, `parallel()`, `phase()`, `log()` and reads `args`. The output is a bundle directory (bundle.json and
-main.lua) that requires `centurion.workflow` (ADR-0088) and needs `centurion-agent-call@2` installed beside it. The
-grant is `agent.run`'s version 2 limits, keyed by vendor (ADR-0106 section 8): a call runs on Claude Code unless its
+main.lua) that requires `centurion.workflow` and needs `centurion-agent-call@2` installed beside it. The
+grant is `agent.run`'s version 2 limits, keyed by vendor: a call runs on Claude Code unless its
 literal `vendor` option, a Centurion extension, or `--default-vendor` names Codex. `--command-prefix` turns a call's
-`Bash` tool into commands under the grant (ADR-0107).
+`Bash` tool into commands under the grant.
 
 Nothing is dropped silently. Every construct the translator does not handle is recorded with its line, and when there
 is any, no bundle is written: the exit status is 2 and the report names each construct. A file that is not readable
@@ -18,11 +18,11 @@ JavaScript, and an invalid command-line value, exit 1. Exit 0 means a bundle was
 
 A translation that succeeds can still mean something different from the script. Each difference is a named "meaning
 change" in the report and in the `main.lua` header (names only); `--strict` makes any of them block like an unsupported
-construct. Text from the script never enters `main.lua` unsanitised (ADR-0090 section 3): construct names are limited
+construct. Text from the script never enters `main.lua` unsanitised: construct names are limited
 to `[A-Za-z0-9_:.-]`, header text is one line of printable ASCII, and a Lua string literal escapes every byte outside
 printable ASCII.
 
-Standard library only (ADR-0090 section 1): the tokenizer and the recursive-descent parser below read the subset of
+Standard library only: the tokenizer and the recursive-descent parser below read the subset of
 JavaScript that workflow scripts use.
 """
 from __future__ import annotations
@@ -59,20 +59,20 @@ KNOWN_GLOBALS = {"JSON", "Promise", "Math", "Object", "Array", "String", "Number
                  "pipeline", "schema", "schemas", "process", "require"}
 AGENT_OPTION_KEYS = {"vendor", "model", "effort", "tools", "system", "schema", "max_budget_usd", "deadline_ms", "label",
                      "phase"}
-# The library's defaults (ADR-0088): a call that names none of these uses them, so the grant must allow them.
+# The library's defaults: a call that names none of these uses them, so the grant must allow them.
 DEFAULT_MODEL = "haiku"
 DEFAULT_EFFORT = "low"
 DEFAULT_BUDGET_USD = 1
 DEFAULT_DEADLINE_MS = 600000
 DEFAULT_TOOLS = ("Read", "Grep", "Glob")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-# The tools ADR-0085 lets the host grant, and the two that change files.
+# The tools the host may grant, and the two that change files.
 ALLOWED_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
 WRITE_TOOLS = ("Edit", "Write")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# The vendors of agent.run version 2 (ADR-0106 section 2), in the order the grant lists them.
+# The vendors of agent.run version 2, in the order the grant lists them.
 VENDORS = ("claude", "codex")
-# A command prefix of the Claude commands grant (ADR-0107 section 2): 1 to 32 prefixes of 1 to 8 tokens, each token 1
+# A command prefix of the Claude commands grant: 1 to 32 prefixes of 1 to 8 tokens, each token 1
 # to 128 characters with no shell metacharacter, space or glob.
 COMMAND_TOKEN_RE = re.compile(r"^[A-Za-z0-9._/=:@+-]{1,128}$")
 MAX_COMMAND_PREFIXES = 32
@@ -87,7 +87,7 @@ OPERATOR_WORDS = {"|": "or", "&": "and", "^": "xor", "<": "lt", ">": "gt", "=": 
                   "-": "minus", "*": "star", "/": "slash", "%": "mod", "~": "tilde", "?": "q", ".": "dot"}
 
 
-# Heuristics on the literal text of a prompt (ADR-0090 section 8): they have false positives and false negatives.
+# Heuristics on the literal text of a prompt: they have false positives and false negatives.
 SHELL_RE = re.compile(
     r"\b(?:run|runs|running|execute|executes|invoke)\b[^.\n]{0,40}?\b(?:tests?|test suite|commands?|scripts?|build|"
     r"linter|compiler|shell|bash|npm|npx|make|git|pytest|cargo)\b"
@@ -107,7 +107,7 @@ PARENT_RE = re.compile(r"(?<![\w.])\.\./")
 
 def safe_name(text) -> str:
     """A construct name that is safe in the report, in --json and in a comment: only `[A-Za-z0-9_:.-]`, at most 80
-    characters. Every other character, control characters and non-ASCII text included, becomes `_` (ADR-0090 section 3)."""
+    characters. Every other character, control characters and non-ASCII text included, becomes `_`."""
     return UNSAFE_NAME_CHARS.sub("_", str(text))[:NAME_LIMIT]
 
 
@@ -649,8 +649,8 @@ class Parser:
                 depth -= 1
 
     def try_statement(self):
-        """Parses `try`, `catch` and `finally`. The translator decides whether the shape is the fallback of ADR-0090
-        section 5; any other shape is recorded there as `try_catch`."""
+        """Parses `try`, `catch` and `finally`. The translator decides whether the shape is the one fallback that
+        translates; any other shape is recorded as `try_catch`."""
         line = self.expect("try").line
         block = self.block()
         handler = None
@@ -1229,7 +1229,7 @@ HELPER_ORDER = list(HELPERS)
 
 JS_METHODS = {"map": "js_map", "filter": "js_filter", "find": "js_find", "some": "js_some", "every": "js_every",
               "forEach": "js_forEach", "flatMap": "js_flatMap"}
-# The values a Set may hold (ADR-0090 section 5) and the node kinds that are never one.
+# The values a Set may hold and the node kinds that are never one.
 SET_VALUE_KINDS = ("str", "num", "bool", "tmpl")
 NEVER_NIL_KINDS = ("str", "num", "bool", "tmpl", "object", "array", "arrow", "fnexpr", "regex")
 NON_PRIMITIVE_KINDS = ("object", "array", "arrow", "fnexpr", "new", "regex")
@@ -1244,7 +1244,7 @@ class Translator:
         self.default_effort = default_effort
         self.default_vendor = default_vendor
         self.command_prefixes = command_prefixes or []
-        self.meaning = []  # (name, line): differences of meaning the translation cannot remove (ADR-0090 section 8)
+        self.meaning = []  # (name, line): differences of meaning the translation cannot remove
         self.tainted = set()  # names that hold another agent's output
         self.literals = {}  # names of constants that hold literal text, for the prompt heuristics
         self.parallel_depth = 0
@@ -1252,7 +1252,7 @@ class Translator:
         self.tails = []  # the statements that follow the one being translated, innermost list last
         self.scopes = []
         self.tries_seen = set()  # the `try` statements the translator reached, as the others sit in code it does not emit
-        self.set_names = []  # (scope, name) of the variables that hold a `new Set(...)` (ADR-0090 section 5)
+        self.set_names = []  # (scope, name) of the variables that hold a `new Set(...)`
         self.lines = []
         self.indent = 0
         self.func_depth = 0
@@ -1263,12 +1263,12 @@ class Translator:
         self.agent_calls = 0
         self.parallel_calls = 0
         self.vendors = set()
-        self.models = {}  # vendor to its models (ADR-0106 section 4)
+        self.models = {}  # vendor to its models
         self.efforts = {}
         self.tools = set()
         self.tools_omitted = False
         self.budgets = []  # Claude's calls only: Codex has no budget
-        self.commands = set()  # the vendors whose calls need the grant's `commands` entry (ADR-0107 section 2)
+        self.commands = set()  # the vendors whose calls need the grant's `commands` entry
         self.deadlines = []
         self.meta = None
 
@@ -1407,7 +1407,7 @@ class Translator:
         else:
             self.problem(k, st["line"])
 
-    # try { x = await agent(...) } catch { x = EXPR } (ADR-0090 section 5): the one shape of try that translates
+    # try { x = await agent(...) } catch { x = EXPR }: the one shape of try that translates
     def try_fallback_parts(self, st):
         """The parts of the fallback shape, or None for any other shape (a near miss stays `try_catch`)."""
         if st["finally"] or st["handler"] is None or len(st["block"]) != 1 or len(st["handler"]) != 1:
@@ -1626,7 +1626,7 @@ class Translator:
             self.problem("assignment_target", line)
 
     # agent results: a failed call throws in Claude Code and returns nil here, so a result the script does not check
-    # itself is checked after the call and ends the run through wf.fail (ADR-0090 section 5)
+    # itself is checked after the call and ends the run through wf.fail
     def is_agent_statement_call(self, node):
         return is_agent_call(unwrap_await(node)) and not self.lookup("agent")
 
@@ -1681,7 +1681,7 @@ class Translator:
         self.indent -= 1
         self.emit("end")
 
-    # untrusted input: another agent's output is untrusted (ADR-0088), followed by name, template, concatenation and
+    # untrusted input: another agent's output is untrusted, followed by name, template, concatenation and
     # JSON.stringify
     def refs_taint(self, node):
         if isinstance(node, dict):
@@ -1727,11 +1727,10 @@ class Translator:
         return found or HOME_RE.findall(text) or PARENT_RE.findall(text)
 
     def check_call(self, prompt, info, line):
-        """The meaning changes of one agent call that its options and prompt show (ADR-0090 section 8)."""
+        """The meaning changes of one agent call that its options and prompt show."""
         system = info["system"]
         text = self.literal_text(prompt) + " " + self.literal_text(system)
-        # A call with commands can run them; one without, of either vendor, cannot run a test that writes (ADR-0106
-        # section 8).
+        # A call with commands can run them; one without, of either vendor, cannot run a test that writes.
         if SHELL_RE.search(text) and not info["commands"]:
             self.meaning_change("prompt_needs_shell", line)
         if self.outside_paths(text):
@@ -1969,7 +1968,7 @@ class Translator:
         self.problem("new_expression", node["line"])
         return "nil"
 
-    # Set: a de-duplicated array of strings, numbers and booleans, in insertion order (ADR-0090 section 5)
+    # Set: a de-duplicated array of strings, numbers and booleans, in insertion order
     def is_set_new(self, node):
         return (node["k"] == "new" and node["callee"]["k"] == "id" and node["callee"]["name"] == "Set"
                 and not self.lookup("Set") and len(node["args"]) <= 1)
@@ -2095,7 +2094,7 @@ class Translator:
     def stringify(self, args, line):
         """`JSON.stringify(x)` and `JSON.stringify(x, null, indent)`: one walker writes both, reading each array's
         length, so a missing item is `null` and never ends an array early; the scalars and the keys are the encoder's
-        text, not JavaScript's (ADR-0090 section 8). A replacer function or list is not translated."""
+        text, not JavaScript's. A replacer function or list is not translated."""
         if len(args) > 1 and args[1]["k"] != "null":
             self.problem("json_replacer", line)
             self.drain(args)
@@ -2206,7 +2205,7 @@ class Translator:
         info["system"] = values.get("system")
         props = list(node["props"]) if node is not None else []
         if info["commands"]:
-            # `Bash` is not a tool of the host: the call runs commands under the grant's prefixes instead (ADR-0107).
+            # `Bash` is not a tool of the host: the call runs commands under the grant's prefixes instead.
             props = [prop for prop in props if prop[1] != "tools"]
             kept = [tool for tool in info["tools"] if tool != "Bash"]
             if kept:
@@ -2224,7 +2223,7 @@ class Translator:
         return self.expr({"k": "object", "props": props, "line": line}), info
 
     def record_vendor(self, values, line):
-        """The call's vendor: its literal `vendor` option, else `--default-vendor`, else Claude (ADR-0106 section 8).
+        """The call's vendor: its literal `vendor` option, else `--default-vendor`, else Claude.
         Returns None when the option is not one the translator can carry."""
         node = values.get("vendor")
         if node is None:
@@ -2268,14 +2267,13 @@ class Translator:
                     self.problem("unsupported_tool:" + tool, line)
             if commands:
                 # Claude runs the granted prefixes; Codex cannot be held to them and runs any command its
-                # workspace-write sandbox allows (ADR-0107 section 2).
+                # workspace-write sandbox allows.
                 self.commands.add(vendor)
                 self.meaning_change("commands_prefixes", line)
                 if not [tool for tool in listed if tool != "Bash"]:
                     self.tools.update(DEFAULT_TOOLS)
             if vendor == "codex" and set(listed) & set(WRITE_TOOLS):
-                # A Codex call that can Edit or Write runs workspace-write, which needs `commands.codex` (ADR-0107
-                # section 3).
+                # A Codex call that can Edit or Write runs workspace-write, which needs `commands.codex`.
                 self.commands.add("codex")
         else:
             self.problem("dynamic_option:tools", line)
@@ -2535,14 +2533,14 @@ def number_text(text, line, problem):
 # --- Assembly -----------------------------------------------------------------------------------------------------------
 
 def named(items):
-    """A `(construct, line)` list with safe names, without repeats (ADR-0090 section 3)."""
+    """A `(construct, line)` list with safe names, without repeats."""
     return list(dict.fromkeys((safe_name(construct), line) for construct, line in items))
 
 
 def header_lines(meta, meaning):
     description = header_text(meta.get("description") or "")
     lines = [
-        "-- Generated by plugins/centurion/skills/author-workflow/translate/js2lua.py (ADR-0090) from a Claude Code",
+        "-- Generated by plugins/centurion/skills/author-workflow/translate/js2lua.py from a Claude Code",
         f"-- workflow script{': ' + description if description else ''}.",
         "-- Do not edit by hand: change the script and translate it again.",
         "-- Install centurion-agent-call@2 (library/agent-call) beside this bundle when it calls parallel.",
@@ -2566,7 +2564,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     """Translate a script. Returns a dict: `problems` (construct, line), `meaning_changes` (name, line), and `files`
     (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem.
     `default_vendor` is the vendor of a call that names none (Claude without it); `command_prefixes`, a list of argv
-    prefixes, turns a call's `Bash` tool into commands under the grant (ADR-0106 section 8, ADR-0107)."""
+    prefixes, turns a call's `Bash` tool into commands under the grant."""
     problems: list = []
     try:
         program = parse(src, problems)
@@ -2628,7 +2626,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         if repository is None:
             return {"ok": False, "error": "the script calls agent or parallel: pass --repository", "problems": [],
                     "meaning_changes": meaning}
-        # agent.run's version 2 limits (ADR-0106 section 4): each vendor used, with its models and efforts, and a
+        # agent.run's version 2 limits: each vendor used, with its models and efforts, and a
         # budget only when Claude is used.
         vendors = [vendor for vendor in VENDORS if vendor in translator.vendors]
         limits = {
@@ -2640,7 +2638,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         if "claude" in translator.vendors:
             limits["max_budget_usd"] = max(translator.budgets)
         limits["max_deadline_ms"] = max(translator.deadlines)
-        # A call that names no tools uses the read-only set, so the grant holds it as well (ADR-0090 section 4).
+        # A call that names no tools uses the read-only set, so the grant holds it as well.
         if translator.tools_omitted:
             translator.tools.update(DEFAULT_TOOLS)
         limits["tools"] = sorted(translator.tools)
@@ -2664,7 +2662,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
 
 
 def option_error(args) -> str | None:
-    """The first invalid command-line value, as a message, or None (ADR-0090 section 4)."""
+    """The first invalid command-line value, as a message, or None."""
     if args.default_model is not None and not MODEL_RE.match(args.default_model):
         return "--default-model must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_' and '-'"
     if args.default_effort is not None and args.default_effort not in EFFORTS:
@@ -2681,8 +2679,8 @@ def option_error(args) -> str | None:
 
 
 def command_prefixes(values):
-    """The `--command-prefix` values as argv prefixes, without repeats and in their order, or None when one is invalid
-    (ADR-0107 section 2): a word is a token, so no shell metacharacter, glob or quoting reaches the grant."""
+    """The `--command-prefix` values as argv prefixes, without repeats and in their order, or None when one is invalid:
+    a word is a token, so no shell metacharacter, glob or quoting reaches the grant."""
     prefixes = []
     for value in values or []:
         tokens = value.split()

@@ -1,7 +1,7 @@
-// Exercises the Claude runner version 2, `agent.run/claude-headless@2`, with commands under a grant (ADR-0107) against
+// Exercises the Claude runner version 2, `agent.run/claude-headless@2`, with commands under a grant against
 // the fake `claude`'s `stream-json` scenarios and a temporary git repository: the argv and the environment the fake
 // sees, the commands recorded from the stream, denied commands that do not end the call, the stream evidence beside the
-// cast, and the 8 MiB stream bound. No model is called. Proposal 0017, C6.
+// cast, and the 8 MiB stream bound. No model is called.
 #include <catch2/catch_test_macros.hpp>
 
 #include <stdlib.h>
@@ -201,7 +201,7 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
             .contains(R"("denyWrite":[")" + (f.temp_root / "a-scratchpad").string() + R"(",")" +
                       (f.temp_root / "other-session").string() + R"("])"));
 
-  // The Bash timeouts, and the call's own TMPDIR with the caches under it (decision D13), gone after the call.
+  // The Bash timeouts, and the call's own TMPDIR with the caches under it, gone after the call.
   CHECK(env_of(lines, "BASH_DEFAULT_TIMEOUT_MS") == "300000");
   CHECK(env_of(lines, "BASH_MAX_TIMEOUT_MS") == "300000");
   auto const tmpdir = env_of(lines, "TMPDIR");
@@ -232,8 +232,8 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
 }
 
 TEST_CASE("a Claude call with commands may write its own directory inside the sandbox", "[host][agent][commands]") {
-  // Proposal 0018 (P-88), C1: the caches point into the call's directory, so the sandbox must allow writes there; the
-  // live check C12 saw `make test` fail with `mkdir: ...: Operation not permitted` without it.
+  // The caches point into the call's directory, so the sandbox must allow writes there; a live run saw `make test`
+  // fail with `mkdir: ...: Operation not permitted` without it.
   auto const f      = fixture{};
   auto const result = f.run(fixture::scope(), f.call("stream-commands"));
   REQUIRE(result.outcome_ == outcome::completed);
@@ -251,7 +251,7 @@ TEST_CASE("a Claude call without commands has no Bash and no sandbox, and keeps 
   auto const f      = fixture{};
   auto const result = f.run(fixture::scope(), f.call("ok-text", ""));
   REQUIRE(result.outcome_ == outcome::completed);
-  // Every version 2 Claude call reads the stream and keeps it as evidence (ADR-0120 section 1).
+  // Every version 2 Claude call reads the stream and keeps it as evidence.
   REQUIRE(result.stream_);
   CHECK(std::filesystem::exists(result.stream_->path_));
   auto const calls = f.calls();

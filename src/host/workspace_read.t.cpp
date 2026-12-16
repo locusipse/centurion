@@ -1,4 +1,4 @@
-// The read of `centurion.read_file@1` (ADR-0111 section 2, proposal 0023 check C3): relative paths only, each component
+// The read of `centurion.read_file@1`: relative paths only, each component
 // opened without following a symbolic link, regular files only, bounded, with the SHA-256 of the bytes read.
 #include <catch2/catch_test_macros.hpp>
 

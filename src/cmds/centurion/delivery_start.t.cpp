@@ -1,4 +1,4 @@
-// `centurion delivery start` (ADR-0091 section 2): a run started through it holds the delivery budget, a plain `run start`
+// `centurion delivery start`: a run started through it holds the delivery budget, a plain `run start`
 // keeps the defaults, and a run that waits at a gate for longer than the default deadline still runs its next activity.
 #include <catch2/catch_test_macros.hpp>
 
@@ -180,7 +180,7 @@ return workflow.complete(json.encode({ passed = ran.passed }))
 
 } // namespace
 
-TEST_CASE("the delivery profile has the values ADR-0091 names, each inside the engine's bounds", "[delivery][start]") {
+TEST_CASE("the delivery profile has the documented values, each inside the engine's bounds", "[delivery][start]") {
   auto const budget = app::delivery_budget();
   CHECK(budget.run_deadline_ == std::chrono::hours{24});
   CHECK(budget.attempt_ceiling_ == std::optional<std::uint64_t>{4096});

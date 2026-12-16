@@ -389,7 +389,7 @@ struct claude_reader::state {
   bool                                              partials_{false};
   std::vector<std::pair<std::int64_t, std::string>> open_blocks_;
 
-  // One `stream_event` (ADR-0123): a text delta adds to the text, a StructuredOutput input delta to the partial reply.
+  // One `stream_event`: a text delta adds to the text, a StructuredOutput input delta to the partial reply.
   auto partial(json::value event) -> void {
     partials_       = true;
     auto const kind = field<std::string_view>(event, "type").value_or("");
@@ -456,7 +456,7 @@ struct claude_reader::state {
           keep_tail(live_.text_, field<std::string_view>(block, "text").value_or(""));
         }
       } else if (type == "assistant" && kind == "tool_use" && field<std::string_view>(block, "name") == "StructuredOutput") {
-        // The turn's reply, not a tool use (ADR-0123 section 4).
+        // The turn's reply, not a tool use.
         auto const input = block.at_key("input");
         auto       whole = input ? json::minify(*input).value_or("") : std::string{};
         live_.reply_     = whole.size() <= max_live_reply_bytes ? std::move(whole) : std::string{};
@@ -612,7 +612,7 @@ struct codex_reader::state {
     auto const id   = field<std::string_view>(item, "id").value_or("");
     if (kind == "agent_message" && type == "item.completed") {
       if (auto const text = field<std::string_view>(item, "text")) {
-        // The last message is the reply; one before it is text (ADR-0123 section 4).
+        // The last message is the reply; one before it is text.
         if (!live_.reply_.empty()) {
           keep_tail(live_.text_, live_.text_.empty() ? std::string_view{} : "\n\n");
           keep_tail(live_.text_, live_.reply_);

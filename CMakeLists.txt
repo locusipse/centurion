@@ -30,12 +30,12 @@ include(cmake/architecture.cmake)
 include(cmake/targets.cmake)
 include(cmake/lint.cmake)
 
-# centurion-engine, from the git submodule at extern/centurion-engine (ADR-0058, docs/engine.md). Its
+# centurion-engine, from the git submodule at extern/centurion-engine (docs/engine.md). Its
 # sanitizer follows this build's; only the engine targets linked here are built.
 set(CENTURION_ENGINE_SANITIZER "${CENTURION_SANITIZER}" CACHE STRING "" FORCE)
 add_subdirectory(extern/centurion-engine EXCLUDE_FROM_ALL SYSTEM)
 
-# ADR-0073 starts with the arm64 macOS session backend. Use the configured target architecture when present.
+# The session backend starts with arm64 macOS. Use the configured target architecture when present.
 set(_centurion_session_supported OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   if(CMAKE_OSX_ARCHITECTURES)
@@ -65,7 +65,7 @@ endif()
 
 add_subdirectory(src)
 
-# The plugin ships with the programs (ADR-0115): `cmake --install` puts the marketplace file and plugins/centurion under
+# The plugin ships with the programs: `cmake --install` puts the marketplace file and plugins/centurion under
 # share/centurion/, without the translator's tests and fixtures. The marketplace file's "./plugins/centurion" source is
 # relative to the directory that holds `.claude-plugin/`, which is share/centurion here as it is the repository root in a
 # checkout, so the file is installed as it is.
@@ -92,7 +92,7 @@ if(CENTURION_IMPULSOR_SESSION)
 endif()
 
 if(BUILD_TESTING)
-  # The engine boundary (ADR-0084, ADR-0094): the store, the registrations the engine sees and the commands keep the
+  # The engine boundary: the store, the registrations the engine sees and the commands keep the
   # application's data and words out of the engine. The self-test plants each violation.
   add_test(NAME centurion.docs.boundary
            COMMAND python3 "${PROJECT_SOURCE_DIR}/scripts/check-boundary.py" --root "${PROJECT_SOURCE_DIR}"
@@ -100,7 +100,7 @@ if(BUILD_TESTING)
   add_test(NAME centurion.docs.boundary.self-test
            COMMAND python3 "${PROJECT_SOURCE_DIR}/scripts/test-boundary.py"
            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-  # The Claude Code live check's comparison (proposal 0020, C2), with no model call.
+  # The Claude Code live check's comparison, with no model call.
   add_test(NAME centurion.docs.live-check-claude.self-test
            COMMAND python3 "${PROJECT_SOURCE_DIR}/scripts/live-check-claude/test_compare.py"
            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")

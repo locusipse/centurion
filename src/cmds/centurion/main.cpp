@@ -6,18 +6,18 @@ import centurion.daemon;
 import centurion.engine.telemetry;
 import centurion.host.telemetry;
 
-/// Composes Centurion for the database the command line selects (the composition `centuriond` shares, ADR-0100) and runs the
+/// Composes Centurion for the database the command line selects (the composition `centuriond` shares) and runs the
 /// command @p argv selects.
 /// @param argc Argument count.
 /// @param argv Arguments, including the program name.
 /// @return The command's exit code (the engine's docs/cli.md).
 auto main(int argc, char** argv) -> int {
   auto const arguments = std::span<char const* const>(argv, static_cast<std::size_t>(argc));
-  // Centurion's store sits beside the engine database the command line selects (ADR-0093 section 3). The runtime options are
+  // Centurion's store sits beside the engine database the command line selects. The runtime options are
   // built before the command line is parsed, so the database is resolved here by the engine's rule, and a test checks that
-  // the two agree. `serve` migrates the store before it takes the lock (ADR-0100 section 2); every other command opens the
+  // the two agree. `serve` migrates the store before it takes the lock; every other command opens the
   // store as it needs.
-  // Telemetry (ADR-0105 section 1): exported only when OTEL_EXPORTER_OTLP_ENDPOINT names a loopback collector, or a remote
+  // Telemetry: exported only when OTEL_EXPORTER_OTLP_ENDPOINT names a loopback collector, or a remote
   // one with CENTURION_OTLP_ALLOW_REMOTE=1; a refused endpoint is reported once on stderr and nothing is sent. Installed first,
   // so the store's open and migration are logged too, and kept until the command returns.
   auto const telemetry = centurion::host::telemetry::install(centurion::engine::telemetry::process_environment(),

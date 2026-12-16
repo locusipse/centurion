@@ -1,5 +1,5 @@
-// Centurion's store: its location, its migration series under `_centurion_migrations`, its identity, the plan record
-// (ADR-0093), the gate and steering records (ADR-0094) and the spec record (ADR-0092).
+// Centurion's store: its location, its migration series under `_centurion_migrations`, its identity, the plan record,
+// the gate and steering records and the spec record.
 // Every case works in a temporary directory; none touches an engine database.
 #include <catch2/catch_test_macros.hpp>
 
@@ -404,7 +404,7 @@ struct logged {
   std::map<std::string, std::string, std::less<>> fields_;
 };
 
-/// Records what `centurion.store` logs while it lives (ADR-0105 section 5), and restores the stderr sink after.
+/// Records what `centurion.store` logs while it lives, and restores the stderr sink after.
 class store_logs {
   std::shared_ptr<std::vector<logged>> _seen = std::make_shared<std::vector<logged>>();
 
@@ -1426,7 +1426,7 @@ TEST_CASE("the canonical form of a snapshot is fixed", "[store][workspace]") {
 }
 
 // ---------------------------------------------------------------------------
-// The delivery records (ADR-0096)
+// The delivery records
 
 namespace {
 
@@ -1636,7 +1636,7 @@ TEST_CASE("a delivery request records the revisions limit the run was started wi
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
   REQUIRE(db.has_value());
-  // The spec gate's limit (ADR-0092 section 7) is a limit of the request like max_rounds, so the row holds it.
+  // The spec gate's limit is a limit of the request like max_rounds, so the row holds it.
   CHECK(scalar(*db, "select count(*) from pragma_table_info('delivery_requests') where name = 'max_revisions'") == 1);
   REQUIRE(store::put_delivery_request(*db, "root", "writer", sample_request()).has_value());
   CHECK(scalar(*db, "select count(*) from delivery_requests where max_revisions = 3") == 1);
@@ -1951,7 +1951,7 @@ TEST_CASE("the canonical forms of the delivery records are fixed", "[store][deli
   CHECK(store::digest(sample_decision("rework_build")) != store::digest(sample_decision("rework_plan")));
 }
 // ---------------------------------------------------------------------------
-// The spec record (ADR-0092)
+// The spec record
 
 TEST_CASE("a comment batch is recorded as its canonical form and read back from its rows", "[store][spec][batch]") {
   directory const dir;
@@ -2777,7 +2777,7 @@ TEST_CASE("the store's sources and migrations name no engine table, no ATTACH an
 }
 
 // ---------------------------------------------------------------------------
-// Actors and action grants (ADR-0101)
+// Actors and action grants
 
 namespace {
 
@@ -3123,7 +3123,7 @@ TEST_CASE("a version written by the loop carries its action record, recorded", "
   CHECK(scalar(db, "select count(*) from action_records") == 1);
 }
 
-// The Codex calls of a run tree and the tokens they used (ADR-0106 section 6): a row when a call launches, its tokens when
+// The Codex calls of a run tree and the tokens they used: a row when a call launches, its tokens when
 // it ends, and the sum of a root run's finished calls for the per-run token ceiling.
 TEST_CASE("the Codex calls of a root run are recorded and their finished tokens summed", "[store][codex]") {
   directory const dir;
@@ -3228,8 +3228,7 @@ TEST_CASE("a running turn's progress row is written, updated and removed", "[sto
   CHECK(rows->empty());
 }
 
-TEST_CASE("a running turn's row carries its vendor, text tail, tool uses and usage, within its bounds (ADR-0123)",
-          "[store][turn]") {
+TEST_CASE("a running turn's row carries its vendor, text tail, tool uses and usage, within its bounds", "[store][turn]") {
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
   REQUIRE(db.has_value());
@@ -3310,7 +3309,7 @@ TEST_CASE("a store from before migration 0013 reads its turns' rows without thei
 }
 
 // ---------------------------------------------------------------------------
-// The model calls of a run tree (ADR-0126)
+// The model calls of a run tree
 
 namespace {
 

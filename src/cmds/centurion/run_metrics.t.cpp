@@ -1,4 +1,4 @@
-// `centurion run metrics` (ADR-0126 section 2): it sums the `model_calls` rows of a root run from Centurion's store by vendor
+// `centurion run metrics`: it sums the `model_calls` rows of a root run from Centurion's store by vendor
 // and model, in text and as the `centurion.run_metrics.v1` JSON; it reads a missing or older store as having no call, and
 // never creates or migrates one.
 #include <catch2/catch_test_macros.hpp>

@@ -1,7 +1,7 @@
-// `centuriond`'s composition (ADR-0100): its defaults, its command line, and `serve` in this process: it takes the start lock
+// `centuriond`'s composition: its defaults, its command line, and `serve` in this process: it takes the start lock
 // first, migrates the store before it takes the daemon lock, refuses a store it may not use before it serves, withholds the
 // direct answer and signal, retires when idle, and `serve status` and `serve stop` reach it. And the workspace watch over
-// the socket (ADR-0103 section 5), which keeps an on-demand daemon up while it is open (engine ADR-0098, decision 7).
+// the socket, which keeps an on-demand daemon up while it is open.
 #include <catch2/catch_test_macros.hpp>
 
 #include <fcntl.h>
@@ -84,7 +84,7 @@ public:
 };
 
 /// A home directory for one case: `CENTURION_HOME` names it, with no `CENTURION_DATABASE` or `CENTURION_STORE`, so nothing
-/// a test does reaches the real home (ADR-0114).
+/// a test does reaches the real home.
 class test_home {
   fs::path    _root;
   environment _home;
@@ -243,20 +243,20 @@ TEST_CASE("serve migrates the store, withholds the direct actions, answers statu
     CHECK(served(welcome, "daemon.status"));
     CHECK_FALSE(served(welcome, "interaction.answer"));
     CHECK_FALSE(served(welcome, "run.signal"));
-    // Centurion's write operations are how an answer or a signal reaches a run (ADR-0102).
+    // Centurion's write operations are how an answer or a signal reaches a run.
     CHECK(served(welcome, daemon::gate_answer_operation));
     CHECK(served(welcome, daemon::steer_operation));
-    // The workspace reads (ADR-0103), owner-checked: a run the caller cannot see is not found.
+    // The workspace reads, owner-checked: a run the caller cannot see is not found.
     CHECK(served(welcome, daemon::workspace_tree_operation));
     CHECK(served(welcome, daemon::workspace_file_operation));
     auto tree = connection.call(daemon::workspace_tree_operation, R"({"run_id":"0b6c1c62-4f8e-4f43-9d8e-2d1a8b3f0a11"})");
     REQUIRE_FALSE(tree.has_value());
     CHECK(tree.error().code() == engine::client::error_code::not_found);
-    // Withheld from the owner's scope too: it answers unsupported (engine ADR-0099).
+    // Withheld from the owner's scope too: it answers unsupported.
     auto answered = connection.call("interaction.answer", R"({"interaction_id":"x","answer":true,"request_key":"k"})");
     REQUIRE_FALSE(answered.has_value());
     CHECK(answered.error().code() == engine::client::error_code::unsupported);
-    // And from every other scope, with no privileged name: `default`, and `centuriond` itself (acceptance check A5).
+    // And from every other scope, with no privileged name: `default`, and `centuriond` itself.
     for (auto const* scope : {"default", "centuriond"}) {
       auto raw = engine::client::connection::open(engine::client::daemon_socket(here.database()), {.scope_ = scope});
       REQUIRE(raw.has_value());
@@ -363,7 +363,7 @@ TEST_CASE("serve refuses a bad cooldown before it touches the store", "[daemon][
 }
 
 // ---------------------------------------------------------------------------
-// Actors and action grants (ADR-0101)
+// Actors and action grants
 
 namespace {
 

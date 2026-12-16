@@ -1,4 +1,4 @@
-// The `centurion` CLI's `--daemon` default is `auto` (ADR-0100 section 4, ADR-0102 section 6): a command that acts goes through
+// The `centurion` CLI's `--daemon` default is `auto`: a command that acts goes through
 // the `centuriond` that serves the database, or one it starts on demand, and `--daemon never` or `--local` acts in this
 // process, refused while a daemon serves. These cases run the built `centuriond` as the daemon a command starts.
 #include <catch2/catch_test_macros.hpp>

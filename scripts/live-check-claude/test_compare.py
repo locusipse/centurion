@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test of compare.py (proposal 0020, C2): the expected run passes every row, and each kind of departure fails the
+"""Self-test of compare.py: the expected run passes every row, and each kind of departure fails the
 row it concerns. No model is called."""
 
 import copy

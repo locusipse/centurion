@@ -581,7 +581,7 @@ TEST_CASE("the call resumes on the caller's executor, and the supervisor runs of
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The root run's own worktree, `worktree: {"root_run": true, "repository": ...}` (ADR-0091 section 1).
+// The root run's own worktree, `worktree: {"root_run": true, "repository": ...}`.
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace {

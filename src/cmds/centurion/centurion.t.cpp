@@ -1,5 +1,5 @@
 // The `centurion` command tree: the engine's command families run Lua workflows that call activities on Centurion's
-// registry (ADR-0058's exit criterion), and `version` prints both versions.
+// registry, and `version` prints both versions.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -453,7 +453,7 @@ TEST_CASE("the database defaults to <home>/data/centurion.db", "[centurion]") {
   CHECK(defaults.database_variable_ == "CENTURION_DATABASE");
   CHECK(app::defaults.database_variable_.view() == defaults.database_variable_);
   CHECK(defaults.database_file_ == (home.path_ / "data" / "centurion.db").string());
-  // A daemon started on demand is centuriond, with the composition and server name `centurion serve` has (ADR-0100).
+  // A daemon started on demand is centuriond, with the composition and server name `centurion serve` has.
   CHECK(defaults.daemon_command_.size() == 1);
   CHECK(defaults.daemon_idle_exit_ == std::chrono::minutes{5});
   CHECK(defaults.server_ == std::format("centurion {}", app::version()));
@@ -813,7 +813,7 @@ return workflow.complete(json.encode(tasks))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The agent activity `centurion.agent@1` over the `agent.run` capability (ADR-0085), through the general command tree
+// The agent activity `centurion.agent@1` over the `agent.run` capability, through the general command tree
 // with a fake `claude`. No model is called.
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -1051,7 +1051,7 @@ TEST_CASE("an agent call from an installed bundle runs claude in a worktree and 
 #endif
 }
 
-// `centurion.agent@2` beside `@1` over the one capability (ADR-0106 section 1; proposal 0017, C1 and C2): a version 1
+// `centurion.agent@2` beside `@1` over the one capability: a version 1
 // grant is normalized and admits a version 2 Claude call, which reports version 2's result; a version 2 grant names
 // both vendors, and a Claude call asks for commands only under a grant that has them.
 TEST_CASE("centurion.agent@2 runs a Claude call under a version 1 grant and reports version 2's result",
@@ -1152,7 +1152,7 @@ return workflow.complete(reply)
 #endif
 }
 
-// A mixed run (proposal 0017, C8): in one run a Claude call with commands writes a file and runs `make test`, and a
+// A mixed run: in one run a Claude call with commands writes a file and runs `make test`, and a
 // Codex call returns structured findings; the run's history names both vendors. A `parallel` of two items, one per
 // vendor, completes with both. The same bundle under a grant that lists only Claude fails the Codex call
 // `agent_input_refused`, and the fake codex records no launch.
@@ -1229,7 +1229,7 @@ return workflow.complete(json.encode(out))
     CHECK(std::filesystem::exists(worktree / "BUILT.txt"));
     CHECK(launches(bench.log_) == 1);
     CHECK(launches(bench.codex_log_) == 1);
-    // Both calls are `model_calls` rows of the run, one for each vendor, and `run metrics` reports both (ADR-0126).
+    // Both calls are `model_calls` rows of the run, one for each vendor, and `run metrics` reports both.
     auto const metrics = bench.cli({"--json", "run", "metrics", text_field(doc, "/id")});
     INFO(metrics.out_ << metrics.err_);
     REQUIRE(metrics.code_ == 0);
@@ -1269,7 +1269,7 @@ return workflow.complete(json.encode(out))
 #endif
 }
 
-// The per-run Codex token ceiling (ADR-0106 section 6; proposal 0017, C5): the tokens of a root run's finished Codex calls
+// The per-run Codex token ceiling: the tokens of a root run's finished Codex calls
 // are read from Centurion's store before each Codex launch, and a call is refused once they reach the grant's
 // `max_run_tokens.codex`. Each fake call reports 600 tokens (500 input, 200 of them cached, and 100 output).
 TEST_CASE("a run's Codex calls stop at the grant's token ceiling", "[centurion][agent][codex]") {
@@ -1337,7 +1337,7 @@ return workflow.complete(json.encode(outcomes))
     REQUIRE(store.has_value());
     REQUIRE(store->has_value());
     CHECK(centurion::store::codex_tokens((*store)->connection_, text_field(doc, "/id")) == std::uint64_t{1200});
-    // Each finished call is also a `model_calls` row (ADR-0126); the third, refused before it launched, is none.
+    // Each finished call is also a `model_calls` row; the third, refused before it launched, is none.
     auto rows = centurion::store::model_calls((*store)->connection_, text_field(doc, "/id"));
     REQUIRE(rows.has_value());
     REQUIRE(rows->size() == 2);
@@ -1404,7 +1404,7 @@ TEST_CASE("the agent-answer example installs and completes with the fake claude"
 #endif
 }
 
-// The review example (ADR-0088): parallel reviewers, each a child run of the library's agent-call bundle, then one
+// The review example: parallel reviewers, each a child run of the library's agent-call bundle, then one
 // verify call. It installs with the child bundle and completes against the fake claude; the marker in the focus reaches
 // every reviewer prompt, and a finding's title carries the verify marker. A focus without the marker makes every
 // reviewer's outcome invalid_stdout, a value: every slot is nil and the example ends the run with wf.fail.
@@ -1511,7 +1511,7 @@ auto install_library_test(agent_bench const& bench, bool with_child = true) -> v
   bench.install();
 }
 
-// A thunk that raises must not leave the parallel guard set (ADR-0088). The bundle catches the raise with pcall and then
+// A thunk that raises must not leave the parallel guard set. The bundle catches the raise with pcall and then
 // makes an ordinary agent call. The library resets its guard and re-raises the thunk's error, so the pcall sees the
 // raise, the later call runs and the run completes.
 TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centurion][agent][library]") {
@@ -1528,7 +1528,7 @@ TEST_CASE("a thunk that raises does not leave the parallel guard set", "[centuri
 #endif
 }
 
-// An agent outcome that is not completed is a value (ADR-0088 section 2): parallel leaves a nil slot and lists the
+// An agent outcome that is not completed is a value: parallel leaves a nil slot and lists the
 // item, and the run completes. The two other items are unaffected.
 TEST_CASE("a parallel item whose outcome is not completed is a nil slot and a failure value", "[centurion][agent][library]") {
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -1547,7 +1547,7 @@ TEST_CASE("a parallel item whose outcome is not completed is a nil slot and a fa
 #endif
 }
 
-// A workflow that sums the recorded cost replays the same spend (ADR-0091 section 5): wf.agent returns the reply, and
+// A workflow that sums the recorded cost replays the same spend: wf.agent returns the reply, and
 // wf.parallel returns what each call cost, for every outcome.
 TEST_CASE("wf.agent returns the reply and wf.parallel returns the recorded costs", "[centurion][agent][library]") {
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -1642,7 +1642,7 @@ TEST_CASE("a parallel whose child bundle is not installed fails the run", "[cent
 #endif
 }
 
-// The tree's 16 attempts (ADR-0088 section 5): the 17th item is refused by the engine, so the run ends with
+// The tree's 16 attempts: the 17th item is refused by the engine, so the run ends with
 // parallel_child_failed whose error carries resource_exhausted, and the fake claude launched exactly 16 times. Which
 // item fails depends on scheduling, so none is asserted.
 TEST_CASE("a parallel of 17 items stops at the tree's 16 attempts", "[centurion][agent][library]") {
@@ -1662,7 +1662,7 @@ TEST_CASE("a parallel of 17 items stops at the tree's 16 attempts", "[centurion]
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The library's vendors (ADR-0106 section 7; proposal 0017, C9 and C10): `vendor` and `commands` options, wf.defaults,
+// The library's vendors: `vendor` and `commands` options, wf.defaults,
 // every call through `centurion.agent@2` and every parallel item a child run of `centurion-agent-call@2`.
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -1696,7 +1696,7 @@ auto names_vendor(std::string_view text, std::string_view vendor) -> bool {
   return text.contains(std::format(R"("vendor":"{}")", vendor)) || text.contains(std::format(R"(\"vendor\":\"{}\")", vendor));
 }
 
-// C10: the proposal's worked example through the library. Claude builds with commands and runs `make test`, Codex reviews
+// The worked example through the library. Claude builds with commands and runs `make test`, Codex reviews
 // with a schema, in one run; the history shows both vendors and the version 2 activity, and the Codex reply has no cost.
 TEST_CASE("the library runs the worked example: Claude builds and runs make test, Codex reviews",
           "[centurion][agent][library][mixed]") {
@@ -1828,7 +1828,7 @@ TEST_CASE("a vendor, commands or defaults refusal fails the run with its code an
 #endif
 }
 
-// C9: the review example's version 1 grant, as written, reinstalled against this library. Its calls go through
+// The review example's version 1 grant, as written, reinstalled against this library. Its calls go through
 // centurion.agent@2 with vendor claude and complete; the same bundle with a Codex call added is refused, since its grant
 // names no Codex, and codex is never launched.
 TEST_CASE("a bundle with a version 1 grant calls centurion.agent@2 on Claude, and a Codex call is refused",
@@ -1901,7 +1901,7 @@ TEST_CASE("a bundle with a version 1 grant calls centurion.agent@2 on Claude, an
 #endif
 }
 
-// The authoring plugin's build-then-review example (proposal 0017's worked example; ADR-0106, ADR-0107), copied with its
+// The authoring plugin's build-then-review example, copied with its
 // repository placeholder replaced as its reader would. Against the fakes, Claude writes a file and runs `make test` under
 // the grant's prefix, then Codex reviews in its read-only sandbox with the strict findings schema; the history shows
 // both vendors. A focus whose build answer is unreadable ends the run before Codex launches, and a review whose answer
@@ -1993,8 +1993,8 @@ TEST_CASE("the build-then-review example builds on Claude with make test and rev
 #endif
 }
 
-// centurion-agent-call@1, installed before ADR-0106, keeps its meaning: a parent that starts it with a version 1 request
-// gets a centurion.agent@1 call and version 1's child result, beside the library's centurion-agent-call@2.
+// centurion-agent-call@1, installed before version 2 of the agent activity, keeps its meaning: a parent that starts it with a
+// version 1 request gets a centurion.agent@1 call and version 1's child result, beside the library's centurion-agent-call@2.
 TEST_CASE("centurion-agent-call@1 still makes a centurion.agent@1 call", "[centurion][agent][library]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
@@ -2041,7 +2041,7 @@ return workflow.complete(json.encode({ status = status, child = json.decode(body
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Gates and steering in the workflow library (ADR-0089): wf.gate, wf.steering, answered through the engine commands.
+// Gates and steering in the workflow library: wf.gate, wf.steering, answered through the engine commands.
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -2104,7 +2104,7 @@ auto answer_question(agent_bench const& bench, std::string const& id, std::strin
 }
 
 // Sends the steering note @p note to @p run with `centurion steer`: the note goes to the store and the run gets a signal with
-// its id (ADR-0094 section 6). Returns the note's id.
+// its id. Returns the note's id.
 auto send_steering(agent_bench const& bench, std::string const& run, std::string const& note, std::string const& key)
     -> std::string {
   auto const sent = bench.cli({"--json", "steer", run, note, "--key", key});
@@ -2141,7 +2141,7 @@ auto history_of(agent_bench const& bench, std::string const& run) -> std::string
 }
 
 // Centurion's store beside the bench's database, opened for reading: where the gates, their answer attempts and their
-// outcomes are recorded (ADR-0094).
+// outcomes are recorded.
 auto open_gate_store(agent_bench const& bench) -> store::reader {
   auto const& database = bench.base_.database_.path_;
   auto const  where    = store::environment_location(database);
@@ -2246,7 +2246,7 @@ TEST_CASE("a gate waits for an answer, records one question and resumes the run 
 #endif
 }
 
-// The decision an engine answer carries fails closed (ADR-0089 section 1): only an approval approves, and a typo rejects. A raw
+// The decision an engine answer carries fails closed: only an approval approves, and a typo rejects. A raw
 // answer has no reason and no approver, since both come from the store, but its decision is settled there.
 TEST_CASE("a gate reads the decision of an engine answer and anything but an approval is a reject",
           "[centurion][agent][library][gate]") {
@@ -2440,7 +2440,7 @@ TEST_CASE("a gate in a child run waits there and the answer reaches the parent",
 #endif
 }
 
-// The deadline precondition (ADR-0089 section 1): the run deadline is absolute and checked when an activity is claimed.
+// The deadline precondition: the run deadline is absolute and checked when an activity is claimed.
 // A gate held open past it lets the run continue, and the next agent call ends it. A gate-bearing run needs a
 // run_deadline_ms that covers the human wait.
 TEST_CASE("a gate held open past the run deadline ends the run at the next agent call", "[centurion][agent][library][gate]") {
@@ -2466,7 +2466,7 @@ TEST_CASE("a gate held open past the run deadline ends the run at the next agent
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The gate and steer commands (ADR-0089 sections 2 to 6), on the local path and through an in-test daemon.
+// The gate and steer commands, on the local path and through an in-test daemon.
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -2623,7 +2623,7 @@ TEST_CASE("gate reject carries its reason to the workflow, and approve may carry
 #endif
 }
 
-// An answer is an attempt (ADR-0094 section 4): a command that recorded its attempt and died before it answered the engine left
+// An answer is an attempt: a command that recorded its attempt and died before it answered the engine left
 // a row and no answer, and the gate is still pending. The next answer is another attempt, and the workflow reads the one the
 // engine's answer names.
 TEST_CASE("an attempt that never reached the engine does not lock the gate: a later reject settles it with its own reason",
@@ -2664,8 +2664,8 @@ TEST_CASE("an attempt that never reached the engine does not lock the gate: a la
 #endif
 }
 
-// A store that belongs to another engine database is not written to: CENTURION_STORE drift between serve and a command
-// (ADR-0094 section 0). A listing only warns.
+// A store that belongs to another engine database is not written to: CENTURION_STORE drift between serve and a
+// command. A listing only warns.
 TEST_CASE("a gate answer is refused when the store belongs to another engine database, and a listing warns",
           "[centurion][agent][gate-cli]") {
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -2801,7 +2801,7 @@ TEST_CASE("an interaction that is not a gate is listed as such and never answere
   auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"plain"})"));
   auto const run     = text_field(waiting, "/id");
   auto const plain   = only_gate(bench);
-  // No gate is recorded: an empty list is a normal state of an existing run, so it exits 0 (ADR-0094 section 7).
+  // No gate is recorded: an empty list is a normal state of an existing run, so it exits 0.
   auto const empty = bench.cli({"--json", "gate", "list", run});
   CHECK(empty.code_ == 0);
   auto const listed = parsed(empty);
@@ -2834,7 +2834,7 @@ TEST_CASE("another principal sees no gate and answers none", "[centurion][agent]
   auto const by_id = bench.cli({"--principal", "mallory", "gate", "approve", gate.id_});
   INFO(by_id.out_ << by_id.err_);
   CHECK(by_id.code_ == 1);
-  // A principal that maps to no actor is refused before anything is resolved (ADR-0101 section 3).
+  // A principal that maps to no actor is refused before anything is resolved.
   CHECK(by_id.err_.contains("not_found"));
   CHECK(only_gate(bench).id_ == gate.id_);
   CHECK(bench.cli({"--principal", "mallory", "steer", run, "hello"}).code_ == 1);
@@ -3061,8 +3061,8 @@ auto wait_completed(std::function<outcome(std::vector<std::string>)> const& cli,
 } // namespace
 
 // The same list and approve through a daemon that serves the database, as colours_session.t.cpp serves one in-process.
-// centuriond's composition serves the database (ADR-0100): the engine's operations, Centurion's write operations, and
-// interaction.answer and run.signal withheld from every socket caller (engine ADR-0099, ADR-0102; acceptance check A5).
+// centuriond's composition serves the database: the engine's operations, Centurion's write operations, and
+// interaction.answer and run.signal withheld from every socket caller.
 TEST_CASE("gate list, approve and watch go through a daemon that serves the database", "[centurion][agent][gate-cli][daemon]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
@@ -3235,7 +3235,7 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
 #endif
 }
 
-// `run watch` names the vendor of each agent call (ADR-0106 section 9; proposal 0017, C10): the worked example runs
+// `run watch` names the vendor of each agent call: the worked example runs
 // through a daemon that serves the database, and the watch of the finished run prints `vendor claude` beside the build
 // call and `vendor codex` beside the review.
 TEST_CASE("run watch prints the vendor of each agent call", "[centurion][agent][library][mixed][daemon]") {
@@ -3283,12 +3283,12 @@ TEST_CASE("run watch prints the vendor of each agent call", "[centurion][agent][
 #endif
 }
 
-// R75 is partial (ADR-0099, ADR-0102 section 7): every route through centuriond checks the actor's grant, but a process of
+// A known gap: every route through centuriond checks the actor's grant, but a process of
 // the same uid that opens the database in-process is not stopped. This test pins that known gap: the engine's `--daemon
 // never run signal` and `--daemon never interaction answer` signal and answer while centuriond serves the database and
 // withholds both from every socket caller. Centurion's own commands refuse `--local` and `--daemon never` while it serves;
 // the engine's commands do not, and that is the gap.
-TEST_CASE("R75 known gap: --daemon never interaction answer still answers in-process while centuriond serves",
+TEST_CASE("known gap: --daemon never interaction answer still answers in-process while centuriond serves",
           "[centurion][agent][gate-cli][daemon]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench  = agent_bench{};
@@ -3358,8 +3358,8 @@ TEST_CASE("R75 known gap: --daemon never interaction answer still answers in-pro
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and wf.changes
-// (ADR-0089 section 7), with the fake claude. The git reads themselves are tested in src/host/workspace_changes.t.cpp.
+// The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and wf.changes,
+// with the fake claude. The git reads themselves are tested in src/host/workspace_changes.t.cpp.
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -3428,7 +3428,7 @@ TEST_CASE("wf.changes records a snapshot of what an agent edited, and replay ret
   CHECK_FALSE(doc.root().at_pointer("/result/result/snapshot/truncated")->get<bool>().value());
   CHECK(text_field(doc, "/result/phase") == "Review");
 
-  // The call is one idempotent capability call in the effect log. The store is the record of the snapshot (ADR-0095): the
+  // The call is one idempotent capability call in the effect log. The store is the record of the snapshot: the
   // effect log holds the call and a reference to the row, never the files or the diff.
   auto const run     = text_field(doc, "/id");
   auto const effects = bench.cli({"--json", "run", "effects", run});
@@ -3866,7 +3866,7 @@ return workflow.complete(json.encode({ parent = mine.workspace.path, child = kid
 }
 
 // ---------------------------------------------------------------------------
-// The store's location (ADR-0093 section 3). The runtime options, which build the store capability, are built before the
+// The store's location. The runtime options, which build the store capability, are built before the
 // command line is parsed, so `main` resolves `--database` by the engine's rule. This runs a real handler through the parser, as
 // the commands are, and checks that the resolver and the parser name the same database for each way of giving it.
 
@@ -3966,7 +3966,7 @@ TEST_CASE("the database main resolves before parsing is the one the parser gives
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Spec versions, the revise gate answer and the stored comment batch (ADR-0092 sections 3 to 5 and 7): wf.spec_version, wf.gate
+// Spec versions, the revise gate answer and the stored comment batch: wf.spec_version, wf.gate
 // with `revise`, wf.spec_batch and delivery.validate_batch, with the fake claude. The record is Centurion's store, which the
 // tests read back through `centurion.store`. The file read is tested in src/host/spec_annotations.t.cpp and the capability's
 // writes in src/host/spec_capability.t.cpp.
@@ -4053,7 +4053,7 @@ auto spec_store_file(agent_bench const& bench) -> std::filesystem::path {
   return bench.space_.path_ / "centurion-store.db";
 }
 
-// The engine database the bench's store belongs to (ADR-0094 section 0).
+// The engine database the bench's store belongs to.
 auto spec_store_identity(agent_bench const& bench) -> std::string {
   return centurion::store::identity_of(bench.space_.path_ / "centurion.db");
 }
@@ -4091,7 +4091,7 @@ auto raw_revise_answer(std::string const& batch, std::string const& gate) -> std
 }
 
 // Records the answer attempt `revise` of the principal mn to the gate @p question of @p run (its own root) in the store, as
-// `centurion annotate send` records it (ADR-0094 section 4), and returns the engine answer that names the batch and the attempt.
+// `centurion annotate send` records it, and returns the engine answer that names the batch and the attempt.
 auto revise_answer(agent_bench const& bench, std::string const& run, pending_question const& question, std::string const& batch)
     -> std::string {
   auto const key       = question.prompt_.substr(std::string_view{"centurion gate "}.size());
@@ -4430,13 +4430,13 @@ TEST_CASE("a revise answer without the option, or with a batch that is not an id
   REQUIRE(text_field(doc, "/status") == "completed");
   CHECK(finished.out_.contains(R"("approved":false)"));
   CHECK(text_field(doc, "/result/result/decision") == "reject");
-  // The engine's answer is control data and never a reason (ADR-0094 section 4).
+  // The engine's answer is control data and never a reason.
   CHECK_FALSE(doc.root().at_pointer("/result/result/reason").has_value());
   CHECK_FALSE(doc.root().at_pointer("/result/result/batch").has_value());
 #endif
 }
 
-TEST_CASE("the tree declares the command surface centurion had before the move to etcli-cpp, and no other (P-195)",
+TEST_CASE("the tree declares the command surface centurion had before the move to etcli-cpp, and no other",
           "[centurion][surface]") {
   constexpr auto& tree = app::tree;
   constexpr auto  session =

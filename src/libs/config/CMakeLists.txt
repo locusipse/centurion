@@ -1,4 +1,4 @@
-# Centurion's home directory and its `config.toml` (ADR-0114): the home's location and a small reader for the subset of TOML
+# Centurion's home directory and its `config.toml`: the home's location and a small reader for the subset of TOML
 # an install writes. A library with no policy: what a setting means is the caller's.
 centurion_add_module(config
   LAYER lib

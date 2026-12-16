@@ -1,5 +1,5 @@
 /// @file
-/// @brief The contract of `centurion.turn@1` (ADR-0110, ADR-0112).
+/// @brief The contract of `centurion.turn@1`.
 module centurion.host.turn_contract;
 
 import std;
@@ -57,7 +57,7 @@ auto tool_name_valid(std::string_view name) -> bool {
          std::ranges::all_of(name, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
 }
 
-// One block of a message: its type, and the checks of ADR-0110 section 3. The ids of a `tool_use` and the ids a
+// One block of a message: its type, and its checks. The ids of a `tool_use` and the ids a
 // `tool_result` answers are collected for the pairing rule.
 auto check_block(json::value block, std::string_view role, std::vector<std::string>& uses, std::vector<std::string>& results)
     -> std::expected<void, std::string> {
@@ -118,7 +118,7 @@ auto check_block(json::value block, std::string_view role, std::vector<std::stri
     return {};
   }
   if (*type == "opaque") {
-    // A block the anthropic vendor keeps as it came, such as a thinking block (ADR-0116 section 4).
+    // A block the anthropic vendor keeps as it came, such as a thinking block.
     auto const vendor = block.at_key("vendor").and_then([](json::value v) { return v.get<std::string_view>(); });
     auto const inner  = block.at_key("block");
     auto const kind   = inner.and_then([](json::value v) { return v.at_key("type"); }).and_then([](json::value v) {
@@ -251,8 +251,8 @@ auto validate_limits(std::string_view text) -> std::expected<limits, std::string
   auto       granted   = limits{};
 
   // The agent grant's version 2 rules decide the CLI vendors, their models and efforts, the budget a Claude grant
-  // requires, the deadline and the token ceiling (ADR-0110 section 7): those members, with a placeholder repository and
-  // tool, go through its validator. The anthropic vendor is checked here (ADR-0116 section 1), so the agent activity's
+  // requires, the deadline and the token ceiling: those members, with a placeholder repository and
+  // tool, go through its validator. The anthropic vendor is checked here, so the agent activity's
   // grant never names it.
   auto cli = named;
   std::erase(cli, "anthropic");
@@ -417,7 +417,7 @@ auto validate_input(std::string_view text, limits const& granted) -> std::expect
     }
     call.max_budget_usd_ = *budget;
   } else if (call.vendor_ == "anthropic") {
-    // Optional: with it the vendor stops the stream when the running cost passes it (ADR-0116 section 8).
+    // Optional: with it the vendor stops the stream when the running cost passes it.
     if (root.at_key("max_budget_usd")) {
       if (!budget || !(*budget > 0.0) || !granted.max_budget_usd_ || *budget > *granted.max_budget_usd_) {
         return fixed("an anthropic turn's max_budget_usd must be above 0 and at most the grant's");
@@ -472,7 +472,7 @@ auto validate_input(std::string_view text, limits const& granted) -> std::expect
     call.response_schema_ = minified(*schema);
   }
 
-  // Codex takes only the strict subset (ADR-0106 section 2), so a Codex turn's reply schema is checked whole.
+  // Codex takes only the strict subset, so a Codex turn's reply schema is checked whole.
   if (call.vendor_ == "codex") {
     if (auto const reply = reply_schema(call)) {
       if (auto const where = agent_contract::strict_schema_violation(*reply)) {
@@ -516,7 +516,7 @@ auto render_transcript(std::string_view messages_json) -> std::optional<std::str
         return std::nullopt;
       }
       if (*type == "opaque") {
-        // Another vendor's own data (ADR-0116 section 4): the CLI vendors never see it.
+        // Another vendor's own data: the CLI vendors never see it.
         continue;
       }
       if (*type == "text") {
@@ -617,7 +617,7 @@ auto to_result(input const& call, agent_contract::result const& ran, run_facts c
     reason = ran.reason_ ? std::string{agent_contract::name(*ran.reason_)} : std::string{"launch_failure"};
     break;
   }
-  // A Codex turn has no tool, so any command it ran used the vendor's own shell (ADR-0110 section 6).
+  // A Codex turn has no tool, so any command it ran used the vendor's own shell.
   if (status == "completed" && !ran.commands_.empty()) {
     status = "vendor_action_used";
     reason = "the vendor ran a command";
@@ -665,7 +665,7 @@ auto to_result(input const& call, agent_contract::result const& ran, run_facts c
           auto const name = each.at_key("name").and_then([](json::value v) { return v.get<std::string_view>(); });
           auto const args = each.at_key("input");
           // A name the turn did not list still becomes a tool_use: the loop answers it with an error result the model
-          // can correct (ADR-0111 section 4).
+          // can correct.
           if (!name || !tool_name_valid(*name) || !args || !args->get_object()) {
             status = "invalid_output";
             reason = "a tool call has no valid tool name or no input object";

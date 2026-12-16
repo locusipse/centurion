@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `anthropic` vendor: request, events, result and the turn's coroutine (ADR-0116).
+/// @brief The `anthropic` vendor: request, events, result and the turn's coroutine.
 module centurion.host.anthropic_turn;
 
 import std;
@@ -243,7 +243,7 @@ auto result_json(ending const& end) -> std::string {
       R"({"outcome":"vendor_failed","reason":"the result could not be encoded","content":[],"model_calls":[],"extras":{}})");
 }
 
-// The content of a finished reply, and the checks of ADR-0116 section 3.
+// The content of a finished reply, and its checks.
 auto finish_reply(turn_contract::input const& call, message const& reply, ending& end) -> void {
   auto const stop = reply.stop_reason().value_or("");
   if (stop == "refusal") {
@@ -281,7 +281,7 @@ auto finish_reply(turn_contract::input const& call, message const& reply, ending
         end.reason_  = "a tool call has no valid tool name or no input object";
         return;
       }
-      // A name the turn did not list is still a tool_use: the loop answers it with an error result (ADR-0111 section 4).
+      // A name the turn did not list is still a tool_use: the loop answers it with an error result.
       if (auto const tool = std::ranges::find(call.tools_, name, &turn_contract::tool::name_); tool != call.tools_.end()) {
         auto const input = json::minify(*args).value_or("{}");
         if (auto const broken = json_check::violation(tool->input_schema_, input)) {
@@ -745,7 +745,7 @@ auto run(turn_contract::input call, settings with, https::driver& on, turn_facts
     return result_json(end);
   };
 
-  // Before any network access (ADR-0116 sections 5 and 6).
+  // Before any network access.
   if (!with.api_key_ || with.api_key_->empty()) {
     co_return done("backend_unavailable", "no ANTHROPIC_API_KEY");
   }

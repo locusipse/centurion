@@ -1,5 +1,5 @@
 -- Summarise a diff on two vendors in one run: Claude summarises it, Codex lists what the summary missed, and Claude revises
--- the summary once (the construction plan's piece l; ADR-0110). Each step is one model turn with no tool of the vendor's own,
+-- the summary once. Each step is one model turn with no tool of the vendor's own,
 -- and the decisions stay in the workflow: when Codex finds nothing missed, there is no revision.
 -- Input: {"diff": "..."}, a unified diff of at most 64 KiB. Needs the turn.call grant in bundle.json, which names both
 -- vendors and a token ceiling for Codex. Its eval is main_eval.lua beside it.

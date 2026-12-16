@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion plan show` (ADR-0093 section 7): reads a recorded plan revision from Centurion's store.
+/// @brief `centurion plan show`: reads a recorded plan revision from Centurion's store.
 ///
 /// The command reads the store alone. It does not open the engine's database, contact a daemon or read a run's history,
 /// so it behaves the same whether `centurion serve` runs or not. The store's file is `store::location` of the engine

@@ -1,6 +1,6 @@
-// Claude's commands under a grant (ADR-0107 sections 3 and 6): the version 2 argv of a call with commands, the
-// `stream-json` grammar, the commands read from it, denied Bash calls recorded without ending the call (decision D12),
-// and the bounds of the result's commands list. Pure: no process. Proposal 0017, C6.
+// Claude's commands under a grant: the version 2 argv of a call with commands, the
+// `stream-json` grammar, the commands read from it, denied Bash calls recorded without ending the call,
+// and the bounds of the result's commands list. Pure: no process.
 #include <catch2/catch_test_macros.hpp>
 
 import std;
@@ -76,7 +76,7 @@ auto commands_stream() -> std::string {
 
 } // namespace
 
-TEST_CASE("A Claude call with commands tells Claude its prefixes, after the author's system text (ADR-0109 section 4)",
+TEST_CASE("A Claude call with commands tells Claude its prefixes, after the author's system text",
           "[host][agent_contract][commands]") {
   constexpr auto note =
       "Bash runs only commands that start with one of these prefixes: `make test`, `git diff --stat`. Simple read-only "
@@ -126,7 +126,7 @@ TEST_CASE("A Claude call with commands adds Bash, one rule per prefix, the sandb
   CHECK(settings.contains(R"("allowedDomains":[])"));
   CHECK(settings.contains(R"("allowUnixSockets":[])"));
   CHECK(settings.contains(R"("allowAllUnixSockets":false)"));
-  // The filesystem (ADR-0108 section 1): the call's directory writable, each directory of Claude Code's temporary
+  // The filesystem: the call's directory writable, each directory of Claude Code's temporary
   // tree not.
   CHECK(settings.contains(
       R"("filesystem":{"allowWrite":["/calls/c1"],"denyWrite":["/tmp/claude-501/other","/tmp/claude-501/s"]})"));
@@ -139,7 +139,7 @@ TEST_CASE("Without commands a version 2 Claude call reads the stream, with no Ba
     CHECK_FALSE(arg.contains("Bash"));
     CHECK(arg != "--settings");
   }
-  // Every version 2 Claude call keeps its event stream (ADR-0120 section 1).
+  // Every version 2 Claude call keeps its event stream.
   CHECK(std::ranges::find(v2, "stream-json") != v2.end());
   CHECK(std::ranges::find(v2, "--verbose") != v2.end());
   CHECK(std::ranges::find(v2, "json") == v2.end());

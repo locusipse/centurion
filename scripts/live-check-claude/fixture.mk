@@ -1,7 +1,7 @@
-# The live check's fixture (proposal 0020). run.sh copies it as the scratch repository's Makefile and replaces the
+# The live check's fixture. run.sh copies it as the scratch repository's Makefile and replaces the
 # @...@ paths. Every probe prints a marker: *_REFUSED when the sandbox stopped it, *_REACHED when it did not.
 
-# A build that writes under XDG_CACHE_HOME, which the runner points into the call's TMPDIR (ADR-0107 section 3a).
+# A build that writes under XDG_CACHE_HOME, which the runner points into the call's TMPDIR.
 OBJ = $(XDG_CACHE_HOME)/live-check
 test:
 	@test -n "$(XDG_CACHE_HOME)" || { echo "XDG_CACHE_HOME unset"; exit 2; }

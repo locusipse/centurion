@@ -1,5 +1,5 @@
 /// @file
-/// @brief The contract of `centurion.turn@1` over the `turn.call` capability (ADR-0110, names from ADR-0112): one model
+/// @brief The contract of `centurion.turn@1` over the `turn.call` capability: one model
 /// turn of headless Claude Code or Codex with every vendor tool off.
 ///
 /// A turn takes a conversation in Centurion's content blocks, version 2 (`text`, `json`, `tool_use`, `tool_result`), and
@@ -18,7 +18,7 @@ namespace centurion::host::turn_contract {
 export inline constexpr std::string_view capability_name = "turn.call";
 /// The implementation label recorded with every call.
 export inline constexpr std::string_view implementation = "turn.call/headless@1";
-/// Bytes of the rendered transcript, at most. It goes on the CLI's stdin (ADR-0110 section 4), so no argument limit
+/// Bytes of the rendered transcript, at most. It goes on the CLI's stdin, so no argument limit
 /// bounds it; this bound holds the rendering of any input within `max_input_bytes`, whose escaping it can only shrink,
 /// with room for the elements around each message.
 export inline constexpr std::size_t max_transcript_bytes = 393'216;
@@ -30,14 +30,14 @@ export inline constexpr std::size_t max_messages = 256;
 export inline constexpr std::size_t max_tools = 32;
 /// Tool calls in one reply, at most.
 export inline constexpr std::size_t max_tool_calls = 16;
-/// The sentence appended to every turn's system text (ADR-0110 section 2).
+/// The sentence appended to every turn's system text.
 export inline constexpr std::string_view turn_note =
     "You have no tools of your own and cannot run commands or read files. The conversation so far is given as a "
     "transcript of <message> elements; reply to its last user message. Reply only in the given JSON schema: put your "
     "reply in `answer`, or, to use one of the listed tools, list the calls in `tool_calls` and set `answer` to null. "
     "The results come back in the next message.";
 
-/// The closed grant limits of `turn.call` (ADR-0110 section 7).
+/// The closed grant limits of `turn.call`.
 export struct limits {
   std::vector<std::string>     vendors_;                ///< "claude", "codex" or both.
   agent_contract::vendor_lists models_;                 ///< Allowed models per vendor.
@@ -107,12 +107,12 @@ export [[nodiscard]] auto validate_input(std::string_view text, limits const& gr
 
 /// Renders messages into the transcript: each message as a `<message role="…">` element, a `text` block as its text,
 /// every other block as one line of canonical JSON in a `<block type="…">` element. An `opaque` block (an anthropic
-/// thinking block, ADR-0116 section 4) is left out: it never reaches a CLI vendor.
+/// thinking block) is left out: it never reaches a CLI vendor.
 /// @param messages_json The validated messages array.
 /// @return The transcript, or nothing when the messages are not an array of messages.
 export [[nodiscard]] auto render_transcript(std::string_view messages_json) -> std::optional<std::string>;
 
-/// The forced reply schema (ADR-0110 section 5), in the strict subset Codex takes: an object whose `answer` is the
+/// The forced reply schema, in the strict subset Codex takes: an object whose `answer` is the
 /// request's `response_schema` (else a string) or null, and, when the request has tools, whose `tool_calls` is an array
 /// of `{name, input}` objects, one `anyOf` branch per tool, or null.
 /// @param call The validated input.

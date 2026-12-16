@@ -1,5 +1,5 @@
 /// @file
-/// @brief Centurion's home directory and its `config.toml` (ADR-0114).
+/// @brief Centurion's home directory and its `config.toml`.
 ///
 /// The home is `$CENTURION_HOME` when it is set and not empty, else `~/.centurion`. Its `config.toml`, which an install
 /// writes once, is read with a reader for the subset an install uses: `[table]` headers, `key = value` lines with a basic

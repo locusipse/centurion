@@ -1,7 +1,7 @@
--- The eval of the diff-summary example (ADR-0125): three small diffs, checked in as cases under testdata/main_eval/cases/
+-- The eval of the diff-summary example: three small diffs, checked in as cases under testdata/main_eval/cases/
 -- (`input.diff` is the unified diff; `files` lists what it changes; `mentions` lists facts of the diff, each a group of
--- alternative words, one of which a summary of that change would hold). The scorers check what needs no model, as the
--- construction plan's piece l says, and what a real model would also satisfy: every changed file is covered, no file is
+-- alternative words, one of which a summary of that change would hold). The scorers check what needs no model,
+-- and what a real model would also satisfy: every changed file is covered, no file is
 -- invented, the summary states the facts of the change, it stays short, and the workflow revised the summary when, and only
 -- when, Codex found something missed. None of them compares wording.
 --

@@ -1,4 +1,4 @@
-// The Claude Code companion check (proposal 0020, C1): the flags the runner passes are listed by the installed `claude`,
+// The Claude Code companion check: the flags the runner passes are listed by the installed `claude`,
 // and a version other than the one that last passed the live check is reported as a warning. No model is called.
 #include <catch2/catch_test_macros.hpp>
 
@@ -114,6 +114,6 @@ TEST_CASE("the installed claude has the flags the runner passes", "[host][agent]
   auto const version = output(quoted + " --version 2>/dev/null");
   if (!contract::claude_version_live_checked(version)) {
     WARN("Claude Code " << version << " has not passed the live check (last checked: " << contract::claude_live_checked_version
-                        << "). Run `make live-check-claude OUT=<dir>` on the owner's go-ahead (proposal 0020).");
+                        << "). Run `make live-check-claude OUT=<dir>` on the owner's go-ahead.");
   }
 }

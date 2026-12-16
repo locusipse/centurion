@@ -1,4 +1,4 @@
--- Build, then review, in one run on two vendors (proposal 0017's worked example; ADR-0106, ADR-0107).
+-- Build, then review, in one run on two vendors.
 -- Claude Code implements TASK.md and runs `make test` under the grant's command prefix; Codex then reviews the
 -- uncommitted change in its read-only sandbox and returns findings in a strict schema. Both calls share the run's one
 -- worktree, so the review sees what the build wrote.
@@ -8,7 +8,7 @@
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
 
--- A Codex schema must be in the strict subset (ADR-0106 section 2): every object lists all its properties in
+-- A Codex schema must be in the strict subset: every object lists all its properties in
 -- `required` and sets `additionalProperties` to false.
 local FINDINGS = {
   type = "object",

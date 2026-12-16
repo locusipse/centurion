@@ -1,4 +1,4 @@
-# The command surface of centurion before change P-195: every command path, positional and option name, with the
+# The command surface of centurion before the move to etcli-cpp: every command path, positional and option name, with the
 # environment variable that fills an option. Taken from origin/main (2319452, the `centurion.engine.cli` application of
 # `make_application`) with a one-off dump of the application's registered commands and global options; the one variable
 # is the database's, from `daemon::global_defaults`. A group such as `gate` is a command word with no handler of its own.

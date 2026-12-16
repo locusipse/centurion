@@ -1,13 +1,13 @@
 /// @file
-/// @brief Centurion's write operations on `centuriond` (ADR-0102 section 1): `centurion.gate.answer`, `centurion.steer`,
+/// @brief Centurion's write operations on `centuriond`: `centurion.gate.answer`, `centurion.steer`,
 /// `centurion.spec.send` and `centurion.spec.ready`.
 ///
 /// Each resolves the caller's principal to an actor, checks the run as the caller, checks the actor's grant, writes the
 /// store row with its action record (who acted, under which grant) in one transaction, then acts on the run as the caller
 /// with a decision and ids only, and records whether that reached the run. The same handler serves `centuriond`, over the
-/// consumer operation's context (engine ADR-0098), and the CLI's `--local`, over the runtime in its process.
+/// consumer operation's context, and the CLI's `--local`, over the runtime in its process.
 ///
-/// A gate is found as ADR-0094 section 4 says: by a pending question of the run that opened it whose prompt is exactly the
+/// A gate is found by a pending question of the run that opened it whose prompt is exactly the
 /// gate's reference, `centurion gate <key>`; nothing is parsed. A target is a pending gate's interaction id, or a run with
 /// exactly one pending gate in its tree (matching `gate` when given).
 module centurion.daemon;
@@ -144,7 +144,7 @@ auto flag(json::value object, std::string_view key) -> bool {
 }
 
 /// The actor @p who is: the workflow its bundle maps to, else the person its principal maps to; `not_found` when none does.
-/// A workflow is never taken from a principal, and a person never from a bundle (ADR-0101 section 3).
+/// A workflow is never taken from a principal, and a person never from a bundle.
 auto caller_of(store::database& target, write_caller const& who) -> std::expected<store::actor, wire::failure> {
   auto found = who.bundle_ ? store::actor_for_bundle(target, *who.bundle_) : store::actor_for_principal(target, who.principal_);
   if (!found) {
@@ -167,7 +167,7 @@ auto seed_of(write_caller const& who) -> std::string {
   return who.bundle_ ? std::format("workflow {}", *who.bundle_) : who.principal_;
 }
 
-/// The principal an action record names: a person's; none for a workflow (ADR-0102 section 2).
+/// The principal an action record names: a person's; none for a workflow.
 auto recorded_principal(write_caller const& who) -> std::optional<std::string> {
   return who.bundle_ ? std::nullopt : std::optional{who.principal_};
 }
@@ -445,7 +445,7 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
   if (!decision) {
     return std::unexpected(decision.error());
   }
-  // Revise is a batch's answer, reached only through centurion.spec.send under comment (ADR-0102 section 1).
+  // Revise is a batch's answer, reached only through centurion.spec.send under comment.
   if (*decision != "approve" && *decision != "reject") {
     return refusal(wire::status::invalid,
                    std::format("decision {:?} is not approve or reject", std::string_view{*decision}.substr(0, 32)), "decision");
@@ -657,7 +657,7 @@ auto steer(store::database& target, write_caller const& who, run_engine& on, std
 }
 
 // ---------------------------------------------------------------------------
-// Spec comments and ready verdicts (ADR-0102 sections 1 and 3).
+// Spec comments and ready verdicts.
 
 constexpr std::string_view spec_gate_name  = "spec";
 constexpr std::string_view revise_decision = "revise";
@@ -1237,7 +1237,7 @@ auto pending_in(engine::store::interaction_repository const& interactions, std::
   }
 }
 
-/// The engine as a consumer operation's caller reaches it (engine ADR-0098): the context's ownership check, answer and
+/// The engine as a consumer operation's caller reaches it: the context's ownership check, answer and
 /// signal, and the caller's pending interactions read on a connection of the call's own.
 class context_engine final : public run_engine {
   engine::transport::operation_context const& _context;
@@ -1408,7 +1408,7 @@ auto write_operation(store::database& target, std::string_view principal, run_en
 
 auto write_operation(store::database& target, write_caller const& who, run_engine& on, std::string_view operation,
                      std::string_view args_json) -> std::expected<std::string, engine::wire::failure> {
-  // Observed here too, so the CLI's `--local` and a reviewer workflow's calls log as `centuriond`'s do (ADR-0105).
+  // Observed here too, so the CLI's `--local` and a reviewer workflow's calls log as `centuriond`'s do.
   return observed_call(operation, args_json, [&]() -> std::expected<std::string, engine::wire::failure> {
     auto result = [&]() -> std::expected<std::string, engine::wire::failure> {
       if (operation == gate_answer_operation) {

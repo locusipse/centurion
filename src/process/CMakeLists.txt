@@ -1,14 +1,13 @@
 # Centurion's process capabilities: `process.exec` and `clock` as implementations of the engine's capability interface,
-# the grant checks that go with them, and the `centurion.check@1` and `centurion.commit@1` activities over them (ADR-0060,
-# ADR-0087, ADR-0091).
+# the grant checks that go with them, and the `centurion.check@1` and `centurion.commit@1` activities over them.
 # `centurion.process.install` is the one call that registers them on a runtime's options.
 
-# The check activity's Lua source (ADR-0066's flat lua/ folder) is embedded in a generated source.
+# The check activity's Lua source (from the flat lua/ folder) is embedded in a generated source.
 set(_centurion_check_lua "${PROJECT_SOURCE_DIR}/lua/check.lua")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_centurion_check_lua}")
 file(READ "${_centurion_check_lua}" CENTURION_CHECK_LUA)
 configure_file(check_lua.cpp.in "${CMAKE_CURRENT_BINARY_DIR}/check_lua.cpp" @ONLY)
-# So is the commit activity's (ADR-0091 section 3).
+# So is the commit activity's.
 set(_centurion_commit_lua "${PROJECT_SOURCE_DIR}/lua/commit.lua")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_centurion_commit_lua}")
 file(READ "${_centurion_commit_lua}" CENTURION_COMMIT_LUA)

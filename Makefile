@@ -40,7 +40,7 @@ test: build
 # first suite exists so the full gate covers them. The translator's run test is
 # required here: CENTURION_REQUIRE_RUN=1 makes a missing binary or fake claude a
 # failure. It runs only in this target, never in `make test`, so it runs against
-# the asan binary only with `make test-all PRESET=asan` (ADR-0090 section 12).
+# the asan binary only with `make test-all PRESET=asan`.
 test-all: test fmt-check doc-lint sql-lint
 	scripts/test-codex-guest-login.sh
 	python3 scripts/test-attempt-output.py
@@ -61,7 +61,7 @@ doc-lint:
 
 SQLFLUFF ?= sqlfluff
 
-# Calls the model: only on the owner's go-ahead, after a Claude Code upgrade (proposal 0020). OUT is outside the checkout.
+# Calls the model: only on the owner's go-ahead, after a Claude Code upgrade. OUT is outside the checkout.
 live-check-claude: build
 	@test -n "$(OUT)" || { echo "usage: make live-check-claude OUT=<dir outside the checkout>"; exit 2; }
 	scripts/live-check-claude/run.sh "$(OUT)"

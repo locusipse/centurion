@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion run metrics` (ADR-0126 section 2): what a run tree's model turns and agent calls came to.
+/// @brief `centurion run metrics`: what a run tree's model turns and agent calls came to.
 ///
 /// The command reads the `model_calls` rows of Centurion's store, which `turn.call` and `agent.run` write when a call ends,
 /// and sums them by vendor and model. It never migrates the store. When an engine is reachable it asks that engine one thing,

@@ -1,6 +1,6 @@
 /// @file
-/// @brief The `workspace.read` capability behind `centurion.read_file@1` (ADR-0111 section 2): one bounded read of one
-/// regular file of the granted repository, carrying the race-resistant access of ADR-0020.
+/// @brief The `workspace.read` capability behind `centurion.read_file@1`: one bounded read of one
+/// regular file of the granted repository, carrying the engine's race-resistant file access.
 ///
 /// The path is relative. Every component is opened from the previous directory's handle with `O_NOFOLLOW`, starting
 /// from a handle on the repository, so a symbolic link anywhere on the path, or one swapped in during the read, cannot
@@ -19,9 +19,9 @@ export inline constexpr std::string_view capability_name = "workspace.read";
 export inline constexpr std::string_view implementation = "workspace.read/openat@1";
 /// Bytes of a path, at most.
 export inline constexpr std::size_t max_path_bytes = 4'096;
-/// Bytes read by one call, at most and by default (ADR-0020's 256 KiB).
+/// Bytes read by one call, at most and by default (256 KiB).
 export inline constexpr std::uint64_t max_read_bytes = 262'144;
-/// Encoded result bytes, at most and by default (ADR-0020's 384 KiB).
+/// Encoded result bytes, at most and by default (384 KiB).
 export inline constexpr std::uint64_t max_result_bytes = 393'216;
 
 /// The grant: the repository and the limits it may lower.

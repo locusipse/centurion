@@ -1,4 +1,4 @@
-// The `centuriond` binary (ADR-0100): started by hand with only `--database` and a cooldown it serves and retires; started on
+// The `centuriond` binary: started by hand with only `--database` and a cooldown it serves and retires; started on
 // demand by a client with Centurion's defaults, as `centurion --daemon auto` starts it, it is joined as compatible.
 #include <catch2/catch_test_macros.hpp>
 
@@ -120,7 +120,7 @@ auto served(engine::wire::welcome const& welcome, std::string_view op) -> bool {
   return std::ranges::contains(welcome.ops_, op);
 }
 
-/// The contracts digest a `centurion` client compares with its daemon's (engine ADR-0026).
+/// The contracts digest a `centurion` client compares with its daemon's.
 auto own_contracts(fs::path const& database) -> std::string {
   auto composed = daemon::compose(database);
   REQUIRE(composed.has_value());
@@ -198,7 +198,7 @@ TEST_CASE("a client with Centurion's defaults starts centuriond on demand and jo
   CHECK(wait_retired(here.database()));
 }
 
-TEST_CASE("centuriond's tree declares the command surface it had before the move to etcli-cpp, and no other (P-195)",
+TEST_CASE("centuriond's tree declares the command surface it had before the move to etcli-cpp, and no other",
           "[centuriond][surface]") {
   constexpr auto& tree   = daemon::command_tree;
   auto const      before = surface_of_file(CENTURIOND_SURFACE, false);

@@ -1,10 +1,10 @@
 /// @file
-/// @brief `centurion turn progress` (ADR-0116 section 10, ADR-0123): lists the model turns of a run tree running now.
+/// @brief `centurion turn progress`: lists the model turns of a run tree running now.
 ///
 /// The command reads the progress rows of Centurion's store, which the `turn.call` capability writes at most once a second
 /// and deletes when a turn ends. When an engine is reachable it asks that engine one thing, whether the invocation's
 /// principal owns the run. A row holds ids, a model, counts and times, and what the turn shows so far: the last 4 KiB of
-/// its text and the tool uses it asked for with their targets (ADR-0123 section 4). It goes only to the root's owner.
+/// its text and the tool uses it asked for with their targets. It goes only to the root's owner.
 module centurion.cmd.centurion.application;
 
 import std;

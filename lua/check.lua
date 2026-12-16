@@ -1,8 +1,8 @@
--- centurion.check@1, a Lua activity over `process.exec` (ADR-0087 section 1): runs one granted command in the run's
+-- centurion.check@1, a Lua activity over `process.exec`: runs one granted command in the run's
 -- worktree and says whether it passed. A failing command is a value, `passed = false`; only a call that could not run
 -- raises. It passes `again = true`, so every program in the grant is declared safe to repeat.
 --
--- With `remove_new_files = true` (ADR-0117) it also keeps what the command writes out of the worktree's changes: it lists
+-- With `remove_new_files = true` it also keeps what the command writes out of the worktree's changes: it lists
 -- the untracked paths git does not ignore before and after the command, removes the ones that appeared, and names them in
 -- `removed`. Nothing else runs in that window, so a path that appeared is the command's. A tracked file the command changed
 -- and an ignored file it wrote are left alone. The listing and the removal run git through the same grant, with hooks,
@@ -47,7 +47,7 @@ end
 local function exec(call_request)
   local ok, result = pcall(capability.call, "process.exec", call_request, { again = true })
   if not ok then
-    -- A cancelled call may have run; this activity's declaration makes repeating it safe (ADR-0087 section 7).
+    -- A cancelled call may have run; this activity's declaration makes repeating it safe.
     if type(result) == "table" and result.code == "cancelled" then
       result = { code = result.code, message = result.message, retryable = true }
     end

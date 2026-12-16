@@ -1,4 +1,4 @@
-// `centurion workspace history` (ADR-0095 section 3): it reads the snapshots recorded in Centurion's store, in text and as the
+// `centurion workspace history`: it reads the snapshots recorded in Centurion's store, in text and as the
 // `centurion.workspace.v1` JSON, and says what is missing without creating or touching the engine's database.
 #include <catch2/catch_test_macros.hpp>
 

@@ -4,11 +4,11 @@
 /// show`, `review show` and the rest of Centurion's own commands.
 ///
 /// The tree is a compile-time constant (`centurion.cmd.centurion.tree`, re-exported here) and `application` builds the handler
-/// table that goes with it. The engine's families (`db`, `bundle`, `script`, `definition`, `run`, `interaction`; engine ADR-0025,
-/// ADR-0037 and its docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this
-/// binary. `serve`, `serve status` and `serve stop` are `centuriond`'s (ADR-0100 section 5): `centurion serve` runs the same
+/// table that goes with it. The engine's families (`db`, `bundle`, `script`, `definition`, `run`, `interaction`; the
+/// engine's docs/cli.md) run with Centurion's activities registered, so a Lua loop that calls them runs from this
+/// binary. `serve`, `serve status` and `serve stop` are `centuriond`'s: `centurion serve` runs the same
 /// composition in the foreground. The database is `--database`, else `$CENTURION_DATABASE`, else the home's `config.toml`, else
-/// `<home>/data/centurion.db` (ADR-0114). A handler reads its command's typed values (`engine::commands::field`), so an integer,
+/// `<home>/data/centurion.db`. A handler reads its command's typed values (`engine::commands::field`), so an integer,
 /// a duration, a path or a choice of a wrong kind is a parse error, exit code 2, before any handler runs.
 export module centurion.cmd.centurion.application;
 
@@ -239,8 +239,8 @@ struct colours_run_arguments {
 
 /// The engine database a command line selects: `--database X` or
 /// `--database=X` among the words (the last before any `--`), else `$CENTURION_DATABASE` when it is not empty, else
-/// `[daemon] database` of the home's `config.toml`, else `<home>/data/centurion.db` (ADR-0114). The store's file is derived
-/// from it before the runtime options are built (ADR-0093 section 3), and the options are built before the command line is
+/// `[daemon] database` of the home's `config.toml`, else `<home>/data/centurion.db`. The store's file is derived
+/// from it before the runtime options are built, and the options are built before the command line is
 /// parsed. A test runs a real handler to check that the two agree.
 /// @param argv The command line, including the program name.
 /// @return The database path as given, not made absolute.
@@ -268,23 +268,23 @@ auto watch(engine::commands::context& invocation, run_argument const& args) -> e
 auto display(std::string_view text) -> std::string;
 
 /// The prompt of the engine interaction a gate opens: the fixed reference `centurion gate <key>` to the gate's key in
-/// Centurion's store (ADR-0094 section 3). A reader finds a gate by the run and by exact equality with this text, and never
+/// Centurion's store. A reader finds a gate by the run and by exact equality with this text, and never
 /// parses a prompt.
 /// @param key The gate's key, `phase-N.gate-M`.
 /// @return The prompt.
 auto gate_reference(std::string_view key) -> std::string;
 
 /// Lists the gates of a run's tree as Centurion's store records them, with the engine's pending status, and the other
-/// pending interactions (`gate list`, ADR-0094 section 7; `--json` is `centurion.gates.v1`).
+/// pending interactions (`gate list`; `--json` is `centurion.gates.v1`).
 /// @param invocation The database, principal and output streams.
 /// @param args The run.
 /// @return The exit code.
 auto gate_list(engine::commands::context& invocation, gate_list_arguments const& args) -> engine::commands::exit_code;
 
-/// Approves one gate by interaction id, or by run when exactly one gate is pending in its tree (ADR-0089 section 2), through
-/// `centuriond`'s `centurion.gate.answer` (ADR-0102), or with `--local` the same handler in this process: the actor's grant,
+/// Approves one gate by interaction id, or by run when exactly one gate is pending in its tree, through
+/// `centuriond`'s `centurion.gate.answer`, or with `--local` the same handler in this process: the actor's grant,
 /// the answer attempt and its action record in Centurion's store, then the engine's answer with the decision and the ids of
-/// the record (ADR-0094 section 4).
+/// the record.
 /// @param invocation The database, principal and output streams.
 /// @param args The target, `--gate`, `--note`, `--key` and `--local`.
 /// @return The exit code.
@@ -346,7 +346,7 @@ public:
 /// @return The access, or a message.
 auto open_run_access(engine::commands::context& invocation) -> std::expected<std::unique_ptr<run_access>, std::string>;
 
-/// The engine a write operation (ADR-0102) reaches with `--local`, for a command that answers through @p answers: the runtime
+/// The engine a write operation reaches with `--local`, for a command that answers through @p answers: the runtime
 /// of this process as the invocation's principal for what the operation reads and signals, and @p answers for the answer.
 /// @param invocation The database, options and principal.
 /// @param answers The command's run access; must outlive the result.
@@ -362,15 +362,15 @@ export using run_access_wrapper = std::function<std::unique_ptr<run_access>(std:
 export auto set_run_access_wrapper(run_access_wrapper wrapper) -> void;
 /// @endcond
 
-/// Steers a run through `centuriond`'s `centurion.steer` (ADR-0102), or with `--local` the same handler in this process:
+/// Steers a run through `centuriond`'s `centurion.steer`, or with `--local` the same handler in this process:
 /// the actor's `steer` grant, the note and its action record in Centurion's store, then the `centurion.steer` signal with
-/// the note's id only (ADR-0094 section 6).
+/// the note's id only.
 /// @param invocation The database, principal and output streams.
 /// @param args The run, the note, `--key` and `--local`.
 /// @return The exit code.
 auto steer(engine::commands::context& invocation, steer_arguments const& args) -> engine::commands::exit_code;
 
-/// Lists every actor, its kind, what it maps from and its grants (`actor list`, ADR-0101 section 5; `--json` is the
+/// Lists every actor, its kind, what it maps from and its grants (`actor list`; `--json` is the
 /// `centurion.actor.list` result).
 /// @param invocation The database, principal and output streams.
 /// @param args `--local`.
@@ -395,7 +395,7 @@ auto actor_grant(engine::commands::context& invocation, actor_change_arguments c
 /// @return The exit code.
 auto actor_revoke(engine::commands::context& invocation, actor_change_arguments const& args) -> engine::commands::exit_code;
 
-/// Shows the latest spec version a run recorded in Centurion's store, numbered (`annotate show`, ADR-0092 section 6).
+/// Shows the latest spec version a run recorded in Centurion's store, numbered (`annotate show`).
 /// @param invocation The database, principal and output streams.
 /// @param args The run and `--conductor`.
 /// @return The exit code.
@@ -432,21 +432,20 @@ auto annotate_send(engine::commands::context& invocation, annotate_send_argument
 /// @return The exit code: 0 also when nothing is recorded, 1 when no store is configured, 2 for a store it cannot read.
 auto annotate_history(engine::commands::context& invocation, run_argument const& args) -> engine::commands::exit_code;
 
-/// Marks the latest spec version of a run's conductor ready through `centuriond`'s `centurion.spec.ready` (ADR-0102 section
-/// 3), or with `--local` the same handler in this process: the verdict is recorded in the store and, for the current version,
+/// Marks the latest spec version of a run's conductor ready through `centuriond`'s `centurion.spec.ready`, or
+/// with `--local` the same handler in this process: the verdict is recorded in the store and, for the current version,
 /// the conductor is signalled `spec.ready`. The spec gate keeps waiting for approve or reject.
 /// @param invocation The database, principal and output streams.
 /// @param args `run`, optional `--conductor`, `--key` and `--local`.
 /// @return The exit code.
 auto spec_ready(engine::commands::context& invocation, spec_ready_arguments const& args) -> engine::commands::exit_code;
 
-/// The run budget of a delivery run (ADR-0091 section 2): a 24-hour deadline, 4096 attempts, 16 MiB of input, result and
+/// The run budget of a delivery run: a 24-hour deadline, 4096 attempts, 16 MiB of input, result and
 /// evidence, a 256 MiB effect log and 4 live attempts. Only `delivery start` applies it; no runtime default changes.
 /// @return The budget, every value set.
 export [[nodiscard]] auto delivery_budget() -> engine::runtime::run_budget;
 
-/// Starts a bundle run with the delivery budget, in-process or through the daemon that serves the database (ADR-0091
-/// section 2).
+/// Starts a bundle run with the delivery budget, in-process or through the daemon that serves the database.
 /// @param invocation The database, principal and output streams.
 /// @param args The bundle, `--input`, `--key`, `--effects`, `--wait`, `--timeout` and `--local`.
 /// @return The exit code, as `run start` gives it.
@@ -466,13 +465,12 @@ export struct delivery_placeholders {
 /// @return The manifest with every occurrence replaced.
 export [[nodiscard]] auto fill_delivery_placeholders(std::string_view text, delivery_placeholders const& fill) -> std::string;
 
-/// The plugin an install carries: `../share/centurion/plugins/centurion` from the real path of this executable
-/// (ADR-0115 section 3).
+/// The plugin an install carries: `../share/centurion/plugins/centurion` from the real path of this executable.
 /// @return The directory, or none when the executable's own path is unknown. It may not exist.
 export [[nodiscard]] auto plugin_beside_executable() -> std::optional<std::filesystem::path>;
 
 /// Installs the delivery chain's seven stage bundles and `centurion-agent-call@2` into the database, with the placeholders
-/// filled in (`delivery install`, ADR-0115 section 3), through the engine call `bundle install` makes. It never starts a run.
+/// filled in (`delivery install`), through the engine call `bundle install` makes. It never starts a run.
 /// @param invocation The database, principal and output streams.
 /// @param args `--repository`, and `--git`, `--check` (comma-separated programs; the command line joins a repeated option),
 ///        `--from`.
@@ -481,7 +479,7 @@ export [[nodiscard]] auto plugin_beside_executable() -> std::optional<std::files
 auto delivery_install(engine::commands::context& invocation, delivery_install_arguments const& args)
     -> engine::commands::exit_code;
 
-/// Shows a plan revision recorded in Centurion's store (`plan show`, ADR-0093 section 7). It reads the store alone: no
+/// Shows a plan revision recorded in Centurion's store (`plan show`). It reads the store alone: no
 /// daemon, no engine database.
 /// @param invocation The database (which locates the store), `--json` and the output streams.
 /// @param args The run, and `--revision` (default: the latest).
@@ -504,7 +502,7 @@ enum class run_visibility : std::uint8_t {
 auto engine_run_visibility(engine::commands::context& invocation, std::string_view run)
     -> std::expected<run_visibility, std::string>;
 
-/// Lists the workspace snapshots recorded under a root run (`workspace history`, ADR-0095 section 3; `--json` is
+/// Lists the workspace snapshots recorded under a root run (`workspace history`; `--json` is
 /// `centurion.workspace.v1`). It reads Centurion's store, and asks the engine only whether the principal owns the run, when
 /// an engine is reachable.
 /// @param invocation The database (which locates the store), the principal, `--json` and the output streams.
@@ -514,7 +512,7 @@ auto engine_run_visibility(engine::commands::context& invocation, std::string_vi
 auto workspace_history(engine::commands::context& invocation, workspace_history_arguments const& args)
     -> engine::commands::exit_code;
 
-/// Lists the anthropic turns of a run tree that are streaming now (`turn progress`, ADR-0116 section 10; `--json` is
+/// Lists the anthropic turns of a run tree that are streaming now (`turn progress`; `--json` is
 /// `centurion.turn_progress.v1`): the store's progress rows, which hold ids, the model, the output tokens so far, the block
 /// being written and two times. It asks the engine only whether the principal owns the run, when an engine is reachable.
 /// @param invocation The database (which locates the store), the principal, `--json` and the output streams.
@@ -523,7 +521,7 @@ auto workspace_history(engine::commands::context& invocation, workspace_history_
 ///         principal's; 2 for a store written by a newer Centurion.
 auto turn_progress(engine::commands::context& invocation, root_argument const& args) -> engine::commands::exit_code;
 
-/// Reports what a run tree's model turns and agent calls came to (`run metrics`, ADR-0126 section 2; `--json` is
+/// Reports what a run tree's model turns and agent calls came to (`run metrics`; `--json` is
 /// `centurion.run_metrics.v1`): the store's `model_calls` rows summed by vendor and model, with calls, outcomes, tokens, cost
 /// (and the calls that had none), and p50 and p95 latency; replayed calls are counted apart and add no cost. It reads the store
 /// without migrating it, and asks the engine only whether the principal owns the run, when an engine is reachable.
@@ -533,7 +531,7 @@ auto turn_progress(engine::commands::context& invocation, root_argument const& a
 ///         when no store is configured or the run is not the principal's; 2 for a store written by a newer Centurion.
 auto run_metrics(engine::commands::context& invocation, run_argument const& args) -> engine::commands::exit_code;
 
-/// Writes a run tree's model turns, from its effect log, as a recordings file (`recording export`, ADR-0124 section 6): one
+/// Writes a run tree's model turns, from its effect log, as a recordings file (`recording export`): one
 /// `centurion.recording.v1` line per finished `turn.call`, sorted by the SHA-256 of its canonical input and unique. It reads the
 /// engine, through the daemon that serves the database or in this process, and only for the root's owner. A turn recorded
 /// without its payloads (`capture: metadata`, a pruned call, a call past the effect log's ceiling) is refused by name. The
@@ -560,7 +558,7 @@ auto local_turns(engine::runtime::runtime& host, std::string_view principal, std
 /// @param totals The sum.
 void write_model_call_totals(engine::json::writer& out, store::model_call_totals const& totals);
 
-/// Runs the evals beside the code (`eval`, ADR-0125 section 4; `--json` is `centurion.eval.v1`): each `<name>_eval.lua` found
+/// Runs the evals beside the code (`eval`; `--json` is `centurion.eval.v1`): each `<name>_eval.lua` found
 /// under the packages, in a runtime, database and store of its own in `--out` (never the database a daemon serves), against
 /// recorded model replies, or live with `--live`. The report is also written to `--out`. A repeated `--model` is an option of its
 /// own, and the packages are the command's variadic positional.
@@ -570,7 +568,7 @@ void write_model_call_totals(engine::json::writer& out, store::model_call_totals
 ///         load.
 auto eval(engine::commands::context& invocation, eval_arguments const& args) -> engine::commands::exit_code;
 
-/// Shows the pull request a delivery run recorded in Centurion's store (`pr show`, ADR-0096 section 3; `--json` is
+/// Shows the pull request a delivery run recorded in Centurion's store (`pr show`; `--json` is
 /// `centurion.pull_request.v1`). It reads the store alone: no daemon, no engine database. When the root run has pull
 /// requests from more than one conductor run and `--writer` names none, it lists the writers and fails.
 /// @param invocation The database (which locates the store), `--json` and the output streams.
@@ -579,8 +577,8 @@ auto eval(engine::commands::context& invocation, eval_arguments const& args) -> 
 ///         written by a newer Centurion.
 auto pr_show(engine::commands::context& invocation, writer_arguments const& args) -> engine::commands::exit_code;
 
-/// Shows what a delivery run was asked to do and its limits, as its conductor recorded them first (`request show`, ADR-0096
-/// section 4; `--json` is `centurion.delivery_request.v1`). It reads the store alone, and shows the request of a run that ended
+/// Shows what a delivery run was asked to do and its limits, as its conductor recorded them first (`request show`; `--json`
+/// is `centurion.delivery_request.v1`). It reads the store alone, and shows the request of a run that ended
 /// before it had any other record.
 /// @param invocation The database (which locates the store), `--json` and the output streams.
 /// @param args The root run, and `--writer` (the conductor run that wrote it).
@@ -588,7 +586,7 @@ auto pr_show(engine::commands::context& invocation, writer_arguments const& args
 ///         written by a newer Centurion.
 auto request_show(engine::commands::context& invocation, writer_arguments const& args) -> engine::commands::exit_code;
 
-/// Shows the reviews and decisions a delivery run recorded, by round (`review show`, ADR-0096 section 3; `--json` is
+/// Shows the reviews and decisions a delivery run recorded, by round (`review show`; `--json` is
 /// `centurion.review.v1`, each round with its review, its findings and its decision). It reads the store alone.
 /// @param invocation The database (which locates the store), `--json` and the output streams.
 /// @param args The root run, `--writer` and `--round`.
@@ -600,12 +598,12 @@ auto review_show(engine::commands::context& invocation, review_show_arguments co
 export enum class store_write : std::uint8_t {
   record, ///< A record no operation of `centuriond` writes: allowed under a daemon at this binary's store version.
   action, ///< An action on a run or on an actor: a gate answer, a steering note, a spec batch, a ready verdict or an actor
-          ///< change. While a daemon serves the database only its operations write these (ADR-0102 section 6).
+          ///< change. While a daemon serves the database only its operations write these.
 };
 
-/// Opens Centurion's store for writing on behalf of a command (ADR-0094 section 0). The command migrates the store only when
+/// Opens Centurion's store for writing on behalf of a command. The command migrates the store only when
 /// no daemon serves the database. Otherwise it refuses an @p writes of `action` as `daemon_serves` (the write goes through
-/// the daemon's operation, ADR-0102 section 6), and for a `record` requires the store to be at this binary's version and
+/// the daemon's operation), and for a `record` requires the store to be at this binary's version and
 /// fails `migration_required` ("restart centurion serve") when it is not. A store that belongs to another engine database
 /// is `store_mismatch`.
 /// @param engine_database The engine database the command line selects.
@@ -627,7 +625,7 @@ public:
   /// Makes the application.
   /// @param base The runtime composition every command starts from: Centurion's activity registry and worker identity
   ///             (`centurion::host::runtime_options`). `--database` replaces its database.
-  /// @param mode The `--daemon` default: `auto` for the binary (ADR-0100 section 4); an embedding that must never start a
+  /// @param mode The `--daemon` default: `auto` for the binary; an embedding that must never start a
   ///             daemon on demand, such as a test, passes `join`. A command line that gives `--daemon` itself overrides it.
   application(engine::runtime::runtime_options base, engine::commands::daemon_mode mode);
 

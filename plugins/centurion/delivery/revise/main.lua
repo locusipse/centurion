@@ -1,4 +1,4 @@
--- centurion-delivery-revise@1 (ADR-0092 section 7): answers a batch of comments on the specification and changes the specification
+-- centurion-delivery-revise@1: answers a batch of comments on the specification and changes the specification
 -- where a comment is apt. It writes only the file at `spec_path` and makes no commit; the conductor records the new version, checks
 -- that nothing else changed, and asks the `spec` gate again.
 --

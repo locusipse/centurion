@@ -1,5 +1,5 @@
 /// @file
-/// @brief The driver thread and its curl multi handle (ADR-0116 section 6).
+/// @brief The driver thread and its curl multi handle.
 module;
 
 #include <curl/curl.h>

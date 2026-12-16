@@ -1,5 +1,5 @@
 /// @file
-/// @brief Implements Centurion's telemetry hosts and the capability wrapper (ADR-0105).
+/// @brief Implements Centurion's telemetry hosts and the capability wrapper.
 module centurion.host.telemetry;
 
 import std;
@@ -23,7 +23,7 @@ constexpr log::logger agent_log{"centurion.agent"};
 constexpr log::logger session_log{"centurion.session"};
 constexpr log::logger workspace_log{"centurion.workspace"};
 constexpr log::logger check_log{"centurion.check"};
-/// The check activity's registered name, before its `@version` (ADR-0087).
+/// The check activity's registered name, before its `@version`.
 constexpr std::string_view check_activity = "centurion.check@";
 
 /// What a capability's calls are, for the logs and metrics only some of them get.
@@ -85,7 +85,7 @@ struct settled {
   std::string outcome_;
 };
 
-/// The model-usage metrics of an agent call's receipt (ADR-0105 section 3), by vendor and model.
+/// The model-usage metrics of an agent call's receipt, by vendor and model.
 auto agent_metrics(json::value result, std::string const& vendor, std::string const& model, double milliseconds) -> void {
   auto const series = [&](std::optional<std::string> direction) {
     auto attributes = otel::attributes{text("vendor", vendor), text("model", model)};
@@ -109,7 +109,7 @@ auto agent_metrics(json::value result, std::string const& vendor, std::string co
   otel::emit(metric("centurion.agent.duration", "ms", otel::instrument::histogram, milliseconds, series(std::nullopt)));
 }
 
-/// The tool names an agent call's result reports (ADR-0120 section 3): each refused tool use's name, in order, and how
+/// The tool names an agent call's result reports: each refused tool use's name, in order, and how
 /// many tool uses it lists other than Bash plus its commands. Targets are never read.
 struct tool_counts {
   std::vector<std::string> denied_;
@@ -131,7 +131,7 @@ auto tools_of(json::value result) -> tool_counts {
   return out;
 }
 
-/// How a `process.exec` command ended (ADR-0121 section 3): its exit status, or the signal that ended it, and whether it
+/// How a `process.exec` command ended: its exit status, or the signal that ended it, and whether it
 /// timed out. Its argv and output are never read.
 struct command_end {
   std::optional<std::int64_t> exit_status_;
@@ -188,7 +188,7 @@ public:
     auto const in_span   = log::trace_context{.trace_id_ = trace_id, .span_id_ = span_id};
     auto const vendor_in = kind == call_kind::agent ? text_at(input, "vendor").value_or("claude") : std::string{};
     auto const model_in  = kind == call_kind::agent ? text_at(input, "model").value_or("") : std::string{};
-    // The activity that makes the call (engine ADR-0122). A check is a process.exec call of centurion.check@1 (ADR-0121).
+    // The activity that makes the call. A check is a process.exec call of centurion.check@1.
     auto const activity_type = context.activity_type_;
     auto const is_check      = kind == call_kind::exec && activity_type.starts_with(check_activity);
 
@@ -259,7 +259,7 @@ public:
       break;
     case call_kind::exec:
       // Only a failure is logged: a check's own git calls exit 0 or make the activity raise, and a passing check's span
-      // says how it ended (ADR-0121 section 3).
+      // says how it ended.
       if (ended && is_check && !ended->passed()) {
         auto const logger = check_log.in(in_span);
         if (ended->exit_status_) {

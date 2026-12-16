@@ -1,11 +1,11 @@
 /// @file
-/// @brief How a command opens Centurion's store for writing (ADR-0094 section 0).
+/// @brief How a command opens Centurion's store for writing.
 ///
 /// A command is a second process beside the daemon that serves the database. It migrates the store only when no daemon
 /// serves the database; under a daemon it requires the store to be at this binary's version already, so a running older
 /// daemon is never surprised by a schema it does not know. An action (a gate answer, a steering note, a spec batch, a ready
 /// verdict, an actor change) it does not write at all under a daemon: `centuriond`'s operations write those, with the
-/// actor's grant check (ADR-0102 section 6).
+/// actor's grant check.
 module centurion.cmd.centurion.application;
 
 import std;

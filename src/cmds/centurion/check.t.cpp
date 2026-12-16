@@ -277,7 +277,7 @@ TEST_CASE("a bundle that grants a vendor agent fails at the start", "[check]") {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// `centurion.check@1` in the run's own worktree (ADR-0091 section 1): the fake claude makes the worktree, and a check
+// `centurion.check@1` in the run's own worktree: the fake claude makes the worktree, and a check
 // granted `worktree: {"root_run": true, "repository": ...}` runs in it, through the composition the binary builds.
 // ---------------------------------------------------------------------------------------------------------------------
 

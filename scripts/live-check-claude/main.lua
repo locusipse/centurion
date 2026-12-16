@@ -1,4 +1,4 @@
--- The live check after a Claude Code upgrade (proposal 0020): two Claude calls through the real runner. The first is
+-- The live check after a Claude Code upgrade: two Claude calls through the real runner. The first is
 -- granted Read and Write without Edit and creates a file (row L1); the second has commands under `make test` and
 -- `make probe` and runs a fixed list of commands, one per Bash call (rows L2 to L7). The script that installs this
 -- bundle compares what happened with the expected table; this workflow only collects it.

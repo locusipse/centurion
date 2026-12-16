@@ -224,8 +224,7 @@ template <typename Reader> auto read_in_pieces(std::string_view bytes, std::size
 
 } // namespace
 
-TEST_CASE("the incremental readers end where the whole-buffer readers do, however the stream is cut (ADR-0123)",
-          "[host][session_stdout]") {
+TEST_CASE("the incremental readers end where the whole-buffer readers do, however the stream is cut", "[host][session_stdout]") {
   auto const whole = ss::read_claude_stream(claude_live, 1U << 20U);
   REQUIRE(whole.valid_);
   auto const codex_whole = ss::read_codex(codex_live, 1U << 20U);
@@ -307,7 +306,7 @@ TEST_CASE("a running Codex stream shows its messages and commands, never its rea
   CHECK(seen[2].tools_[0].status_ == "asked");
   CHECK(seen[3].tools_[0].status_ == "ran");
   CHECK(seen[4].text_.empty());
-  // The last agent message is the reply; the one before it is text (ADR-0123 section 4).
+  // The last agent message is the reply; the one before it is text.
   CHECK(seen[5].text_.empty());
   CHECK(seen[5].reply_ == "First.");
   CHECK(seen[6].text_ == "First.");

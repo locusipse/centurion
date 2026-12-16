@@ -1,5 +1,5 @@
 /// @file
-/// @brief Implements `centuriond`'s composition and its `serve` commands (ADR-0100).
+/// @brief Implements `centuriond`'s composition and its `serve` commands.
 module;
 
 #include <cerrno>
@@ -39,7 +39,7 @@ namespace {
 
 using engine::commands::exit_code;
 
-/// `centuriond`'s own log records (ADR-0105 section 5): started, recovered, retiring and why. They name no file path.
+/// `centuriond`'s own log records: started, recovered, retiring and why. They name no file path.
 constexpr engine::log::logger daemon_log{"centurion.daemon"};
 
 std::atomic_bool stop_requested{false};
@@ -90,11 +90,11 @@ auto connect_served(engine::commands::context& invocation)
 }
 
 /// The start lock: an exclusive `flock` on `<database>.centuriond.lock` that `serve` takes before anything else and holds
-/// until it exits. `serve` migrates the store before it takes the daemon lock (ADR-0100 section 2), so without it a
-/// `centuriond` still migrating is invisible to a client, which starts another after half a second (engine ADR-0026); one
+/// until it exits. `serve` migrates the store before it takes the daemon lock, so without it a
+/// `centuriond` still migrating is invisible to a client, which starts another after half a second; one
 /// still starting when the first is stopped would then take the daemon lock and serve. With it, a second `centuriond`
 /// exits at once with `conflict` whether the first is starting or serving, having opened nothing but its lock files, as
-/// engine ADR-0026 asks of the losers of a start race. The kernel releases it when the process exits by any means.
+/// the engine asks of the losers of a start race. The kernel releases it when the process exits by any means.
 class start_lock {
   int _descriptor{-1};
 
@@ -149,7 +149,7 @@ auto not_served(engine::commands::context& invocation, std::string_view json_tex
 // handlers
 
 /// @cond implementation
-// `serve` (ADR-0100 section 2, engine ADR-0026): take the start lock, migrate the store, take the daemon lock, recover, serve
+// `serve`: take the start lock, migrate the store, take the daemon lock, recover, serve
 // until stopped or idle.
 auto serve(engine::commands::context& invocation, serve_values const& values) -> exit_code {
   auto const database = invocation.options_.database_.path_;
@@ -169,12 +169,12 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   if (!starting) {
     return failed(invocation, starting.error());
   }
-  // The store first (ADR-0100 section 2, ADR-0094 section 0): a served database always has a current store, so a CLI writer,
+  // The store first: a served database always has a current store, so a CLI writer,
   // which may not migrate under a daemon, finds one. A store this binary may not use stops the daemon before it serves.
   if (auto prepared = host::migrate_store(database); !prepared) {
     return failed(invocation, prepared.error(), exit_code::usage);
   }
-  // One daemon per database (engine ADR-0014): take the lock before opening the runtime.
+  // One daemon per database: take the lock before opening the runtime.
   auto lock = engine::transport::daemon_lock::acquire(database);
   if (!lock) {
     auto const conflict = lock.error().code() == engine::transport::error_code::conflict;
@@ -184,7 +184,7 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   if (!host) {
     return failed(invocation, host.error().message());
   }
-  // A reviewer workflow's `spec.review` calls act through this runtime (ADR-0102 section 4), until the binding is released
+  // A reviewer workflow's `spec.review` calls act through this runtime, until the binding is released
   // before the runtime is destroyed.
   auto review = bind_review(*host);
   if (!review) {
@@ -223,7 +223,7 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
                                      {"idle_exit_ms", idle_exit ? idle_exit->count() : std::int64_t{0}}});
   while (!stop_requested.load() && !listening->wait_retiring(std::chrono::milliseconds{100})) {
   }
-  // Engine ADR-0026, "Retiring and stopping": an interrupt goes through the same sequence as an idle retirement. Stop
+  // As in the engine's retiring and stopping: an interrupt goes through the same sequence as an idle retirement. Stop
   // accepting and refuse new requests as retiring; drain the scheduler, bounded; then exit, which releases the lock.
   invocation.err_ << (stop_requested.load()         ? "stopping\n"
                       : listening->stop_requested() ? "stopping: daemon.stop\n"
@@ -250,7 +250,7 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   return exit_code::ok;
 }
 
-// `serve status`: why the daemon is still up (engine ADR-0026, `daemon.status`).
+// `serve status`: why the daemon is still up (`daemon.status`).
 auto serve_status(engine::commands::context& invocation) -> exit_code {
   auto daemon = connect_served(invocation);
   if (!daemon) {
@@ -298,7 +298,7 @@ auto serve_status(engine::commands::context& invocation) -> exit_code {
   return exit_code::ok;
 }
 
-// `serve stop`: `daemon.stop`, then wait for the daemon to exit, which releases its lock (engine ADR-0026).
+// `serve stop`: `daemon.stop`, then wait for the daemon to exit, which releases its lock.
 auto serve_stop(engine::commands::context& invocation, serve_stop_values const& values) -> exit_code {
   auto const database = std::filesystem::path{invocation.options_.database_.path_};
   auto const pid      = engine::transport::served_by(database);
@@ -514,7 +514,7 @@ auto select_database(std::span<char const* const> argv) -> std::expected<std::st
 
 namespace {
 
-// The `anthropic` vendor's settings: the key from the environment, read once here and never logged (ADR-0116 section 5),
+// The `anthropic` vendor's settings: the key from the environment, read once here and never logged,
 // and `[anthropic]` of `config.toml`, whose errors `select_database` has already reported.
 auto anthropic_settings() -> host::anthropic_turn::settings {
   auto out = host::anthropic_turn::settings{};
@@ -550,7 +550,7 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     }
   }
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the three
-  // name one directory (ADR-0091 section 1). The store's file is derived from @p database (ADR-0093 section 3).
+  // name one directory. The store's file is derived from @p database.
   auto const agent = host::agent_run::options{};
   if (eval == nullptr) {
     composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
@@ -581,17 +581,17 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
       }
     }
   }
-  // ADR-0087: `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
+  // `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
   if (auto installed =
           process::install(*composed.extensions_, composed.options_, {.worktree_for_root_run_ = host::worktree_resolver(agent)});
       !installed) {
     return std::unexpected(std::string{installed.error().message()});
   }
-  // ADR-0102 section 4: `centurion.review@1` over `spec.review`, which acts through the runtime `serve` binds.
+  // `centurion.review@1` over `spec.review`, which acts through the runtime `serve` binds.
   if (auto added = add_review(*composed.extensions_, composed.options_); !added) {
     return std::unexpected(std::move(added.error()));
   }
-  // ADR-0105 section 2: every capability call gets its span, and the agent, session and snapshot calls their metrics and logs.
+  // Every capability call gets its span, and the agent, session and snapshot calls their metrics and logs.
   host::telemetry::observe_all(composed.options_.capabilities_);
   return composed;
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the boundary between centurion-engine and Centurion, the application layer.
 
-The owner's rule (ADR-0084, ADR-0093, ADR-0094): the engine carries ids and opaque payloads only, and
+The owner's rule: the engine carries ids and opaque payloads only, and
 Centurion's application data lives in Centurion's own store. Three classes of finding enforce it:
 
   store       src/store and migrations/ name ATTACH, the engine's migrator (`engine::migrate`,
@@ -12,13 +12,12 @@ Centurion's application data lives in Centurion's own store. Three classes of fi
               model, prompt, token or tool. The registrations are the strings in the host's and the daemon's C++
               (src/host and src/daemon: host.cpp and the capability files), the registration constants and workflow-call literals in lua/workflow.lua, and
               the activity-key templates (`"phase-" .. n .. ".name-" .. m`) in lua/*.lua. One signal name
-              (ADR-0102 section 3, `spec.ready`) and one capability name (ADR-0102 section 4, `spec.review`) are
-              accepted by name until the owner rules.
+              (`spec.ready`) and one capability name (`spec.review`) are accepted by name until the owner rules.
   delivery    a key or a name the engine stores for the delivery chain contains one of those words: the key (first
               argument) of each activity, record, child-group, interaction, receive or signal call and each child
               group name in plugins/centurion/delivery/**/main.lua and lua/delivery.lua, their `*_ACTIVITY`, `*_BUNDLE`,
               `*_SIGNAL` and `*_PREFIX` constants, and the bundle names (`centurion-delivery-*`, in the code and in
-              each bundle.json). Two bundle names are accepted by name (ADR-0094 open point 10, the owner's call).
+              each bundle.json). Two bundle names are accepted by name until the owner rules.
   cmds        src/cmds parses the gate marker `[gate ` or reads a signal payload (steering notes are read from the
               store, never from a payload).
 
@@ -139,8 +138,8 @@ def strip_lua_comment(line: str) -> str:
     return line
 
 
-# ADR-0102 section 3 names the signal a ready verdict travels in `spec.ready`, and section 4 the capability a reviewer
-# workflow acts through `spec.review`: registrations that hold a boundary word, accepted by name until the owner rules, as
+# The signal a ready verdict travels in, `spec.ready`, and the capability a reviewer workflow acts through,
+# `spec.review`: registrations that hold a boundary word, accepted by name until the owner rules, as
 # the two bundle names below are.
 ACCEPTED_SIGNAL_NAMES = ("spec.ready", "spec.review")
 
@@ -190,7 +189,7 @@ DELIVERY_KEY_CALL = re.compile(
     r"(?<![\w.])(?:call|record|workflow\.(?:try_activity|activity|children|child_result|interact|receive|signal))\(")
 DELIVERY_GROUP = re.compile(r"^\s*(?:local\s+)?group\s*=")
 DELIVERY_BUNDLE_NAME = re.compile(r"^centurion-delivery-([a-z]+)(?:@\d+)?$")
-# ADR-0094 open point 10: bundle names that hold a boundary word, accepted until the owner rules.
+# Bundle names that hold a boundary word, accepted until the owner rules.
 ACCEPTED_BUNDLE_NAMES = ("centurion-delivery-spec", "centurion-delivery-plan")
 
 

@@ -1,4 +1,4 @@
--- The run a reviewer workflow acts on in the `centurion.review@1` tests (ADR-0102 section 4). It asks one question whose
+-- The run a reviewer workflow acts on in the `centurion.review@1` tests. It asks one question whose
 -- prompt is the reference of the gate the test records in Centurion's store, `centurion gate phase-0.gate-1`, as
 -- `wf.gate` asks it, then completes with the answer and the ready verdicts waiting in its inbox.
 local response = workflow.interact("phase-0.gate-1",

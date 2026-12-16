@@ -1,4 +1,4 @@
-// `centurion annotate` (ADR-0092 section 6): a person reads the latest spec version, drafts comments, and sends them as one
+// `centurion annotate`: a person reads the latest spec version, drafts comments, and sends them as one
 // batch, which is stored in Centurion's store before the run waiting at a revise-able gate is answered. A scripted run, against
 // the fake claude, waits at the gate; the commands run in-process as the principal `local`. The run reads the batch back from the
 // store and records the version that answers it, so a batch the library accepts shows that what the command stored is what the
@@ -313,7 +313,7 @@ public:
     return _root;
   }
 
-  // The engine database the store belongs to, as `runtime_options` names it (ADR-0094 section 0).
+  // The engine database the store belongs to, as `runtime_options` names it.
   [[nodiscard]] auto identity() const -> std::string {
     return centurion::store::identity_of(_root / "centurion.db");
   }
@@ -1128,7 +1128,7 @@ TEST_CASE("a draft on a version the store does not hold is no_version, and a sto
   CHECK(space.batches(run).empty());
   CHECK(space.questions().size() == 1);
 
-  // A wrong store, which holds none of the run's records: the gate is recorded only in the run's store (ADR-0094 section 3), so
+  // A wrong store, which holds none of the run's records: the gate is recorded only in the run's store, so
   // the command finds no gate that takes comments, exits no_revise_gate and creates no file.
   auto const elsewhere = space.root() / "elsewhere" / "other-store.db";
   REQUIRE(::setenv("CENTURION_STORE", elsewhere.string().c_str(), 1) == 0);

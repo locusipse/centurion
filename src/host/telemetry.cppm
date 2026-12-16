@@ -1,10 +1,10 @@
 /// @file
-/// @brief Centurion's telemetry (ADR-0105): how `centuriond` and `centurion` install the engine's OTLP exporter and its
+/// @brief Centurion's telemetry: how `centuriond` and `centurion` install the engine's OTLP exporter and its
 /// log sink, and the capability wrapper that gives each capability call its `centurion.capability` span, the model-usage
 /// metrics and the session, agent and snapshot logs.
 ///
-/// Nothing here reads or copies a prompt, a response, a tool's input or output, a file path or file content (ADR-0105
-/// section 4): spans, metric points and log records carry ids, names, counts, sizes, durations, outcomes and codes.
+/// Nothing here reads or copies a prompt, a response, a tool's input or output, a file path or file content: spans,
+/// metric points and log records carry ids, names, counts, sizes, durations, outcomes and codes.
 export module centurion.host.telemetry;
 
 import std;
@@ -65,7 +65,7 @@ public:
   [[nodiscard]] auto exporting() const noexcept -> bool;
 };
 
-/// Installs telemetry by ADR-0105 section 1 (engine ADR-0104 section 3): the OTLP/HTTP JSON exporter when
+/// Installs telemetry the engine's way: the OTLP/HTTP JSON exporter when
 /// `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTEL_SDK_DISABLED` is not `true`, loopback only unless
 /// `CENTURION_OTLP_ALLOW_REMOTE=1`; a refused endpoint is reported once through @p report and nothing is sent. The log
 /// sink bridges records to OTLP logs beside stderr, filtered by @p logs.
@@ -83,11 +83,11 @@ public:
 /// @return The sink.
 [[nodiscard]] auto stderr_sink(stderr_logs logs, engine::log::sink base = engine::log::stderr_sink()) -> engine::log::sink;
 
-/// Wraps @p inner so that each call emits a `centurion.capability` span (ADR-0105 section 2) with the capability, its
+/// Wraps @p inner so that each call emits a `centurion.capability` span with the capability, its
 /// outcome and, for `agent.run`, the vendor and the model; records `centurion.agent.tokens`, `centurion.agent.cost` and
 /// `centurion.agent.duration` from an agent call's receipt, `centurion.session.duration` for `session.run` and
-/// `centurion.snapshot.duration` for `workspace.changes` (section 3); and logs an agent or session run's start, exit or
-/// failure and a snapshot recorded or failed (section 5). The call itself, its input and its result are unchanged.
+/// `centurion.snapshot.duration` for `workspace.changes`; and logs an agent or session run's start, exit or
+/// failure and a snapshot recorded or failed. The call itself, its input and its result are unchanged.
 /// @param inner The capability.
 /// @return The wrapped capability, with @p inner's descriptor.
 [[nodiscard]] auto observe(std::shared_ptr<engine::capability::capability> inner)
@@ -105,7 +105,7 @@ public:
 auto observe_all(std::vector<std::shared_ptr<engine::capability::capability>>& capabilities) -> void;
 
 /// Returns the SHA-256 of @p path as 64 lowercase hexadecimal digits: what a span or a log record carries in place of a
-/// path (ADR-0020, ADR-0103).
+/// path.
 /// @param path The path.
 /// @return The digest.
 [[nodiscard]] auto path_digest(std::string_view path) -> std::string;

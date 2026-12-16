@@ -104,7 +104,7 @@ public:
     }
     auto const codex = call_input->vendor_ == "codex";
 
-    // The per-run Codex token ceiling (ADR-0106 section 6): checked against finished calls before each launch.
+    // The per-run Codex token ceiling: checked against finished calls before each launch.
     auto       ledger = std::optional<centurion::store::database>{};
     auto const key    = centurion::store::codex_call_key{.run_id_        = context.root_run_id_,
                                                          .caller_run_id_ = context.run_id_,
@@ -160,7 +160,7 @@ public:
     }
     ran->contract_ = call_input->contract_;
     ran->vendor_   = call_input->vendor_;
-    // The finished call's metrics row (ADR-0126): one per attempt, whatever the outcome.
+    // The finished call's metrics row: one per attempt, whatever the outcome.
     model_call_record::record(_store, model_call_record::of_agent(context, *call_input, *ran, elapsed_ms(began)));
     auto text = policy::to_json(std::move(*ran));
     if (!text) {

@@ -1,4 +1,4 @@
--- A test workflow for the `centurion.store@1` activity (ADR-0093 section 5). The input is {calls = {JSON text, ...},
+-- A test workflow for the `centurion.store@1` activity. The input is {calls = {JSON text, ...},
 -- attempts = N}: each entry is the exact JSON text of one activity input, so an empty list stays a list. The calls run in
 -- order, each under its own key, and the run completes with one reply per call: the activity's result, or {failed = true,
 -- error = the raw failure text}. A failed call does not stop the next.

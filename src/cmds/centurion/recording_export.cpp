@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion recording export` (ADR-0124 section 6): a run tree's model turns, from its effect log, as a recordings
+/// @brief `centurion recording export`: a run tree's model turns, from its effect log, as a recordings
 /// file.
 ///
 /// The command asks the engine, through the daemon that serves the database or in this process, for the runs of a root and

@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `process.exec` capability: runs one granted command in the run's worktree (ADR-0060, ADR-0087 section 2).
+/// @brief The `process.exec` capability: runs one granted command in the run's worktree.
 ///
 /// Centurion's implementation of the engine's capability interface over the supervisor. It enforces the grant on every
 /// call, builds the child's environment from the grant and nothing else, and runs the blocking supervisor on a thread
@@ -16,7 +16,7 @@ namespace centurion::process::exec {
 export struct options {
   /// How long a group has after SIGTERM before SIGKILL. Production uses five seconds; a test may shorten it.
   std::chrono::milliseconds grace_{5000};
-  /// The worktree path of a root run, by its id, or none when this runtime cannot name one (ADR-0091 section 1). A grant
+  /// The worktree path of a root run, by its id, or none when this runtime cannot name one. A grant
   /// with `worktree: {"root_run": true, "repository": ...}` needs it. The path is checked on every call: it is missing
   /// (`worktree_missing`) until the run's first agent call makes it, and a path that is not a work tree of the granted
   /// repository is `worktree_mismatch`.

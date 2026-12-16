@@ -1,5 +1,5 @@
 /// @file
-/// @brief Recordings of model turns (ADR-0124).
+/// @brief Recordings of model turns.
 module centurion.host.recording;
 
 import std;

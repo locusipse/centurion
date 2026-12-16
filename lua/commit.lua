@@ -1,4 +1,4 @@
--- centurion.commit@1, a Lua activity over `process.exec` (ADR-0091 section 3): commits the run's worktree once, under a
+-- centurion.commit@1, a Lua activity over `process.exec`: commits the run's worktree once, under a
 -- step key, and says which commit it made. The input is data, never argv. Every git call runs with hooks, the file-system
 -- monitor, signing and the user's global excludes and attributes files off, with Centurion's own identity and without -s.
 -- It never fetches, pushes or touches a remote.
@@ -8,7 +8,7 @@
 -- change, a path a gate cannot name, more than LISTED_PATHS paths changed since the base, a path an earlier commit since the
 -- base changed that the net diff would no longer name), see whether anything is staged, commit, read HEAD.
 -- Every call but the commit is read fresh and may repeat. The commit is a `once` call: if its outcome is unclear after a
--- failure the activity parks (engine ADR-0031) and a person decides.
+-- failure the activity parks and a person decides.
 
 local GIT = "git"
 local CONFIG = {
@@ -26,7 +26,7 @@ local MESSAGE_MAX = 16 * 1024
 local STEP_KEY_MAX = 160
 local BRANCH_MAX = 128
 local LOG_LIMIT = "1000"
--- What a gate names (ADR-0091 section 3): the conductor's gates list every changed path by name, at most LISTED_PATHS paths
+-- What a gate names: the conductor's gates list every changed path by name, at most LISTED_PATHS paths
 -- of at most LISTED_PATH_BYTES bytes each (delivery.LISTED_PATHS and delivery.LISTED_PATH_BYTES: the same numbers, held
 -- together by a test). More, or a longer path, cannot be shown whole, so it is not staged.
 local LISTED_PATHS = 64
