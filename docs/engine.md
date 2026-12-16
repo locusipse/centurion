@@ -1,15 +1,46 @@
 # The engine dependency
 
-Centurion runs on [centurion-engine](https://github.com/locusipse/centurion-engine)
-(ADR-0058). The engine is a
-**git submodule** at `extern/centurion-engine`, pinned to an engine commit and
-built from source as a CMake subproject, as
+Centurion runs on [centurion-engine](https://github.com/locusipse/centurion-engine).
+The engine is a **git submodule** at `extern/centurion-engine`, pinned to an
+engine commit and built from source as a CMake subproject, as
 [impulsor](https://github.com/locusipse/impulsor/blob/main/docs/engine.md)
-does. That is ADR-0058's recorded exception to the dependency convention, for
-the first-party engine only: the engine has no releases, and features Centurion
+does. That is a recorded exception to the dependency convention, for the
+first-party engine only: the engine has no releases, and features Centurion
 needs land there first.
 
-**Pinned:** `2413a75` (the engine's `main` after P-136 merged, centurion-engine#131). On top of the previous pin (`256807a`), it brings the engine's `main` up to `824bf93`, which changed only its docs and build files, and one change: `capability_context` carries `activity_type_`, the registered type of the activity making the call, so Centurion's telemetry names each capability call's activity and logs a failed check (ADR-0122; [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/c32188782ff9e3e8f806c6c4dfb38d7cb97c20ff/docs/cli.md#capabilities-and-grants)). `256807a` was the engine's `main` after P-81's transport fix. On top of the pin before it (`908b180`), it brought one change: a consumer's open stream, such as `centuriond`'s `centurion.workspace.watch`, counts as a request in flight, so it keeps an on-demand daemon up and the cooldown runs from when the last one ends (ADR-0098, decision 7; [docs/protocol.md](https://github.com/locusipse/centurion-engine/blob/256807ad3f2b870fa276b24d338bc573d09ebe14/docs/protocol.md)). `908b180` was the engine's `main` after the daemon and telemetry work of P-80 and P-82. On top of the pin before it (`4b9669b`, calling run provenance in the capability context, ADR-0036), it brought `run.signal` on the daemon (ADR-0097), consumer operations that run inside the daemon as the caller (ADR-0098), `serve_options::direct_actions`, which withholds `interaction.answer` and `run.signal` from socket callers (ADR-0099), idle retirement, the `daemon.status`, `stop`, `hold` and `release` operations, a client that starts or joins a daemon on demand, and the `--daemon never|join|auto`, `--daemon-wait` and `serve status|stop` options of the command families ([docs/cli.md](https://github.com/locusipse/centurion-engine/blob/908b180e937a1233b47af77467ca4080db4bae3e/docs/cli.md)); and the engine's telemetry: a first-party OTLP/HTTP JSON exporter, run-lifecycle spans and metrics, and structured log records bridged to OTLP logs (ADR-0104). `--daemon never` keeps the earlier in-process behaviour. `centuriond` (ADR-0100) uses the transport's `serve_options::direct_actions` and `operations`, the idle retirement and the daemon operations; Centurion's own operations come next. `centuriond` and `centurion` install the telemetry exporter and the OTLP log sink, and Centurion's capability calls and operations emit their own spans, metrics and structured logs through the engine's interface (ADR-0105).
+**Pinned:** `2413a75` (the engine's `main` after
+[centurion-engine#131](https://github.com/locusipse/centurion-engine/pull/131)
+merged). What the recent pins brought, newest first:
+
+- `2413a75`: the engine's `main` up to `824bf93`, which changed only its docs
+  and build files, and one change: `capability_context` carries
+  `activity_type_`, the registered type of the activity making the call, so
+  Centurion's telemetry names each capability call's activity and logs a
+  failed check
+  ([docs/cli.md](https://github.com/locusipse/centurion-engine/blob/c32188782ff9e3e8f806c6c4dfb38d7cb97c20ff/docs/cli.md#capabilities-and-grants)).
+- `256807a`: a consumer's open stream, such as `centuriond`'s
+  `centurion.workspace.watch`, counts as a request in flight, so it keeps an
+  on-demand daemon up and the cooldown runs from when the last one ends
+  ([docs/protocol.md](https://github.com/locusipse/centurion-engine/blob/256807ad3f2b870fa276b24d338bc573d09ebe14/docs/protocol.md)).
+- `908b180`: `run.signal` on the daemon, consumer operations that run inside
+  the daemon as the caller, `serve_options::direct_actions`, which withholds
+  `interaction.answer` and `run.signal` from socket callers, idle retirement,
+  the `daemon.status`, `stop`, `hold` and `release` operations, a client that
+  starts or joins a daemon on demand, and the `--daemon never|join|auto`,
+  `--daemon-wait` and `serve status|stop` options of the command families
+  ([docs/cli.md](https://github.com/locusipse/centurion-engine/blob/908b180e937a1233b47af77467ca4080db4bae3e/docs/cli.md));
+  and the engine's telemetry: a first-party OTLP/HTTP JSON exporter,
+  run-lifecycle spans and metrics, and structured log records bridged to OTLP
+  logs. `--daemon never` keeps the earlier in-process behaviour.
+- `4b9669b`: the calling run's provenance in the capability context.
+
+`centuriond` uses the transport's `serve_options::direct_actions` and
+`operations`, the idle retirement and the daemon operations, and serves
+Centurion's own operations. `centuriond` and `centurion` install the
+telemetry exporter and the OTLP log sink, and Centurion's capability calls and
+operations emit their own spans, metrics and structured logs through the
+engine's interface.
+
 Bump the pin in its own change, and say in the pull request what the bump
 brings.
 
@@ -68,20 +99,19 @@ party.
   and the runtime options a Centurion process opens the engine with. Its test
   runs a Lua bundle through an activity on that registry.
 - The `centurion` binary adds the engine's command families
-  (`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
+  (`centurion.engine.commands`: `db`, `bundle`, `script`,
   `definition`, `run`, `interaction`) over Centurion's runtime options, so they
   run Centurion's activities, plus its own `version`. Its global defaults name
   `centuriond` (or `$CENTURIOND`) as the daemon `--daemon auto` starts, with a
   cooldown of `[daemon] idle_exit` from the home's `config.toml`, else five
   minutes, and `centurion <version>` as the server it requires;
-  `--daemon auto` is its default (ADR-0100 section 4), where
+  `--daemon auto` is its default, where
   `centurion-workflow`'s is `join`.
-- `centurion.daemon` is `centuriond`'s composition
-  (ADR-0100): the
+- `centurion.daemon` is `centuriond`'s composition: the
   registry and runtime options both binaries open, and `serve`, `serve status`
   and `serve stop`. `serve` migrates Centurion's store, then takes the engine's
   `daemon_lock`, recovers and calls `transport::server::start` with
-  `direct_actions_ = false` and Centurion's consumer operations (none yet), so
+  `direct_actions_ = false` and Centurion's consumer operations, so
   `interaction.answer` and `run.signal` are not served to any socket caller.
   The `centuriond` binary runs it, with `serve` implied when its command line
   names no command (`centuriond --database X --idle-exit 5m`), and `centurion
@@ -89,7 +119,7 @@ party.
   family is not added: it has no way to pass those options. The database is
   `--database`, else `$CENTURION_DATABASE`, else `[daemon] database` of the home's
   `config.toml`, else `<home>/data/centurion.db` (the home is `$CENTURION_HOME`, else
-  `~/.centurion`; ADR-0114); `centurion.daemon.global_defaults` hands the engine the
+  `~/.centurion`); `centurion.daemon.global_defaults` hands the engine the
   resolved path as its default file, so its own resolution agrees. The commands
   are documented once, in the engine's
   [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md).
@@ -97,8 +127,7 @@ party.
 ## The system's libcurl
 
 One library comes from the host instead of the engine's set: libcurl, for
-the `anthropic` vendor of `turn.call`
-(ADR-0116 section 6).
+the `anthropic` vendor of `turn.call`.
 [cmake/libcurl.cmake](../cmake/libcurl.cmake) finds it with CMake's own
 `FindCURL` module, never a `CURLConfig.cmake` a curl build installed, then
 builds and runs a small program against it, and fails the configure with one
