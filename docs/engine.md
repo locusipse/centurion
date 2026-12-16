@@ -67,10 +67,12 @@ party.
 - `centurion.host` builds the extension registry of Centurion's activities
   and the runtime options a Centurion process opens the engine with. Its test
   runs a Lua bundle through an activity on that registry.
-- The `centurion` binary adds the engine's command families
-  (`centurion.engine.commands`, engine ADR-0025: `db`, `bundle`, `script`,
-  `definition`, `run`, `interaction`) over Centurion's runtime options, so they
-  run Centurion's activities, plus its own `version`. Its global defaults name
+- The `centurion` binary composes the engine's command families
+  (`centurion.engine.commands`, engine ADR-0025) with its own commands into one
+  compile-time etcli-cpp tree over Centurion's runtime options, so the engine's
+  commands run Centurion's activities; how that tree is declared is described
+  once, in the `src/cmds/centurion/` entry of [AGENTS.md](../AGENTS.md). Its
+  global defaults name
   `centuriond` (or `$CENTURIOND`) as the daemon `--daemon auto` starts, with a
   cooldown of `[daemon] idle_exit` from the home's `config.toml`, else five
   minutes, and `centurion <version>` as the server it requires;
@@ -89,8 +91,9 @@ party.
   family is not added: it has no way to pass those options. The database is
   `--database`, else `$CENTURION_DATABASE`, else `[daemon] database` of the home's
   `config.toml`, else `<home>/data/centurion.db` (the home is `$CENTURION_HOME`, else
-  `~/.centurion`; ADR-0114); `centurion.daemon.global_defaults` hands the engine the
-  resolved path as its default file, so its own resolution agrees. The commands
+  `~/.centurion`; ADR-0114). The tree declares no default for `--database`: the
+  resolved path reaches the parser at run time through `daemon::environment`, so
+  the engine's own resolution agrees. The commands
   are documented once, in the engine's
   [docs/cli.md](https://github.com/locusipse/centurion-engine/blob/main/docs/cli.md).
 

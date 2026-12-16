@@ -15,7 +15,9 @@ What changed in each tagged release of this repository, newest first.
   wrong kind (an integer, a duration, a choice) is a parse error with exit code
   2 in etcli's words, before any handler runs, and `--help` pages are etcli's.
   `--check`, `--model` and the packages of `eval` are repeated options and a
-  variadic positional, so the hidden `eval --packages` option is gone. The pin
+  variadic positional, so the hidden `eval --packages` option is gone. A leading
+  zero in a number (`--revision 007`, `--round 03`, and the other integers) now
+  parses; the old parser refused it. The pin
   of the engine moves to its P-195 branch ([docs/engine.md](docs/engine.md)).
 - The evals themselves, and a second example that calls both vendors (P-165,
   ADR-0125). `lua/turn_eval.lua` evaluates the model call, `centurion.turn@1`,
