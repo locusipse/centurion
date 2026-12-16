@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion pr show` and `centurion review show` (ADR-0096 section 3): read the delivery records of a run from
+/// @brief `centurion pr show` and `centurion review show`: read the delivery records of a run from
 /// Centurion's store.
 ///
 /// Both commands read the store alone. They do not open the engine's database, contact a daemon or read a run's history, so they

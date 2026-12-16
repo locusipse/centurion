@@ -1,4 +1,4 @@
-// The tool loop of the workflow library (ADR-0111 section 4; proposal 0023, C4), through the command tree as the binary
+// The tool loop of the workflow library, through the command tree as the binary
 // composes it: an installed bundle calls wf.tool_loop with the read tool; the fake claude asks for one read, then two,
 // then answers. Each model turn and each read is its own activity in the run's history, and the fake is called once per
 // turn however often the workflow replays. No model is called.
@@ -242,7 +242,7 @@ return workflow.complete(json.encode(outcomes))
   }
 };
 
-// A fake Messages API on 127.0.0.1 (ADR-0116): one scripted event stream per connection, in order; it keeps each request.
+// A fake Messages API on 127.0.0.1: one scripted event stream per connection, in order; it keeps each request.
 class fake_api {
   int                      _listener{-1};
   int                      _port{};
@@ -543,7 +543,7 @@ TEST_CASE("the tool loop runs on the anthropic vendor against a fake API, thinki
   CHECK(text_at(first, "/system") == text_at(second, "/system"));
   CHECK(text_at(first, "/tools") == text_at(second, "/tools"));
 
-  // Each finished turn is one row of the store (ADR-0126), equal to the result's own `model_calls` entry, and priced.
+  // Each finished turn is one row of the store, equal to the result's own `model_calls` entry, and priced.
   auto const root = text_at(result, "/id");
   auto const rows = stored_calls(space.database(), root);
   check_rows_match(rows, recorded_calls(result));
@@ -585,7 +585,7 @@ TEST_CASE("the tool loop reads files as activities until the model answers", "[t
   CHECK(text_at(result, "/result/messages/4/content/1/content/0/value/content") == "int main(void) { return 0; }\n");
   // The fake ran once per turn: replaying the workflow after each activity read the turns from history.
   CHECK(space.vendor_calls() == 3);
-  // Each turn is one row of the store (ADR-0126), equal to the result's own `model_calls` entry, and `run metrics` sums them.
+  // Each turn is one row of the store, equal to the result's own `model_calls` entry, and `run metrics` sums them.
   auto const root = text_at(result, "/id");
   check_rows_match(stored_calls(space.database(), root), recorded_calls(result));
   auto const metrics = space.cli({"--json", "run", "metrics", root});

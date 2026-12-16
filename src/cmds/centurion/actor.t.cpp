@@ -1,4 +1,4 @@
-// `centurion actor list|add|grant|revoke` (ADR-0101 section 5) in this process, with `--local`: the same handler
+// `centurion actor list|add|grant|revoke` in this process, with `--local`: the same handler
 // `centuriond` serves, over a store the command opens as the other writers do. The migration's first actor, `owner`
 // for principal `local`, manages; a person without `manage` changes nothing; a principal with no actor is refused.
 #include <catch2/catch_test_macros.hpp>

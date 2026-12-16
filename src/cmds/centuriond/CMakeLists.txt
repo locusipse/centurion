@@ -1,4 +1,4 @@
-# The `centuriond` binary (ADR-0100): the engine's daemon over Centurion's activities and operations, with the store migrated
+# The `centuriond` binary: the engine's daemon over Centurion's activities and operations, with the store migrated
 # before the lock and the direct answer and signal withheld. Its composition is `centurion.daemon`.
 centurion_add_executable(centuriond
   LAYER cmd

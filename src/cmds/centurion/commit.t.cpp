@@ -1,4 +1,4 @@
-// `centurion.commit@1` (ADR-0091 section 3) through the command tree, as the binary composes it: the fake claude makes the
+// `centurion.commit@1` through the command tree, as the binary composes it: the fake claude makes the
 // run's worktree, a bundle commits steps in it through the activity, and the tests read the repository and the effect log.
 // The bundle's `process.exec` grant names the root run's worktree; git is the real git, run with hooks and the file-system
 // monitor off.

@@ -21,7 +21,7 @@ auto field(value object, std::string_view key) -> std::string {
   return object.at_key(key).and_then([](value item) { return item.get<std::string>(); }).value_or("");
 }
 
-// The vendor of an agent call (ADR-0106 section 9), from the `activity.completed` event that carries its result: a result
+// The vendor of an agent call, from the `activity.completed` event that carries its result: a result
 // whose `implementation` is one of `agent.run`'s and whose `vendor` is set. Empty for any other event.
 auto agent_vendor(value event) -> std::string {
   if (field(event, "type") != "activity.completed") {
@@ -93,7 +93,7 @@ auto summary(value root, std::string const& status, std::vector<store::stored_ga
       auto type   = field(interaction, "type");
       auto prompt = field(interaction, "prompt");
       if (auto const* gate = type == "question" ? gate_of(gates, field(interaction, "run_id"), prompt) : nullptr) {
-        // A gate (ADR-0094): its name and summary from the store, and the interaction id that `centurion gate approve|reject`
+        // A gate: its name and summary from the store, and the interaction id that `centurion gate approve|reject`
         // takes.
         out << "Awaiting gate " << display(gate->content_.name_) << " (" << display(field(interaction, "id")) << ")   "
             << display(gate->content_.summary_) << '\n';

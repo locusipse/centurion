@@ -416,7 +416,7 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   auto const lookup    = daemon::environment{argv};
   auto       options   = host.run_options();
   options.environment_ = lookup;
-  // The tree's `--daemon` default is `auto`, the binary's (ADR-0100 section 4). An embedding that chose another mode, such as a
+  // The tree's `--daemon` default is `auto`, the binary's. An embedding that chose another mode, such as a
   // test that must never start a daemon, gives it as the first option, unless the command line names `--daemon` itself.
   auto words = std::vector<char const*>(argv.begin(), argv.end());
   if (_mode != cmd::daemon_mode::automatic && !words.empty() && !names_daemon(argv)) {

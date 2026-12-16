@@ -1,4 +1,4 @@
-// `centurion delivery install` (ADR-0115 section 3): the delivery chain's seven stage bundles and `centurion-agent-call@2`,
+// `centurion delivery install`: the delivery chain's seven stage bundles and `centurion-agent-call@2`,
 // installed from a plugin directory with their placeholders filled in, offline and in-process.
 #include <catch2/catch_test_macros.hpp>
 

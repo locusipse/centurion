@@ -1,4 +1,4 @@
-// The five stage bundles of the delivery chain and the `centurion.delivery` module (ADR-0091 sections 4 and 5), offline: the
+// The five stage bundles of the delivery chain and the `centurion.delivery` module, offline: the
 // real bundles from plugins/centurion/delivery, installed with their placeholders filled in, run as child runs of a harness
 // bundle that grants them what the conductor will, against the fake claude. Tables of cases for the module's pure functions
 // run through a test bundle that calls one function per case.
@@ -904,7 +904,7 @@ TEST_CASE("a failing check starts one fix pass fed with its output, and the step
   CHECK(space.logged("[stage:build-fix]") == 2);
   CHECK(space.logged("[stage:build-review]") == 2);
   CHECK(space.logged("## Checks that failed\none-exists exited 1") == 1);
-  // Each step review is told the checks it follows passed and, after a fix pass, what that pass fixed (ADR-0118).
+  // Each step review is told the checks it follows passed and, after a fix pass, what that pass fixed.
   CHECK(space.logged("## The step's checks, which passed\n- one-exists: ") == 1);
   CHECK(space.logged("## The step's checks, which passed\n- two-exists: ") == 1);
   CHECK(space.logged("## What this fix pass addressed\n- the check one-exists, which exited 1") == 1);
@@ -922,7 +922,7 @@ TEST_CASE("an edit blocked by a refused tool use starts a fix pass that names th
   CHECK(bool_at(ran, "/result/body/passed"));
   CHECK(int_at(ran, "/result/body/steps/0/passes") == 2);
   CHECK(int_at(ran, "/result/body/steps/1/passes") == 2);
-  // Every edit is told where its file tools work; a fix pass is told what was refused and why (ADR-0119).
+  // Every edit is told where its file tools work; a fix pass is told what was refused and why.
   CHECK(space.logged("Read, Edit and Write work only inside your working directory") == 4);
   CHECK(space.logged("## Tool uses that were refused\n- Write /tmp/fake-scratch-one.txt: outside your working directory") == 1);
   CHECK(space.logged("## What this fix pass addressed\n- the refused Write /tmp/fake-scratch-two.txt") == 1);
@@ -935,7 +935,7 @@ TEST_CASE("a fix pass sees both ends of a long failing check's output and how mu
           "[delivery][stage][build]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   // The check prints a first line, about 6 KiB of padding, then its last line, and fails until one.txt exists: a fix pass must
-  // see the first and the last line (ADR-0118 section 1), as a test runner prints its build first and its failure last.
+  // see the first and the last line, as a test runner prints its build first and its failure last.
   constexpr auto noisy_plan = std::string_view{
       R"({"summary":"Add two files.","steps":[{"id":"one","title":"Add the first file","instructions":"Create one.txt.","commit":"feat: add the first file","paths":["one.txt"],"checks":[{"name":"one-exists","argv":["sh","-c","test -f one.txt || { echo FIRST-$((1+1)); i=0; while [ $i -lt 200 ]; do echo padding-padding-padding-padding; i=$((i+1)); done; echo LAST-$((40+2)); exit 1; }"]}]},{"id":"two","title":"Add the second file","instructions":"Create two.txt.","commit":"feat: add the second file","paths":["two.txt"],"checks":[{"name":"two-exists","argv":["sh","-c","test -f two.txt"]}]}]})"};
   auto const space = stage_bench{};
@@ -1131,7 +1131,7 @@ TEST_CASE("the decide stage holds no capability and answers from its input alone
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The revise stage and the revision's helpers (ADR-0092 section 7).
+// The revise stage and the revision's helpers.
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace {

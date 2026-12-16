@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `centurion` command tree: a compile-time etcli-cpp constant (engine ADR-0037, ADR-0038).
+/// @brief The `centurion` command tree: a compile-time etcli-cpp constant.
 ///
 /// The tree holds the engine's families (`db`, `bundle`, `script`, `definition`, `interaction`, and `run` with `run watch` and
 /// `run metrics` placed in its group), Centurion's `serve` commands (`centurion.daemon`'s, the same `centuriond` runs) and
@@ -34,10 +34,10 @@ export inline constexpr etcli::capacities capacities{.max_text_          = 288,
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
 
-/// Centurion's defaults for the options that sit in the tree (ADR-0100 section 4): the database `$CENTURION_DATABASE`, as
+/// Centurion's defaults for the options that sit in the tree: the database `$CENTURION_DATABASE`, as
 /// principal `local`, and `--daemon auto`, so a command that acts on a run goes through the `centuriond` that serves the
 /// database, or one it starts on demand, and `--daemon never` (or a command's `--local`) acts in this process. The database's
-/// own default is the home's `config.toml`, else `<home>/data/centurion.db` (ADR-0114), which is read when the command line
+/// own default is the home's `config.toml`, else `<home>/data/centurion.db`, which is read when the command line
 /// runs, so the tree declares none: `application::run` gives the runner the database it resolved as the value of
 /// `$CENTURION_DATABASE`.
 export inline constexpr engine::commands::tree_defaults defaults{.database_variable_ = "CENTURION_DATABASE",
@@ -135,7 +135,7 @@ consteval auto two(std::string_view name, std::string_view summary, positional f
                        .positionals_ = declare::positionals(first, second)});
 }
 
-// `run watch` and `run metrics`, which Centurion places in the engine's `run` group (ADR-0038).
+// `run watch` and `run metrics`, which Centurion places in the engine's `run` group.
 consteval auto run_watch() -> subtree {
   return one("watch", "watch a run on the local daemon", word("run", "workflow run identifier"));
 }
@@ -243,7 +243,7 @@ consteval auto eval() -> subtree {
 
 consteval auto gate() -> subtree {
   return group(
-      "gate", "list and answer the gates a run waits at (ADR-0089)",
+      "gate", "list and answer the gates a run waits at",
       one("list", "list the gates in a run's tree from the store; an empty list exits 0 (--json for JSON)",
           word("run", "workflow run identifier; with --recorded, a root run's id"),
           flag("--recorded", "read the store alone, with no engine database, daemon or runtime: the gates recorded under the "
@@ -263,7 +263,7 @@ consteval auto steer() -> subtree {
 }
 
 consteval auto actor() -> subtree {
-  return group("actor", "manage the actors who act on runs and their action grants (ADR-0101)",
+  return group("actor", "manage the actors who act on runs and their action grants",
                leaf("list", "list every actor, what it maps from and its grants (--json for JSON)", local()),
                two("add", "add a person mapped from a principal, or a workflow mapped from a bundle",
                    declare::pos({.name_        = "kind",
@@ -283,7 +283,7 @@ consteval auto actor() -> subtree {
 
 consteval auto annotate() -> subtree {
   return group(
-      "annotate", "comment on the lines of a spec a run waits on (ADR-0092)",
+      "annotate", "comment on the lines of a spec a run waits on",
       one("show", "show the latest spec version the run recorded, numbered (--json for JSON)",
           word("run", "workflow run identifier"), text("--conductor", "the run that asked the spec gate, when several did")),
       one("add", "draft a comment on lines of the latest spec version, kept on this machine",
@@ -306,7 +306,7 @@ consteval auto annotate() -> subtree {
 
 consteval auto delivery() -> subtree {
   return group(
-      "delivery", "install and start the delivery chain (ADR-0091, ADR-0115)",
+      "delivery", "install and start the delivery chain",
       leaf("install",
            "install the delivery chain's seven stage bundles and centurion-agent-call@2 for one repository, with their "
            "placeholders filled in",
@@ -340,7 +340,7 @@ export inline constexpr auto tree = declare::cmd(
          engine::commands::run_family<capacities>(detail::run_watch(), detail::run_metrics()),
          engine::commands::interaction_family<capacities>(), daemon::serve_family<capacities>(), detail::terminal(),
          detail::colours(), detail::eval(),
-         detail::group("recording", "export a run's model turns as recordings for replay (ADR-0124)",
+         detail::group("recording", "export a run's model turns as recordings for replay",
                        detail::one("export",
                                    "write a run tree's model turns from its effect log as a recordings file, one "
                                    "centurion.recording.v1 line each, sorted and unique; a turn recorded without its payloads is "
@@ -348,34 +348,34 @@ export inline constexpr auto tree = declare::cmd(
                                    detail::word("run", "the root run's identifier"),
                                    detail::path("--out", "write the file here (default: standard output)"))),
          detail::gate(), detail::steer(), detail::actor(),
-         detail::group("plan", "read the plans Centurion has recorded (ADR-0093)",
+         detail::group("plan", "read the plans Centurion has recorded",
                        detail::one("show", "show a recorded plan revision from Centurion's store (--json for centurion.plan.v1)",
                                    detail::word("run", "the root run's identifier"),
                                    detail::number("--revision", "the revision to show (default: the latest)"))),
-         detail::group("workspace", "read the workspace snapshots Centurion has recorded (ADR-0095)",
+         detail::group("workspace", "read the workspace snapshots Centurion has recorded",
                        detail::one("history",
                                    "show the snapshots of a run's worktree from Centurion's store (--json for "
                                    "centurion.workspace.v1)",
                                    detail::word("root", "the root run's identifier"),
                                    detail::text("--run", "only the snapshots written by this run"))),
-         detail::group("turn", "read the model turns that are running now (ADR-0116, ADR-0123)",
+         detail::group("turn", "read the model turns that are running now",
                        detail::one("progress",
                                    "show the model turns of a run tree that are running now, with their text, tool uses and "
                                    "usage so far, from Centurion's store (--json for centurion.turn_progress.v2)",
                                    detail::word("root", "the root run's identifier"))),
-         detail::group("pr", "read the pull request a delivery run recorded (ADR-0096)",
+         detail::group("pr", "read the pull request a delivery run recorded",
                        detail::one("show",
                                    "show the recorded pull request text of a delivery run from Centurion's store (--json for "
                                    "centurion.pull_request.v1)",
                                    detail::word("run", "the root run's identifier"),
                                    detail::text("--writer", "the conductor run that wrote it, when the root has more than one"))),
-         detail::group("request", "read what a delivery run was asked to do (ADR-0096)",
+         detail::group("request", "read what a delivery run was asked to do",
                        detail::one("show",
                                    "show the recorded request of a delivery run (task, specification path, branch, limits) from "
                                    "Centurion's store (--json for centurion.delivery_request.v1)",
                                    detail::word("run", "the root run's identifier"),
                                    detail::text("--writer", "the conductor run that wrote it, when the root has more than one"))),
-         detail::group("review", "read the reviews and decisions a delivery run recorded (ADR-0096)",
+         detail::group("review", "read the reviews and decisions a delivery run recorded",
                        detail::one("show",
                                    "show the recorded reviews, findings and decisions of a delivery run from Centurion's store "
                                    "(--json for centurion.review.v1)",
@@ -384,7 +384,7 @@ export inline constexpr auto tree = declare::cmd(
                                    detail::number("--round", "only this round (default: every round)"))),
          detail::annotate(),
          detail::group(
-             "spec", "act on a run's spec versions (ADR-0102)",
+             "spec", "act on a run's spec versions",
              detail::one("ready",
                          "mark the latest spec version ready (centurion.spec.ready); the spec gate still waits for begin",
                          detail::word("run", "the root run's identifier"),

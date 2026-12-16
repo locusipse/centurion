@@ -1,4 +1,4 @@
-// `centurion pr show`, `centurion review show` and `centurion request show` (ADR-0096 sections 3 and 4): they read a delivery
+// `centurion pr show`, `centurion review show` and `centurion request show`: they read a delivery
 // run's pull request, reviews, decisions and request from Centurion's store alone, in text and as the
 // `centurion.pull_request.v1`, `centurion.review.v1` and `centurion.delivery_request.v1` JSON, and refuse to choose between
 // several conductor runs under one root.

@@ -1,5 +1,5 @@
 /// @file
-/// @brief The gate and steering commands (ADR-0089, ADR-0094, ADR-0102): `gate list`, `gate approve`, `gate reject` and
+/// @brief The gate and steering commands: `gate list`, `gate approve`, `gate reject` and
 /// `steer`.
 ///
 /// A gate is recorded in Centurion's store by the workflow that opens it (its name, summary and the decisions it accepts)
@@ -8,11 +8,11 @@
 /// parses a prompt. `gate list` reads the store, and asks the engine only which gates are pending and which runs the
 /// principal owns, through the daemon when one serves the database (`engine::client`) and in-process otherwise.
 ///
-/// `gate approve|reject` and `steer` are `centuriond`'s write operations `centurion.gate.answer` and `centurion.steer`
-/// (ADR-0102): through the daemon when one serves the database (the actor and grant check, the store row with its action
-/// record, then the answer or the signal as the caller, with a decision and ids only), and with `--local`, or when no
-/// daemon serves, the same handler in this process over the runtime. The CLI writes the store itself only on that
-/// in-process route, which is R75's named gap.
+/// `gate approve|reject` and `steer` are `centuriond`'s write operations `centurion.gate.answer` and `centurion.steer`:
+/// through the daemon when one serves the database (the actor and grant check, the store row with its action record, then
+/// the answer or the signal as the caller, with a decision and ids only), and with `--local`, or when no daemon serves, the
+/// same handler in this process over the runtime. The CLI writes the store itself only on that in-process route, a known
+/// gap the daemon's checks do not cover.
 module centurion.cmd.centurion.application;
 
 import std;
@@ -453,7 +453,7 @@ public:
   }
 };
 
-// Runs one of `centuriond`'s write operations (ADR-0102): through the daemon when one serves the database, else, or with
+// Runs one of `centuriond`'s write operations: through the daemon when one serves the database, else, or with
 // `--local`, the same handler in this process over the runtime, after the store's identity check.
 auto run_write(engine::commands::context& invocation, bool local, std::string_view operation, std::string const& args_json)
     -> std::expected<std::string, exit_code> {

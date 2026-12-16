@@ -1,10 +1,10 @@
 /// @file
-/// @brief `centurion actor list|add|grant|revoke` (ADR-0101 section 5): the commands over `centuriond`'s
+/// @brief `centurion actor list|add|grant|revoke`: the commands over `centuriond`'s
 /// `centurion.actor.*` operations.
 ///
 /// Through a daemon (`--daemon auto`, the default, or `join` while one serves the database) each command is one call of
 /// the operation, as the invocation's principal. With `--local` or `--daemon never`, refused while a daemon serves the
-/// database, it runs the same handler in this process over a store it opens as the other writers do (ADR-0094 section 0),
+/// database, it runs the same handler in this process over a store it opens as the other writers do,
 /// so the same checks apply: only a person holding `manage` changes actors.
 module centurion.cmd.centurion.application;
 

@@ -1,4 +1,4 @@
-// `centurion turn progress` (ADR-0116 section 10): it lists the progress rows of a root run's streaming anthropic turns from
+// `centurion turn progress`: it lists the progress rows of a root run's streaming anthropic turns from
 // Centurion's store, in text and as the `centurion.turn_progress.v2` JSON, and an empty list when no turn is streaming or
 // the store does not exist yet.
 #include <catch2/catch_test_macros.hpp>
@@ -192,7 +192,7 @@ TEST_CASE("turn progress lists a root run's streaming turns, and none when nothi
   }
 }
 
-TEST_CASE("turn progress shows a CLI turn's vendor, text, tool uses and usage (ADR-0123)", "[turn_progress]") {
+TEST_CASE("turn progress shows a CLI turn's vendor, text, tool uses and usage", "[turn_progress]") {
   auto const space  = bench{};
   auto       opened = store::open_writer(space.store_path(), store::identity_of(space.engine_database()));
   REQUIRE(opened.has_value());

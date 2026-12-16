@@ -1,9 +1,9 @@
 /// @file
-/// @brief The annotate commands (ADR-0092 section 6): `annotate show`, `add`, `list`, `drop`, `send` and `history`.
+/// @brief The annotate commands: `annotate show`, `add`, `list`, `drop`, `send` and `history`.
 ///
 /// A person reads the latest spec version a run recorded (`show`), drafts comments on its lines (`add`, `drop`, `list`) and
-/// sends them as one batch (`send`). The record is Centurion's own store (ADR-0084): `send` writes the batch there and records
-/// the answer attempt `revise` as `gate approve|reject` records theirs (ADR-0094 section 4), then answers the spec gate's engine
+/// sends them as one batch (`send`). The record is Centurion's own store: `send` writes the batch there and records
+/// the answer attempt `revise` as `gate approve|reject` records theirs, then answers the spec gate's engine
 /// interaction with only the decision and the ids of the batch and of the attempt. The spec gate is found as the gate commands
 /// find one: a gate the store records, named `spec` and accepting `revise`, whose interaction's prompt is its reference. The
 /// batch names that gate's row in the store (`gate_run_id`, `gate_key`). A rerun decides what became of a send from the store's
@@ -16,7 +16,7 @@
 /// run has.
 ///
 /// `send` is a second writer of the store, beside the capability that writes the versions. It opens the store as every command
-/// does (ADR-0094 section 0), which refuses a store that belongs to another engine database, and it first proves that it opened
+/// does, which refuses a store that belongs to another engine database, and it first proves that it opened
 /// the host's store: the store it resolved must hold the gate's conductor's latest version, with the drafts' blob. Only the
 /// host's store holds that. Every text that came from a run, the store or a draft is escaped before it reaches a terminal.
 /// `by_claimed` is the acting principal and nothing else, and not an authority.
@@ -51,10 +51,10 @@ namespace json = engine::json;
 constexpr std::string_view spec_gate       = "spec";
 constexpr std::string_view revise_decision = "revise";
 
-// The format value of `annotate history --json`: the contract Explorer reads (ADR-0092 section 6).
+// The format value of `annotate history --json`: the contract Explorer reads.
 constexpr std::string_view history_format = "centurion.spec.v1";
 
-// The bounds of ADR-0092 section 2 have one home, centurion.store (`store::max_batch_comments`, `store::max_batch_bytes` and the
+// The bounds of a comment batch have one home, centurion.store (`store::max_batch_comments`, `store::max_batch_bytes` and the
 // others); the rules here are the messages a person reads.
 constexpr std::size_t   run_id_max     = 64;
 constexpr std::size_t   claimed_max    = 128;
@@ -448,7 +448,7 @@ struct spec_gate_found {
 };
 
 // The pending spec gate of the run that takes comments: a question of the run that opened a gate Centurion's store records
-// under the root run, named `spec` and accepting `revise`, whose prompt is exactly the gate's reference (ADR-0094 section 3).
+// under the root run, named `spec` and accepting `revise`, whose prompt is exactly the gate's reference.
 // Nothing is parsed: the gate's name and the answers it accepts come from the store.
 auto find_gate(std::vector<tree_question> const& questions, std::vector<store::stored_gate> const& gates)
     -> result<spec_gate_found> {
@@ -516,7 +516,7 @@ auto store_refusal(store::error const& cause) -> failure {
 
 // Everything the store holds for the run, read without migrating or creating anything. A store that does not exist yet holds
 // nothing.
-// A store that names another engine database than the invocation's is read, with a warning on stderr (ADR-0094 section 0).
+// A store that names another engine database than the invocation's is read, with a warning on stderr.
 auto open_store_reader(engine::commands::context& invocation, std::filesystem::path const& where)
     -> result<std::optional<store::reader>> {
   auto opened = store::open_reader(where, store::identity_of(invocation.options_.database_.path_));
@@ -699,7 +699,7 @@ enum class gate_fate {
 };
 
 // The attempt a send records, and the one its rerun looks for: derived from the principal and the request key of the batch, so
-// a rerun is the same attempt (ADR-0094 section 4).
+// a rerun is the same attempt.
 auto send_request_key(std::string_view batch_id) -> std::string {
   return std::format("annotate-{}", batch_id);
 }
@@ -708,7 +708,7 @@ auto send_answer_id(std::string_view principal, std::string_view batch_id) -> st
   return engine::crypto::sha256_hex(std::format("{}\n{}", principal, send_request_key(batch_id)));
 }
 
-// Decides the fate of the gate of a started send from the store (ADR-0092 section 6). The store is the record of the outcome:
+// Decides the fate of the gate of a started send from the store. The store is the record of the outcome:
 // the workflow writes it after it resumes from the gate. A settlement that holds this send's attempt (the `answer_id` its record
 // keeps) and the decision `revise` means the revise took effect; any other settlement means the gate was settled otherwise.
 // With no settlement the engine is asked one thing, whether the gate's question is still pending in @p questions. It is never
@@ -761,7 +761,7 @@ auto answer_to(store::spec_conductor_record const& conductor, std::string_view b
   return {found == version->answers_.end() ? nullptr : &*found, version};
 }
 
-// The record as the contract `centurion.spec.v1` (ADR-0092 section 6): optional members are absent when empty, and every list is
+// The record as the contract `centurion.spec.v1`: optional members are absent when empty, and every list is
 // in the store's order (revisions; batches by when they were sent, then identifier; comments by position).
 auto history_json(store::spec_record const& record) -> std::string {
   auto out = json::writer{};
@@ -1456,7 +1456,7 @@ auto annotate_send(engine::commands::context& invocation, annotate_send_argument
     return fail(invocation, saved.error());
   }
 
-  // The batch, its revise attempt and the answer are `centurion.spec.send` (ADR-0102 section 1): through the daemon when one
+  // The batch, its revise attempt and the answer are `centurion.spec.send`: through the daemon when one
   // serves the database, else, or with --local, the same handler in this process, which answers through this command's run
   // access. The operation finds the gate and checks the version again, under the request key of the batch, so a rerun replays.
   auto sent = send_through_operation(invocation, args.local_, **from, run, *gate, *made, request_key);

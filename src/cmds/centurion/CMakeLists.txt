@@ -1,4 +1,4 @@
-# The `centurion` binary: the engine's command families over Centurion's activities (ADR-0058, engine ADR-0025).
+# The `centurion` binary: the engine's command families over Centurion's activities.
 centurion_add_executable(centurion
   LAYER cmd
   ENTRY main.cpp

@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion workspace history` (ADR-0095 section 3): lists the workspace snapshots recorded in Centurion's store.
+/// @brief `centurion workspace history`: lists the workspace snapshots recorded in Centurion's store.
 ///
 /// The command reads the store. When an engine is reachable (a daemon serves the database, or the engine database file
 /// exists) it asks that engine one thing, whether the invocation's principal owns the run, and answers as if the run did not

@@ -1,4 +1,4 @@
-# The command surface of centuriond before change P-195: every command path, positional and option name, with the
+# The command surface of centuriond before the move to etcli-cpp: every command path, positional and option name, with the
 # environment variable that fills an option. Taken from origin/main (2319452) with a one-off dump of
 # `daemon::make_application`'s registered commands and global options; the one variable is the database's. `serve` is the
 # command a command line that names none gets (`serve_arguments`). centuriond.t.cpp builds the same lines from the etcli tree

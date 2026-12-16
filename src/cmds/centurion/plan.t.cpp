@@ -1,4 +1,4 @@
-// `centurion plan show` (ADR-0093 section 7): it reads a plan revision from Centurion's store alone, in text and as the
+// `centurion plan show`: it reads a plan revision from Centurion's store alone, in text and as the
 // `centurion.plan.v1` JSON, and says what is missing without touching the engine's database.
 #include <catch2/catch_test_macros.hpp>
 

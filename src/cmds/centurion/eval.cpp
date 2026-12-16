@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion eval` (ADR-0125 section 4): runs the evals beside the code against recorded model replies, or live.
+/// @brief `centurion eval`: runs the evals beside the code against recorded model replies, or live.
 ///
 /// An eval is a file `<stem>_eval.lua` that returns a table (`target`, `cases` or `cases_from`, `scorers`, and optionally
 /// `thresholds`, `grants` and `concurrency`). For each file the command opens a runtime, a database and a store of their own in
@@ -7,7 +7,7 @@
 /// `recordings.jsonl`; with `--live`, the real one does. It loads the file once to read what it declares, installs the eval
 /// workflow (`lua/eval.lua`) as a bundle generated from that file, starts one root run, waits, and reads the verdicts back from
 /// the rows the workflow wrote to the eval's store. A model call, a case's input and a scorer's note are content: the report,
-/// which is for the person who ran the eval, carries them, and telemetry never does (ADR-0105 section 4).
+/// which is for the person who ran the eval, carries them, and telemetry never does.
 module centurion.cmd.centurion.application;
 
 import std;
@@ -1130,7 +1130,7 @@ void write_text(engine::commands::context& invocation, report const& all, int co
 }
 
 // ---------------------------------------------------------------------------
-// telemetry: ids and counts, never a name, input, output or note (ADR-0105 section 4)
+// telemetry: ids and counts, never a name, input, output or note
 
 void emit_telemetry(file_result const& file, bool live, std::chrono::system_clock::time_point started) {
   if (!otel::installed() || file.root_run_id_.empty()) {
@@ -1229,7 +1229,7 @@ auto eval(engine::commands::context& invocation, eval_arguments const& args) -> 
     return usage(std::format("--run {} selects no eval or case", display(chosen.run_text_.value_or(""))));
   }
 
-  // The cost bounds (ADR-0125 section 5), before any run starts.
+  // The cost bounds, before any run starts.
   auto estimate = std::optional<double>{};
   if (chosen.live_) {
     for (auto const& each : evals) {

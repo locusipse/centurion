@@ -1,4 +1,4 @@
-// The replay backend and `centurion recording export` (ADR-0124), through the command tree as the binary composes it. A live
+// The replay backend and `centurion recording export`, through the command tree as the binary composes it. A live
 // run against the fake claude (and the fake codex) is exported from its effect log; the same bundle then runs in a replay
 // runtime, over a database of its own, whose `claude` and `codex` do not exist: its turns are answered from the recordings, the
 // workflow's Lua runs in full, no CLI is started, and its effect rows and `model_calls` rows say `replay`. No model is called.
@@ -102,7 +102,7 @@ public:
   }
 };
 
-/// A fake Messages API on 127.0.0.1 (ADR-0116): one scripted event stream per connection, in order. It counts what reaches it,
+/// A fake Messages API on 127.0.0.1: one scripted event stream per connection, in order. It counts what reaches it,
 /// which is how a test shows that a replay makes no connection.
 class fake_api {
   int                      _listener{-1};
