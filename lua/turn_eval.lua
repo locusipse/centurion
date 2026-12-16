@@ -1,4 +1,4 @@
--- The eval of the model call, `centurion.turn@1` (ADR-0125 section 1; ADR-0110): a target that names the registered activity
+-- The eval of the model call, `centurion.turn@1`: a target that names the registered activity
 -- instead of a sibling file, because the turn's Lua is owned by the host. Each case is one turn's input, with Claude Code
 -- cases and Codex cases, and the scorers read the turn's result: its outcome, stop reason, answer and the call's metrics.
 -- The cases are written for a real model: a plain question, a choice among values the schema lists, and a request to use a
@@ -11,7 +11,7 @@
 -- It answers every turn from testdata/turn_eval/recordings.jsonl.
 --
 -- REAL RECORDINGS. testdata/turn_eval/recordings.jsonl was written by an observed live run on 2026-12-15
--- (`centurion eval --live --update --max-usd 3`, proposal P-165 acceptance check 14): Claude Code (claude-sonnet-5-5) and
+-- (`centurion eval --live --update --max-usd 3`): Claude Code (claude-sonnet-5-5) and
 -- Codex answered all six cases, and all six passed. The fake `claude` and `codex` (src/host/testdata/fake-claude and
 -- fake-codex) still answer the same turns by their wording, for the C++ tests that run them live against the fakes.
 

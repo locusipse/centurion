@@ -1,4 +1,4 @@
--- The eval of the read-and-answer example (ADR-0125): two questions about a small repository checked in under
+-- The eval of the read-and-answer example: two questions about a small repository checked in under
 -- testdata/main_eval/repo, which the eval's own grant names in place of the bundle's placeholder (a relative `repository`
 -- resolves against testdata/main_eval/). Each answer is literally in one file of that repository, so a real model can read it
 -- and say it. The scorers check structure and facts, not wording: the answer holds the fact, the files the loop names are

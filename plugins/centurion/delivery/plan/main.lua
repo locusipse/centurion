@@ -1,4 +1,4 @@
--- centurion-delivery-plan@1 (ADR-0091 section 5): turns the approved specification into a plan, which is data: a JSON plan
+-- centurion-delivery-plan@1: turns the approved specification into a plan, which is data: a JSON plan
 -- of steps that the build workflow carries out. The plan is validated before it leaves this stage (delivery.validate_plan):
 -- an unknown key, a duplicate id, an absolute path, a `..` or `.git` path, a check whose program is not granted or is git,
 -- a bound exceeded, or a worst case of attempts above the attempts left ends the run with `invalid_plan`.

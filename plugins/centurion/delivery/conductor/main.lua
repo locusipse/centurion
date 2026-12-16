@@ -1,10 +1,10 @@
--- centurion-delivery-conductor@1 (ADR-0091 section 5): the root run of the delivery chain. It carries a change from a task
+-- centurion-delivery-conductor@1: the root run of the delivery chain. It carries a change from a task
 -- to a branch that a person can push, through the stage bundles, with a person at four gates.
 --
 --   1. spec      the spec stage writes the specification; wf.changes; the conductor records its first version in Centurion's store
 --                (wf.spec_version);
 --                the `spec` gate. Approve commits the specification (centurion.commit@1); reject ends the run (`spec_rejected`);
---                a person may also answer `revise` with a batch of comments on its lines (`centurion annotate`, ADR-0092): the
+--                a person may also answer `revise` with a batch of comments on its lines (`centurion annotate`): the
 --                revise stage answers each comment and edits the specification, the conductor records the new version with the
 --                answers, and the gate is asked again, up to `max_revisions` times (the last gate is asked without the option).
 --   2. plan      the plan stage returns a validated plan (a bad plan ends the run with `invalid_plan`); the conductor records
@@ -20,7 +20,7 @@
 --   4. pr        wf.changes, then the pull request text is recorded in Centurion's store and the `pr` gate presents the branch, its head and the text, and names `centurion pr show`. Approve completes
 --                the run; reject ends it (`pr_rejected`). The workflow never fetches or pushes: a person pushes.
 --
--- What the chain decides is recorded in Centurion's store too, not left in the stages' results (ADR-0096): each round's review
+-- What the chain decides is recorded in Centurion's store too, not left in the stages' results: each round's review
 -- after the review stage (the verdict the conductor synthesizes when a step failed and no review ran included), each round's
 -- decision after the decide stage (an escalation before that stage records a decision with the action escalate, under the round
 -- that did not complete) and the pull request text between rendering it and the `pr` gate. Each is one attempt of
@@ -29,7 +29,7 @@
 -- which is history and a by-product: readers (`centurion pr show`, `centurion review show`) read the store.
 --
 -- The request comes before everything: the task, the specification path, the branch and the limits are recorded in Centurion's
--- store (ADR-0096 section 4) as the run's first attempt of `centurion.store@1`, with the same failure codes. The run's input keeps
+-- store as the run's first attempt of `centurion.store@1`, with the same failure codes. The run's input keeps
 -- the same data as history and a by-product.
 --
 -- Step 0 follows: one read of the repository's refs (a `workspace.changes` call with the branch, which needs no worktree)
@@ -41,15 +41,15 @@
 -- never ends the run first. Spend counts the cost recorded in each stage's result, so replay repeats it; the attempts and
 -- the children are counted by the worst case of every stage that ran. It drains wf.steering() before each stage and passes
 -- the notes to the stage as input; steering reaches the root only, so it is not read between the steps of a build. A note is
--- recorded in Centurion's store by `centurion steer` and the signal carries its id (ADR-0094 section 6): the drain reads the
+-- recorded in Centurion's store by `centurion steer` and the signal carries its id: the drain reads the
 -- ids it received in one store read, which every stage's bound reserves (delivery.STEER_ATTEMPTS, 2 attempts).
 --
 -- Input: see delivery.conductor_input. Start it only with `centurion delivery start` (a plain `run start` has the default
 -- 30-minute budget, which no gate wait fits). Completes with {actor, verdict = done | escalated, branch, head, pr_title,
 -- pr_body, rounds, plan_revisions, spend_usd, reason?, files, uncommitted}: `files` are the paths the branch's commits hold since
 -- its base, `uncommitted` the work only in the worktree.
--- Every path the chain commits is named in a gate the person answers before the pull request and in the pull request text
--- (ADR-0091 section 3): a gate names at most delivery.LISTED_PATHS paths of delivery.LISTED_PATH_BYTES bytes, and the path list
+-- Every path the chain commits is named in a gate the person answers before the pull request and in the pull request text:
+-- a gate names at most delivery.LISTED_PATHS paths of delivery.LISTED_PATH_BYTES bytes, and the path list
 -- comes before the diff so only the diff is cut. centurion.commit@1 refuses to stage more than that since the worktree's base,
 -- and a commit that drops a path an earlier commit changed (`path_dropped`), so the net diff the gates list is every path the
 -- branch's commits touched. Before the escalate and pr gates it reads what the commits changed (a read-only check call) and ends
@@ -59,9 +59,9 @@
 -- `workspace_unavailable`: "No worktree yet" is shown only while nothing was committed.
 -- When the worktree holds more, or a longer path, the run ends with `too_many_paths` or `path_not_listable` instead of asking
 -- a gate that hides some, and the branch stays as it is.
--- Before each spec gate it drains ready verdicts (wf.ready, ADR-0102 section 3): a verdict on the current version asks the gate
+-- Before each spec gate it drains ready verdicts (wf.ready): a verdict on the current version asks the gate
 -- without `revise` and names the verdict; a verdict on another version is logged and ignored. Ready never answers the gate.
--- The spec gate's loop (ADR-0092 section 7): `revise` wakes the conductor, which reads the batch the answer names from Centurion's
+-- The spec gate's loop: `revise` wakes the conductor, which reads the batch the answer names from Centurion's
 -- store (wf.spec_batch), validates it against the current version and this gate (delivery.validate_batch), and asks the gate
 -- again, at most delivery.MAX_REASKS times in a row, when the batch is not there or does not fit (`batch_missing`,
 -- `stale_version`, `invalid_batch`); a further failure ends the run with that code. Then it runs the revise stage, checks its
@@ -75,10 +75,10 @@
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
 -- run's worktree: git for the commits and the check programs), workspace.changes, store.document (the spec's versions and
 -- batches in Centurion's store), store.put (records: plan, gate, gate_settlement, delivery_request, pull_request, review,
--- decision) and store.read (records: gate_answer, steering_note), which wf.gate needs (ADR-0094). Its children hold less: spec
+-- decision) and store.read (records: gate_answer, steering_note), which wf.gate needs. Its children hold less: spec
 -- and review agent.run and workspace.changes, plan and revise agent.run, build all three, decide none. Narrowing drops
 -- capabilities and not
--- limits (engine ADR-0030), so read-only review and git only through centurion.commit@1 are rules of the stage bundles.
+-- limits, so read-only review and git only through centurion.commit@1 are rules of the stage bundles.
 -- Checks run code the agent wrote, on the host: this is not a sandbox.
 
 local wf = require("centurion.workflow")
@@ -145,7 +145,7 @@ end
 
 -- Runs one stage bundle as a child run holding only @p grants. Returns its status and its result, or the error it failed
 -- with. The group name counts the stages, so replay makes the same names; it holds no word of what the stage does, because the
--- engine stores it (ADR-0094 section 9).
+-- engine stores it.
 local function run_stage(name, bundle, request, grants)
   stage_number = stage_number + 1
   local group = "stage-" .. stage_number
@@ -221,15 +221,15 @@ local function record(activity_key, kind, key, value, what, after)
   return stored.run_id
 end
 
--- Records what the person asked for (the task, the specification path, the branch and the limits) in Centurion's store
--- (ADR-0096 section 4): the first thing the run does, before it reads the repository, so a run that ends at once still has its
+-- Records what the person asked for (the task, the specification path, the branch and the limits) in Centurion's store:
+-- the first thing the run does, before it reads the repository, so a run that ends at once still has its
 -- request on record. The run's input holds the same data as history, a by-product; `centurion pr show` reads the record.
 local function record_request()
   record("request.store", "delivery_request", "request", delivery.store_request(input), "the delivery request",
     "Nothing was spent.")
 end
 
--- Records plan revision @p revision in Centurion's store (ADR-0093), under this run: the store is the record of the plan and a
+-- Records plan revision @p revision in Centurion's store, under this run: the store is the record of the plan and a
 -- reader reads it with `centurion plan show`; the plan in the stage's result and in this call's input is history, a by-product.
 -- The failure ends the run after the plan stage spent, and the gate has not been asked. Returns the run id the plan is recorded
 -- under.
@@ -239,14 +239,14 @@ local function record_plan(revision, plan)
     " holds what was committed.")
 end
 
--- Records round @p round's review (ADR-0096): the verdict the review stage gave or the one synthesized when a step failed.
+-- Records round @p round's review: the verdict the review stage gave or the one synthesized when a step failed.
 local function record_review(round_number, verdict, files_changed)
   record("review-r" .. round_number .. ".store", "review", tostring(round_number), delivery.store_review(verdict, files_changed),
     "the review of round " .. round_number, "The review stage had already spent. Branch " .. input.branch ..
     " holds what was committed.")
 end
 
--- Records the decision of the next round that has none (ADR-0096): the round that was decided, or the one an escalation
+-- Records the decision of the next round that has none: the round that was decided, or the one an escalation
 -- before the decide stage ended. `state` is delivery.store_decision's: action, reason, blocking, and the rework when there is
 -- one; the acceptance and step outcomes are the ones the round has produced so far.
 local function record_decision(state)
@@ -403,7 +403,7 @@ local function ask_with_paths(name, before, snapshot, opts)
 end
 
 -- The paths of @p snapshot: require_listable has been through it, so there are at most delivery.LISTED_PATHS. With @p pending
--- false, the paths a commit holds; with true, the work only in the worktree (ADR-0118 section 4).
+-- false, the paths a commit holds; with true, the work only in the worktree.
 local function file_paths(snapshot, pending)
   local paths = {}
   if snapshot ~= nil then
@@ -441,7 +441,7 @@ local function present(verdict, reason)
     files = file_paths(snapshot, false),
     uncommitted = file_paths(snapshot, true),
   })
-  -- The record: Centurion's store holds the pull request text before a person is asked to approve it (ADR-0096).
+  -- The record: Centurion's store holds the pull request text before a person is asked to approve it.
   attempts_used = attempts_used + delivery.RECORD_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
   local recorded_as = record("pr.store", "pull_request", "pr", delivery.store_pull_request({
     verdict = verdict,
@@ -482,7 +482,7 @@ local function escalate(reason, recorded)
   end
   wf.phase("Escalate")
   attempts_used = attempts_used + delivery.GATE_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
-  -- An escalation before the decide stage gave a decision is itself the round's decision (ADR-0096); one after it was recorded.
+  -- An escalation before the decide stage gave a decision is itself the round's decision; one after it was recorded.
   if not recorded then
     attempts_used = attempts_used + delivery.RECORD_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
     record_decision({ action = "escalate", reason = reason, blocking = 0 })
@@ -684,7 +684,7 @@ local function record_version(answered)
   return version
 end
 
--- The spec gate and the revision loop (ADR-0092 section 7). Returns nil when the person approved and the specification is
+-- The spec gate and the revision loop. Returns nil when the person approved and the specification is
 -- committed, and otherwise the result the run ends with (an escalation a person accepted); every other way out ends the run.
 local function spec_gate(spec)
   local version = nil
@@ -699,7 +699,7 @@ local function spec_gate(spec)
   local revisions = 0
   local failures = 0
   local note = nil
-  local ready = nil -- the last ready verdict on the current version (ADR-0102 section 3)
+  local ready = nil -- the last ready verdict on the current version
   while true do
     -- Ready verdicts sent since the gate was last asked: one on the current version closes it to revisions; one on another
     -- version is history. The verdict's actor is in Centurion's store, which this drain does not read.
@@ -998,7 +998,7 @@ local function chain()
       return escalate("the decide stage ended as " .. tostring(status) .. ": " .. tostring(decision.message))
     end
     last.blocking = decision.blocking or {}
-    -- The log goes into the engine's record of the run: the action, never the reason (the store holds it, ADR-0096).
+    -- The log goes into the engine's record of the run: the action, never the reason (the store holds it).
     wf.log("round " .. round .. ": " .. tostring(decision.action))
 
     -- A rework: the findings that sent the round back, for the build or for the plan.

@@ -1,6 +1,6 @@
 -- Answer a question about a repository with a short tool loop: the model sees only the files it asks for, and each
 -- read is its own activity. Input: {"question": "..."}. Needs the turn.call grant and a workspace.read grant whose
--- repository is replaced with an absolute path (ADR-0110, ADR-0111).
+-- repository is replaced with an absolute path.
 
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())

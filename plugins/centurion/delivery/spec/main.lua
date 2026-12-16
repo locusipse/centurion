@@ -1,4 +1,4 @@
--- centurion-delivery-spec@1 (ADR-0091 section 5): writes the technical specification of a change, in the shape the input
+-- centurion-delivery-spec@1: writes the technical specification of a change, in the shape the input
 -- gives, to `spec_path` in the run's worktree. It writes nothing else and makes no commit; the conductor shows the file at
 -- the `spec` gate and commits it when the person approves.
 --

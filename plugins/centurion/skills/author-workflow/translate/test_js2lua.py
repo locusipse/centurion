@@ -1,4 +1,4 @@
-"""Check the workflow script translator (ADR-0090): the translated Lua for the fixtures, the named list of unsupported
+"""Check the workflow script translator: the translated Lua for the fixtures, the named list of unsupported
 constructs, and, when the centurion binary exists, that translated bundles install and run to completion with the fake
 claude. Run with `python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py`."""
 from pathlib import Path
@@ -42,7 +42,7 @@ class TranslationTest(unittest.TestCase):
         self.assertEqual(sorted(limits), ["efforts", "max_budget_usd", "max_deadline_ms", "models", "repository",
                                           "tools", "vendors"])
         self.assertEqual(limits["vendors"], ["claude"])
-        self.assertEqual(limits["models"], {"claude": ["haiku"]})  # keyed by vendor (ADR-0106 section 8)
+        self.assertEqual(limits["models"], {"claude": ["haiku"]})  # keyed by vendor
         self.assertEqual(limits["efforts"], {"claude": ["low"]})
         self.assertEqual(limits["tools"], ["Glob", "Grep", "Read"])
         self.assertEqual(limits["max_budget_usd"], 1)  # the default covers the calls that name none
@@ -107,7 +107,7 @@ def call_source(options, prompt="Look at the repository."):
 
 
 class ReviewFindingsTest(unittest.TestCase):
-    """Bugs found in review of the translator (ADR-0090, sections 3 to 5): recorded as failing tests first, fixed since."""
+    """Bugs found in review of the translator: recorded as failing tests first, fixed since."""
 
     def test_a_description_with_a_newline_stays_one_comment_line(self):
         result = js2lua.translate(fixture("inject"), None, 1, "/abs/repo")
@@ -189,7 +189,7 @@ def with_prompt(source, prompt):
 
 
 class SafetyTest(unittest.TestCase):
-    """Text from the script never enters main.lua unsanitised (ADR-0090 section 3)."""
+    """Text from the script never enters main.lua unsanitised."""
 
     def test_construct_names_use_only_the_safe_characters(self):
         hostile = "x\"\n--[[ \u2028 \u00e9 " + "y" * 200
@@ -252,7 +252,7 @@ class SafetyTest(unittest.TestCase):
 
 
 class MeaningTest(unittest.TestCase):
-    """The differences of meaning that a translation reports (ADR-0090 section 8)."""
+    """The differences of meaning that a translation reports."""
 
     def test_a_model_or_effort_outside_the_host_rules_is_an_unsupported_construct(self):
         options = "{ model: 'bad model', effort: 'extreme', tools: ['Read'] }"
@@ -464,7 +464,7 @@ def main_of(body, head="", **kwargs):
 
 
 class ArrayConstructTest(unittest.TestCase):
-    """Array spread, flatMap, sorting and Object.keys and entries (ADR-0090 section 5)."""
+    """Array spread, flatMap, sorting and Object.keys and entries."""
 
     def test_array_spread_joins_runs_and_spread_parts_in_order(self):
         main = main_of("const a = [1, 2]\nconst b = [0, ...a, 3, ...a]\nreturn { b }\n")
@@ -536,7 +536,7 @@ class ArrayConstructTest(unittest.TestCase):
 
 
 class StringifyTest(unittest.TestCase):
-    """JSON.stringify with an indent (ADR-0090 sections 5 and 8)."""
+    """JSON.stringify with an indent."""
 
     def test_every_stringify_records_json_format(self):
         for call, helper in (("JSON.stringify(o)", "js_stringify(o)"), ("JSON.stringify(o, null, 2)", "js_stringify(o, 2)"),
@@ -633,7 +633,7 @@ def try_script(attempt="x = await agent('Look.', " + TRY_AGENT + ")", handler="x
 
 
 class TryFallbackTest(unittest.TestCase):
-    """The one `try` that translates, and its near misses (ADR-0090 section 5)."""
+    """The one `try` that translates, and its near misses."""
 
     def test_the_fallback_assigns_the_result_and_then_the_default(self):
         for catch in ("catch (e)", "catch"):
@@ -755,8 +755,7 @@ end
 
 
 class VendorTest(unittest.TestCase):
-    """The vendor of a call, `--default-vendor` and `--command-prefix` (ADR-0106 section 8, ADR-0107 Consequences;
-    proposal 0017, C9)."""
+    """The vendor of a call, `--default-vendor` and `--command-prefix`."""
 
     def limits(self, result):
         self.assertTrue(result["ok"], result)
@@ -971,7 +970,7 @@ class StringifyHoleTest(LuaTestCase):
 
 
 class SortHoleTest(LuaTestCase):
-    """A missing item in a sort without a comparator ends the run through wf.fail, as ADR-0090 section 5 says."""
+    """A missing item in a sort without a comparator ends the run through wf.fail."""
 
     def test_a_missing_item_ends_the_run_wherever_it_is(self):
         for items in ("[args.missing, 'b', 'a']", "['b', args.missing, 'a']", "['b', 'a', args.missing]",
@@ -991,8 +990,8 @@ class SortHoleTest(LuaTestCase):
 
 
 class StringFormTest(LuaTestCase):
-    """A template literal, String(x) and string + turn an array or an object into text as JavaScript does (ADR-0090
-    section 5): an array joins its items' string forms with a comma, a hole or null is empty, an object is
+    """A template literal, String(x) and string + turn an array or an object into text as JavaScript does: an
+    array joins its items' string forms with a comma, a hole or null is empty, an object is
     [object Object]."""
 
     def test_an_array_joins_its_items_with_commas(self):
@@ -1024,10 +1023,10 @@ class StringFormTest(LuaTestCase):
 
 
 class RunTest(unittest.TestCase):
-    """Install the translated bundles and run them to completion with the fake claude (ADR-0085 test double).
+    """Install the translated bundles and run them to completion with the fake claude.
 
     Without the built binary the test is skipped, unless CENTURION_REQUIRE_RUN=1: the gate (`make test-all`) sets it, and
-    then a missing binary or a missing fake claude is a failure (ADR-0090 section 12)."""
+    then a missing binary or a missing fake claude is a failure."""
 
     @classmethod
     def setUpClass(cls):
@@ -1039,7 +1038,7 @@ class RunTest(unittest.TestCase):
         raise unittest.SkipTest("needs the centurion binary and the fake claude: " + ", ".join(missing))
 
     def centurion(self, database, *args, **env):
-        # The home is the database's directory, so nothing here reads or writes the real ~/.centurion (ADR-0114).
+        # The home is the database's directory, so nothing here reads or writes the real ~/.centurion.
         environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(database).parent), **env)
         return subprocess.run([str(CENTURION), "--database", database, *args], capture_output=True, text=True,
                               env=environ, check=False)
@@ -1052,8 +1051,8 @@ class RunTest(unittest.TestCase):
         return None
 
     def test_translated_bundles_complete(self):
-        """The fixtures are R72's three common shapes (fan-out and verify, sequential steps, plan, build and fix
-        rounds) and the constructs of ADR-0090 section 5, each run to `completed` against the fake claude."""
+        """The fixtures are three common shapes (fan-out and verify, sequential steps, plan, build and fix
+        rounds) and the constructs that translate, each run to `completed` against the fake claude."""
         cases = [("review", '{"focus":"ok-findings"}', self.check_review),
                  ("sequence", '{"repos":["alpha","beta"]}', None),
                  ("then-parallel", '{"repos":["alpha","beta"]}', None),
@@ -1138,7 +1137,7 @@ class RunTest(unittest.TestCase):
 
     def test_a_mixed_translation_runs_on_both_vendors(self):
         """The vendors fixture, with `--command-prefix "make test"`: Claude builds and runs `make test`, Codex reviews,
-        in one run against the fake claude and the fake codex (proposal 0017, C8 and C9)."""
+        in one run against the fake claude and the fake codex."""
         with TemporaryDirectory() as root:
             root = Path(root)
             repo = root / "repo"

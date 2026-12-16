@@ -1,4 +1,4 @@
--- centurion-delivery-build@1 (ADR-0091 section 5): carries out a plan, step by step, in the run's worktree. For each step
+-- centurion-delivery-build@1: carries out a plan, step by step, in the run's worktree. For each step
 --   1. an agent edits (Edit, Write) from the step's instructions;
 --   2. the step's checks run (centurion.check@1) in the same worktree;
 --   3. when they pass, a read-only review agent reads this step's snapshot (wf.changes) and answers the findings schema;
@@ -126,7 +126,7 @@ local function step_lines(step, lines)
   end
 end
 
--- The refused tool uses of a blocked call, each as "<tool> <target>: <why>" (ADR-0119): a target outside the worktree is
+-- The refused tool uses of a blocked call, each as "<tool> <target>: <why>": a target outside the worktree is
 -- named as such; any other refusal is the call's permissions.
 local function refused_lines(reply)
   local root = type(reply.workspace) == "table" and reply.workspace.path or nil
@@ -185,7 +185,7 @@ local function edit_prompt(step, feedback)
 end
 
 -- The review prompt of @p step after its checks passed: @p checks are their results, @p addressed what this pass fixed (nil on
--- the first pass), as lines (ADR-0118 section 2).
+-- the first pass), as lines.
 local function review_prompt(step, snapshot, checks, addressed)
   local lines = {
     "[stage:build-review]",
@@ -268,7 +268,7 @@ local function run_step(step)
     end
 
     if blocked then
-      -- A refused tool use costs a fix pass, not the step (ADR-0119): the work stays in the worktree, and the next pass is
+      -- A refused tool use costs a fix pass, not the step: the work stays in the worktree, and the next pass is
       -- told what was refused and why. The checks run after that pass.
       result.failure = "agent_blocked"
       local refused = refused_lines(reply)
