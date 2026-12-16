@@ -1,0 +1,21 @@
+# The command surface of centuriond before change P-195: every command path, positional and option name, with the
+# environment variable that fills an option. Taken from origin/main (2319452) with a one-off dump of
+# `daemon::make_application`'s registered commands and global options; the one variable is the database's. `serve` is the
+# command a command line that names none gets (`serve_arguments`). centuriond.t.cpp builds the same lines from the etcli tree
+# (`daemon::command_tree`) and requires the two to be equal.
+#
+#   command <path words>
+#   positional <path words> <name>
+#   option <path words | (global)> --<name> [env <VARIABLE>]
+command serve
+command serve status
+command serve stop
+option (global) --daemon
+option (global) --daemon-wait
+option (global) --database env CENTURION_DATABASE
+option (global) --json
+option (global) --principal
+option serve --idle-exit
+option serve --max-frame-bytes
+option serve --socket
+option serve stop --timeout

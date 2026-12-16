@@ -8,7 +8,6 @@
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.store;
@@ -107,8 +106,8 @@ auto write_text(engine::commands::context& invocation, std::string_view root, st
 
 } // namespace
 
-auto turn_progress(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const root  = std::string{*args.value("root")};
+auto turn_progress(engine::commands::context& invocation, root_argument const& args) -> engine::commands::exit_code {
+  auto const root  = std::string{args.root_};
   auto const where = store::environment_location(invocation.options_.database_.path_);
   if (!where) {
     invocation.err_ << "error: no store configured: the database is in memory and CENTURION_STORE is not set\n";

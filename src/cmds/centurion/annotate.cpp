@@ -32,7 +32,6 @@ module centurion.cmd.centurion.application;
 
 import std;
 import centurion.daemon;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
@@ -974,9 +973,9 @@ auto sent_from(std::string_view result_json) -> std::expected<sent_batch, send_f
 
 // Sends @p batch through `centurion.spec.send` as the invocation's principal: the daemon's operation when one serves the
 // database, else the same handler in this process.
-auto send_through_operation(engine::cli::arguments const& args, engine::commands::context& invocation, run_access& access,
-                            std::string_view run, spec_gate_found const& gate, store::spec_batch const& batch,
-                            std::string_view request_key) -> std::expected<sent_batch, send_failure> {
+auto send_through_operation(engine::commands::context& invocation, bool local, run_access& access, std::string_view run,
+                            spec_gate_found const& gate, store::spec_batch const& batch, std::string_view request_key)
+    -> std::expected<sent_batch, send_failure> {
   auto request = json::writer{};
   request.begin_object().key("run_id").value(run).key("conductor_run_id").value(std::string_view{gate.run_id_});
   request.key("blob").value(std::string_view{batch.blob_}).key("comments").begin_array();
@@ -998,7 +997,6 @@ auto send_through_operation(engine::cli::arguments const& args, engine::commands
     return std::unexpected(send_failure{.code_ = "invalid_batch", .message_ = "the batch cannot be encoded"});
   }
 
-  auto const local = args.flag("local");
   if (auto refused = engine::commands::handlers::refuse_local(invocation, local)) {
     return std::unexpected(send_failure{.code_ = {}, .message_ = {}, .exit_ = *refused, .settled_ = false, .reported_ = true});
   }
@@ -1042,9 +1040,9 @@ auto send_through_operation(engine::cli::arguments const& args, engine::commands
 } // namespace
 
 /// @cond implementation
-auto annotate_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto const run       = *args.value("run");
-  auto const conductor = args.value("conductor");
+auto annotate_show(engine::commands::context& invocation, annotate_show_arguments const& args) -> exit_code {
+  auto const run       = args.run_;
+  auto const conductor = args.conductor_;
   auto       current   = latest_version(invocation, run, conductor);
   if (!current) {
     return fail(invocation, current.error());
@@ -1081,17 +1079,17 @@ auto annotate_show(engine::cli::arguments const& args, engine::commands::context
   return exit_code::ok;
 }
 
-auto annotate_add(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto const run       = *args.value("run");
-  auto const conductor = args.value("conductor");
-  auto const kind      = args.value("kind").value_or("");
-  auto const text      = args.value("text").value_or("");
-  auto const with      = args.value("with");
-  auto const need      = args.value("requirement");
+auto annotate_add(engine::commands::context& invocation, annotate_add_arguments const& args) -> exit_code {
+  auto const run       = args.run_;
+  auto const conductor = args.conductor_;
+  auto const kind      = args.kind_;
+  auto const text      = args.text_;
+  auto const with      = args.with_;
+  auto const need      = args.requirement_;
   if (!(kind == "delete" || kind == "insert" || kind == "replace" || kind == "remark")) {
     return fail(invocation, usage_refusal("--kind is delete, insert, replace or remark"));
   }
-  auto const range = parse_lines(args.value("lines").value_or(""));
+  auto const range = parse_lines(args.lines_);
   if (!range) {
     return fail(invocation, usage_refusal("--lines is N or N-M, with 1 <= N <= M"));
   }
@@ -1180,9 +1178,9 @@ auto annotate_add(engine::cli::arguments const& args, engine::commands::context&
   return exit_code::ok;
 }
 
-auto annotate_drop(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto const run  = *args.value("run");
-  auto const id   = *args.value("id");
+auto annotate_drop(engine::commands::context& invocation, annotate_drop_arguments const& args) -> exit_code {
+  auto const run  = args.run_;
+  auto const id   = args.id_;
   auto       path = drafts_path(run);
   if (!path) {
     return fail(invocation, path.error());
@@ -1204,8 +1202,8 @@ auto annotate_drop(engine::cli::arguments const& args, engine::commands::context
   return exit_code::ok;
 }
 
-auto annotate_list(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto const run  = *args.value("run");
+auto annotate_list(engine::commands::context& invocation, run_argument const& args) -> exit_code {
+  auto const run  = args.run_;
   auto       path = drafts_path(run);
   if (!path) {
     return fail(invocation, path.error());
@@ -1314,8 +1312,8 @@ auto annotate_list(engine::cli::arguments const& args, engine::commands::context
   return exit_code::ok;
 }
 
-auto annotate_send(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto const run  = *args.value("run");
+auto annotate_send(engine::commands::context& invocation, annotate_send_arguments const& args) -> exit_code {
+  auto const run  = args.run_;
   auto       path = drafts_path(run);
   if (!path) {
     return fail(invocation, path.error());
@@ -1461,7 +1459,7 @@ auto annotate_send(engine::cli::arguments const& args, engine::commands::context
   // The batch, its revise attempt and the answer are `centurion.spec.send` (ADR-0102 section 1): through the daemon when one
   // serves the database, else, or with --local, the same handler in this process, which answers through this command's run
   // access. The operation finds the gate and checks the version again, under the request key of the batch, so a rerun replays.
-  auto sent = send_through_operation(args, invocation, **from, run, *gate, *made, request_key);
+  auto sent = send_through_operation(invocation, args.local_, **from, run, *gate, *made, request_key);
   if (!sent) {
     if (sent.error().settled_) {
       // Another answer settled the gate after the batch was stored (the engine refuses ours as a conflict, or as an illegal state
@@ -1540,9 +1538,9 @@ auto annotate_send(engine::cli::arguments const& args, engine::commands::context
   return exit_code::ok;
 }
 
-auto spec_ready(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto const run       = *args.value("run");
-  auto const conductor = args.value("conductor");
+auto spec_ready(engine::commands::context& invocation, spec_ready_arguments const& args) -> exit_code {
+  auto const run       = args.run_;
+  auto const conductor = args.conductor_;
   // The version marked ready is the latest the store holds for the conductor: the one a person has read.
   auto latest = latest_version(invocation, run, conductor ? std::optional<std::string_view>{*conductor} : std::nullopt);
   if (!latest) {
@@ -1551,14 +1549,14 @@ auto spec_ready(engine::cli::arguments const& args, engine::commands::context& i
   auto request = json::writer{};
   request.begin_object().key("run_id").value(run).key("conductor_run_id").value(std::string_view{latest->conductor_run_id_});
   request.key("blob").value(std::string_view{latest->content_.blob_});
-  auto const key = args.value("key");
+  auto const key = args.key_;
   request.key("request_key").value(key ? *key : std::format("ready-{}", engine::crypto::uuid_v7_source{}())).end_object();
   auto const args_json = request.finish();
   if (!args_json) {
     return fail(invocation, usage_refusal("the request cannot be encoded"));
   }
   auto       result = std::string{};
-  auto const local  = args.flag("local");
+  auto const local  = args.local_;
   if (auto refused = engine::commands::handlers::refuse_local(invocation, local)) {
     return *refused;
   }
@@ -1618,8 +1616,8 @@ auto spec_ready(engine::cli::arguments const& args, engine::commands::context& i
   return exit_code::ok;
 }
 
-auto annotate_history(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto const run   = *args.value("run");
+auto annotate_history(engine::commands::context& invocation, run_argument const& args) -> exit_code {
+  auto const run   = args.run_;
   auto       where = store_location(invocation);
   if (!where) {
     return fail(invocation, where.error());

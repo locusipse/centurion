@@ -119,7 +119,7 @@ auto summary(value root, std::string const& status, std::vector<store::stored_ga
 }
 } // namespace
 
-auto watch(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
+auto watch(engine::commands::context& invocation, run_argument const& args) -> engine::commands::exit_code {
   auto fail = [&](std::string_view message) {
     invocation.err_ << "watch: " << display(message) << '\n';
     return exit_code::failure;
@@ -128,7 +128,7 @@ auto watch(engine::cli::arguments const& args, engine::commands::context& invoca
     invocation.err_ << "run watch displays terminal text; use run history --json for a snapshot\n";
     return exit_code::usage;
   }
-  auto id      = *args.value("run");
+  auto id      = args.run_;
   auto request = engine::json::writer{}.begin_object().key("run_id").value(id).end_object().finish();
   if (!request) {
     return fail(request.error().message());
@@ -139,7 +139,7 @@ auto watch(engine::cli::arguments const& args, engine::commands::context& invoca
     return fail(daemon.error().message());
   }
 
-  auto const  root_run = root_of(*daemon, id);
+  auto const  root_run = root_of(*daemon, std::string{id});
   auto const* term     = std::getenv("TERM");
   auto screen   = &invocation.out_ == &std::cout && ::isatty(STDOUT_FILENO) != 0 && std::string_view{term ? term : ""} != "dumb";
   auto cursor   = std::uint64_t{};

@@ -18,7 +18,6 @@ module;
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.json;
@@ -149,9 +148,9 @@ public:
   }
 };
 
-// Splits a comma-separated list; the command line joins a repeated `--check` with commas.
-auto split_programs(std::string_view list) -> std::vector<std::string> {
-  auto out = std::vector<std::string>{};
+// Splits a comma-separated list: each `--check` may still name several programs, as it did when the command line joined the
+// repeated option with commas.
+auto split_programs(std::string_view list, std::vector<std::string> out = {}) -> std::vector<std::string> {
   while (!list.empty()) {
     auto const comma = list.find(',');
     auto const item  = list.substr(0, comma);
@@ -226,12 +225,13 @@ auto plugin_beside_executable() -> std::optional<std::filesystem::path> {
   return (own->parent_path() / ".." / "share" / "centurion" / "plugins" / "centurion").lexically_normal();
 }
 
-auto delivery_install(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
+auto delivery_install(engine::commands::context& invocation, delivery_install_arguments const& args)
+    -> engine::commands::exit_code {
   auto const usage = [&invocation](std::string_view message) {
     invocation.err_ << "error: " << message << '\n';
     return exit_code::usage;
   };
-  auto const named = args.value("repository");
+  auto const named = args.repository_;
   if (!named || named->empty()) {
     return usage("--repository is required: the repository the delivery chain works in");
   }
@@ -243,13 +243,16 @@ auto delivery_install(engine::cli::arguments const& args, engine::commands::cont
   if (!fs::exists(repository / ".git", ignored)) {
     return usage(std::format("--repository {} has no .git: it is not the top of a git repository", repository.string()));
   }
-  auto git = resolve_program(args.value("git").value_or("git"));
+  auto git = resolve_program(std::string{args.git_.value_or("git")});
   if (!git) {
     return usage(std::format("--git: {}; pass --git PATH", git.error()));
   }
-  auto       fill  = delivery_placeholders{.repository_ = repository.string(), .git_ = git->string(), .check_programs_ = {}};
-  auto const given = args.value("check");
-  for (auto const& program : given ? split_programs(*given) : std::vector<std::string>{"/bin/sh", "/usr/bin/make"}) {
+  auto fill  = delivery_placeholders{.repository_ = repository.string(), .git_ = git->string(), .check_programs_ = {}};
+  auto given = std::vector<std::string>{};
+  for (auto const check : args.checks_) {
+    given = split_programs(check, std::move(given));
+  }
+  for (auto const& program : !given.empty() ? given : std::vector<std::string>{"/bin/sh", "/usr/bin/make"}) {
     auto resolved = resolve_program(program);
     if (!resolved) {
       return usage(std::format("--check: {}", resolved.error()));
@@ -260,7 +263,7 @@ auto delivery_install(engine::cli::arguments const& args, engine::commands::cont
   }
 
   auto plugin = fs::path{};
-  if (auto const from = args.value("from")) {
+  if (auto const from = args.from_) {
     plugin = fs::absolute(fs::path{*from}).lexically_normal();
   } else if (auto const beside = plugin_beside_executable()) {
     plugin = *beside;
@@ -269,7 +272,7 @@ auto delivery_install(engine::cli::arguments const& args, engine::commands::cont
   }
   if (!fs::is_directory(plugin / "delivery", ignored) || !fs::is_directory(plugin / agent_call, ignored)) {
     return usage(std::format("{} holds no delivery bundles ({} and {} are expected){}", plugin.string(), "delivery/", agent_call,
-                             args.value("from") ? "" : "; pass --from DIR for a plugin elsewhere"));
+                             args.from_ ? "" : "; pass --from DIR for a plugin elsewhere"));
   }
 
   auto const staging = scratch_directory{};

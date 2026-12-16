@@ -472,12 +472,22 @@ TEST_CASE("review show says what is missing, and refuses a bad option", "[review
     CHECK(space.cli({"review", "show", "run-1", "--writer", "nobody"}).code_ == 1);
   }
   SECTION("a round is a whole number from 1 to 99") {
-    for (auto const* bad : {"0", "-1", "x", "1.5", "01", "100", ""}) {
+    // The bounds are the command's; a value that is no unsigned integer is a parse error before the command runs.
+    for (auto const* bad : {"0", "100"}) {
       INFO(bad);
       auto const shown = space.cli({"review", "show", "run-1", "--round", bad});
       CHECK(shown.code_ == 2);
       CHECK(shown.err_ == "error: --round is a whole number from 1 to 99\n");
     }
+    for (auto const* bad : {"-1", "x", "1.5", ""}) {
+      INFO(bad);
+      auto const shown = space.cli({"review", "show", "run-1", "--round", bad});
+      CHECK(shown.code_ == 2);
+      CHECK(shown.err_ == "error: invalid value for '--round'\n");
+      CHECK(shown.out_.empty());
+    }
+    // A leading zero is a number like any other now: round 1.
+    CHECK(space.cli({"review", "show", "run-1", "--round", "01"}).code_ == 1);
   }
 }
 

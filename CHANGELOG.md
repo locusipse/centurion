@@ -4,6 +4,21 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `centurion` and `centuriond` parse their command lines with
+  [etcli-cpp](https://github.com/locusipse/etcli-cpp) (P-195, engine ADR-0037
+  and ADR-0038). Each binary declares one compile-time command tree
+  (`centurion.cmd.centurion.tree`, `daemon::command_tree`), and a test requires
+  each tree to equal the command surface the binary had before
+  (`command-surface.txt`). The commands, options, exit codes and stderr text of
+  the commands are the same, and `run watch` and `run metrics` stay in the
+  engine's `run` group. What changes is what the parser says: a value of the
+  wrong kind (an integer, a duration, a choice) is a parse error with exit code
+  2 in etcli's words, before any handler runs, and `--help` pages are etcli's.
+  `--check`, `--model` and the packages of `eval` are repeated options and a
+  variadic positional, so the hidden `eval --packages` option is gone. A leading
+  zero in a number (`--revision 007`, `--round 03`, and the other integers) now
+  parses; the old parser refused it. The engine
+  pin moves to `5f87a06` ([docs/engine.md](docs/engine.md)).
 - The repository is ready to be public (P-175): an MIT `LICENSE`, a
   `CONTRIBUTING.md`, and guides, docs and the authoring plugin that cite the
   maintainers' design documents by ADR number instead of linking them.
