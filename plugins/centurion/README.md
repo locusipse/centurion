@@ -14,7 +14,7 @@ The plugin for Claude Code and Codex that comes with Centurion. It holds:
 
 - **An install** carries it under the home, `<home>/share/centurion/plugins/centurion`, with the marketplace file
   that lists it in `<home>/share/centurion/.claude-plugin/marketplace.json`. The home is `$CENTURION_HOME`, else
-  `~/.centurion`. Every `centurion-update` replaces it with the programs.
+  `~/.centurion`. Updating the install replaces it together with the programs.
 - **A checkout** has it in `plugins/centurion`, and the marketplace file in `.claude-plugin/marketplace.json` at the
   repository root. The installed copy has no `test_*.py` and no translator fixtures.
 

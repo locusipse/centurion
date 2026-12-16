@@ -12,12 +12,12 @@
 -- repository's fake `claude` and `codex` (src/host/testdata/fake-claude and fake-codex), never against a model. The fakes
 -- read the diff's `diff --git` lines and the first line it adds to each file: their first summary leaves out the last changed
 -- file, their Codex check reports that file as missed when the diff changes two or more, and their revision names every file.
--- The real recordings come from an observed live run on the owner's go-ahead (`centurion eval --live --update --max-usd N`,
--- proposal P-165 acceptance check 14), which rewrites the file from the models' own turns.
+-- The real recordings come from an observed live run on the owner's go-ahead (`centurion eval --live --update --max-usd N`),
+-- which rewrites the file from the models' own turns.
 --
 -- LIVE RESULT, 2026-12-15: two of three cases passed on Claude Code and Codex. In `sine-model` the first summary left out
 -- README.md and Codex did not report it missed, so the workflow did not revise. The recordings stay the fakes' until the
--- owner decides what that case should show (an item in Centurion's inbox).
+-- owner decides what that case should show (the maintainers track it).
 
 -- True when @p needle is in @p text. The sandbox has no string patterns, so this compares slices.
 local function contains(text, needle)
