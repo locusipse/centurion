@@ -4,9 +4,9 @@
 
 **Pending decision (2026-12-05).** This spec is accurate for the daemon on
 `main`. Whether the daemon, its gRPC transport and the console survive the move
-to an agent-facing substrate is an open question in
-[direction.md](../direction.md#open-questions); the answer also decides where the
-run-event stream is served.
+to an agent-facing substrate was an open question;
+the daemon was rebuilt on the engine's socket transport, with no gRPC (see the
+[legacy README](README.md)).
 
 This document is the source of truth for the **daemon transport**: how a client
 request crosses the process boundary into the daemon's `centurion.v1`
@@ -36,7 +36,7 @@ It explicitly does **not** own, and only references at the seam:
   facade.
 
 Directory-level orientation is in
-[`src/lib/daemon_service/README.md`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/src/lib/daemon_service/README.md); the
+[`src/lib/daemon_service/README.md`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/src/lib/daemon_service/README.md); the
 line-by-line request flow is in `tcp_listener.cpp` and is deliberately not
 restated here.
 
@@ -53,7 +53,7 @@ restated here.
 | Full method roster (run/console/workspace/interaction/models/health/agent/artifact) | Built | `dispatch()` ladder |
 | Embedded in-process adapter (no socket)                 | Built   | `ingress.{hpp,cpp}` `start_run_embedded` |
 | Durable `(principal, request_id)` ledger on mutations   | Built   | ADR-0005 |
-| Fail-closed capability advertisement (health + pre-dispatch gate) | Built | `advertised_capability`, `artifact_readiness`, `workspace_readiness` — see [service README](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/src/lib/daemon_service/README.md#capability-advertisement) |
+| Fail-closed capability advertisement (health + pre-dispatch gate) | Built | `advertised_capability`, `artifact_readiness`, `workspace_readiness` — see [service README](https://github.com/locusipse/centurion/blob/legacy/daemon-final/src/lib/daemon_service/README.md#capability-advertisement) |
 | Advertisement scoped to the requesting principal/transport | Built (not yet differentiating) | the workspace tool keys carry an authorization axis — `dispatch()` threads this listener's principal and its fixed `loopback` transport into `workspace_capability_probe`. One shared bearer token means every authenticated caller resolves to the same principal, so the axis is enforced but cannot yet differentiate one operator from another (GAP-007) |
 | Distinct wire error code for unauthenticated/permission | Partial | maps to `invalid_argument` — the `centurion.v1.ErrorCode` enum has no dedicated value |
 | gRPC transport adapter                                  | Planned | ADR-0032 (accepted) |
@@ -229,7 +229,7 @@ guard.
 The owner-only Unix gRPC listener (`src/lib/daemon_service/grpc/unix/`) is a
 separate `RunService` + partial `ConsoleService` server, not the loopback
 listener the roster above describes; its served surface is documented in
-[its own README](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/src/lib/daemon_service/grpc/unix/README.md) rather than
+[its own README](https://github.com/locusipse/centurion/blob/legacy/daemon-final/src/lib/daemon_service/grpc/unix/README.md) rather than
 restated here. It now also arms `CancelRun` — transport exposure only, reusing
 `CancelRun`'s existing selected-console-lineage semantics unchanged, exactly the
 class of change the console-surface commit made for `ConsoleService`. It does
@@ -367,7 +367,7 @@ ADR-0010).
 - [tech-spec.md](tech-spec.md) — runtime topology (ADR-0002), engine facade,
   client side.
 - [workflow-engine.md](workflow-engine.md) — the runtime the services drive.
-- [`src/lib/daemon_service/README.md`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/src/lib/daemon_service/README.md) —
+- [`src/lib/daemon_service/README.md`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/src/lib/daemon_service/README.md) —
   directory orientation and the module-boundary rationale.
 - ADR-0002 — libuv/libcurl runtime topology.
 - ADR-0003 — containerized development-stack topology (selects the loopback TCP

@@ -2,7 +2,7 @@
 
 ## Status
 
-**Superseded 2026-12-05 by [direction.md](../direction.md). Historical; not authoritative.**
+**Superseded 2026-12-05; see the [legacy README](README.md). Historical; not authoritative.**
 
 Draft. This document captures the intended product direction for Centurion's
 durable, Lua-driven agent harness; the authoritative implementation status lives
@@ -426,7 +426,7 @@ The daemon should expose a request/response control surface and an event stream.
 The terminal CLI should support at least the following target capabilities. The
 spellings in this target sketch are not shipped command help; the exact current
 surface is the smaller walking-skeleton list immediately below and in the
-top-level [README](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/README.md#cli).
+top-level [README](https://github.com/locusipse/centurion/blob/legacy/daemon-final/README.md#cli).
 
 ```text
 centurion workflow validate <file>

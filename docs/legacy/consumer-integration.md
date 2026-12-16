@@ -12,7 +12,7 @@ document was committed; the sequence is reproduced in
 
 ## Status and scope
 
-**Superseded 2026-12-05 by [direction.md](../direction.md). Historical; not authoritative.**
+**Superseded 2026-12-05; see the [legacy README](README.md). Historical; not authoritative.**
 
 This document owns the consumer-facing procedure: prerequisites, source
 consumption, extension authoring, bundle installation, runtime configuration,
@@ -42,15 +42,15 @@ absence is a decision rather than an omission.
 The reference implementation of everything below is the acceptance fixture, which
 runs in CI as `centurion.source-consumer.independent-acceptance`:
 
-- [`tests/source_consumer/extension_fixture/host_main.cpp`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/tests/source_consumer/extension_fixture/host_main.cpp)
+- [`tests/source_consumer/extension_fixture/host_main.cpp`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/tests/source_consumer/extension_fixture/host_main.cpp)
   — the host: migrate, install and publish a bundle, register and authorize an
   extension, serve the runtime.
-- [`tests/source_consumer/extension_fixture/client_main.cpp`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/tests/source_consumer/extension_fixture/client_main.cpp)
+- [`tests/source_consumer/extension_fixture/client_main.cpp`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/tests/source_consumer/extension_fixture/client_main.cpp)
   — the caller: a separate process linking only `centurion::client`.
-- [`tests/source_consumer/extension_fixture/CMakeLists.txt`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/tests/source_consumer/extension_fixture/CMakeLists.txt)
+- [`tests/source_consumer/extension_fixture/CMakeLists.txt`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/tests/source_consumer/extension_fixture/CMakeLists.txt)
   — the superproject: foundation stack, both stock command targets off, link
   closures asserted.
-- [`tests/source_consumer/run_extension_consumer.cmake`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/tests/source_consumer/run_extension_consumer.cmake)
+- [`tests/source_consumer/run_extension_consumer.cmake`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/tests/source_consumer/run_extension_consumer.cmake)
   — the driver, which deletes the staged Centurion checkout before either
   process runs, so nothing here can succeed by reaching back into the source
   tree.
@@ -170,7 +170,7 @@ reached through nothing but the abstract interface `centurion.extension` exports
 
    **`effect_` is the field most easily got wrong, because it has a default.**
    It is a `store::activity_effect` and it defaults to `unsafe`
-   ([`src/lib/extension/extension.cppm`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/src/lib/extension/extension.cppm)),
+   ([`src/lib/extension/extension.cppm`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/src/lib/extension/extension.cppm)),
    which is the safe default but not a free one: an `unsafe` activity never
    retries automatically after ambiguous worker loss and waits for an operator.
    The five classes, what each means, and which of them recover automatically
@@ -192,9 +192,9 @@ reached through nothing but the abstract interface `centurion.extension` exports
    override `execute`. It is a **coroutine**, not a plain function: the override
    must return `async::task<activity::execution_result>` and `co_return` the
    outcome. This declaration is the one
-   [`tests/source_consumer/extension_fixture/host_main.cpp`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/tests/source_consumer/extension_fixture/host_main.cpp)
+   [`tests/source_consumer/extension_fixture/host_main.cpp`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/tests/source_consumer/extension_fixture/host_main.cpp)
    compiles against the shipped pure virtual in
-   [`src/lib/extension/extension.cppm`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/src/lib/extension/extension.cppm),
+   [`src/lib/extension/extension.cppm`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/src/lib/extension/extension.cppm),
    reproduced verbatim:
 
    ```cpp
@@ -433,7 +433,7 @@ A consumer **may** conclude:
 - a retry carrying the same request identity replays the same run rather than
   creating a second one — scoped to `(principal, request_id)` with a
   `request_sha256` over the payload
-  ([`migrations/0004_rpc_requests.up.sql`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/migrations/0004_rpc_requests.up.sql)),
+  ([`migrations/0004_rpc_requests.up.sql`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/migrations/0004_rpc_requests.up.sql)),
   so the same `request_id` retried under a *different* principal is a different
   identity and does start a second run;
 - the same surface will report a terminal decision once one is genuinely
@@ -621,4 +621,4 @@ Each is open, each is honest, and none of them is worked around by this guide.
 - ADR-0047 — host-installed bundle admission
 - ADR-0048 — bundle admission lifecycle
 - ADR-0052 — host-composed extension runtime
-- [Migration authoring](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/migrations/README.md)
+- [Migration authoring](https://github.com/locusipse/centurion/blob/legacy/daemon-final/migrations/README.md)

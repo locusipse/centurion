@@ -8,10 +8,10 @@ runs and events; activities and attempts; durable timers; run control;
 interactions; resource reservations; activity contracts; effect records;
 bundles and their lifecycle) transfer to centurion-engine's own migration
 series when Centurion consumes the engine
-([extraction plan §3.3](https://github.com/locumipsum/centurion-engine/blob/master/docs/extraction-plan.md)).
+([extraction plan, section 3.3](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md)).
 Centurion keeps the console, model-registry, workspace and tool, agent-turn,
 RPC and artifact tables. Until then this document describes the schema on
-`main`. See [direction.md](../direction.md).
+`main`. See the [legacy README](README.md).
 
 Draft logical schema for Centurion's SQLite database. Names and columns may
 change during implementation, but the entity boundaries, provenance, and

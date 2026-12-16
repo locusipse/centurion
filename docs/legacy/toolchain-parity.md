@@ -4,9 +4,9 @@
 
 Accepted for M1 of ADR-0003
 (containerized dev-stack topology). Covers the `toolchain` stage of
-[`docker/centuriond.Dockerfile`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/docker/centuriond.Dockerfile) and the
+[`docker/centuriond.Dockerfile`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/docker/centuriond.Dockerfile) and the
 `linux-container` CMake preset in
-[`CMakePresets.json`](https://github.com/locumipsum/centurion/blob/legacy/daemon-final/CMakePresets.json). The M2 runtime stage (the
+[`CMakePresets.json`](https://github.com/locusipse/centurion/blob/legacy/daemon-final/CMakePresets.json). The M2 runtime stage (the
 `runtime` stage of the same Dockerfile) has landed and consumed the handoff
 this document left for it; see "What the runtime stage needs" below, now
 marked done.
