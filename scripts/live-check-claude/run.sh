@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The live check after a Claude Code upgrade (proposal 0020). It calls the model: run it only on the owner's go-ahead.
+# The live check after a Claude Code upgrade. It calls the model: run it only on the owner's go-ahead.
 #
 # Usage: scripts/live-check-claude/run.sh OUT
 #   OUT  a directory outside the checkout for the report, the run's history and the Claude stream.

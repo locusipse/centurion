@@ -1,4 +1,4 @@
-# The system's libcurl (ADR-0116 section 6): the one dependency outside the engine's set, and the only one found on the
+# The system's libcurl: the one dependency outside the engine's set, and the only one found on the
 # host. The `anthropic` vendor of `turn.call` speaks HTTPS through it; the host's libcurl brings the host's TLS library,
 # its certificate store and its security updates. It must be 7.85.0 or later, the first with CURLOPT_PROTOCOLS_STR, and
 # built with HTTPS. Anything else fails the configure with one line naming what to install.
