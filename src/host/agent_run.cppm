@@ -1,5 +1,5 @@
 /// @file
-/// @brief Runs one headless Claude Code call of the agent activity in the run tree's worktree (ADR-0085 sections 4 and 6).
+/// @brief Runs one headless Claude Code call of the agent activity in the run tree's worktree.
 ///
 /// The runner takes an explicit `scope` instead of an engine `capability_context`, so it needs nothing from the engine
 /// that is not pinned today. The capability that adapts the context to the scope comes in a later step. On a build
@@ -30,7 +30,7 @@ export struct options {
   std::filesystem::path worktrees_root_{}; ///< Absolute; else CENTURION_WORKTREES, else $HOME/.local/state/centurion/worktrees.
   std::filesystem::path evidence_root_{};  ///< Absolute; else `evidence` beside the worktrees root.
   std::vector<std::pair<std::string, std::string>> environment_{}; ///< Extra child variables, for tests.
-  /// Claude Code's temporary trees, whose directories a call with commands may not write (ADR-0108 section 1); empty
+  /// Claude Code's temporary trees, whose directories a call with commands may not write; empty
   /// means `/tmp/claude-<uid>` and `/private/tmp/claude-<uid>`. For tests.
   std::vector<std::filesystem::path> claude_temp_roots_{};
 };
@@ -46,12 +46,12 @@ export struct refusal {
 /// its version checked, the run tree's worktree is created or verified under a file lock, and one call runs in it
 /// through `session_process::run` with an explicit environment, a 32 KiB cast and a deadline of the smaller of the
 /// call's and the scope's. A Claude call is one `claude -p` with a 1 MiB stdout bound, parsed by
-/// `agent_contract::parse`. A version 2 Claude call with commands (`agent.run/claude-headless@2`, ADR-0107) reads
+/// `agent_contract::parse`. A version 2 Claude call with commands (`agent.run/claude-headless@2`) reads
 /// `stream-json` with an 8 MiB bound, parsed by `agent_contract::parse_claude_stream`, runs with its own `TMPDIR`, the
 /// cache variables under it and `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` set to the call's per-command
-/// timeout, and keeps its stream as `<evidence>/<run_id>/<activity_id>.jsonl` (mode 0600). A Codex call (ADR-0106 section 5) is
+/// timeout, and keeps its stream as `<evidence>/<run_id>/<activity_id>.jsonl` (mode 0600). A Codex call is
 /// one `codex exec --json` with the argv of `agent_contract::codex_argv`, an 8 MiB stream bound, the schema in a 0600 file beside
-/// the evidence, a per-call `TMPDIR` with the common cache variables under it (ADR-0107 section 3a), and `CODEX_HOME` only when
+/// the evidence, a per-call `TMPDIR` with the common cache variables under it, and `CODEX_HOME` only when
 /// Centurion's own environment sets it; its stream is kept as `<evidence>/<run_id>/<activity_id>.jsonl` (mode 0600) and parsed by
 /// `agent_contract::parse_codex`. Every other end is a result with an outcome, never a refusal.
 /// @param where The caller's identity and the cancellation token.
@@ -62,21 +62,21 @@ export struct refusal {
 export [[nodiscard]] auto run(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted,
                               options const& settings) -> std::expected<agent_contract::result, refusal>;
 
-/// What one model turn's run reports besides the vendor's result (ADR-0110).
+/// What one model turn's run reports besides the vendor's result.
 export struct turn_run {
   agent_contract::result     result_;            ///< The vendor's result, parsed as an agent call's.
   std::optional<std::string> backend_version_{}; ///< The CLI's version line.
   std::uint64_t              latency_ms_{0};     ///< Wall time from launch to end.
 };
 
-/// Runs one model turn of `centurion.turn@1` (ADR-0110 section 2): the vendor's CLI with no tool of its own, in an empty
+/// Runs one model turn of `centurion.turn@1`: the vendor's CLI with no tool of its own, in an empty
 /// private directory made for the call under the host's TMPDIR and removed after it, never in a worktree. A Claude turn is
 /// one `claude -p --output-format stream-json --verbose --include-partial-messages` with `--tools ""`, parsed by
-/// `agent_contract::parse_claude_stream` (ADR-0123 section 3); a Codex turn is one `codex exec --json` in the `read-only` sandbox
+/// `agent_contract::parse_claude_stream`; a Codex turn is one `codex exec --json` in the `read-only` sandbox
 /// with a private `CODEX_HOME`, its schema in a 0600 file, parsed by `agent_contract::parse_codex`, its stream kept as an agent
 /// call's is. Both keep their stderr in the evidence directory. While the turn runs, its stdout is read a line at a time by the
 /// vendor's stream reader, and @p on_progress is given what the stream shows at most once a second, when a line has arrived since
-/// it was last given, within a second of that line (ADR-0123 section 2). A Claude turn also asks for
+/// it was last given, within a second of that line. A Claude turn also asks for
 /// `--include-partial-messages`, so its text and reply arrive as they are written.
 /// @param where The caller's identity and the cancellation token.
 /// @param call The agent runner's input from `turn_contract::agent_input`: no tools, no commands.

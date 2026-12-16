@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `workspace.read` capability (ADR-0111 section 2).
+/// @brief The `workspace.read` capability.
 module;
 
 #include <cerrno>

@@ -1,4 +1,4 @@
--- The workflow library's test bundle (ADR-0088): one main.lua, and the input's mode selects the case. Every call passes
+-- The workflow library's test bundle: one main.lua, and the input's mode selects the case. Every call passes
 -- limits inside the bench grant (max_budget_usd 0.5, max_deadline_ms 120000), so the grant never refuses a call.
 -- Input: {"mode": "..."}. It runs against the fake claude, whose marker in a prompt selects the answer.
 

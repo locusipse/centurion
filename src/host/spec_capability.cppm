@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `store.document` capability (ADR-0092 section 4): adapts the engine's call context to the spec version read and
+/// @brief The `store.document` capability: adapts the engine's call context to the spec version read and
 /// the stored comment batch, admits a call by the provenance of its definitions, and validates it against its grant. A
 /// `version` call writes the version and its answers to Centurion's store before it completes.
 export module centurion.host.spec_capability;

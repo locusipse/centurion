@@ -321,7 +321,7 @@ TEST_CASE("The whole input is at most 131072 minified bytes", "[host][agent_cont
   CHECK(refused(std::string(2 * 1024 * 1024, ' ') + input_text()));
 }
 
-TEST_CASE("The argv has the exact order of ADR-0085", "[host][agent_contract]") {
+TEST_CASE("The argv has its exact order", "[host][agent_contract]") {
   auto const call = *contract::validate_input(
       input_text(R"("tools":["Read","Edit"],"system":"be brief","schema":{"type":"object"})"), granted());
   CHECK(contract::argv("/usr/local/bin/claude", call) == std::vector<std::string>{"/usr/local/bin/claude",
@@ -367,8 +367,7 @@ TEST_CASE("The argv has the exact order of ADR-0085", "[host][agent_contract]") 
   CHECK(std::ranges::find(plain, "Read(./**)") != plain.end());
 }
 
-TEST_CASE("The permission rules name only Read and Edit, which Claude Code matches (ADR-0109 section 3)",
-          "[host][agent_contract]") {
+TEST_CASE("The permission rules name only Read and Edit, which Claude Code matches", "[host][agent_contract]") {
   auto const all   = *contract::validate_limits(limits_with("tools", R"(["Read","Grep","Glob","Edit","Write"])"));
   auto const rules = [&](std::string_view tools) {
     auto const call = contract::validate_input(input_text(std::format(R"("tools":{})", tools)), all);
@@ -667,8 +666,7 @@ TEST_CASE("An answer whose escaping exceeds the result bound becomes answer_limi
   CHECK(contract::to_json(fits)->size() <= contract::max_result_bytes);
 }
 
-TEST_CASE("a live tool use's target: a command's program, a file's path, never more than 512 bytes (ADR-0123)",
-          "[agent_contract]") {
+TEST_CASE("a live tool use's target: a command's program, a file's path, never more than 512 bytes", "[agent_contract]") {
   using centurion::host::session_stdout::claude_tool_fields;
   CHECK(contract::live_target("Bash", {}, std::string{"make"}) == "make");
   CHECK(contract::live_target("read_file", claude_tool_fields{.path_ = "src/main.c"}, std::nullopt) == "src/main.c");

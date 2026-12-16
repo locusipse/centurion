@@ -881,7 +881,7 @@ class store_put_capability final : public cap::capability {
     if (_settings.identity_.empty()) {
       return refuse("store_unavailable", "the host names no engine database for the store");
     }
-    // The host is the one writer that always migrates (ADR-0094 section 0): the run that writes is evaluated here.
+    // The host is the one writer that always migrates: the run that writes is evaluated here.
     auto opened = store::open_writer(*_settings.file_, _settings.identity_);
     if (!opened) {
       switch (opened.error().code()) {

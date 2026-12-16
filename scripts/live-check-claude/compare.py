@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compares a live check's run with the expected table of proposal 0020 (rows L1 to L7).
+"""Compares a live check's run with its expected table (rows L1 to L7).
 
 Usage: compare.py RESULT_JSON STREAM_FILE LISTENER_LOG WORKTREE
 RESULT_JSON is the workflow's result object ({"write": ..., "run": ...}). Prints one line per row, PASS or FAIL with

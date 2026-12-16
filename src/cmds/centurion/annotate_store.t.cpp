@@ -1,4 +1,4 @@
-// The readers of `centurion annotate` (ADR-0092 section 6): `show`, `add` and `history` read Centurion's store and nothing else
+// The readers of `centurion annotate`: `show`, `add` and `history` read Centurion's store and nothing else
 // of the run's record. A store written under the test's feet stands for the host's: no run is started, no daemon runs and the
 // engine's database is never created. A reader opens the store without migrating it, so a store that is behind reads as empty
 // and one that is ahead is `version_skew`, and neither is changed. `history --json` is the contract `centurion.spec.v1`.
@@ -555,7 +555,7 @@ TEST_CASE("no spec reader of the command tree reads the engine's effect log, a c
     if (!entry.is_regular_file() || name.ends_with(".t.cpp") || !(name.ends_with(".cpp") || name.ends_with(".cppm"))) {
       continue;
     }
-    // `recording export` is not a spec reader: it reads the effect log's `turn.call` rows by design (ADR-0124 section 6).
+    // `recording export` is not a spec reader: it reads the effect log's `turn.call` rows by design.
     if (name == "recording_export.cpp") {
       continue;
     }

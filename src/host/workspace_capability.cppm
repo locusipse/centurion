@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `workspace.changes` capability (ADR-0089 section 7, ADR-0095): adapts the engine's call context to the snapshot
+/// @brief The `workspace.changes` capability: adapts the engine's call context to the snapshot
 /// reader, admits a call by the provenance of its definitions, and validates it against its grant. It reads the worktree and
 /// writes nothing in it; a successful snapshot is recorded in Centurion's store, and that row is the record.
 export module centurion.host.workspace_capability;

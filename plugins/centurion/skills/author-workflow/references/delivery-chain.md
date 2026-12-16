@@ -2,8 +2,7 @@
 
 The delivery chain turns a task into a branch of reviewed commits and a pull-request text, with a person at four gates.
 It is seven installed bundles, in the plugin's [`delivery/`](../../../delivery/README.md) directory: the conductor (the root run)
-and the stages spec, plan, build, review, decide and revise (the last answers a person's comments on the spec). The decisions and their reasons are in
-[ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md). The workflow
+and the stages spec, plan, build, review, decide and revise (the last answers a person's comments on the spec). The workflow
 never pushes: its last gate presents the branch and the text, and a person pushes.
 
 ## Install it
@@ -67,13 +66,12 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
   engine's 64 child runs. A stage that might not fit goes to the `escalate` gate first. The worst case is pessimistic:
   lower `max_call_usd` if a stage escalates for a budget it would not have spent.
 - `max_call_usd` is at most 0.5, the per-call limit of every delivery bundle's agent grant: a higher value ends the run at
-  once, before any stage, naming the limit (ADR-0118).
+  once, before any stage, naming the limit.
 - Size the budget from the build: at the default `fix_rounds` of 1 a step reserves 4 calls, so a plan of `n` steps needs
-  `budget_usd` of about `4 * n * max_call_usd`, plus what the spec and plan stages use. The first live run (ADR-0091
-  section 7) spent 0.02 to 0.12 USD a call with sonnet at `low` effort, a two-step plan with no fix pass spent 0.57 USD
+  `budget_usd` of about `4 * n * max_call_usd`, plus what the spec and plan stages use. The first live run spent 0.02 to 0.12 USD a call with sonnet at `low` effort, a two-step plan with no fix pass spent 0.57 USD
   in all, and a ceiling of 0.4 USD fit a two-step plan in 3.5 USD where 0.5 USD escalated before the build.
 - Size `attempt_budget` only if you lower it from its default of 4096. The store calls count: 4 for each gate, 2 for each
-  steering drain, 1 for the request, each review, decision and plan or pull request record (ADR-0094, ADR-0096), on top of the stages' calls and
+  steering drain, 1 for the request, each review, decision and plan or pull request record, on top of the stages' calls and
   the 12 attempts held back for the escalate and pr gates. The example's two-step plan (one check a step, one fix round, three
   lenses) reserves about 12 for the spec stage, 12 for the plan, and 26, 1, 11 and 7 for the build, acceptance, review and decide
   of a round: about 130 in all for two rounds. Below that the conductor escalates before a stage it cannot fit.
@@ -95,13 +93,11 @@ centurion steer RUN "keep each step to one file"    # read before the next stage
 centurion serve                                      # continues a local run after each gate
 ```
 
-The commands go through `centuriond` by default (`--daemon auto`): the one that serves the database, or one they start on demand, which retires after five idle minutes. `gate approve|reject`, `steer`, `annotate send`, `spec ready` and `actor` are its operations `centurion.*`, which check your actor's grant and record it ([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)). `--local` (or `--daemon never`) runs the same handler in this process and is refused while a daemon holds the database, as a `--local` start is.
+The commands go through `centuriond` by default (`--daemon auto`): the one that serves the database, or one they start on demand, which retires after five idle minutes. `gate approve|reject`, `steer`, `annotate send`, `spec ready` and `actor` are its operations `centurion.*`, which check your actor's grant and record it. `--local` (or `--daemon never`) runs the same handler in this process and is refused while a daemon holds the database, as a `--local` start is.
 
 ## Comment on the spec
 
-While the `spec` gate waits, a person can comment on the lines of the specification and have each comment answered
-([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md),
-proposed). The gate is opened with `wf.gate("spec", summary, {revise = true})`, which records the gate in Centurion's store
+While the `spec` gate waits, a person can comment on the lines of the specification and have each comment answered. The gate is opened with `wf.gate("spec", summary, {revise = true})`, which records the gate in Centurion's store
 with `revise` among the answers it takes (no line is added to the summary, and no code reads its text); the conductor has recorded the specification as version 1 (the git blob
 id of its bytes) through the `store.document` capability, which its manifest grants and which writes the version to Centurion's
 store; the gate's text names the root run, the one `centurion annotate` takes.
@@ -115,8 +111,7 @@ centurion annotate send RUN                                   # one batch, and t
 centurion spec ready RUN                                      # or: the latest version is ready; the gate still waits
 ```
 
-`send` and `spec ready` are `centuriond`'s operations `centurion.spec.send` and `centurion.spec.ready`
-([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)), through `centuriond` by default, or with `--local` the same
+`send` and `spec ready` are `centuriond`'s operations `centurion.spec.send` and `centurion.spec.ready`, through `centuriond` by default, or with `--local` the same
 handler in this process: the caller's actor must hold `comment` or `ready`, and the store records who acted under which grant.
 A ready verdict on the current version is signalled to the conductor (`spec.ready`, ids only) and closes that version to
 comments at once (`send` is refused `version_ready`); the gate still waits for approve or reject. The conductor drains the
@@ -163,8 +158,7 @@ names at most 64 changed paths of at most 100 bytes each, counted since the work
 a path an earlier commit changed (`path_dropped`: the branch's history would hold a path no gate names), and the run ends
 with that code instead of asking a gate that hides a path. A worktree git cannot read after the chain committed ends the run
 with `workspace_unavailable` (never a gate that says "No worktree yet"). The branch keeps what was committed. The two reads that name
-the committed paths before the escalate and pr gates count against `attempt_budget`, and so do the store calls of every gate (4 per gate,
-ADR-0094): the spec and plan stages include the gate that follows them in their bounds, and the escalate and pr gates are held back
+the committed paths before the escalate and pr gates count against `attempt_budget`, and so do the store calls of every gate (4 per gate): the spec and plan stages include the gate that follows them in their bounds, and the escalate and pr gates are held back
 from every stage with the two reads and the two records they may write (an escalation's decision and the pull request), 12 attempts in all. Each stage the conductor drains steering before (spec, plan, build, review,
 decide) also includes 2 attempts for the drain's store read (`delivery.STEER_ATTEMPTS`).
 
@@ -183,7 +177,7 @@ cannot be recorded the run ends before the gate, after the plan stage spent: `st
 that cannot be opened or written, a store written by a newer centurion) or `record_conflict` (other content under the same
 revision). The write counts as one attempt of the plan stage's reserve.
 
-The conductor records what it was asked and what it decides in the same store (ADR-0096): first the request (the task, the specification path, the branch and the limits, read with `centurion request show RUN [--json]`, `centurion.delivery_request.v1`), then each round's review and its findings after the review stage
+The conductor records what it was asked and what it decides in the same store: first the request (the task, the specification path, the branch and the limits, read with `centurion request show RUN [--json]`, `centurion.delivery_request.v1`), then each round's review and its findings after the review stage
 (including the verdict it synthesizes when a step failed and no review ran), each round's decision after the decide stage (the action,
 the reason, every acceptance check and step outcome, the findings sent back), a decision with the action `escalate` for an escalation
 before the decide stage, and the pull request text before the `pr` gate. Read them with `centurion pr show RUN [--writer W] --json`
@@ -202,17 +196,17 @@ refusal in a row), `invalid_revision`, `revision_out_of_bounds`, `store_unavaila
 The run completes with `{actor, verdict: done | escalated, branch, head, pr_title, pr_body, rounds, plan_revisions,
 spend_usd, reason?, files}`. A rejected gate fails the run with its code and the gate's key in the message and no reason: the reason is in the store (`centurion gate list RUN`), and the engine's log lines of the run hold the decision's action and not its reason. Every answer is the person's:
 `by_claimed` is the principal that the answering command recorded, a copy and not an authority, and `centurion interaction
-answer` can settle a gate too (ADR-0089), without a reason (ADR-0094).
+answer` can settle a gate too, without a reason.
 
 ## What a round does
 
 1. **Build** runs the plan's steps one at a time: an agent edit, the step's checks, a read-only review of the step, up to
    `fix_rounds` fix passes, then one commit through `centurion.commit@1`. A fix pass is fed the first 1 KiB and the last 3 KiB of
    each failing check's output. The step review is told each check's command and exit status and, after a fix pass, what
-   that pass addressed (ADR-0118). A step that fails is not committed: the `escalate` and `pr` gates, the pull request text
+   that pass addressed. A step that fails is not committed: the `escalate` and `pr` gates, the pull request text
    and the result's `uncommitted` then name its paths apart from what the branch holds (`files`). Every edit is told that its
    file tools work only inside its working directory. An edit blocked by a refused tool use gets a fix pass, within
-   `fix_rounds`, told each refused tool, its target and why it was refused; the checks run after that pass (ADR-0119).
+   `fix_rounds`, told each refused tool, its target and why it was refused; the checks run after that pass.
 2. **Acceptance** runs the person's checks on the whole tree.
 3. **Review** runs 1 to 3 read-only lenses and merges their findings. It is skipped when a step failed after its fix passes.
 4. **Decide** is `delivery.decide`: `done` when every acceptance check passes and no finding blocks; `rework_build` for a
@@ -226,7 +220,7 @@ answer` can settle a gate too (ADR-0089), without a reason (ADR-0094).
   limits. That the review and the plan only read, and that git runs only through `centurion.commit@1` (fixed argv, no
   fetch, push or remote, hooks and fsmonitor off, no sign-off) and the cleanup of `centurion.check@1`, are rules of the
   reviewed Lua, not of the engine.
-- Every check runs with `remove_new_files` (ADR-0117): an untracked file a check writes, such as a test cache, is removed
+- Every check runs with `remove_new_files`: an untracked file a check writes, such as a test cache, is removed
   before anything is committed or shown at a gate. A file the repository ignores is left alone.
 - Checks run code the agent wrote, on the host, as Centurion's user, with the network on and `HOME` passed. This is not a
   sandbox, and "never pushes" holds for the workflow's own code only.

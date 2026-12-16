@@ -55,7 +55,7 @@ auto codex_version_ok(std::string_view text) -> bool {
 
 namespace {
 
-/// How often a running turn's progress is given, at most (ADR-0123 section 4).
+/// How often a running turn's progress is given, at most.
 constexpr auto progress_every = std::chrono::seconds{1};
 
 using environment = std::vector<std::pair<std::string, std::string>>;
@@ -399,7 +399,7 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
   return worktree{path, *head};
 }
 
-/// The cache variables of ADR-0107 section 3a, each pointed at its own directory under the call's cache root.
+/// The common cache variables, each pointed at its own directory under the call's cache root.
 constexpr auto cache_variables =
     std::array<std::string_view, 7>{"XDG_CACHE_HOME", "ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_CACHE_DIR", "CCACHE_DIR",
                                     "GOCACHE",        "npm_config_cache",     "PIP_CACHE_DIR"};
@@ -433,8 +433,8 @@ public:
   }
 };
 
-/// A Claude call's environment. A call with commands gets its own TMPDIR, the cache variables under it (ADR-0107
-/// section 3a) and the Bash timeouts (section 3); every other call gets the host's TMPDIR, as in version 1.
+/// A Claude call's environment. A call with commands gets its own TMPDIR, the cache variables under it
+/// and the Bash timeouts; every other call gets the host's TMPDIR, as in version 1.
 auto claude_environment(options const& settings, std::filesystem::path const& call_tmpdir = {}, std::uint64_t command_ms = 0)
     -> environment {
   auto out = base_environment();
@@ -455,7 +455,7 @@ auto claude_environment(options const& settings, std::filesystem::path const& ca
 }
 
 /// The directories directly under Claude Code's temporary trees when the call starts, sorted, for the sandbox's
-/// `denyWrite` (ADR-0108 section 1). The trees' roots stay writable: Claude Code points a command's TMPDIR there.
+/// `denyWrite`. The trees' roots stay writable: Claude Code points a command's TMPDIR there.
 auto claude_deny_write(options const& settings) -> std::vector<std::filesystem::path> {
   auto roots = settings.claude_temp_roots_;
   if (roots.empty()) {
@@ -488,7 +488,7 @@ auto owner_codex_home() -> std::optional<std::filesystem::path> {
   return std::nullopt;
 }
 
-/// Makes the call's private Codex home under @p call_dir (ADR-0108 section 2): mode 0700, holding only links named
+/// Makes the call's private Codex home under @p call_dir: mode 0700, holding only links named
 /// `auth.json` and `auth.lock` to the owner's files, and no link when the owner has no `auth.json`. Codex 0.175 resolves
 /// the link on a refresh, so the owner's login is the one refreshed.
 /// @return The private home, or nothing when it could not be made.
@@ -643,7 +643,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   if (ended.recording_sha256_) {
     out.recording_ = agent_contract::recording_info{cast.string(), *ended.recording_sha256_};
   }
-  // The stream is stdout exactly, kept once the process has ended (ADR-0107 section 6).
+  // The stream is stdout exactly, kept once the process has ended.
   if (captured) {
     if (write_private(jsonl, bytes)) {
       out.stream_ = agent_contract::stream_info{jsonl.string(), engine::crypto::sha256_hex(bytes)};
@@ -677,8 +677,8 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   if (!claude) {
     return early(reason::claude_not_found);
   }
-  // Every version 2 Claude call reads Claude's event stream and keeps it (ADR-0120 section 1); one with commands also
-  // runs in its own TMPDIR (ADR-0107 sections 3a and 6).
+  // Every version 2 Claude call reads Claude's event stream and keeps it; one with commands also
+  // runs in its own TMPDIR.
   auto const stream  = call.contract_ == 2;
   auto       scratch = std::optional<call_directory>{};
   if (stream && call.commands_) {
@@ -766,7 +766,7 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   if (ended.recording_sha256_) {
     out.recording_ = agent_contract::recording_info{cast.string(), *ended.recording_sha256_};
   }
-  // The stream is stdout exactly, kept once the process has ended (ADR-0107 section 6).
+  // The stream is stdout exactly, kept once the process has ended.
   if (stream && captured) {
     if (write_private(jsonl, bytes)) {
       out.stream_ = agent_contract::stream_info{jsonl.string(), engine::crypto::sha256_hex(bytes)};
@@ -780,7 +780,7 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
 }
 
 // One model turn: the vendor's CLI with no tool, in an empty directory of the call, under the supervisor with the
-// transcript on stdin (ADR-0110 sections 2 and 4). A turn needs no terminal, so it has no cast.
+// transcript on stdin. A turn needs no terminal, so it has no cast.
 auto launch_turn(scope const& where, agent_contract::input const& call, options const& settings,
                  std::function<void(session_stdout::live_progress const&)> const& on_progress) -> turn_run {
   using agent_contract::outcome;
@@ -834,7 +834,7 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::evidence_failure;
     return out;
   }
-  // The transcript goes on stdin (ADR-0110 section 4): the argument vector ends at `--` for Claude, which then reads its
+  // The transcript goes on stdin: the argument vector ends at `--` for Claude, which then reads its
   // prompt from stdin, and at `-` for Codex, which reads stdin when its prompt is `-`. It never appears in the process
   // list, and no limit on one argument bounds it.
   auto argv =
@@ -843,7 +843,7 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::launch_failure;
     return out;
   }
-  // A Claude turn's text and reply arrive as they are written (ADR-0123 section 3).
+  // A Claude turn's text and reply arrive as they are written.
   if (!codex) {
     if (auto const verbose = std::ranges::find(argv, "--verbose"); verbose != argv.end()) {
       argv.insert(std::next(verbose), "--include-partial-messages");
@@ -852,7 +852,7 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
   if (codex) {
     argv.back() = "-";
     // The call's directory is empty and not a repository, and `codex exec` refuses to run outside one without this
-    // flag (seen live, proposal 0023 check C7). It changes nothing else: the sandbox stays read-only.
+    // flag. It changes nothing else: the sandbox stays read-only.
     argv.insert(argv.begin() + 2, "--skip-git-repo-check");
   } else {
     argv.pop_back();
@@ -876,10 +876,10 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::timed_out;
     return out;
   }
-  // Both vendors stream (ADR-0123 section 3): Codex with `--json`, Claude with `stream-json`, as every version 2 call.
+  // Both vendors stream: Codex with `--json`, Claude with `stream-json`, as every version 2 call.
   auto const limit = agent_contract::max_stream_bytes;
   // The stream is also read as it arrives, for the turn's progress only: the result is parsed from the whole of stdout
-  // after the turn ends, as before (ADR-0123 section 2).
+  // after the turn ends, as before.
   auto lines   = session_stdout::line_splitter{};
   auto claude  = session_stdout::claude_reader{};
   auto codexes = session_stdout::codex_reader{};

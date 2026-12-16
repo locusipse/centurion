@@ -3,19 +3,15 @@
 This guide finds the cause of a failed or blocked agent call from what
 Centurion records. Each step below narrows the search, and you should not
 need to reproduce the call. Telemetry carries ids and names only. The
-targets, inputs and output are in the effect log and the evidence files
-([ADR-0105](https://github.com/locusipse/products/blob/main/centurion/adrs/0105-centurions-telemetry.md)
-section 4,
-[ADR-0120](https://github.com/locusipse/products/blob/a227e7dd299747b873449e2d4c887530864314b8/centurion/adrs/0120-an-agent-call-is-diagnosable-from-its-logs-and-trace.md)).
+targets, inputs and output are in the effect log and the evidence files.
 
 ## Before the run
 
-Start the local stack and export to it. A verification run that calls a
-model always runs this way
-([verification strategy](https://github.com/locusipse/products/blob/main/centurion/verification/strategy.md#model-calling-runs-and-their-gate)).
+Start a local OpenTelemetry collector and Grafana, and export to them. A
+verification run that calls a model always runs this way.
 
 ```sh
-make -C ../infrastructure telemetry-up          # Grafana on http://127.0.0.1:3000
+# any stack that takes OTLP over HTTP on port 4318 and serves Grafana on port 3000
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ```
 
@@ -33,8 +29,8 @@ call's span.
 
 ## 2. The logs
 
-In Grafana, the *Centurion operations* dashboard's *Refused tool uses* panel
-lists every `agent tool denied` record. Each record has its run, attempt,
+In Grafana, Explore the log records: every `agent tool denied` record
+is one refusal. Each record has its run, attempt,
 vendor and tool, and the trace and span ids of the call. To read the whole
 call, query Loki for the run:
 
@@ -92,8 +88,7 @@ jq -c 'select(.type == "assistant") | .message.content[] | select(.type == "tool
 A check that fails is a completed activity: the command ran, and its exit
 status says it failed. The logs name it with `check failed`, a warning
 with the run, attempt and position, the exit status or signal, and whether
-it timed out
-([ADR-0121](https://github.com/locusipse/products/blob/4e556de47a3598c402463b3e1310aff2380bf08c/centurion/adrs/0121-a-failed-check-is-in-the-logs-and-the-trace.md)):
+it timed out:
 
 ```logql
 {service_name=~"centurion.*"} | component="centurion.check" | detected_level="warn"
@@ -114,5 +109,5 @@ The check's name, command and output are only in the effect row.
 
 If you could not find the cause from these five steps, and needed a
 reproduction, a transcript or a guess, record it as a gap in Centurion's
-observability, in the pull request or ADR the run informs, and raise it as a
-change.
+observability, in the pull request or issue the run informs, and raise it
+as an issue on this repository.

@@ -1,5 +1,4 @@
-// Exercises version 2 of the agent activity's contract (ADR-0106 sections 1 to 4, ADR-0107 sections 2, 3 and 6) and
-// pins version 1's schemas: proposal 0017's checks C1 and the schema part of C9, and decision D14 (a).
+// Exercises version 2 of the agent activity's contract and pins version 1's schemas, which never change.
 #include <catch2/catch_test_macros.hpp>
 
 import std;
@@ -16,7 +15,7 @@ namespace json     = centurion::engine::json;
 constexpr auto v1_limits =
     R"({"repository":"/work/repo","vendors":["claude"],"models":["haiku","sonnet"],"efforts":["low","high"],"tools":["Read","Grep","Glob","Edit"],"max_budget_usd":2,"max_deadline_ms":1200000})";
 
-// ADR-0106 section 4's example, with commands for both vendors and a Codex token ceiling.
+// A full grant, with commands for both vendors and a Codex token ceiling.
 constexpr auto v2_limits =
     R"({"repository":"/work/repo","vendors":["claude","codex"],"models":{"claude":["sonnet","haiku"],"codex":["gpt-6.2-astra"]},"efforts":{"claude":["low","medium"],"codex":["high"]},"tools":["Read","Grep","Glob","Edit","Write"],"max_budget_usd":5,"max_deadline_ms":1200000,"commands":{"claude":{"prefixes":[["make","test"],["git","diff"]],"max_command_ms":600000},"codex":{"any_in_sandbox":true}},"max_run_tokens":{"codex":2000000}})";
 
@@ -136,7 +135,7 @@ TEST_CASE("A version 2 grant with both vendors is accepted", "[host][agent_contr
   CHECK(contract::validate_limits(with(v2_limits, "commands", "")));
 }
 
-TEST_CASE("A version 2 grant is refused for each rule of C1", "[host][agent_contract][v2]") {
+TEST_CASE("A version 2 grant is refused for each of its rules", "[host][agent_contract][v2]") {
   // A flat models list next to two vendors, or with any version 2 key, is version 1's shape and refused by its rules.
   CHECK_FALSE(contract::validate_limits(with(v2_limits, "models", R"(["sonnet","gpt-6.2-astra"])")));
   CHECK_FALSE(contract::validate_limits(with(v1_limits, "commands", R"({"claude":{"prefixes":[["make"]]}})")));
@@ -246,7 +245,7 @@ TEST_CASE("A version 2 call asks for commands only under its vendor's commands g
       *contract::validate_limits(with(v2_limits, "commands", R"({"claude":{"prefixes":[["make","test"]]}})"));
   CHECK(reason(with(codex_call, "commands", "true"), claude_commands) == "commands are not granted for the vendor");
 
-  // A Codex Edit or Write runs workspace-write, which needs commands.codex (ADR-0107 section 3); Claude's Edit does not.
+  // A Codex Edit or Write runs workspace-write, which needs commands.codex; Claude's Edit does not.
   CHECK(reason(with(codex_call, "tools", R"(["Read","Edit"])"), no_commands) ==
         "Edit or Write on codex needs the grant's commands.codex");
   CHECK(reason(with(codex_call, "tools", R"(["Write"])"), claude_commands) ==
@@ -273,7 +272,7 @@ TEST_CASE("A version 1 input keeps version 1's rules under any grant", "[host][a
   CHECK(reason(with(v1_call, "model", R"("gpt-6.2-astra")"), both()) == "model is not granted");
 }
 
-TEST_CASE("A Codex schema must be within the strict subset (D14 a)", "[host][agent_contract][v2]") {
+TEST_CASE("A Codex schema must be within the strict subset", "[host][agent_contract][v2]") {
   constexpr auto strict =
       R"({"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string","description":"path"},"severity":{"enum":["low","high"]},"note":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["file","severity","note"],"additionalProperties":false}},"verdict":{"$ref":"#/$defs/verdict"}},"required":["findings","verdict"],"additionalProperties":false,"$defs":{"verdict":{"type":"string","enum":["pass","fail"]}}})";
   CHECK_FALSE(contract::strict_schema_violation(strict));
@@ -308,7 +307,7 @@ TEST_CASE("A Codex schema must be within the strict subset (D14 a)", "[host][age
           "/properties/v/anyOf/1/oneOf"},
       case_t{R"({"type":"object","properties":{},"additionalProperties":false,"$defs":{"d":{"type":"object","properties":{}}}})",
              "/$defs/d/additionalProperties"},
-      // OpenAI's strict mode wants a `type` beside every `const` (seen live, proposal 0023 check C7).
+      // OpenAI's strict mode wants a `type` beside every `const`.
       case_t{R"({"type":"object","properties":{"mode":{"const":"fast"}},"required":["mode"],"additionalProperties":false})",
              "/properties/mode/type"},
       case_t{
@@ -355,7 +354,7 @@ TEST_CASE("A version 2 result names its vendor's implementation and carries comm
   CHECK(json::document::parse(*short_text)->root().at_key("commands")->get_array()->size() == 64);
   CHECK(short_text->contains(R"("commands_truncated":true)"));
 
-  // Each cut at 512 bytes on a character boundary, and the list within 24,576 encoded bytes (ADR-0107 section 6).
+  // Each cut at 512 bytes on a character boundary, and the list within 24,576 encoded bytes.
   auto many      = contract::result{};
   many.contract_ = 2;
   many.outcome_  = contract::outcome::completed;

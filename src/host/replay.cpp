@@ -1,5 +1,5 @@
 /// @file
-/// @brief The replay backend (ADR-0124).
+/// @brief The replay backend.
 module centurion.host.replay;
 
 import std;

@@ -1,4 +1,4 @@
-// The home directory and the `config.toml` reader (ADR-0114).
+// The home directory and the `config.toml` reader.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdlib>
@@ -55,7 +55,7 @@ auto parse_error(std::string_view text) -> std::string {
 
 } // namespace
 
-TEST_CASE("the file the installer writes is read", "[config]") {
+TEST_CASE("the file an install writes is read", "[config]") {
   auto const document = parse_ok(R"([daemon]
 idle_exit = "5m"                 # on-demand centuriond cooldown
 database = "data/centurion.db"   # relative to the home directory

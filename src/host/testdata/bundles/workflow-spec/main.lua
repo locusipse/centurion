@@ -1,4 +1,4 @@
--- The workflow library's spec version, revise gate and stored-batch test bundle (ADR-0092): one main.lua, and the input's mode
+-- The workflow library's spec version, revise gate and stored-batch test bundle: one main.lua, and the input's mode
 -- selects the case. Every agent call passes limits inside the bench grant. It runs against the fake claude, whose `edit-files`
 -- marker appends a line to NOTES.md; NOTES.md is the spec.
 -- Input: {"mode": "...", ...}.

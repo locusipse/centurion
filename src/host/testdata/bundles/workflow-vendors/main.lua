@@ -1,4 +1,4 @@
--- The workflow library's vendor test bundle (ADR-0106 section 7): its grant names Claude and Codex, with commands for
+-- The workflow library's vendor test bundle: its grant names Claude and Codex, with commands for
 -- Claude, and the input's mode selects the case. It runs against the fake claude and the fake codex, whose marker in a
 -- prompt selects the answer.
 -- Input: {"mode": "..."}.
@@ -6,7 +6,7 @@
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
 
--- A schema inside the strict subset a Codex call needs (ADR-0106 section 2).
+-- A schema inside the strict subset a Codex call needs.
 local FINDINGS = {
   type = "object",
   required = { "verdict", "findings" },

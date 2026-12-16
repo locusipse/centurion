@@ -1,5 +1,5 @@
-// How a command opens Centurion's store for writing (ADR-0094 section 0): it migrates only when no daemon serves the
-// database, requires a current store under a daemon, never writes an action beside a daemon (ADR-0102 section 6), and
+// How a command opens Centurion's store for writing: it migrates only when no daemon serves the
+// database, requires a current store under a daemon, never writes an action beside a daemon, and
 // refuses a store that belongs to another engine database.
 #include <catch2/catch_test_macros.hpp>
 

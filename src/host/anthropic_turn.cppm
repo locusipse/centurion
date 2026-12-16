@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `anthropic` vendor of `turn.call`: one model turn over the Messages API (ADR-0116).
+/// @brief The `anthropic` vendor of `turn.call`: one model turn over the Messages API.
 ///
 /// The turn's content blocks become one streamed `POST /v1/messages`; the server-sent events are assembled into the
 /// reply, which becomes the turn result of `centurion.turn@1`. Failures are values: every end of a turn is a result,
@@ -179,7 +179,7 @@ public:
   /// The type of the block being written, if one is open.
   /// @return The block's type, or none between blocks.
   [[nodiscard]] auto open_block_type() const -> std::optional<std::string>;
-  /// What the reply shows so far, for the progress row (ADR-0123 section 4): the last 4 KiB of its text blocks, never
+  /// What the reply shows so far, for the progress row: the last 4 KiB of its text blocks, never
   /// a thinking block's; each tool use asked for, with its input's target fields once the block has closed; the usage.
   /// @return The live view.
   [[nodiscard]] auto live() const -> session_stdout::live_progress;
@@ -198,7 +198,7 @@ struct progress {
   std::uint64_t                         output_tokens_{}; ///< Output tokens so far (an estimate until final).
   std::string                           block_type_;      ///< The block being written, or empty.
   std::chrono::system_clock::time_point last_event_{};    ///< When the last event arrived.
-  session_stdout::live_progress         live_{};          ///< The text, tool uses and usage so far (ADR-0123).
+  session_stdout::live_progress         live_{};          ///< The text, tool uses and usage so far.
 };
 
 /// Receives progress, at most once a second, on the HTTPS driver's thread; it must not block.

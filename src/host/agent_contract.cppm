@@ -1,8 +1,8 @@
 /// @file
-/// @brief The contract of the agent activity (ADR-0085, ADR-0106, ADR-0107): schemas, grant limits, call input, the
+/// @brief The contract of the agent activity: schemas, grant limits, call input, the
 /// headless Claude Code argv, and the bounded answer parsed from its stdout.
 ///
-/// Two activity versions share the one capability `agent.run` (ADR-0106 section 1). `centurion.agent@1` keeps its
+/// Two activity versions share the one capability `agent.run`. `centurion.agent@1` keeps its
 /// schemas and digests. `centurion.agent@2` adds `contract = 2` to its input, and the capability applies version 2's
 /// rules to such an input. The capability accepts version 1's grant limits and normalizes them to version 2's.
 ///
@@ -23,12 +23,12 @@ export inline constexpr std::string_view implementation = "agent.run/claude-head
 export inline constexpr std::string_view claude_implementation_v2 = "agent.run/claude-headless@2";
 /// The implementation label of a version 2 Codex call.
 export inline constexpr std::string_view codex_implementation = "agent.run/codex-exec@1";
-/// The capability's contract version: it serves both activity versions (ADR-0106 section 1).
+/// The capability's contract version: it serves both activity versions.
 export inline constexpr std::uint32_t capability_version = 2;
 /// The lowest Claude Code version whose flags this contract uses.
 export inline constexpr std::string_view minimum_claude_version = "2.1.337";
-/// The Claude Code version that last passed the live check of proposal 0020 (`make live-check-claude`): how a call with
-/// commands is sandboxed and which commands Claude Code allows by itself were confirmed on it (ADR-0107 to ADR-0109).
+/// The Claude Code version that last passed the live check (`make live-check-claude`): how a call with
+/// commands is sandboxed and which commands Claude Code allows by itself were confirmed on it.
 /// The companion check warns when the installed version differs; it is bumped in a commit after a passing live check.
 export inline constexpr std::string_view claude_live_checked_version = "2.1.341";
 /// Every flag the Claude runner can pass, by name (`--flag` or the name before `=`). The companion check fails when
@@ -38,10 +38,10 @@ export inline constexpr auto claude_runner_flags = std::to_array<std::string_vie
      "--restricted", "--strict-mcp-config", "--mcp-config", "--setting-sources", "--disable-slash-commands",
      "--no-session-persistence", "--max-budget-usd", "--tools", "--allowedTools", "--settings", "--append-system-prompt",
      "--json-schema"});
-/// The lowest Codex CLI version whose flags the Codex runner uses (ADR-0106 section 5, decision D10): a floor, not a pin.
+/// The lowest Codex CLI version whose flags the Codex runner uses: a floor, not a pin.
 export inline constexpr std::string_view minimum_codex_version = "0.175.0";
-/// The Codex features on by default in 0.175.0 that every Codex call turns off by name with `--disable`, in argv order
-/// (ADR-0106 section 5). Apps and plugins, browser and computer use, image generation, hooks, sub-agents and the shared
+/// The Codex features on by default in 0.175.0 that every Codex call turns off by name with `--disable`, in argv order.
+/// Apps and plugins, browser and computer use, image generation, hooks, sub-agents and the shared
 /// background server.
 export inline constexpr auto codex_disabled_features = std::array<std::string_view, 14>{"apps",
                                                                                         "plugins",
@@ -58,7 +58,7 @@ export inline constexpr auto codex_disabled_features = std::array<std::string_vi
                                                                                         "multi_agent",
                                                                                         "daemon_auto_start"};
 
-// Bounds of the contract, also stated in the schemas and in ADR-0085 section 8.
+// Bounds of the contract, also stated in the schemas.
 /// Prompt bytes, at most.
 export inline constexpr std::size_t max_prompt_bytes = 65'536;
 /// System text bytes, at most.
@@ -69,7 +69,7 @@ export inline constexpr std::size_t max_schema_bytes = 16'384;
 export inline constexpr std::size_t max_input_bytes = 131'072;
 /// Captured stdout bytes, at most.
 export inline constexpr std::size_t max_stdout_bytes = 1'048'576;
-/// Bytes of a vendor event stream, at most (ADR-0107 section 6): every Codex call reads one.
+/// Bytes of a vendor event stream, at most: every Codex call reads one.
 export inline constexpr std::size_t max_stream_bytes = 8U * 1'048'576U;
 /// Answer bytes, at most (minified for a structured answer).
 export inline constexpr std::size_t max_answer_bytes = 65'536;
@@ -91,7 +91,7 @@ export inline constexpr std::uint64_t max_deadline_ms = 1'500'000;
 export inline constexpr double max_budget_usd = 20.0;
 /// Bytes of a repository path, at most.
 export inline constexpr std::size_t max_repository_len = 4'096;
-/// Command prefixes in a Claude commands grant, at most (ADR-0107 section 2).
+/// Command prefixes in a Claude commands grant, at most.
 export inline constexpr std::size_t max_command_prefixes = 32;
 /// Tokens of one command prefix, at most.
 export inline constexpr std::size_t max_prefix_tokens = 8;
@@ -103,12 +103,12 @@ export inline constexpr std::uint64_t min_command_ms = 1'000;
 export inline constexpr std::uint64_t max_command_ms = 1'500'000;
 /// The greatest per-run Codex token ceiling a grant may name.
 export inline constexpr std::uint64_t max_run_tokens = 1'000'000'000;
-/// Encoded bytes of a result's commands list, at most (ADR-0107 section 6).
+/// Encoded bytes of a result's commands list, at most.
 export inline constexpr std::size_t max_commands_bytes = 24'576;
-/// Commands recorded in a version 2 result, at most (ADR-0107 section 6).
+/// Commands recorded in a version 2 result, at most.
 export inline constexpr std::size_t max_commands = 64;
 
-/// The most tool uses other than Bash a version 2 Claude result lists (ADR-0120 section 2).
+/// The most tool uses other than Bash a version 2 Claude result lists.
 export inline constexpr std::size_t max_tools = 128;
 /// Bytes of one recorded command's text, at most.
 export inline constexpr std::size_t max_command_bytes = 512;
@@ -171,14 +171,14 @@ export using vendor_lists = std::vector<std::pair<std::string, std::vector<std::
 /// @return The vendor's list, or an empty list when the vendor has none.
 export [[nodiscard]] auto for_vendor(vendor_lists const& lists, std::string_view vendor) -> std::vector<std::string> const&;
 
-/// The commands a grant allows Claude (ADR-0107 section 2).
+/// The commands a grant allows Claude.
 export struct claude_commands {
   std::vector<std::vector<std::string>> prefixes_;       ///< 1 to 32 argv prefixes of 1 to 8 tokens.
   std::optional<std::uint64_t>          max_command_ms_; ///< The per-command timeout, 1,000 to 1,500,000.
 };
 
 /// The closed grant limits of `agent.run`, after validation, in version 2's shape. Version 1's limits are normalized to
-/// it: `vendors` ["claude"], models and efforts keyed `claude`, no commands and no token ceiling (ADR-0106 section 1).
+/// it: `vendors` ["claude"], models and efforts keyed `claude`, no commands and no token ceiling.
 export struct limits {
   std::string                    repository_;         ///< Absolute, normalized path of the repository the worktree is cut from.
   std::vector<std::string>       vendors_;            ///< Allowed vendors: "claude", "codex" or both.
@@ -205,7 +205,7 @@ export struct input {
   std::optional<std::string> system_;            ///< Text appended to the system prompt.
   double                     max_budget_usd_{0}; ///< Per-call budget in US dollars; 0 for Codex, which has none.
   std::uint64_t              deadline_ms_{0};    ///< Per-call deadline.
-  bool                       commands_{false};   ///< Whether the call may run commands (version 2, ADR-0107).
+  bool                       commands_{false};   ///< Whether the call may run commands (version 2).
   /// A Claude call with commands: the grant's argv prefixes, each becoming one `Bash(<prefix>:*)` rule.
   std::vector<std::vector<std::string>> command_prefixes_{};
   /// A Claude call with commands: the per-command timeout, the grant's `max_command_ms` or else the call's deadline.
@@ -230,7 +230,7 @@ export [[nodiscard]] auto validate_limits(std::string_view limits_json) -> std::
 /// @return Success, or a fixed reason.
 export [[nodiscard]] auto verify_repository(std::filesystem::path const& repository) -> std::expected<void, std::string>;
 
-/// Checks a Codex answer schema against the strict subset of ADR-0106 section 2: the root is an object schema; every
+/// Checks a Codex answer schema against the strict subset OpenAI accepts: the root is an object schema; every
 /// object schema lists all its properties in `required` and sets `additionalProperties` to false; the keywords are
 /// `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`, `description`, `$defs`
 /// and `$ref`.
@@ -239,21 +239,21 @@ export [[nodiscard]] auto verify_repository(std::filesystem::path const& reposit
 export [[nodiscard]] auto strict_schema_violation(std::string_view schema_json) -> std::optional<std::string>;
 
 /// Validates one call's input: closed schema, every bound, and the grant. A refusal is `agent_input_refused`.
-/// An input without `contract` follows version 1's rules exactly; one with `contract` 2 follows version 2's
-/// (ADR-0106 sections 1 and 2, ADR-0107 section 3). A Codex schema outside the strict subset is refused with the reason
+/// An input without `contract` follows version 1's rules exactly; one with `contract` 2 follows version 2's.
+/// A Codex schema outside the strict subset is refused with the reason
 /// `schema_not_strict:<JSON pointer>`.
 /// @param input_json The activity's input object.
 /// @param granted The validated grant limits.
 /// @return The input with defaults applied, or a fixed reason.
 export [[nodiscard]] auto validate_input(std::string_view input_json, limits const& granted) -> std::expected<input, std::string>;
 
-/// The paths a Claude call with commands may and may not write besides the worktree (ADR-0108 section 1).
+/// The paths a Claude call with commands may and may not write besides the worktree.
 export struct claude_sandbox_paths {
   std::filesystem::path              write_{};      ///< The call's directory, where its TMPDIR and caches point.
   std::vector<std::filesystem::path> deny_write_{}; ///< Each directory under Claude Code's temporary tree at the start.
 };
 
-/// The `--settings` a Claude call with commands passes (ADR-0107 section 3, ADR-0108 section 1): the sandbox on, no
+/// The `--settings` a Claude call with commands passes: the sandbox on, no
 /// unsandboxed escape, no automatic approval of sandboxed commands outside the rules, no allowed network domain, no
 /// Unix socket and no local binding, and the filesystem's `allowWrite` (the call's directory, when given) and
 /// `denyWrite` (in the order given). Key paths as Claude Code 2.1.341 names them.
@@ -272,14 +272,13 @@ export [[nodiscard]] auto missing_claude_flags(std::string_view help) -> std::ve
 /// @return True for exactly that version.
 export [[nodiscard]] auto claude_version_live_checked(std::string_view version) -> bool;
 
-/// Builds the exact argv for one headless call, in the order of ADR-0085 section 4. No element goes through a shell.
+/// Builds the exact argv for one headless call, in a fixed order. No element goes through a shell.
 /// A value that can begin with '-' uses the single-element `--flag=value` form, and `--` precedes the prompt. A version 2
-/// call with commands (ADR-0107 section 3) reads `--output-format stream-json --verbose`, adds `Bash` to `--tools` and
+/// call with commands reads `--output-format stream-json --verbose`, adds `Bash` to `--tools` and
 /// one `Bash(<prefix joined by spaces>:*)` rule per granted prefix to `--allowedTools`, passes
-/// `--settings` with `claude_sandbox_settings(paths)`, and appends the commands note of ADR-0109 section 4 to the
+/// `--settings` with `claude_sandbox_settings(paths)`, and appends the commands note to the
 /// system prompt, after the author's `system` and a blank line; every other call's argv is version 1's.
-/// `--allowedTools` names `Read(./**)` for Read, Grep or Glob and `Edit(./**)` for Edit or Write, each once
-/// (ADR-0109 section 3).
+/// `--allowedTools` names `Read(./**)` for Read, Grep or Glob and `Edit(./**)` for Edit or Write, each once.
 /// @param executable The absolute path of `claude`.
 /// @param call A validated input.
 /// @param paths The sandbox's write paths, for a call with commands.
@@ -287,7 +286,7 @@ export [[nodiscard]] auto claude_version_live_checked(std::string_view version) 
 export [[nodiscard]] auto argv(std::string_view executable, input const& call, claude_sandbox_paths const& paths = {})
     -> std::vector<std::string>;
 
-/// The Codex sandbox of a call (ADR-0106 section 5, ADR-0107 section 3): `read-only` when its tools are a subset of
+/// The Codex sandbox of a call: `read-only` when its tools are a subset of
 /// Read, Grep and Glob and it does not ask for commands, else `workspace-write`.
 /// @param call A validated Codex input.
 /// @return `read-only` or `workspace-write`.
@@ -299,10 +298,10 @@ export [[nodiscard]] auto codex_sandbox(input const& call) -> std::string_view;
 /// @return The quoted string.
 export [[nodiscard]] auto toml_string(std::string_view text) -> std::string;
 
-/// Builds the exact argv for one `codex exec` call, in the order of ADR-0106 section 5. No element goes through a shell,
+/// Builds the exact argv for one `codex exec` call, in a fixed order. No element goes through a shell,
 /// and `--` precedes the prompt. `system` becomes `developer_instructions`; a call in the read-only sandbox appends
-/// the read-only note of ADR-0109 section 4 to it, after a blank line. The skill catalog is off
-/// (`skills.include_instructions` and `skills.bundled.enabled` false, ADR-0108 section 2).
+/// the read-only note to it, after a blank line. The skill catalog is off
+/// (`skills.include_instructions` and `skills.bundled.enabled` false).
 /// @param executable The absolute path of `codex`.
 /// @param call A validated Codex input.
 /// @param worktree The absolute worktree, passed as `--cd`.
@@ -361,11 +360,11 @@ export struct workspace_info {
   std::string base_commit_; ///< The 40-hex commit it was cut from.
 };
 
-/// The bytes a denial's target keeps, cut on a character boundary (ADR-0119).
+/// The bytes a denial's target keeps, cut on a character boundary.
 export inline constexpr std::size_t max_target_bytes = 512;
 
-/// What a running turn's tool use was aimed at, for its progress row (ADR-0123 section 4): a command's program; for a
-/// vendor tool, what `tool_records` would name (ADR-0119); for Centurion's `read_file`, its path. At most
+/// What a running turn's tool use was aimed at, for its progress row: a command's program; for a
+/// vendor tool, what `tool_records` would name; for Centurion's `read_file`, its path. At most
 /// `max_target_bytes`, cut on a character boundary; never a file's content or a command's arguments.
 /// @param tool The tool's name.
 /// @param fields Its target fields.
@@ -374,7 +373,7 @@ export inline constexpr std::size_t max_target_bytes = 512;
 export [[nodiscard]] auto live_target(std::string_view tool, session_stdout::claude_tool_fields const& fields,
                                       std::optional<std::string> const& program) -> std::optional<std::string>;
 
-/// One tool use the call's permissions refused (ADR-0119): the tool, and what it was aimed at when the tool names one: a file
+/// One tool use the call's permissions refused: the tool, and what it was aimed at when the tool names one: a file
 /// tool's path, or Grep's and Glob's pattern and path. Never a file's content or any other input.
 export struct permission_denial {
   std::string                tool_;     ///< The tool's name, or `unknown`.
@@ -383,7 +382,7 @@ export struct permission_denial {
   auto operator==(permission_denial const&) const -> bool = default;
 };
 
-/// One command an agent ran, as its vendor reported it (ADR-0107 section 6).
+/// One command an agent ran, as its vendor reported it.
 export struct command_record {
   std::string        command_;     ///< The command text, at most 512 bytes.
   std::optional<int> exit_code_{}; ///< Its exit code, or none.
@@ -402,10 +401,10 @@ export struct recording_info {
   std::string sha256_; ///< The cast's SHA-256.
 };
 
-/// One tool use other than Bash of a version 2 Claude call (ADR-0120 section 2): its tool, its target and how it ended.
+/// One tool use other than Bash of a version 2 Claude call: its tool, its target and how it ended.
 export struct tool_record {
   std::string                tool_;     ///< The tool's name.
-  std::optional<std::string> target_{}; ///< Its target, as a refusal's (ADR-0119), cut at 512 bytes.
+  std::optional<std::string> target_{}; ///< Its target, as a refusal's, cut at 512 bytes.
   std::string                status_;   ///< `ran`, `failed` or `denied`.
 };
 
@@ -430,7 +429,7 @@ export struct result {
   std::vector<command_record>    commands_{};                       ///< Version 2: the commands, at most 64.
   bool                           commands_truncated_{false};        ///< Version 2: more commands were reported.
   std::optional<stream_info>     stream_{};                         ///< Version 2: the evidence stream.
-  /// Version 2 Claude, when its stream was read: each tool use other than Bash, at most 128 (ADR-0120 section 2).
+  /// Version 2 Claude, when its stream was read: each tool use other than Bash, at most 128.
   std::optional<std::vector<tool_record>> tools_{};
   bool                                    tools_truncated_{false}; ///< More tool uses were reported than were kept.
 };
@@ -447,13 +446,12 @@ export struct result {
 export [[nodiscard]] auto parse(std::string_view stdout_bytes, bool had_schema, std::optional<int> exit_code = std::nullopt)
     -> result;
 
-/// Classifies one `claude -p --output-format stream-json --verbose` stdout of a version 2 Claude call (ADR-0107 section 6,
-/// ADR-0120 section 1).
+/// Classifies one `claude -p --output-format stream-json --verbose` stdout of a version 2 Claude call.
 /// Stdout over 8 MiB is `output_limit`; a stream that breaks the grammar of `session_stdout::read_claude_stream` is
 /// `invalid_stdout`; its one `result` line is then read as `parse` reads version 1's, except that a denied `Bash` call is
-/// recorded in `commands` as `denied` and neither listed in `permission_denials` nor makes the outcome `blocked`
-/// (decision D12): a denial of any other tool still does. The result is a version 2 Claude result with the stream's
-/// commands, at most 64, and its other tool uses, at most 128, each with its target and status (ADR-0120 section 2).
+/// recorded in `commands` as `denied` and neither listed in `permission_denials` nor makes the outcome `blocked`:
+/// a denial of any other tool still does. The result is a version 2 Claude result with the stream's
+/// commands, at most 64, and its other tool uses, at most 128, each with its target and status.
 /// Without @p commands a denied `Bash` call is a denial like any other.
 /// @param stdout_bytes The whole captured stdout.
 /// @param had_schema Whether the call passed `--json-schema`.
@@ -463,7 +461,7 @@ export [[nodiscard]] auto parse(std::string_view stdout_bytes, bool had_schema, 
 export [[nodiscard]] auto parse_claude_stream(std::string_view stdout_bytes, bool had_schema,
                                               std::optional<int> exit_code = std::nullopt, bool commands = true) -> result;
 
-/// Classifies one `codex exec --json` stdout (ADR-0106 section 3). The first applicable outcome in this order wins:
+/// Classifies one `codex exec --json` stdout. The first applicable outcome in this order wins:
 /// stdout over 8 MiB, a stream that breaks the Codex grammar, a completed turn whose last agent message is not one JSON
 /// object when a schema was given, `turn.failed` or a fatal `error`, a non-zero exit, an answer over its bound,
 /// completed. A completed turn with no agent message is `invalid_stdout` without a schema. `session_id` is the thread

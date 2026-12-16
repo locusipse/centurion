@@ -1,4 +1,4 @@
-// Exercises the spec file read of centurion.store-document@1 (ADR-0092 sections 3 and 4): its contract, its bounds and its
+// Exercises the spec file read of centurion.store-document@1: its contract, its bounds and its
 // no-follow read, against real temporary repositories. No model is called. What the capability writes to Centurion's store is
 // tested in spec_capability.t.cpp.
 #include <catch2/catch_test_macros.hpp>

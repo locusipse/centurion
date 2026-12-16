@@ -1,5 +1,5 @@
 /// @file
-/// @brief Recordings of model turns (ADR-0124): the key a turn is matched by, the recordings file, and the turns of an
+/// @brief Recordings of model turns: the key a turn is matched by, the recordings file, and the turns of an
 /// effect log as a recordings file.
 ///
 /// A recording is one `turn.call`: its input and the result it returned, as the effect log holds them. The key is the

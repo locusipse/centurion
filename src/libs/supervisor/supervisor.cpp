@@ -1,5 +1,5 @@
 /// @file
-/// @brief The supervisor: fork, poll, signal, reap (ADR-0087 section 5).
+/// @brief The supervisor: fork, poll, signal, reap.
 module;
 
 #include <cerrno>
@@ -204,7 +204,7 @@ auto close_inherited(int keep) noexcept -> void {
   }
   close_inherited(plan.status_fd_);
 
-  // ADR-0086 (resource ceilings) would be applied here, after the descriptor sweep and before `execve`: lowering
+  // Resource ceilings would be applied here, after the descriptor sweep and before `execve`: lowering
   // RLIMIT_NOFILE earlier would shrink the range the sweep walks. Nothing is applied by this library.
 
   ::execve(plan.executable_, plan.argv_, plan.envp_);

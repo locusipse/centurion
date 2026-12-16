@@ -17,7 +17,7 @@ constexpr auto result_schema =
 constexpr auto limits_schema =
     R"({"type":"object","required":["repository","vendors","models","efforts","tools","max_budget_usd","max_deadline_ms"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096},"vendors":{"type":"array","minItems":1,"maxItems":1,"uniqueItems":true,"items":{"enum":["claude"]}},"models":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"efforts":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000}}})";
 
-// Version 2 (ADR-0106 sections 2 to 4, ADR-0107 sections 2 and 6). Version 1's three schemas above never change.
+// Version 2. Version 1's three schemas above never change.
 constexpr auto input_schema_v2 =
     R"({"type":"object","required":["vendor","prompt","model","effort","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex"]},"prompt":{"type":"string","minLength":1,"maxLength":65536},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"schema":{"type":"object"},"system":{"type":"string","minLength":1,"maxLength":16384},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"boolean"}}})";
 constexpr auto result_schema_v2 =
@@ -233,7 +233,7 @@ auto repository_path(std::string_view text) -> std::expected<std::string, std::s
 
 namespace {
 
-// Version 1's limits, exactly as version 1 checks them, normalized to version 2's shape (ADR-0106 section 1).
+// Version 1's limits, exactly as version 1 checks them, normalized to version 2's shape.
 auto limits_v1(json::value root) -> std::expected<limits, std::string> {
   constexpr auto keys =
       std::array<std::string_view, 7>{"repository", "vendors", "models", "efforts", "tools", "max_budget_usd", "max_deadline_ms"};
@@ -347,7 +347,7 @@ template <typename Read>
   return out;
 }
 
-// Version 2's limits (ADR-0106 section 4, ADR-0107 section 2).
+// Version 2's limits.
 auto limits_v2(json::value root) -> std::expected<limits, std::string> {
   constexpr auto keys = std::array<std::string_view, 9>{"repository",     "vendors",         "models",   "efforts",       "tools",
                                                         "max_budget_usd", "max_deadline_ms", "commands", "max_run_tokens"};
@@ -620,7 +620,7 @@ auto strict_violation(json::value node, std::string const& at, bool root) -> std
       return pointer_step(at, entry.key_);
     }
   }
-  // OpenAI's strict mode wants a `type` beside every `const` (proposal 0023's check C7).
+  // OpenAI's strict mode wants a `type` beside every `const`.
   if (node.at_key("const") && !node.at_key("type")) {
     return pointer_step(at, "type");
   }
@@ -698,7 +698,7 @@ auto strict_violation(json::value node, std::string const& at, bool root) -> std
   return std::nullopt;
 }
 
-// Version 2's input rules (ADR-0106 section 2, ADR-0107 section 3).
+// Version 2's input rules.
 auto input_v2(json::value root, limits const& granted) -> std::expected<input, std::string> {
   constexpr auto keys =
       std::array<std::string_view, 11>{"contract", "vendor", "prompt",         "model",       "effort",  "tools",
@@ -763,7 +763,7 @@ auto input_v2(json::value root, limits const& granted) -> std::expected<input, s
   if (call.commands_ && !vendor_commands) {
     return fixed("commands are not granted for the vendor");
   }
-  // Codex writes only in its workspace-write sandbox, where it can run any command (ADR-0107 section 3).
+  // Codex writes only in its workspace-write sandbox, where it can run any command.
   if (codex && !granted.codex_commands_ &&
       std::ranges::any_of(call.tools_, [](std::string const& tool) { return tool == "Edit" || tool == "Write"; })) {
     return fixed("Edit or Write on codex needs the grant's commands.codex");
@@ -842,7 +842,7 @@ auto validate_input(std::string_view input_json, limits const& granted) -> std::
   if (!minified || minified->size() > max_input_bytes) {
     return fixed("input is over 131072 bytes");
   }
-  // Only the version 2 activity's code adds `contract`; version 1's closed input never has it (ADR-0106 section 1).
+  // Only the version 2 activity's code adds `contract`; version 1's closed input never has it.
   if (auto const contract = root.at_key("contract")) {
     if (integer(*contract) != std::uint64_t{2}) {
       return fixed("contract must be 2");
@@ -930,7 +930,7 @@ auto argv(std::string_view executable, input const& call, claude_sandbox_paths c
     tools += tool;
   }
   // Claude Code matches only Read and Edit path rules: Edit covers every tool that writes a file, and Grep and Glob
-  // read (ADR-0109 section 3).
+  // read.
   auto allowed = std::string{};
   if (has("Read") || has("Grep") || has("Glob")) {
     allowed += "Read(./**)";
@@ -938,8 +938,8 @@ auto argv(std::string_view executable, input const& call, claude_sandbox_paths c
   if (has("Edit") || has("Write")) {
     allowed += allowed.empty() ? "Edit(./**)" : ",Edit(./**)";
   }
-  // Every version 2 Claude call reads the event stream (ADR-0120 section 1); one with commands may also run Bash under
-  // the grant's prefixes, in the sandbox (ADR-0107).
+  // Every version 2 Claude call reads the event stream; one with commands may also run Bash under
+  // the grant's prefixes, in the sandbox.
   auto const stream   = call.contract_ == 2 && call.vendor_ == "claude";
   auto const commands = stream && call.commands_;
   if (commands) {
@@ -987,7 +987,7 @@ auto argv(std::string_view executable, input const& call, claude_sandbox_paths c
     args.emplace_back("--settings");
     args.push_back(claude_sandbox_settings(paths));
   }
-  // The author's system text, then the note of ADR-0109 section 4 for a call with commands.
+  // The author's system text, then the commands note for a call with commands.
   auto system = call.system_.value_or(std::string{});
   if (commands) {
     system += system.empty() ? "" : "\n\n";
@@ -1076,7 +1076,7 @@ auto codex_argv(std::string_view executable, input const& call, std::filesystem:
     args.emplace_back("--disable");
     args.emplace_back(feature);
   }
-  // The author's system text, then the read-only note of ADR-0109 section 4 for a call in the read-only sandbox.
+  // The author's system text, then the read-only note for a call in the read-only sandbox.
   auto system = call.system_.value_or(std::string{});
   if (codex_sandbox(call) == "read-only") {
     system += system.empty() ? "" : "\n\n";
@@ -1173,7 +1173,7 @@ namespace {
   return text;
 }
 
-// What a refused tool use was aimed at (ADR-0119): a file tool's path, or Grep's and Glob's pattern and the path it searched.
+// What a refused tool use was aimed at: a file tool's path, or Grep's and Glob's pattern and the path it searched.
 // Only those fields are read: a file's content, an edit's text and every other input stay out.
 [[nodiscard]] auto tool_target(std::string_view tool, session_stdout::claude_tool_fields const& fields)
     -> std::optional<std::string> {
@@ -1241,7 +1241,7 @@ auto read_metadata(json::value root, result& out) -> void {
 }
 
 // Reads one Claude result object into @p out, in the order `parse` states. With @p bash_commands (a version 2 call with
-// commands, decision D12) a denied Bash call is a recorded command, not a denial.
+// commands) a denied Bash call is a recorded command, not a denial.
 auto read_result(json::value root, bool had_schema, bool bash_commands, result& out) -> void {
   out.outcome_             = outcome::invalid_stdout;
   auto const     exit_code = out.exit_code_;
@@ -1450,7 +1450,7 @@ auto parse_codex(std::string_view stdout_bytes, bool had_schema, std::optional<i
 auto to_json(result value) -> std::expected<std::string, std::string> {
   auto const v2 = value.contract_ == 2;
   if (v2) {
-    // Bound what a runner reported (ADR-0107 section 6): 64 commands, each at most 512 bytes cut on a character boundary.
+    // Bound what a runner reported: 64 commands, each at most 512 bytes cut on a character boundary.
     if (value.commands_.size() > max_commands) {
       value.commands_.resize(max_commands);
       value.commands_truncated_ = true;
@@ -1536,7 +1536,7 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
     w.key("permission_denials").begin_array();
     for (auto const& denial : value.permission_denials_) {
       w.begin_object().key("tool_name").value(denial.tool_);
-      if (denial.target_ && value.contract_ == 2) { // version 1's result has no target (ADR-0119)
+      if (denial.target_ && value.contract_ == 2) { // version 1's result has no target
         w.key("target").value(*denial.target_);
       }
       w.end_object();

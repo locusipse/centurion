@@ -6,39 +6,44 @@ An agent-facing harness substrate: the building blocks a person or an agent
 uses to construct, run, watch and evaluate agent loops. Loops are Lua workflows
 on [centurion-engine](https://github.com/locusipse/centurion-engine); model
 calls and tools are activities, which may be Lua over native capabilities
-implemented here. The owning product is Centurion, in the products repository
-([centurion/prd.md](https://github.com/locusipse/products/blob/main/centurion/prd.md),
-private).
+implemented here. This repository is public and licensed under the MIT
+license.
 
 ## Status
 
-Status (2026-12-09), from [the spec's implementation status](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#implementation-status):
+Status (2026-12-16):
 
 - Works: the `centurion` command runs Lua bundles and scripts through the
   engine's command families with Centurion's activities registered, plus
-  `version` and `run watch`. Registered activities are the agent activity,
-  `centurion.agent@1` (headless Claude Code in a run's worktree) and
-  `centurion.agent@2` (Claude Code or Codex, with commands under the grant),
-  tested offline against a fake `claude` and a fake `codex` (their live
-  checks have not been run), and
-  `centurion.check@1` over the `process.exec` and `clock` capabilities
-  (no replay substitute, no resource ceilings, no contained execution).
+  `version`, `run watch` and the commands over Centurion's store. `centuriond`
+  serves a database over the engine's socket transport; `centurion` goes
+  through it, starts one on demand with an idle cooldown, or runs in-process
+  with `--local`. The activities are tested offline against a fake `claude`
+  and a fake `codex`:
+  - the agent activity, `centurion.agent@1` (headless Claude Code in a run's
+    worktree) and `centurion.agent@2` (Claude Code or Codex, with commands
+    under the grant); their live checks have not been run;
+  - model turns with no vendor tool, `centurion.turn@1` (Claude Code, Codex
+    or the Anthropic API), the file read `centurion.read_file@1`, and the
+    workflow library's `wf.model` and `wf.tool_loop`;
+  - `centurion.check@1` and `centurion.commit@1` over the `process.exec` and
+    `clock` capabilities (no replay substitute, no resource ceilings, no
+    contained execution);
+  - the delivery chain's bundles and Centurion's store activities.
+- Built and tested offline: model-call metrics (`centurion run metrics`),
+  replay from recordings (`centurion recording export`) and Lua evals
+  (`centurion eval`). An observed live run on 2026-12-15 passed the turn eval
+  on Claude Code and Codex; two example evals failed live on open findings.
 - Partial: the session capability over the Impulsor library is exercised
   offline, and one authenticated Codex exec qualification has passed; the
-  full four-profile Colours acceptance is open. The local TUI and Explorer
-  read run history; general pushed activity progress is planned.
-- Built in change P-165, tested offline: model-call metrics
-  (`centurion run metrics`), replay from recordings (`centurion recording
-  export`) and Lua evals (`centurion eval`). An observed live run on
-  2026-12-15 passed the turn eval on Claude Code and Codex; two example evals
-  failed live on open findings.
-- Not built: model calls as Lua activities with the content-block format,
-  the Codex and Anthropic API backends, write and exec tools in a sandbox, the Lua loop framework, `centuriond` on the
-  engine, and the PR triage and build loops.
+  full four-profile Colours acceptance is open. `run watch` and Explorer read
+  run history; general pushed activity progress is planned.
+- Not built: write and exec tools in a sandbox, the Lua loop framework, and the
+  PR triage and build loops.
 
 The previous product's code, the old `centuriond` with its console, TUI and
 gRPC contract, is at the tag `legacy/daemon-final`; its docs are in
-[docs/legacy/](docs/legacy/).
+[docs/legacy/](docs/legacy/README.md).
 
 ## Getting started
 
@@ -48,7 +53,7 @@ The default arm64 macOS build also needs Zig 0.17.1 for Impulsor. See the
 and [Impulsor build options](docs/impulsor.md).
 
 ```sh
-git clone git@github.com:locusipse/centurion.git
+git clone https://github.com/locusipse/centurion.git
 cd centurion
 git submodule update --init extern/centurion-engine extern/impulsor
 make -C extern/impulsor git-setup
@@ -62,10 +67,9 @@ make test-all
 
 | Document | What it covers |
 |---|---|
-| [Spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md) | What Centurion does and what is built |
-| [Architecture](https://github.com/locusipse/products/blob/main/centurion/architecture/architecture.md) | How it is built |
+| [Agent guide](AGENTS.md) | How the repository is laid out and the rules a change follows |
 | [Construction plan](docs/substrate-roadmap.md) | What each next step builds |
-| [Decisions](https://github.com/locusipse/products/blob/main/centurion/adrs/README.md) | Why choices were made |
+| [Documentation guide](docs/documentation-guide.md) | Where documentation goes, and what voice each kind of document uses |
 | [Engine dependency](docs/engine.md) | The engine pin and how it builds |
 | [Impulsor](docs/impulsor.md) | The Impulsor session library pin, platform option and fixture test |
 | [Author a workflow from a spec](docs/guides/author-a-workflow.md) | The authoring skill and agent, and installing the plugin |
@@ -77,7 +81,10 @@ make test-all
 | [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1` and `@2`: Claude Code, Codex and commands |
 | [Link a pull-request check to Explorer](docs/guides/explorer-link.md) | The `explorer-link` composite action |
 | [Publish approved process output](docs/guides/publish-process-output.md) | `scripts/publish-attempt-output.py` |
-| [Documentation guide](docs/documentation-guide.md) | Where documentation goes and how it is written |
-| [Direction (pointer)](docs/direction.md) | Where each part of the former direction document went |
-| [Legacy](docs/legacy/) | The retired product's docs (history) |
+| [Legacy](docs/legacy/README.md) | The retired product's docs (history) |
 | [Changelog](CHANGELOG.md) | What changed in each release |
+| [Contributing](CONTRIBUTING.md) | How to build, test and send a change |
+
+## License
+
+MIT; see [LICENSE](LICENSE).

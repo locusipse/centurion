@@ -1,9 +1,9 @@
-# The `centurion` binary: the engine's command families over Centurion's activities (ADR-0058, engine ADR-0025).
+# The `centurion` binary: the engine's command families over Centurion's activities.
 centurion_add_executable(centurion
   LAYER cmd
   ENTRY main.cpp
   OUTPUT_NAME centurion
-  INTERFACES application.cppm
+  INTERFACES application.cppm tree.cppm
   SOURCES actor.cpp annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp delivery_install.cpp delivery_show.cpp delivery_start.cpp eval.cpp gates.cpp plan.cpp recording_export.cpp run_metrics.cpp store_access.cpp terminal.cpp turn_progress.cpp watch.cpp workspace.cpp
   DEPS
     centurion::config
@@ -12,7 +12,8 @@ centurion_add_executable(centurion
     centurion::process
     centurion::store
     centurion_engine::async
-    centurion_engine::cli
+    etcli::etcli
+    etcli::run
     centurion_engine::client
     centurion_engine::crypto
     centurion_engine::json
@@ -34,6 +35,7 @@ centurion_add_executable(centurion
 
 foreach(target centurion centurion_tests)
   if(TARGET ${target})
+    target_compile_options(${target} PRIVATE -fconstexpr-steps=1073741824)
     target_compile_definitions(${target} PRIVATE CENTURION_VERSION="${PROJECT_VERSION}")
     if(CENTURION_IMPULSOR_SESSION)
       target_compile_definitions(${target} PRIVATE CENTURION_IMPULSOR_SESSION)
@@ -56,7 +58,8 @@ if(TARGET centurion_tests)
     CENTURION_WORKFLOW_GATE="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-gate"
     CENTURION_WORKFLOW_GATE_CHILD="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-gate-child"
     CENTURION_WORKFLOW_CHANGES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-changes"
-    CENTURION_WORKFLOW_SPEC="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-spec")
+    CENTURION_WORKFLOW_SPEC="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-spec"
+    CENTURION_SURFACE="${CMAKE_CURRENT_SOURCE_DIR}/command-surface.txt")
   # The check tests run the supervisor's fixture tool, and the daemon-mode tests the `centuriond` that `--daemon auto`
   # starts and the `centurion` binary itself, as concurrent commands; the build order is not a link edge.
   add_dependencies(centurion_tests centurion_supervisor_fixture centuriond centurion)

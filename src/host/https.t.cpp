@@ -1,4 +1,4 @@
-// The HTTPS module (ADR-0116 section 6) against a loopback server that plays a scripted response: the body reaches the
+// The HTTPS module against a loopback server that plays a scripted response: the body reaches the
 // sink in chunks, a failed status keeps its body and headers, a stall, a deadline, an aborting sink, a refused URL, a
 // closed port, a self-signed TLS server trusted only through a CA bundle, and a coroutine that awaits a transfer and is
 // cancelled through its stop token. No network is used.

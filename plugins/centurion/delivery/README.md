@@ -1,8 +1,6 @@
 # The delivery chain's bundles
 
-Seven Centurion bundles carry out the delivery chain
-([ADR-0091](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0091-the-delivery-chain.md)
-sections 4 and 5; the `revise` stage is [ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md)): the `conductor` and the stages `spec`, `plan`, `build`, `review`, `decide` and `revise`. Each is a
+Seven Centurion bundles carry out the delivery chain: the `conductor` and the stages `spec`, `plan`, `build`, `review`, `decide` and `revise`. Each is a
 directory with a `bundle.json` and a `main.lua`, named `centurion-delivery-<name>@1`, and each reads the host module
 `require("centurion.delivery")` and the workflow library. The conductor is the root run: it starts the stages as child
 runs with the grants each needs and asks a person at four gates. A stage started alone runs under the grants in its own
@@ -30,7 +28,7 @@ Write is the reviewed Lua's promise to touch only `spec_path`: the conductor che
 (`revision_out_of_bounds`). Centurion's store is a file beside the engine's database (`CENTURION_STORE`, else `<database stem>-store.db`); a run whose store cannot be written ends with `store_unavailable`: before anything is spent when it is the first write (the request, which `centurion request show RUN` reads), after the plan stage spent when it is the plan. A stage that did not complete is a failed child run: the conductor escalates a build, a review or a decide that
 did not complete, and ends the run with the stage's own code when the spec or the plan stage fails (`invalid_plan`,
 `spec_not_written`, and after the spec gate's revisions `invalid_revision`, `revision_out_of_bounds`, `spec_unreadable`,
-`spec_too_large`, `batch_missing`, `stale_version`, `invalid_batch`). The conductor's own end codes also include `store_unavailable`, `record_conflict`, `branch_exists`, `branch_unreadable`, the path codes and `workspace_unavailable` (see the [spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#the-delivery-chain)). A step that failed after its fix
+`spec_too_large`, `batch_missing`, `stale_version`, `invalid_batch`). The conductor's own end codes also include `store_unavailable`, `record_conflict`, `branch_exists`, `branch_unreadable`, the path codes and `workspace_unavailable` (see the delivery chain reference, `skills/author-workflow/references/delivery-chain.md`). A step that failed after its fix
 passes, and a blocking finding of scope `plan`, are results of the build, not failures: `decide` reads them.
 
 ## Install it
@@ -92,7 +90,7 @@ bounds ends the run with `invalid_input` before any stage starts.
 - A stage's grants are all it holds, and narrowing a child drops capabilities and not limits. That `review` and `plan`
   only read, and that git runs only through `centurion.commit@1` and the cleanup of `centurion.check@1`, are rules of this
   reviewed Lua, not of the engine.
-- Every step check and acceptance check runs with `remove_new_files` (ADR-0117): an untracked file a check writes is
+- Every step check and acceptance check runs with `remove_new_files`: an untracked file a check writes is
   removed before the commit, the gates and the pull request text see the worktree. A check that must keep an output writes
   it to a path the repository ignores.
 - `build` runs the plan's checks on the host, as Centurion's user, with the network on and `HOME` passed. The plan is
@@ -101,7 +99,7 @@ bounds ends the run with `invalid_input` before any stage starts.
 - Comments on the specification are stored in Centurion's store with the spec versions and the answers, and the gate's
   answer names a batch by its id; a batch names the gate it answers by its row in the store (`gate_run_id`, `gate_key`),
   and a gate takes comments because its row lists `revise`, not because of any text of its summary. They are never in a
-  file of the worktree and never in a signal ([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md)).
+  file of the worktree and never in a signal.
   All of their text is untrusted: bounded, cleaned and quoted as data for the `revise` agent. Who sent them is a copy
   (`by_claimed`), not an authority.
 - The conductor commits the specification when the person approves the `spec` gate: `git add -A` takes every file in

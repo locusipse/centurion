@@ -1,5 +1,5 @@
 /// @file
-/// @brief Implements `centuriond`'s composition and its `serve` commands (ADR-0100).
+/// @brief Implements `centuriond`'s composition and its `serve` commands.
 module;
 
 #include <cerrno>
@@ -12,9 +12,10 @@ module;
 module centurion.daemon;
 
 import std;
+import etcli;
+import etcli.run;
 import centurion.config;
 import centurion.engine.async;
-import centurion.engine.cli;
 import centurion.engine.client;
 import centurion.engine.commands;
 import centurion.engine.extension;
@@ -38,7 +39,7 @@ namespace {
 
 using engine::commands::exit_code;
 
-/// `centuriond`'s own log records (ADR-0105 section 5): started, recovered, retiring and why. They name no file path.
+/// `centuriond`'s own log records: started, recovered, retiring and why. They name no file path.
 constexpr engine::log::logger daemon_log{"centurion.daemon"};
 
 std::atomic_bool stop_requested{false};
@@ -53,8 +54,9 @@ constexpr auto poll = std::chrono::milliseconds{20};
 // The global options that take a value, as `engine::commands::add_globals` declares them.
 constexpr auto valued_globals = std::array<std::string_view, 4>{"--database", "--principal", "--daemon", "--daemon-wait"};
 
+// Ends a command that failed: the stderr line is left for the session's failure hook, which writes it and gives @p code.
 auto failed(engine::commands::context& invocation, std::string_view message, exit_code code = exit_code::failure) -> exit_code {
-  invocation.err_ << "error: " << message << '\n';
+  invocation.failure_ = std::format("error: {}", message);
   return code;
 }
 
@@ -88,11 +90,11 @@ auto connect_served(engine::commands::context& invocation)
 }
 
 /// The start lock: an exclusive `flock` on `<database>.centuriond.lock` that `serve` takes before anything else and holds
-/// until it exits. `serve` migrates the store before it takes the daemon lock (ADR-0100 section 2), so without it a
-/// `centuriond` still migrating is invisible to a client, which starts another after half a second (engine ADR-0026); one
+/// until it exits. `serve` migrates the store before it takes the daemon lock, so without it a
+/// `centuriond` still migrating is invisible to a client, which starts another after half a second; one
 /// still starting when the first is stopped would then take the daemon lock and serve. With it, a second `centuriond`
 /// exits at once with `conflict` whether the first is starting or serving, having opened nothing but its lock files, as
-/// engine ADR-0026 asks of the losers of a start race. The kernel releases it when the process exits by any means.
+/// the engine asks of the losers of a start race. The kernel releases it when the process exits by any means.
 class start_lock {
   int _descriptor{-1};
 
@@ -141,47 +143,38 @@ auto not_served(engine::commands::context& invocation, std::string_view json_tex
   return exit_code::ok;
 }
 
+} // namespace
+
 // ---------------------------------------------------------------------------
 // handlers
 
-// `serve` (ADR-0100 section 2, engine ADR-0026): take the start lock, migrate the store, take the daemon lock, recover, serve
+/// @cond implementation
+// `serve`: take the start lock, migrate the store, take the daemon lock, recover, serve
 // until stopped or idle.
-auto serve(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
+auto serve(engine::commands::context& invocation, serve_values const& values) -> exit_code {
   auto const database = invocation.options_.database_.path_;
   auto       options  = serve_options(database);
   if (!invocation.daemon_.server_.empty()) {
     options.server_ = invocation.daemon_.server_;
   }
-  if (auto socket = args.value("socket")) {
-    options.socket_ = *socket;
+  if (values.socket_) {
+    options.socket_ = *values.socket_;
   }
-  if (auto limit = args.value("max-frame-bytes")) {
-    auto bytes               = std::size_t{};
-    auto const [end, status] = std::from_chars(limit->data(), limit->data() + limit->size(), bytes);
-    if (status != std::errc{} || end != limit->data() + limit->size()) {
-      return failed(invocation, std::format("--max-frame-bytes is not a number: {}", *limit), exit_code::usage);
-    }
-    options.max_frame_bytes_ = bytes;
-  }
-  if (auto cooldown = args.value("idle-exit")) {
-    auto parsed = engine::commands::parse_duration(*cooldown);
-    if (!parsed) {
-      return failed(invocation, std::format("--idle-exit is not a duration such as 0, 500ms, 60s or 5m: {}", *cooldown),
-                    exit_code::usage);
-    }
-    options.idle_exit_ = *parsed;
+  options.max_frame_bytes_ = static_cast<std::size_t>(values.max_frame_bytes_);
+  if (values.idle_exit_) {
+    options.idle_exit_ = *values.idle_exit_;
   }
   // One centuriond per database from its first step, before the store migration that precedes the daemon lock.
   auto const starting = start_lock::take(database);
   if (!starting) {
     return failed(invocation, starting.error());
   }
-  // The store first (ADR-0100 section 2, ADR-0094 section 0): a served database always has a current store, so a CLI writer,
+  // The store first: a served database always has a current store, so a CLI writer,
   // which may not migrate under a daemon, finds one. A store this binary may not use stops the daemon before it serves.
   if (auto prepared = host::migrate_store(database); !prepared) {
     return failed(invocation, prepared.error(), exit_code::usage);
   }
-  // One daemon per database (engine ADR-0014): take the lock before opening the runtime.
+  // One daemon per database: take the lock before opening the runtime.
   auto lock = engine::transport::daemon_lock::acquire(database);
   if (!lock) {
     auto const conflict = lock.error().code() == engine::transport::error_code::conflict;
@@ -191,7 +184,7 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
   if (!host) {
     return failed(invocation, host.error().message());
   }
-  // A reviewer workflow's `spec.review` calls act through this runtime (ADR-0102 section 4), until the binding is released
+  // A reviewer workflow's `spec.review` calls act through this runtime, until the binding is released
   // before the runtime is destroyed.
   auto review = bind_review(*host);
   if (!review) {
@@ -230,7 +223,7 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
                                      {"idle_exit_ms", idle_exit ? idle_exit->count() : std::int64_t{0}}});
   while (!stop_requested.load() && !listening->wait_retiring(std::chrono::milliseconds{100})) {
   }
-  // Engine ADR-0026, "Retiring and stopping": an interrupt goes through the same sequence as an idle retirement. Stop
+  // As in the engine's retiring and stopping: an interrupt goes through the same sequence as an idle retirement. Stop
   // accepting and refuse new requests as retiring; drain the scheduler, bounded; then exit, which releases the lock.
   invocation.err_ << (stop_requested.load()         ? "stopping\n"
                       : listening->stop_requested() ? "stopping: daemon.stop\n"
@@ -257,8 +250,8 @@ auto serve(engine::cli::arguments const& args, engine::commands::context& invoca
   return exit_code::ok;
 }
 
-// `serve status`: why the daemon is still up (engine ADR-0026, `daemon.status`).
-auto serve_status(engine::cli::arguments const&, engine::commands::context& invocation) -> exit_code {
+// `serve status`: why the daemon is still up (`daemon.status`).
+auto serve_status(engine::commands::context& invocation) -> exit_code {
   auto daemon = connect_served(invocation);
   if (!daemon) {
     return daemon.error();
@@ -305,8 +298,8 @@ auto serve_status(engine::cli::arguments const&, engine::commands::context& invo
   return exit_code::ok;
 }
 
-// `serve stop`: `daemon.stop`, then wait for the daemon to exit, which releases its lock (engine ADR-0026).
-auto serve_stop(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
+// `serve stop`: `daemon.stop`, then wait for the daemon to exit, which releases its lock.
+auto serve_stop(engine::commands::context& invocation, serve_stop_values const& values) -> exit_code {
   auto const database = std::filesystem::path{invocation.options_.database_.path_};
   auto const pid      = engine::transport::served_by(database);
   auto       daemon   = connect_served(invocation);
@@ -323,11 +316,8 @@ auto serve_stop(engine::cli::arguments const& args, engine::commands::context& i
     return failed(invocation, stopped.error().message());
   }
   daemon->reset();
-  auto seconds = std::int64_t{30};
-  if (auto const text = args.value("timeout")) {
-    std::from_chars(text->data(), text->data() + text->size(), seconds);
-  }
-  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{std::max<std::int64_t>(seconds, 1)};
+  auto const seconds  = std::clamp<std::uint64_t>(values.timeout_, 1, 31'536'000);
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{static_cast<std::int64_t>(seconds)};
   while (engine::transport::served_by(database)) {
     if (std::chrono::steady_clock::now() >= deadline) {
       return failed(invocation, std::format("the daemon serving {} is still stopping", database.string()));
@@ -341,6 +331,10 @@ auto serve_stop(engine::cli::arguments const& args, engine::commands::context& i
   }
   return exit_code::ok;
 }
+
+/// @endcond
+
+namespace {
 
 // Whether @p word is a global option, and whether its value is the next word.
 auto global_option(std::string_view word) -> std::optional<bool> {
@@ -399,12 +393,12 @@ auto load_settings() -> std::expected<settings, std::string> {
     return std::unexpected(std::move(idle.error()));
   }
   if (*idle != nullptr) {
-    auto const parsed = engine::commands::parse_duration((*idle)->string_);
+    auto const parsed = etcli::convert_duration((*idle)->string_);
     if (!parsed) {
       return std::unexpected(std::format("{}:{}: [daemon] idle_exit is not a duration such as 0, 500ms, 60s or 5m: {}",
                                          path.string(), (*idle)->line_, (*idle)->string_));
     }
-    loaded.idle_exit_ = *parsed;
+    loaded.idle_exit_ = std::chrono::duration_cast<std::chrono::milliseconds>(*parsed);
   }
   // `[anthropic]`: where the vendor of `turn.call` sends its requests, for tests, and the CA bundle it trusts.
   for (auto const key : {std::string_view{"base_url"}, std::string_view{"ca_bundle"}}) {
@@ -444,16 +438,35 @@ auto settings_or_standard() -> settings {
 
 } // namespace
 
-auto global_defaults() -> engine::commands::global_defaults {
+auto global_defaults() -> process_defaults {
   auto const* named   = std::getenv(std::string{program_variable}.c_str());
   auto        command = std::string{named != nullptr && *named != '\0' ? std::string_view{named} : program};
   auto        chosen  = settings_or_standard();
-  return engine::commands::global_defaults{.database_variable_ = "CENTURION_DATABASE",
-                                           .database_file_     = std::move(chosen.database_),
-                                           .principal_         = "local",
-                                           .daemon_command_    = {std::move(command)},
-                                           .daemon_idle_exit_  = chosen.idle_exit_,
-                                           .server_            = server_name()};
+  return process_defaults{.database_variable_ = "CENTURION_DATABASE",
+                          .database_file_     = std::move(chosen.database_),
+                          .daemon_command_    = {std::move(command)},
+                          .daemon_idle_exit_  = chosen.idle_exit_,
+                          .server_            = server_name()};
+}
+
+auto daemon_defaults() -> engine::commands::daemon_defaults {
+  auto chosen = global_defaults();
+  return engine::commands::daemon_defaults{.command_   = std::move(chosen.daemon_command_),
+                                           .idle_exit_ = chosen.daemon_idle_exit_,
+                                           .server_    = std::move(chosen.server_)};
+}
+
+environment::environment(std::span<char const* const> argv) : _database(resolve_database(argv)) {
+}
+
+auto environment::operator()(std::string_view name) const -> std::optional<std::string_view> {
+  if (auto found = _process(name)) {
+    return found;
+  }
+  if (name == "CENTURION_DATABASE") {
+    return std::string_view{_database};
+  }
+  return std::nullopt;
 }
 
 auto choose_database(std::span<char const* const> argv) -> database_choice {
@@ -501,7 +514,7 @@ auto select_database(std::span<char const* const> argv) -> std::expected<std::st
 
 namespace {
 
-// The `anthropic` vendor's settings: the key from the environment, read once here and never logged (ADR-0116 section 5),
+// The `anthropic` vendor's settings: the key from the environment, read once here and never logged,
 // and `[anthropic]` of `config.toml`, whose errors `select_database` has already reported.
 auto anthropic_settings() -> host::anthropic_turn::settings {
   auto out = host::anthropic_turn::settings{};
@@ -537,7 +550,7 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     }
   }
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the three
-  // name one directory (ADR-0091 section 1). The store's file is derived from @p database (ADR-0093 section 3).
+  // name one directory. The store's file is derived from @p database.
   auto const agent = host::agent_run::options{};
   if (eval == nullptr) {
     composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
@@ -568,17 +581,17 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
       }
     }
   }
-  // ADR-0087: `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
+  // `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
   if (auto installed =
           process::install(*composed.extensions_, composed.options_, {.worktree_for_root_run_ = host::worktree_resolver(agent)});
       !installed) {
     return std::unexpected(std::string{installed.error().message()});
   }
-  // ADR-0102 section 4: `centurion.review@1` over `spec.review`, which acts through the runtime `serve` binds.
+  // `centurion.review@1` over `spec.review`, which acts through the runtime `serve` binds.
   if (auto added = add_review(*composed.extensions_, composed.options_); !added) {
     return std::unexpected(std::move(added.error()));
   }
-  // ADR-0105 section 2: every capability call gets its span, and the agent, session and snapshot calls their metrics and logs.
+  // Every capability call gets its span, and the agent, session and snapshot calls their metrics and logs.
   host::telemetry::observe_all(composed.options_.capabilities_);
   return composed;
 }
@@ -601,44 +614,22 @@ auto serve_options(std::filesystem::path const& database) -> engine::transport::
   return options;
 }
 
-auto add_serve_commands(engine::cli::application& application, engine::runtime::runtime_options const& base,
-                        engine::commands::global_defaults const& defaults) -> std::expected<void, std::string> {
-  auto commands = std::vector<engine::cli::command>{
-      {.path_    = {"serve"},
-       .help_    = "migrate Centurion's store, take the daemon lock, recover, then run workflows and serve the socket, with "
-                   "interaction.answer and run.signal withheld, until interrupted or, with --idle-exit, idle",
-       .options_ = {{.name_ = "socket", .help_ = "socket path (default: <database>.sock)"},
-                    {.name_ = "max-frame-bytes", .help_ = "largest protocol frame, at most 64 MiB", .default_ = "8388608"},
-                    {.name_ = "idle-exit",
-                     .help_ = "retire once idle for this long, such as 0, 500ms, 60s or 5m (default: never, a long-running "
-                              "daemon)"}},
-       .handler_ = engine::commands::bind(base, defaults, serve)},
-      {.path_    = {"serve", "status"},
-       .help_    = "show the daemon serving the database: its mode, why it is still up, and its holds",
-       .handler_ = engine::commands::bind(base, defaults, serve_status)},
-      {.path_    = {"serve", "stop"},
-       .help_    = "stop the daemon serving the database, held or busy, and wait for it to exit",
-       .options_ = {{.name_ = "timeout", .help_ = "seconds to wait for it to exit", .default_ = "30"}},
-       .handler_ = engine::commands::bind(base, defaults, serve_stop)},
-  };
-  for (auto& added : commands) {
-    if (auto registered = application.add(std::move(added)); !registered) {
-      return registered;
-    }
-  }
-  return {};
+application::application(engine::runtime::runtime_options base) : _base(std::move(base)) {
 }
 
-auto make_application(engine::runtime::runtime_options const& base) -> std::expected<engine::cli::application, std::string> {
-  auto application = engine::cli::application(std::string{program}, "Centurion's daemon: the engine's daemon over Centurion");
-  auto defaults    = global_defaults();
-  if (auto added = engine::commands::add_globals(application, defaults); !added) {
-    return std::unexpected(std::move(added.error()));
-  }
-  if (auto added = add_serve_commands(application, base, defaults); !added) {
-    return std::unexpected(std::move(added.error()));
-  }
-  return application;
+auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
+  auto       host      = engine::commands::session{_base, out, err, daemon_defaults()};
+  auto const lookup    = environment{argv};
+  auto       options   = host.run_options();
+  options.environment_ = lookup;
+  auto const table =
+      engine::commands::handlers_of<command_tree>(etcli::on<"">(engine::commands::group(host)), serve_handlers(host));
+  return etcli::run(command_tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()),
+                    options);
+}
+
+auto make_application(engine::runtime::runtime_options const& base) -> std::expected<application, std::string> {
+  return application{base};
 }
 
 auto serve_arguments(std::span<char const* const> argv) -> std::vector<std::string> {

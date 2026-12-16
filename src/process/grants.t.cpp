@@ -1,4 +1,4 @@
-// The grant rules of process.exec and clock: every refusal of ADR-0060 section 5 and ADR-0087 sections 2 and 4.
+// The grant rules of process.exec and clock: every refusal of their grant rules.
 #include <catch2/catch_test_macros.hpp>
 
 #include <sys/stat.h>
@@ -174,7 +174,7 @@ TEST_CASE("the worktree is an absolute existing directory that is not a root", "
   refused(std::format(R"({{"worktree":5,"programs":["{}"],"max_deadline_ms":1,"max_output_bytes":1}})", bin), "absolute path");
 }
 
-// The object form of `worktree` (ADR-0091 section 1): `{"root_run": true, "repository": "/abs/repo"}`.
+// The object form of `worktree`: `{"root_run": true, "repository": "/abs/repo"}`.
 TEST_CASE("the worktree may be the root run's own, named by a closed object with its repository", "[process][grants]") {
   auto const dir  = tree{};
   auto const repo = dir.directory("repo");

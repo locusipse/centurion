@@ -1,4 +1,4 @@
-# Centurion's own SQLite store (ADR-0084, ADR-0093): the file, its migration series under `_centurion_migrations`,
+# Centurion's own SQLite store: the file, its migration series under `_centurion_migrations`,
 # and the records written to it. It names no table of the engine's database and never calls the engine's migrator.
 #
 # migrations/ holds paired NNNN_name.up.sql and .down.sql files. They are embedded in a generated source, so an

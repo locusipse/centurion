@@ -1,5 +1,5 @@
 /// @file
-/// @brief The live workspace on `centuriond` (ADR-0103): `centurion.workspace.tree` and `centurion.workspace.file`, live and
+/// @brief The live workspace on `centuriond`: `centurion.workspace.tree` and `centurion.workspace.file`, live and
 /// at a spec version, and the stream `centurion.workspace.watch`.
 ///
 /// The tree and the file are reads; the watch polls the live file set through one poller per root. The run is resolved to its
@@ -169,7 +169,7 @@ auto parse_args(std::string_view args_json, bool takes_path) -> std::expected<wo
   return parsed;
 }
 
-/// Whether a path argument is refused before anything is read (ADR-0103 section 3): empty, absolute, over 1,024 bytes, with
+/// Whether a path argument is refused before anything is read: empty, absolute, over 1,024 bytes, with
 /// a NUL, or with a `.` or `..` segment.
 auto path_refused(std::string_view path) -> bool {
   if (path.empty() || path.size() > workspace_max_path_bytes || path.front() == '/' || path.contains('\0')) {
@@ -264,7 +264,7 @@ struct file_set {
   bool                                     cut_{false};
 };
 
-/// Lists the live file set (ADR-0103 section 3): `git ls-files --cached` (tracked) and `--others --exclude-standard`
+/// Lists the live file set: `git ls-files --cached` (tracked) and `--others --exclude-standard`
 /// (untracked, not ignored). A nested repository, which git lists as a directory, is not a file and is left out.
 auto live_set(workspace_reach const& reach, worktree const& tree) -> std::optional<file_set> {
   auto cached = git(reach, tree, {"ls-files", "-z", "--cached"});
@@ -379,7 +379,7 @@ auto live_file(workspace_reach const& reach, worktree const& tree, std::string c
   if (!set->tracked_.contains(path)) {
     return refusal(wire::status::not_found, "no such file in the workspace");
   }
-  // Confinement (ADR-0103 section 3): the real path must stay in the worktree, and be a file of the set outside `.git`.
+  // Confinement: the real path must stay in the worktree, and be a file of the set outside `.git`.
   auto       error = std::error_code{};
   auto const real  = fs::canonical(tree.real_ / path, error);
   if (error) {
@@ -437,7 +437,7 @@ auto live_file(workspace_reach const& reach, worktree const& tree, std::string c
 // ---------------------------------------------------------------------------
 // at a spec version
 
-/// A spec version and the snapshot it joins to (ADR-0103 section 4).
+/// A spec version and the snapshot it joins to.
 struct at_version {
   store::stored_spec_version                      version_;
   std::optional<store::stored_workspace_snapshot> snapshot_;
@@ -509,7 +509,7 @@ auto version_tree(workspace_reach const& reach, worktree const& tree, at_version
     auto const& snapshot = joined.snapshot_->content_;
     base                 = "not_recorded";
     if (has_commit(reach, tree, snapshot.base_commit_)) {
-      // `ls-tree` reads the tree as stored; it runs no filter (ADR-0103 section 3).
+      // `ls-tree` reads the tree as stored; it runs no filter.
       if (auto listed = git(reach, tree, {"ls-tree", "-r", "-z", "--long", "--full-tree", snapshot.base_commit_})) {
         base = "git";
         for (auto const& record : fields(listed->out_, listed->cut_)) {
@@ -666,7 +666,7 @@ auto version_answer(at_version const& joined, std::string const& path, std::stri
 
 auto version_file(workspace_reach const& reach, worktree const& tree, at_version const& joined, std::string const& path)
     -> std::expected<std::string, wire::failure> {
-  // The spec file is the text the person read (ADR-0092), exact.
+  // The spec file is the text the person read, exact.
   if (path == joined.version_.content_.path_) {
     auto out = json::writer{};
     out.begin_object();
@@ -681,7 +681,7 @@ auto version_file(workspace_reach const& reach, worktree const& tree, at_version
     return version_answer(joined, path, "no_snapshot");
   }
   auto const& snapshot = joined.snapshot_->content_;
-  // Only a snapshot that is not truncated proves its file list complete (ADR-0103 section 4).
+  // Only a snapshot that is not truncated proves its file list complete.
   if (snapshot.truncated_ || !has_commit(reach, tree, snapshot.base_commit_)) {
     return version_answer(joined, path, "not_recorded");
   }
@@ -741,7 +741,7 @@ auto version_file(workspace_reach const& reach, worktree const& tree, at_version
 }
 
 // ---------------------------------------------------------------------------
-// the watch (ADR-0103 section 5)
+// the watch
 
 /// A file's modification time in nanoseconds, from `lstat`.
 auto mtime_of(struct stat const& status) -> std::int64_t {
@@ -824,7 +824,7 @@ auto write_entry(json::writer& out, std::string_view path, watched_entry const& 
   out.key("size").value(entry.size_).key("kind").value(entry.kind_).key("tracked").value(entry.tracked_);
 }
 
-/// The poller of one watched root, shared by every watch of it (ADR-0103 section 5). It has no thread: a watch's poll lists
+/// The poller of one watched root, shared by every watch of it. It has no thread: a watch's poll lists
 /// the worktree when the last listing is older than the interval. What it keeps is bounded: at most
 /// `workspace_max_entries` entries and `workspace_watch_backlog` change events, each under 2 KiB.
 class root_poller {
@@ -1126,7 +1126,7 @@ auto workspace_operation(workspace_reach const& reach, std::string_view operatio
 
 namespace {
 
-/// The caller's root of a run, through the consumer operation's context (ADR-0103 section 2): the run and its root must both
+/// The caller's root of a run, through the consumer operation's context: the run and its root must both
 /// be the caller's; a child's worktree is its root's, shared by the tree.
 auto context_root_of(engine::transport::operation_context const& context) {
   return [&context](std::string_view run_id) -> std::expected<std::string, wire::failure> {

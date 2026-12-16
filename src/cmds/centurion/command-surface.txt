@@ -1,0 +1,282 @@
+# The command surface of centurion before the move to etcli-cpp: every command path, positional and option name, with the
+# environment variable that fills an option. Taken from origin/main (2319452, the `centurion.engine.cli` application of
+# `make_application`) with a one-off dump of the application's registered commands and global options; the one variable
+# is the database's, from `daemon::global_defaults`. A group such as `gate` is a command word with no handler of its own.
+# centurion.t.cpp builds the same lines from the etcli tree (`tree`) and requires the two to be equal, with two kinds of
+# line tagged:
+#
+#   [session]  a command of the Impulsor session build (CENTURION_IMPULSOR_SESSION): in the tree only when it is on.
+#   [retired]  a name the old parser needed and the tree does not have: `eval --packages` held the packages joined into one
+#              value, and the variadic positional `<package>` of `eval` takes them now. The test requires it to be absent.
+#
+#   command <path words>
+#   positional <path words> <name>
+#   option <path words | (global)> --<name> [env <VARIABLE>]
+command actor
+command actor add
+command actor grant
+command actor list
+command actor revoke
+command annotate
+command annotate add
+command annotate drop
+command annotate history
+command annotate list
+command annotate send
+command annotate show
+command bundle
+command bundle install
+command bundle list
+command bundle publish
+command bundle retire
+command colours
+[session] command colours claude-print
+[session] command colours codex-exec
+[session] command colours codex-interactive
+command colours inspect
+command colours preflight
+[session] command colours run-reviewed
+command db
+command db migrate
+command db status
+command definition
+command definition modules
+command delivery
+command delivery install
+command delivery start
+command eval
+command gate
+command gate approve
+command gate list
+command gate reject
+command interaction
+command interaction answer
+command interaction list
+command plan
+command plan show
+command pr
+command pr show
+command recording
+command recording export
+command request
+command request show
+command review
+command review show
+command run
+command run cancel
+command run effects
+command run export
+command run history
+command run list
+command run metrics
+command run pause
+command run prune-effects
+command run replay
+command run resume
+command run show
+command run signal
+command run start
+command run watch
+command script
+command script check
+command script run
+command serve
+command serve status
+command serve stop
+command spec
+command spec ready
+command steer
+command terminal
+command terminal attach
+command terminal list
+command turn
+command turn progress
+command version
+command workspace
+command workspace history
+option (global) --daemon
+option (global) --daemon-wait
+option (global) --database env CENTURION_DATABASE
+option (global) --json
+option (global) --principal
+option actor add --bundle
+option actor add --for-principal
+option actor add --key
+option actor add --local
+option actor grant --key
+option actor grant --kind
+option actor grant --local
+option actor list --local
+option actor revoke --key
+option actor revoke --kind
+option actor revoke --local
+option annotate add --conductor
+option annotate add --kind
+option annotate add --lines
+option annotate add --requirement
+option annotate add --text
+option annotate add --with
+option annotate send --local
+option annotate show --conductor
+[session] option colours claude-print --live-terminals
+[session] option colours codex-exec --all-tasks
+[session] option colours codex-exec --live-terminals
+[session] option colours codex-interactive --all-tasks
+[session] option colours codex-interactive --live-terminals
+[session] option colours codex-interactive --parallel-count-guest
+[session] option colours codex-interactive --parallel-green-guest
+option colours preflight --profile
+option colours preflight --sha256
+[session] option colours run-reviewed --approved-cost-cents
+[session] option colours run-reviewed --estimated-cost-cents
+[session] option colours run-reviewed --live-terminals
+[session] option colours run-reviewed --parallel-count-guest
+[session] option colours run-reviewed --parallel-green-guest
+[session] option colours run-reviewed --profile
+[session] option colours run-reviewed --sha256
+option definition modules --source
+option delivery install --check
+option delivery install --from
+option delivery install --git
+option delivery install --repository
+option delivery start --effects
+option delivery start --input
+option delivery start --key
+option delivery start --local
+option delivery start --timeout
+option delivery start --wait
+option eval --concurrency
+option eval --live
+option eval --max-usd
+option eval --model
+option eval --out
+[retired] option eval --packages
+option eval --run
+option eval --update
+option gate approve --gate
+option gate approve --key
+option gate approve --local
+option gate approve --note
+option gate list --recorded
+option gate reject --gate
+option gate reject --key
+option gate reject --local
+option gate reject --reason
+option interaction answer --key
+option interaction answer --lineage
+option interaction list --lineage
+option interaction list --status
+option plan show --revision
+option pr show --writer
+option recording export --out
+option request show --writer
+option review show --round
+option review show --writer
+option run cancel --key
+option run cancel --lineage
+option run cancel --reason
+option run effects --activity
+option run list --all
+option run pause --key
+option run pause --lineage
+option run replay --source
+option run resume --key
+option run resume --lineage
+option run signal --key
+option run signal --lineage
+option run signal --payload
+option run start --effects
+option run start --input
+option run start --key
+option run start --local
+option run start --timeout
+option run start --wait
+option script check --engine-version
+option script check --input
+option script check --modules
+option script run --effects
+option script run --engine-version
+option script run --grants
+option script run --input
+option script run --local
+option script run --modules
+option script run --timeout
+option script run --wait
+option serve --idle-exit
+option serve --max-frame-bytes
+option serve --socket
+option serve stop --timeout
+option spec ready --conductor
+option spec ready --key
+option spec ready --local
+option steer --key
+option steer --local
+option workspace history --run
+positional actor add <kind>
+positional actor add <name>
+positional actor grant <actions>
+positional actor grant <name>
+positional actor revoke <actions>
+positional actor revoke <name>
+positional annotate add <run>
+positional annotate drop <id>
+positional annotate drop <run>
+positional annotate history <run>
+positional annotate list <run>
+positional annotate send <run>
+positional annotate show <run>
+positional bundle install <path>
+positional bundle publish <bundle>
+positional bundle retire <bundle>
+[session] positional colours claude-print <evidence>
+[session] positional colours claude-print <guest>
+[session] positional colours claude-print <socket>
+[session] positional colours codex-exec <evidence>
+[session] positional colours codex-exec <guest>
+[session] positional colours codex-exec <socket>
+[session] positional colours codex-interactive <evidence>
+[session] positional colours codex-interactive <guest>
+[session] positional colours codex-interactive <socket>
+positional colours inspect <evidence>
+positional colours preflight <evidence>
+positional colours preflight <submission>
+[session] positional colours run-reviewed <evidence>
+[session] positional colours run-reviewed <guest>
+[session] positional colours run-reviewed <socket>
+[session] positional colours run-reviewed <submission>
+positional definition modules <definition>
+positional delivery start <bundle>
+positional eval <package>
+positional gate approve <target>
+positional gate list <run>
+positional gate reject <target>
+positional interaction answer <answer>
+positional interaction answer <interaction>
+positional plan show <run>
+positional pr show <run>
+positional recording export <run>
+positional request show <run>
+positional review show <run>
+positional run cancel <run>
+positional run effects <run>
+positional run export <run>
+positional run history <run>
+positional run metrics <run>
+positional run pause <run>
+positional run replay <run>
+positional run resume <run>
+positional run show <run>
+positional run signal <name>
+positional run signal <run>
+positional run start <bundle>
+positional run watch <run>
+positional script check <file>
+positional script run <file>
+positional spec ready <run>
+positional steer <note>
+positional steer <run>
+positional terminal attach <session>
+positional terminal attach <target>
+positional terminal list <target>
+positional turn progress <root>
+positional workspace history <root>

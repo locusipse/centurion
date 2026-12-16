@@ -1,4 +1,4 @@
-// `centurion delivery install` (ADR-0115 section 3): the delivery chain's seven stage bundles and `centurion-agent-call@2`,
+// `centurion delivery install`: the delivery chain's seven stage bundles and `centurion-agent-call@2`,
 // installed from a plugin directory with their placeholders filled in, offline and in-process.
 #include <catch2/catch_test_macros.hpp>
 
@@ -8,7 +8,6 @@
 import std;
 import centurion.cmd.centurion.application;
 import centurion.daemon;
-import centurion.engine.cli;
 import centurion.engine.commands;
 
 namespace {
@@ -97,7 +96,7 @@ public:
     }
     auto out  = std::ostringstream{};
     auto err  = std::ostringstream{};
-    auto code = app::run_command_line(*application, pointers, out, err);
+    auto code = application->run(pointers, out, err);
     return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
   }
 

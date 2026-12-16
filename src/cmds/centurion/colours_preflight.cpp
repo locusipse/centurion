@@ -10,7 +10,7 @@ module;
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
+import centurion.engine.commands;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.host.colours_session;
@@ -107,12 +107,12 @@ auto parse(std::string_view source) -> std::expected<submitted_case, std::string
   return result;
 }
 
-auto read_approved(engine::cli::arguments const& args) -> std::expected<submitted_case, std::string> {
-  auto approval = args.value("sha256");
+auto read_approved(std::optional<std::string_view> approval, std::string_view file)
+    -> std::expected<submitted_case, std::string> {
   if (!approval || approval->size() != 64) {
     return std::unexpected("Colours requires --sha256 with the reviewed submission digest");
   }
-  auto submission = read_submission(args.value("submission").value());
+  auto submission = read_submission(file);
   if (!submission) {
     return std::unexpected(submission.error());
   }
@@ -127,22 +127,9 @@ auto read_approved(engine::cli::arguments const& args) -> std::expected<submitte
 }
 
 #ifdef CENTURION_IMPULSOR_SESSION
-auto cents(engine::cli::arguments const& args, std::string_view name) -> std::optional<std::uint64_t> {
-  auto input = args.value(name);
-  if (!input || input->empty()) {
-    return std::nullopt;
-  }
-  auto       amount = std::uint64_t{};
-  auto const parsed = std::from_chars(input->data(), input->data() + input->size(), amount);
-  if (parsed.ec != std::errc{} || parsed.ptr != input->data() + input->size()) {
-    return std::nullopt;
-  }
-  return amount;
-}
 #endif
 
-auto reviewed_profile(engine::cli::arguments const& args) -> std::optional<colours::profile> {
-  auto const name = args.value("profile").value_or("codex-interactive");
+auto reviewed_profile(std::string_view name) -> std::optional<colours::profile> {
   if (name == "codex-interactive") {
     return colours::profile::codex_interactive;
   }
@@ -155,23 +142,23 @@ auto reviewed_profile(engine::cli::arguments const& args) -> std::optional<colou
 } // namespace
 
 /// @cond implementation
-auto colours_preflight(engine::cli::arguments const& args, engine::cli::streams& io) -> int {
-  auto parsed = read_approved(args);
+auto colours_preflight(engine::commands::context& io, colours_preflight_arguments const& args) -> engine::commands::exit_code {
+  using engine::commands::exit_code;
+  auto parsed = read_approved(args.sha256_, args.submission_);
   if (!parsed) {
     io.err_ << parsed.error() << '\n';
-    return 2;
+    return exit_code::usage;
   }
-  auto const profile = reviewed_profile(args);
+  auto const profile = reviewed_profile(args.profile_);
   if (!profile) {
     io.err_ << "Choose codex-interactive or codex-exec for reviewed Colours\n";
-    return 2;
+    return exit_code::usage;
   }
-  auto approval = args.value("sha256").value();
-  auto result   = colours::preflight(args.value("evidence").value(), std::move(parsed->candidate_), parsed->worker_,
-                                     parsed->variant_, *profile);
+  auto approval = *args.sha256_;
+  auto result   = colours::preflight(args.evidence_, std::move(parsed->candidate_), parsed->worker_, parsed->variant_, *profile);
   if (!result) {
     io.err_ << result.error() << '\n';
-    return 1;
+    return exit_code::failure;
   }
   auto report = json::writer{}
                     .begin_object()
@@ -191,37 +178,39 @@ auto colours_preflight(engine::cli::arguments const& args, engine::cli::streams&
                     .finish();
   if (!report) {
     io.err_ << "could not encode the preflight report\n";
-    return 1;
+    return exit_code::failure;
   }
   io.out_ << *report << '\n';
-  return 0;
+  return exit_code::ok;
 }
 #ifdef CENTURION_IMPULSOR_SESSION
-auto colours_run_reviewed(engine::cli::arguments const& args, engine::cli::streams& io) -> int {
-  auto estimate = cents(args, "estimated-cost-cents");
-  auto ceiling  = cents(args, "approved-cost-cents");
+auto colours_run_reviewed(engine::commands::context& io, colours_run_reviewed_arguments const& args)
+    -> engine::commands::exit_code {
+  using engine::commands::exit_code;
+  auto estimate = args.estimated_cents_;
+  auto ceiling  = args.approved_cents_;
   if (!estimate || !ceiling || *estimate > *ceiling) {
     io.err_ << "Supply an approved USD-cent budget that covers the operator's estimate\n";
-    return 2;
+    return exit_code::usage;
   }
-  auto parsed = read_approved(args);
+  auto parsed = read_approved(args.sha256_, args.submission_);
   if (!parsed) {
     io.err_ << parsed.error() << '\n';
-    return 2;
+    return exit_code::usage;
   }
-  auto const profile = reviewed_profile(args);
+  auto const profile = reviewed_profile(args.profile_);
   if (!profile) {
     io.err_ << "Choose codex-interactive or codex-exec for reviewed Colours\n";
-    return 2;
+    return exit_code::usage;
   }
   using client        = host::colours_live::client;
   auto const selected = *profile == colours::profile::codex_exec ? client::codex_exec : client::codex_interactive;
   auto const parallel = parsed->variant_ == colours::scenario::parallel;
-  auto       count    = args.value("parallel-count-guest");
-  auto       green    = args.value("parallel-green-guest");
+  auto       count    = args.count_guest_;
+  auto       green    = args.green_guest_;
   if (count.has_value() != parallel || green.has_value() != parallel) {
     io.err_ << "Parallel Colours requires both the count and green guest IDs; ordered Colours takes one guest\n";
-    return 2;
+    return exit_code::usage;
   }
   auto guest_ids = std::optional<std::array<std::string, 2>>{};
   if (parallel) {
@@ -233,28 +222,28 @@ auto colours_run_reviewed(engine::cli::arguments const& args, engine::cli::strea
                  parallel ? 3 : 2, *estimate, *ceiling)
           << std::flush;
   auto terminals = std::shared_ptr<host::live_terminal::registry>{};
-  if (args.flag("live-terminals")) {
+  if (args.live_terminals_) {
     terminals = std::make_shared<host::live_terminal::registry>([](std::string_view principal, std::string_view) {
       return principal == host::session_run::principal_name ? host::live_terminal::access::screen
                                                             : host::live_terminal::access::denied;
     });
   }
-  auto result = host::colours_live::run_reviewed({.socket_          = args.value("socket").value(),
-                                                  .guest_           = args.value("guest").value(),
-                                                  .directory_       = args.value("evidence").value(),
+  auto result = host::colours_live::run_reviewed({.socket_          = std::string{args.socket_},
+                                                  .guest_           = std::string{args.guest_},
+                                                  .directory_       = std::string{args.evidence_},
                                                   .terminals_       = std::move(terminals),
                                                   .client_          = selected,
                                                   .parallel_guests_ = std::move(guest_ids)},
                                                  {.candidate_            = std::move(parsed->candidate_),
                                                   .worker_               = std::move(parsed->worker_),
                                                   .variant_              = parsed->variant_,
-                                                  .submission_sha256_    = std::string{args.value("sha256").value()},
+                                                  .submission_sha256_    = std::string{*args.sha256_},
                                                   .submission_json_      = std::move(parsed->reviewed_bytes_),
                                                   .estimated_cost_cents_ = *estimate,
                                                   .approved_cost_cents_  = *ceiling});
   if (!result) {
     io.err_ << result.error() << '\n';
-    return 1;
+    return exit_code::failure;
   }
   auto const completed = result->status_ == engine::store::run_status::completed;
   auto       report    = json::writer{}
@@ -269,10 +258,10 @@ auto colours_run_reviewed(engine::cli::arguments const& args, engine::cli::strea
                              .finish();
   if (!report) {
     io.err_ << "could not encode the live result\n";
-    return 1;
+    return exit_code::failure;
   }
   io.out_ << *report << '\n';
-  return completed ? 0 : 1;
+  return completed ? exit_code::ok : exit_code::failure;
 }
 #endif
 /// @endcond

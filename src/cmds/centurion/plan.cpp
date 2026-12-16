@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion plan show` (ADR-0093 section 7): reads a recorded plan revision from Centurion's store.
+/// @brief `centurion plan show`: reads a recorded plan revision from Centurion's store.
 ///
 /// The command reads the store alone. It does not open the engine's database, contact a daemon or read a run's history,
 /// so it behaves the same whether `centurion serve` runs or not. The store's file is `store::location` of the engine
@@ -7,7 +7,6 @@
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.store;
@@ -17,14 +16,12 @@ namespace {
 
 using engine::commands::exit_code;
 
-// The revision `--revision` names: digits only, from 1, as a plan's key is written.
-auto parse_revision(std::string_view text) -> std::optional<std::int64_t> {
-  auto number             = std::int64_t{};
-  auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
-  if (text.empty() || error != std::errc{} || end != text.data() + text.size() || number < 1 || text.front() == '0') {
+// The revision `--revision` names: a whole number from 1, as a plan's key is written.
+auto parse_revision(std::uint64_t number) -> std::optional<std::int64_t> {
+  if (number < 1 || number > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
     return std::nullopt;
   }
-  return number;
+  return static_cast<std::int64_t>(number);
 }
 
 auto stamp(std::int64_t milliseconds) -> std::string {
@@ -130,11 +127,11 @@ auto missing(engine::commands::context& invocation, std::string_view run, std::o
 
 } // namespace
 
-auto plan_show(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const run      = *args.value("run");
+auto plan_show(engine::commands::context& invocation, plan_show_arguments const& args) -> engine::commands::exit_code {
+  auto const run      = args.run_;
   auto       revision = std::optional<std::int64_t>{};
-  if (auto const text = args.value("revision")) {
-    revision = parse_revision(*text);
+  if (args.revision_) {
+    revision = parse_revision(*args.revision_);
     if (!revision) {
       invocation.err_ << "error: --revision is a whole number from 1\n";
       return exit_code::usage;

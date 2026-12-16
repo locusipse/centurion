@@ -1,4 +1,4 @@
-// The `store.document` capability and `centurion.store-document@1` (ADR-0092 section 4): a version is read from a run's worktree
+// The `store.document` capability and `centurion.store-document@1`: a version is read from a run's worktree
 // and written to Centurion's own store, under the root run and the calling run, before the call completes; a stored comment batch
 // is read back for the caller's own root and conductor. A retry after the commit is a no-op, a changed file under the same
 // revision is a conflict, and the engine keeps no more than the result of a call. No model is called.
@@ -104,7 +104,7 @@ public:
     return _root;
   }
 
-  /// The engine database the store belongs to, beside it (ADR-0094 section 0).
+  /// The engine database the store belongs to, beside it.
   [[nodiscard]] auto identity() const -> std::string {
     return store::identity_of(_root / "centurion.db");
   }
@@ -488,8 +488,7 @@ TEST_CASE("a call is refused for its origin, its grant and its input", "[host][s
   CHECK_FALSE(fs::exists(tree.store_file_));
 }
 
-TEST_CASE("the conductor's versions and the answers they give name the conductor's workflow actor (ADR-0102 section 5)",
-          "[host][spec][store]") {
+TEST_CASE("the conductor's versions and the answers they give name the conductor's workflow actor", "[host][spec][store]") {
   auto const tree             = bench{};
   auto const spec             = tree.make();
   auto const conductor_bundle = std::string_view{"centurion-delivery-conductor"};

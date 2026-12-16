@@ -1,4 +1,4 @@
--- centurion-delivery-decide@1 (ADR-0091 section 5): what the chain does next, as a pure function of what the round produced.
+-- centurion-delivery-decide@1: what the chain does next, as a pure function of what the round produced.
 -- It holds no capability and calls no activity: it reads its input, runs delivery.decide and completes with the decision.
 --
 -- Input: {acceptance = [{name, passed}], steps = [{id, passed}], verdict?, incomplete?, round, max_rounds, block_on_major?}.

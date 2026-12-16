@@ -168,13 +168,13 @@ TEST_CASE("the installed policy admits the root-run worktree form without a stat
 }
 
 TEST_CASE("the schemas of centurion.check@1 are pinned", "[process][install]") {
-  // A change to either digest is a new activity version (ADR-0087 section 1).
+  // A change to either digest is a new activity version.
   CHECK(centurion::process::check_input_schema_digest() == "3188da7f182a280b29bbd3768566c6aaa573367d93551086810db8b12c6c5c4d");
   CHECK(centurion::process::check_result_schema_digest() == "8f85bab3bc77b15a353081caee0acafe0540a7c8bb16232ccaf187bb4834c171");
 }
 
 TEST_CASE("the schemas of centurion.commit@1 are pinned", "[process][install]") {
-  // A change to either digest is a new activity version (ADR-0091 section 3).
+  // A change to either digest is a new activity version.
   CHECK(centurion::process::commit_input_schema_digest() == "05cc9f7798961c54b2aeea3e0ed407ecbe863188c6a620844b8a86e263f0f089");
   CHECK(centurion::process::commit_result_schema_digest() == "4843d5a7da720bc5882c13554d0938c5fcb72630b33ea8d6740b7653c319913e");
 }

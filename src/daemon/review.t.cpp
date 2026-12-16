@@ -1,4 +1,4 @@
-// The capability `spec.review` and the activity `centurion.review@1` (ADR-0102 section 4): a reviewer workflow, installed
+// The capability `spec.review` and the activity `centurion.review@1`: a reviewer workflow, installed
 // from a file, sends a batch, marks a version ready and answers a gate on a run its root's principal owns, through the same
 // handlers as `centuriond`'s write operations, as the workflow actor its bundle maps to, under the action grants a person
 // gave that actor. The runtime is the one `compose` builds, bound with `bind_review`, in this process; no model is called.
@@ -319,7 +319,7 @@ TEST_CASE("a reviewer workflow marks ready and is refused begin until a person g
     CHECK(answers->empty());
   }
 
-  // The configuration change R75 names: a person grants the bundle begin, and the workflow's answer goes through.
+  // The configuration change: a person grants the bundle begin, and the workflow's answer goes through.
   here.grant(actor_id, {"begin"});
   auto const second = here.review({answer_call(target, "approve")});
   CHECK(text_at(second, "/replies/0/outcome") == "answered");

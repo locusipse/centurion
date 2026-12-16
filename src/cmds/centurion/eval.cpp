@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion eval` (ADR-0125 section 4): runs the evals beside the code against recorded model replies, or live.
+/// @brief `centurion eval`: runs the evals beside the code against recorded model replies, or live.
 ///
 /// An eval is a file `<stem>_eval.lua` that returns a table (`target`, `cases` or `cases_from`, `scorers`, and optionally
 /// `thresholds`, `grants` and `concurrency`). For each file the command opens a runtime, a database and a store of their own in
@@ -7,13 +7,12 @@
 /// `recordings.jsonl`; with `--live`, the real one does. It loads the file once to read what it declares, installs the eval
 /// workflow (`lua/eval.lua`) as a bundle generated from that file, starts one root run, waits, and reads the verdicts back from
 /// the rows the workflow wrote to the eval's store. A model call, a case's input and a scorer's note are content: the report,
-/// which is for the person who ran the eval, carries them, and telemetry never does (ADR-0105 section 4).
+/// which is for the person who ran the eval, carries them, and telemetry never does.
 module centurion.cmd.centurion.application;
 
 import std;
 import centurion.config;
 import centurion.daemon;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.crypto;
 import centurion.engine.json;
@@ -41,9 +40,7 @@ constexpr auto surface = std::string_view{"lua-5.5-v11"};
 constexpr auto eval_bundle     = std::string_view{"centurion-eval"};
 constexpr auto activity_bundle = std::string_view{"centurion-eval-activity"};
 /// The longest an eval file's run may take.
-constexpr auto run_timeout = std::chrono::hours{12};
-/// The separator `run_command_line` puts between packages: a character no path holds.
-constexpr auto package_separator   = '\x1f';
+constexpr auto run_timeout         = std::chrono::hours{12};
 constexpr auto max_case_file_bytes = std::uintmax_t{1} << 20;
 
 // ---------------------------------------------------------------------------
@@ -132,12 +129,14 @@ auto utc_stamp() -> std::string {
   return std::format("{:%Y%m%dT%H%M%SZ}", now);
 }
 
-auto parse_options(engine::cli::arguments const& args) -> std::expected<options, std::string> {
+auto parse_options(eval_arguments const& args) -> std::expected<options, std::string> {
   auto out    = options{};
-  out.live_   = args.flag("live");
-  out.update_ = args.flag("update");
-  if (auto const models = args.value("model")) {
-    for (auto const& each : split(*models, ',')) {
+  out.live_   = args.live_;
+  out.update_ = args.update_;
+  // Each `--model` may still name several VENDOR=MODEL pairs, comma-separated, as it did when the command line joined the
+  // repeated option with commas.
+  for (auto const models : args.models_) {
+    for (auto const& each : split(models, ',')) {
       auto const equals = each.find('=');
       if (equals == std::string::npos) {
         return std::unexpected(std::format("--model takes VENDOR=MODEL, not '{}'", display(each)));
@@ -162,35 +161,31 @@ auto parse_options(engine::cli::arguments const& args) -> std::expected<options,
   if (out.update_ && !out.live_) {
     return std::unexpected("--update rewrites recordings from a live run: it needs --live");
   }
-  if (auto const usd = args.value("max-usd")) {
-    auto number              = 0.0;
-    auto const [end, status] = std::from_chars(usd->data(), usd->data() + usd->size(), number);
-    if (status != std::errc{} || end != usd->data() + usd->size() || !std::isfinite(number) || number < 0) {
-      return std::unexpected(std::format("--max-usd takes a number of dollars, not '{}'", display(*usd)));
+  if (args.max_usd_) {
+    if (!std::isfinite(*args.max_usd_) || *args.max_usd_ < 0) {
+      return std::unexpected(std::format("--max-usd takes a number of dollars, not '{}'", *args.max_usd_));
     }
-    out.max_usd_ = number;
+    out.max_usd_ = *args.max_usd_;
   }
-  if (auto const concurrency = args.value("concurrency")) {
-    auto number              = std::uint32_t{};
-    auto const [end, status] = std::from_chars(concurrency->data(), concurrency->data() + concurrency->size(), number);
-    if (status != std::errc{} || end != concurrency->data() + concurrency->size() || number < 1 || number > 64) {
-      return std::unexpected(std::format("--concurrency takes a whole number from 1 to 64, not '{}'", display(*concurrency)));
+  if (args.concurrency_) {
+    if (*args.concurrency_ < 1 || *args.concurrency_ > 64) {
+      return std::unexpected(std::format("--concurrency takes a whole number from 1 to 64, not '{}'", *args.concurrency_));
     }
-    out.concurrency_ = number;
+    out.concurrency_ = static_cast<std::uint32_t>(*args.concurrency_);
   }
-  if (auto const pattern = args.value("run")) {
+  if (auto const pattern = args.run_) {
     try {
-      out.run_ = std::regex{*pattern};
+      out.run_ = std::regex{std::string{*pattern}};
     } catch (std::regex_error const&) {
       return std::unexpected(std::format("--run takes a regular expression, not '{}'", display(*pattern)));
     }
-    out.run_text_ = *pattern;
+    out.run_text_ = std::string{*pattern};
     if (out.update_) {
       return std::unexpected("--update rewrites a whole recordings file: it cannot be combined with --run");
     }
   }
-  if (auto const where = args.value("out")) {
-    out.out_   = fs::absolute(*where);
+  if (auto const where = args.out_) {
+    out.out_   = fs::absolute(fs::path{*where});
     auto error = std::error_code{};
     if (fs::exists(out.out_, error) && !fs::is_directory(out.out_, error)) {
       return std::unexpected(std::format("--out {} is not a directory", display(out.out_.string())));
@@ -205,10 +200,8 @@ auto parse_options(engine::cli::arguments const& args) -> std::expected<options,
       return std::unexpected(std::format("{} exists already: wait a second or name --out", display(out.out_.string())));
     }
   }
-  if (auto const packages = args.value("packages")) {
-    out.packages_ = split(*packages, package_separator);
-  } else if (auto const package = args.value("package")) {
-    out.packages_.push_back(*package);
+  for (auto const package : args.packages_) {
+    out.packages_.emplace_back(package);
   }
   if (out.packages_.empty()) {
     out.packages_.emplace_back("./...");
@@ -1137,7 +1130,7 @@ void write_text(engine::commands::context& invocation, report const& all, int co
 }
 
 // ---------------------------------------------------------------------------
-// telemetry: ids and counts, never a name, input, output or note (ADR-0105 section 4)
+// telemetry: ids and counts, never a name, input, output or note
 
 void emit_telemetry(file_result const& file, bool live, std::chrono::system_clock::time_point started) {
   if (!otel::installed() || file.root_run_id_.empty()) {
@@ -1178,7 +1171,7 @@ void emit_telemetry(file_result const& file, bool live, std::chrono::system_cloc
 
 } // namespace
 
-auto eval(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
+auto eval(engine::commands::context& invocation, eval_arguments const& args) -> engine::commands::exit_code {
   auto const usage = [&](std::string_view message) {
     invocation.err_ << "error: " << message << '\n';
     return exit_code::usage;
@@ -1236,7 +1229,7 @@ auto eval(engine::cli::arguments const& args, engine::commands::context& invocat
     return usage(std::format("--run {} selects no eval or case", display(chosen.run_text_.value_or(""))));
   }
 
-  // The cost bounds (ADR-0125 section 5), before any run starts.
+  // The cost bounds, before any run starts.
   auto estimate = std::optional<double>{};
   if (chosen.live_) {
     for (auto const& each : evals) {

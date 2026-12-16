@@ -29,32 +29,32 @@ namespace centurion::host {
 
 namespace {
 
-// The name the workflow library is required by (ADR-0088).
+// The name the workflow library is required by.
 constexpr auto workflow_module = std::string_view{"centurion.workflow"};
 
-// The name the delivery chain's module is required by (ADR-0091 section 4).
+// The name the delivery chain's module is required by.
 constexpr auto delivery_module = std::string_view{"centurion.delivery"};
 
-// The name the eval workflow is required by (ADR-0125 section 3).
+// The name the eval workflow is required by.
 constexpr auto eval_module = std::string_view{"centurion.eval"};
 
-// The eval workflow's source, generated from lua/eval.lua (ADR-0125).
+// The eval workflow's source, generated from lua/eval.lua.
 extern "C" char const          centurion_host_eval_lua[];
 extern "C" unsigned long const centurion_host_eval_lua_size;
 
-// The delivery module's source, generated from lua/delivery.lua (ADR-0091 section 4).
+// The delivery module's source, generated from lua/delivery.lua.
 extern "C" char const          centurion_host_delivery_lua[];
 extern "C" unsigned long const centurion_host_delivery_lua_size;
 
-// The workflow library's source, generated from lua/workflow.lua (ADR-0088).
+// The workflow library's source, generated from lua/workflow.lua.
 extern "C" char const          centurion_host_workflow_lua[];
 extern "C" unsigned long const centurion_host_workflow_lua_size;
 
 // The agent activity's code: one once call of the capability that fails, rather than parks, when its outcome is unclear.
 constexpr auto agent_source = std::string_view{R"lua(return capability.call("agent.run", input, { unclear = "fail" }))lua"};
 
-// Version 2's code: the same call, with `contract = 2` added, which tells the capability to apply version 2's rules
-// (ADR-0106 section 1). Version 1's closed input never carries the key.
+// Version 2's code: the same call, with `contract = 2` added, which tells the capability to apply version 2's rules.
+// Version 1's closed input never carries the key.
 constexpr auto agent_v2_source = std::string_view{R"lua(local call = {}
 for key, value in pairs(input) do
   call[key] = value
@@ -75,8 +75,8 @@ constexpr auto store_document_source = std::string_view{R"lua(return capability.
 // The store-read activity's code: one call of the read-only capability. A read repeats safely, so it keeps the default.
 constexpr auto store_read_source = std::string_view{R"lua(return capability.call("store.read", input))lua"};
 
-// `centurion.read_file@1` (ADR-0111 section 2): the read is safe to repeat, so the capability's default rule stands.
-// `centurion.turn@1` (ADR-0110 section 1): at most once, like the agent activity: a turn whose outcome is unclear fails and
+// `centurion.read_file@1`: the read is safe to repeat, so the capability's default rule stands.
+// `centurion.turn@1`: at most once, like the agent activity: a turn whose outcome is unclear fails and
 // is never launched again.
 constexpr auto turn_source = std::string_view{R"lua(return capability.call("turn.call", input, { unclear = "fail" }))lua"};
 
@@ -86,13 +86,12 @@ constexpr auto read_file_source = std::string_view{R"lua(return capability.call(
 
 auto make_extensions(engine::async::executor& /*on*/)
     -> std::expected<std::shared_ptr<engine::extension::registry>, engine::extension::error> {
-  // The registry starts empty. `add_agent_activity` adds the agent activity; the model-call activity is substrate
-  // roadmap step 2 and the tool-call activity step 3.
+  // The registry starts empty; the `add_*_activity` functions add each activity to it.
   return std::make_shared<engine::extension::registry>();
 }
 
 auto add_agent_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
-  // Both versions over the one capability (ADR-0106 section 1). Version 1's descriptor and code are unchanged.
+  // Both versions over the one capability. Version 1's descriptor and code are unchanged.
   struct version {
     std::uint32_t    contract_;
     std::string      input_digest_;
@@ -268,7 +267,7 @@ auto migrate_store(std::filesystem::path const& database, store_capability::opti
 
 namespace {
 
-// The store sits beside the engine's database unless a file is given (ADR-0093 section 3). The capability is built from
+// The store sits beside the engine's database unless a file is given. The capability is built from
 // the path the caller passes, so a fixture and the binary, which pre-resolves `--database`, name the same file.
 auto resolved_store(std::filesystem::path const& database, store_capability::options store) -> store_capability::options {
   if (!store.file_) {

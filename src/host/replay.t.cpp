@@ -1,4 +1,4 @@
-// The replay backend (ADR-0124): the substitute `turn.call` answers from recordings, a miss fails `not_recorded`, and the
+// The replay backend: the substitute `turn.call` answers from recordings, a miss fails `not_recorded`, and the
 // substitutes for `agent.run` and `session.run` fail `not_replayable`. No model is called and no process is started: the
 // recordings are in memory, and the capability holds no settings for a CLI.
 #include <catch2/catch_test_macros.hpp>

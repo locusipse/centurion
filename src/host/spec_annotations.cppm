@@ -1,12 +1,12 @@
 /// @file
-/// @brief The contract of `centurion.store-document@1` (ADR-0092 sections 3 and 4): the read of one spec file in a run's worktree as a
+/// @brief The contract of `centurion.store-document@1`: the read of one spec file in a run's worktree as a
 /// version named by its git blob id, and the read of one stored comment batch.
 ///
 /// A version call reads one relative path of the root run's worktree without following a link, accepts UTF-8 only, and
 /// returns the text, its line count and the blob id the repository would give those bytes, all within 64 KiB. It writes
 /// nothing in the worktree, its index or the repository; the capability (`centurion.host.spec_capability`) writes the version
 /// and its answers to Centurion's store. A batch call returns a comment batch the store holds. This module holds the
-/// contract and the file read; the store is Centurion's (ADR-0084), and the effect log keeps the results only as a
+/// contract and the file read; the store is Centurion's, and the effect log keeps the results only as a
 /// by-product.
 module;
 

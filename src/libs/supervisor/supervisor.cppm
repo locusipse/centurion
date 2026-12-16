@@ -1,5 +1,5 @@
 /// @file
-/// @brief Runs one external command in its own process group, under a deadline (ADR-0087 section 5).
+/// @brief Runs one external command in its own process group, under a deadline.
 ///
 /// The call blocks the thread that makes it, so a caller runs it on a thread of its own. It has no shell: the
 /// executable is an absolute path and `argv` is a vector. It has no environment but the one it is given, no
@@ -61,7 +61,7 @@ export struct request {
   std::vector<secret> secrets_;
   /// Called on the supervisor's thread each round while stdout is open, at least every 10 ms, with the stdout read since
   /// the last call (possibly none), scrubbed of `secrets_` and not yet encoded, in order; together the pieces are the raw
-  /// form of `outcome::stdout_` (ADR-0123 section 1). It must not throw. Empty, stdout is only collected.
+  /// form of `outcome::stdout_`. It must not throw. Empty, stdout is only collected.
   std::function<void(std::string_view)> on_stdout_{};
 };
 

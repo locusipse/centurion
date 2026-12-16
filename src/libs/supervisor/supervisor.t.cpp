@@ -311,7 +311,7 @@ TEST_CASE("a secret is scrubbed from both streams across reads and at the ceilin
   CHECK(cut.truncated_);
 }
 
-TEST_CASE("stdout reaches the callback as it is read, scrubbed, and the pieces are the whole of it (ADR-0123)", "[supervisor]") {
+TEST_CASE("stdout reaches the callback as it is read, scrubbed, and the pieces are the whole of it", "[supervisor]") {
   const auto where  = scratch{};
   auto       call   = fixture_call(where, {"--out", "first s3cr3t-", "--sleep", "300", "--out", "value then", "--out", " last"});
   auto       pieces = std::vector<std::string>{};

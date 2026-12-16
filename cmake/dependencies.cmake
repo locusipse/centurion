@@ -1,6 +1,6 @@
-# Third-party packages (ADR-0058). Centurion uses one dependency set: the
+# Third-party packages. Centurion uses one dependency set: the
 # engine's. Every package the engine vendors (sqlite, lua, botan, uuidv7,
-# abseil, re2, CLI11, glaze, quill, Catch2) comes from the engine's committed
+# abseil, re2, etcli-cpp, glaze, quill, Catch2) comes from the engine's committed
 # trees under extern/centurion-engine/vendor/, at the engine's pins, so this
 # repository vendors nothing of its own yet.
 #

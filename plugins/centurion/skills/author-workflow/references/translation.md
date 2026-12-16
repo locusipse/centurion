@@ -2,8 +2,8 @@
 
 A Claude Code dynamic workflow script (JavaScript: `export const meta`, `agent()`, `parallel()`, `phase()`,
 `log()`, `args`) becomes a Centurion bundle with
-[`translate/js2lua.py`](../translate/js2lua.py) ([ADR-0090](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0090-the-workflow-translator.md)).
-The bundle uses the [workflow library](lua.md#the-workflow-library) (ADR-0088), so it keeps every rule of the
+[`translate/js2lua.py`](../translate/js2lua.py).
+The bundle uses the [workflow library](lua.md#the-workflow-library), so it keeps every rule of the
 [validation reference](validation.md#check-a-bundle-that-uses-the-workflow-library).
 
 ## Run the translator
@@ -85,8 +85,7 @@ with Codex calls the fake `codex` too (`CENTURION_CODEX` set to `src/host/testda
 | `typeof x`, `Array.isArray(x)` | `js_typeof`, `type(x) == "table"` |
 | `.length`, `.map`, `.filter` (also `.filter(Boolean)`), `.find`, `.some`, `.every`, `.forEach`, `.join`, `.concat`, `.includes`, `.push`, `.slice`, `.trim`, `.split`, `.startsWith`, `.endsWith`, `.toLowerCase`, `.toUpperCase` | prelude helpers, emitted only when used |
 
-Literal options set the grant, which is `agent.run`'s version 2 limits
-([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md) section 4):
+Literal options set the grant, which is `agent.run`'s version 2 limits:
 `vendors` lists each vendor the calls use; `models` and `efforts` are keyed by vendor and hold each call's
 `model` and `effort` under its vendor; `max_budget_usd` is the largest budget of a Claude call (the library
 default for one that names none) and is left out when no call runs on Claude; `max_deadline_ms` is the largest
@@ -109,7 +108,7 @@ needs it (see [Commands](#commands)):
 
 ### JSON text, sets and sorting
 
-`JSON.stringify` and the helpers behind it write what the engine's encoder writes ([ADR-0007](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-engine-0007-lua-v5-standard-library-and-json.md)),
+`JSON.stringify` and the helpers behind it write what the engine's encoder writes,
 so every use is the meaning change `json_format`: object keys are sorted by their bytes and not in insertion order,
 a number is written in the encoder's form (`1.5`, `3`), and text outside ASCII is written as it is. An empty array and
 an empty object stay different (`[]` and `{}`), including the empty result of `filter`, `map`, a spread or `flatMap`.
@@ -157,7 +156,7 @@ becomes `note = wf.agent(prompt, opts)` and `if note == nil then note = "none" e
 assignment of one already declared name to the call in the `try`, and in the `catch` one assignment of the same name to
 an expression that does not read the caught error and does not call `agent` or `parallel`. The translation is the
 meaning change `try_fallback`: the `catch` of Claude Code also takes a refused input and an unknown outcome, which end
-the run here ([ADR-0088](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0088-the-workflow-library.md)).
+the run here.
 Every other `try`, such as one with a `finally`, a second statement, a `catch` that reads the error or assigns
 another name, or a `const` inside the `try`, is `try_catch`.
 
@@ -175,8 +174,7 @@ The operator's defaults apply to a call of either vendor: with `--default-vendor
 
 ### Vendor
 
-Claude Code workflow scripts have no vendor option. The translator accepts one as a Centurion extension
-([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md) section 8): a literal `vendor: "codex"` or `vendor: "claude"` in a call's
+Claude Code workflow scripts have no vendor option. The translator accepts one as a Centurion extension: a literal `vendor: "codex"` or `vendor: "claude"` in a call's
 options is carried into the bundle. A vendor that is not a literal is `dynamic_option:vendor`, and any other
 literal is `invalid_option_value:vendor`. A call that names none runs on the vendor `--default-vendor` gives,
 written into the call, or on Claude without it.
@@ -185,8 +183,7 @@ Every call that runs on Codex is the meaning change `vendor:codex`: the script w
 and the original cannot be run with that option on Claude Code to compare. Codex has no budget, so a Codex call that
 names `max_budget_usd` is `invalid_option_value:max_budget_usd`, and the grant's budget counts Claude's calls only.
 A Codex call that can `Edit` or `Write` runs in Codex's `workspace-write` sandbox, so the grant gets
-`commands.codex` (`{"any_in_sandbox": true}`): in that sandbox Codex can run any command that writes in the worktree
-([ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md) section 3).
+`commands.codex` (`{"any_in_sandbox": true}`): in that sandbox Codex can run any command that writes in the worktree.
 
 ### Tools
 
@@ -196,8 +193,7 @@ refuse the grant. A call with no `tools` gets the read-only set and is the meani
 
 ### Commands
 
-`Bash` is not a tool the host grants. With `--command-prefix` it becomes commands under the grant
-([ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)): the call loses `Bash` from its `tools`, gains `commands = true`, and is the
+`Bash` is not a tool the host grants. With `--command-prefix` it becomes commands under the grant: the call loses `Bash` from its `tools`, gains `commands = true`, and is the
 meaning change `commands_prefixes`. A call whose only tool was `Bash` gets the read-only set.
 
 - A Claude call runs the granted prefixes and the read-only commands Claude Code allows by itself; the grant gets
@@ -252,8 +248,8 @@ to write the same thing:
 
 | Construct | Why it is reported | Write instead |
 |---|---|---|
-| `try_catch` | A failed call ends the run (ADR-0088); it does not throw into the script, so only the [try fallback](#the-try-fallback) translates | check the value: `agent` returns `nil` when the outcome is not `completed` |
-| `pipeline` | No counterpart yet (ADR-0088 section 5) | chain `parallel` calls |
+| `try_catch` | A failed call ends the run; it does not throw into the script, so only the [try fallback](#the-try-fallback) translates | check the value: `agent` returns `nil` when the outcome is not `completed` |
+| `pipeline` | No counterpart yet | chain `parallel` calls |
 | `global_call:Promise.all`, `global_call:Promise.resolve` | Concurrency comes only from `parallel` | `parallel(thunks)` |
 | `parallel_item_not_thunk`, `parallel_item_not_agent_call` | A thunk must return its call, and a user function that calls `agent()` cannot run inside one | write the call inline in the arrow |
 | `unsupported_option:agentType`, `unsupported_option:isolation` | The library cannot honour them | remove the option; the call runs the default agent |
@@ -282,7 +278,7 @@ A script with any of these produces no bundle. Fix the script (or port the const
 - `parallel` items share the root run's worktree, so a translated `parallel` must use read-only tools and no
   commands (`parallel_write` says when it does not).
 - A bundle with Codex calls: whether to add `max_run_tokens` (`{"codex": N}`) to the grant by hand, since the
-  translator writes none ([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md) section 6).
+  translator writes none.
 - A `js_map`, `filter`, or other helper over a `null` element follows the library's nil slots: check each one.
 - Identifiers that are Lua keywords or collide with the bundle (`end`, `wf`, `args`) are renamed with a `u_`
   prefix; the report does not mention it.

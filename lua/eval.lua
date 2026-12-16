@@ -1,4 +1,4 @@
--- centurion.eval (ADR-0125): the eval workflow `centurion eval` installs for each eval file, and the loader it runs first.
+-- centurion.eval: the eval workflow `centurion eval` installs for each eval file, and the loader it runs first.
 --
 --   local eval = require("centurion.eval")
 --   eval.describe()   -- the loader: reads the eval file (the module `eval_file`) and completes with what it declares
@@ -6,7 +6,7 @@
 --
 -- `centurion eval` writes a bundle for each eval file whose entry is one of those two lines and whose module `eval_file` is
 -- the eval file itself, so the engine freezes the file with the run. The bundle's grants are the eval's: the target's, or the
--- ones the eval file names, and `store.put` and `store.read` for the records below (ADR-0125 sections 1, 3 and 6).
+-- ones the eval file names, and `store.put` and `store.read` for the records below.
 --
 -- An eval file returns a table with `target`, `cases` or `cases_from`, `scorers`, and optionally `thresholds`, `grants` and
 -- `concurrency`. A scorer is a function of the case and the target's output; it returns a boolean (a pass) or a number from
@@ -270,7 +270,7 @@ local function put(key, record, record_key, value)
   return store_call(eval.STORE_ACTIVITY, key, { record = record, key = record_key, value = value })
 end
 
--- What the root's real model calls have cost so far, in dollars, from the store's `model_calls` rows (ADR-0126).
+-- What the root's real model calls have cost so far, in dollars, from the store's `model_calls` rows.
 local function spent(key)
   local result = store_call(eval.STORE_READ_ACTIVITY, key, { record = "model_calls", keys = json.array({ "total" }) })
   local item = type(result) == "table" and type(result.items) == "table" and result.items[1] or nil

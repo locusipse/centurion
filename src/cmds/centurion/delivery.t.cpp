@@ -1,4 +1,4 @@
-// The delivery chain end to end (ADR-0091 section 5), offline: the conductor bundle and the five stage bundles from
+// The delivery chain end to end, offline: the conductor bundle and the five stage bundles from
 // plugins/centurion/delivery, installed with their placeholders filled in, started through `centurion delivery start` against
 // the fake claude, with the gates answered through `centurion gate` and the run continued in-process after each, as a person and
 // `centurion serve` would. The conductor's pure helpers in `centurion.delivery` run through a table-of-cases bundle.
@@ -255,7 +255,7 @@ public:
     REQUIRE(plan.has_value());
     return std::move(*plan);
   }
-  /// The pull requests, reviews and decisions Centurion's store holds under @p run (ADR-0096); empty lists when there is no
+  /// The pull requests, reviews and decisions Centurion's store holds under @p run; empty lists when there is no
   /// store.
   [[nodiscard]] auto stored_requests(std::string const& run) const -> std::vector<centurion::store::stored_delivery_request> {
     auto reader = centurion::store::open_reader(store_file(), centurion::store::identity_of(_root / "centurion.db"));
@@ -703,7 +703,7 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
   auto const run = string_at(started, "/id");
 
   // The first thing the run did was to record what it was asked to do, with its limits; `centurion request show` reads it from
-  // the store alone (ADR-0096 section 4).
+  // the store alone.
   auto const asked = space.stored_requests(run);
   REQUIRE(asked.size() == 1);
   CHECK(asked[0].writer_run_id_ == run);
@@ -766,7 +766,7 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
   CHECK(pr_gate.summary_.contains("Verdict: done"));
   CHECK(pr_gate.summary_.contains("Branch feat/chain"));
   CHECK(pr_gate.summary_.contains("files-exist: passed"));
-  // The pull request text is recorded in the store before the gate, which names the command that reads it (ADR-0096).
+  // The pull request text is recorded in the store before the gate, which names the command that reads it.
   CHECK(pr_gate.summary_.contains(std::format("Recorded as the pull request of run {}: centurion pr show {}", run, run)));
   auto const requests = space.stored_pull_requests(run);
   REQUIRE(requests.size() == 1);
@@ -843,8 +843,8 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
 }
 
 // The store is the record of a gate and of the plan: when it cannot be written the run ends by name before anything is spent
-// (ADR-0096 section 4: the request is the first record). Nothing is committed or built.
-// What a check writes stays out of the step's commit, the gates and the pull request text (ADR-0117): each check removes the
+// (the request is the first record). Nothing is committed or built.
+// What a check writes stays out of the step's commit, the gates and the pull request text: each check removes the
 // untracked paths that appeared while it ran. The agent's own file is committed, and a file the repository ignores is left
 // alone.
 TEST_CASE("files a check writes are removed before the commit, and no gate or pull request text names them",
@@ -1095,8 +1095,7 @@ TEST_CASE("the keys and group names the engine stores for the chain hold no boun
 TEST_CASE("an escalation names apart the paths its branch holds and the work left uncommitted in the worktree",
           "[delivery][chain][escalate]") {
 #ifdef CENTURION_IMPULSOR_SESSION
-  // The first step is committed; the second writes two.txt and never passes its check, so two.txt is only in the worktree
-  // (ADR-0118 section 4).
+  // The first step is committed; the second writes two.txt and never passes its check, so two.txt is only in the worktree.
   auto const space = chain_bench{};
   auto const run   = string_at(space.start(conductor_input("half-done", R"(,"max_rounds":1)")), "/id");
   REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
@@ -1261,7 +1260,7 @@ TEST_CASE("the attempt bound escalates before the round that would pass it", "[d
 
 // The conductor reads the worktree before the escalate and pr gates. A reply of git_failed or no_worktree is no snapshot: after
 // the specification was committed it must end the run by name, not render "No worktree yet" and ask a gate that names no path.
-// An acceptance check that removes the worktree's `.git` is now caught one step earlier (ADR-0117): the check lists the
+// An acceptance check that removes the worktree's `.git` is now caught one step earlier: the check lists the
 // untracked paths again after its command, which no longer runs in a worktree, and the run ends there without a gate.
 constexpr auto remove_git_then_fail =
     std::string_view{R"([{"name":"files-exist","argv":["sh","-c","rm -f .git; test -f one.txt"]}])"};
@@ -1395,7 +1394,7 @@ TEST_CASE("a steering note reaches the next stage's prompt", "[delivery][chain][
 }
 
 // The engine charges a library call by the size of its string arguments, so text cleaned one byte at a time costs the square of
-// its length and a text over about 4 KB used a whole evaluation's instruction budget (ADR-0091 section 7).
+// its length and a text over about 4 KB used a whole evaluation's instruction budget.
 TEST_CASE("a steering note of 6 KB is cut and reaches the next stage's prompt", "[delivery][chain][steering][bounds]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = chain_bench{};
@@ -1899,7 +1898,7 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
   };
   CHECK(at(0, "calls") == 1);
   // The spec stage reserves the record of the request (1 attempt) that opens the run, the steering drain before it (2 attempts)
-  // and the gate that follows it (4): ADR-0094 section 8, ADR-0096 section 4.
+  // and the gate that follows it (4).
   CHECK(at(0, "attempts") == 5 + 1 + 2 + 4);
   // The plan stage also reserves the attempt that records each revision in Centurion's store, and its gate.
   CHECK(at(1, "attempts") == 6 + 2 + 4);
@@ -1909,7 +1908,7 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
   CHECK(at(3, "calls") == 2);
   CHECK(at(3, "attempts") == 4 + 2 + 6);
   CHECK(at(4, "children") == 4);
-  // The review stage also reserves the store write of its review (ADR-0096).
+  // The review stage also reserves the store write of its review.
   CHECK(at(4, "attempts") == 1 + 3 + 4 + 2 + 1);
   CHECK(at(5, "children") == 1);
   // The decide stage reserves the store write of its decision.
@@ -1918,7 +1917,7 @@ TEST_CASE("stage_bounds, rework_findings, clean_text and render_pr keep to their
   CHECK(at(6, "children") == 0);
   CHECK_FALSE(has(bounds, "/result/results/7/value"));
   // The spec stage with the first version recorded holds one more attempt than the stage alone (the record of the request, the
-  // drain and the gate are the same); the loop's own stages (ADR-0092 section 7): the read of a batch is one attempt and holds
+  // drain and the gate are the same); the loop's own stages: the read of a batch is one attempt and holds
   // the spec gate asked after it (4), and a revision is the steering drain before it (2), one agent call, the snapshot after it
   // and the version read, in one child run.
   CHECK(at(8, "attempts") == 5 + 1 + 2 + 4 + 1);
@@ -2166,7 +2165,7 @@ TEST_CASE("the paths of a snapshot come before its diff in a gate text, and a sn
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The spec revision loop (ADR-0092 section 7), end to end: comments sent with `centurion annotate`, answered by the revise stage
+// The spec revision loop, end to end: comments sent with `centurion annotate`, answered by the revise stage
 // against the fake claude, recorded as spec versions, behind the spec gate.
 // ---------------------------------------------------------------------------------------------------------------------
 

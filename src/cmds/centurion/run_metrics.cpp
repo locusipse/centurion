@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion run metrics` (ADR-0126 section 2): what a run tree's model turns and agent calls came to.
+/// @brief `centurion run metrics`: what a run tree's model turns and agent calls came to.
 ///
 /// The command reads the `model_calls` rows of Centurion's store, which `turn.call` and `agent.run` write when a call ends,
 /// and sums them by vendor and model. It never migrates the store. When an engine is reachable it asks that engine one thing,
@@ -8,7 +8,6 @@
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.store;
@@ -102,8 +101,8 @@ void write_model_call_totals(engine::json::writer& out, store::model_call_totals
   out.end_object();
 }
 
-auto run_metrics(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const root  = std::string{*args.value("run")};
+auto run_metrics(engine::commands::context& invocation, run_argument const& args) -> engine::commands::exit_code {
+  auto const root  = std::string{args.run_};
   auto const where = store::environment_location(invocation.options_.database_.path_);
   if (!where) {
     invocation.err_ << "error: no store configured: the database is in memory and CENTURION_STORE is not set\n";

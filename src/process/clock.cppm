@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `clock` capability: the wall time and a monotonic reading (ADR-0087 section 3).
+/// @brief The `clock` capability: the wall time and a monotonic reading.
 export module centurion.process.clock;
 
 import std;

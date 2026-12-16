@@ -1,5 +1,5 @@
 #!/bin/sh
-# A stand-in for `codex` in offline tests (ADR-0106 section 5; proposal 0017, C3 to C5). No model is called.
+# A stand-in for `codex` in offline tests. No model is called.
 #
 # `codex --version` prints `codex-cli <version>`, FAKE_CODEX_VERSION or 0.175.0. `codex exec ...` prints one JSONL turn
 # whose shape a marker in its last argument, the prompt, selects:
@@ -25,11 +25,11 @@
 #   sleep           writes its pid and its child's to FAKE_CODEX_PIDS, then sleeps 30 s
 #   refresh         replaces $CODEX_HOME/auth.json as Codex 0.175 does on a login refresh (the link resolved, a temporary
 #                   file beside its target renamed over it, holding {"refreshed":true}), then as ok-text
-# The model-turn scenarios of `centurion.turn@1` (ADR-0110; proposal 0023, C1) are `@turn:<name>` in the transcript:
+# The model-turn scenarios of `centurion.turn@1` are `@turn:<name>` in the transcript:
 #   @turn:turn-answer  an agent message holding {"answer":{"colour":"teal"},"tool_calls":null}
-#   @turn:turn-slow    an agent message, two seconds, then turn-answer's (ADR-0123: progress while it runs)
+#   @turn:turn-slow    an agent message, two seconds, then turn-answer's (progress while it runs)
 #   @turn:turn-shell   one command_execution item (cat /etc/hosts), then the same answer: the vendor used its own shell
-# A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's check (proposal P-165): it
+# A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's check: it
 # answers {"missed":[...]} from the diff's `diff --git` lines, as the block before the scenarios says.
 # When FAKE_CODEX_LOG names a file, each call appends its working directory, its argument vector, its environment, one
 # `home=<name> -> <link target>` line (or `home=<name>` for a file that is not a link) per entry of $CODEX_HOME and,
@@ -41,7 +41,7 @@ if [ "$1" = "--version" ]; then
 fi
 
 for last in "$@"; do :; done
-# Like `codex exec`, a prompt of `-` is read from stdin, as a model turn sends it (ADR-0110 section 4).
+# Like `codex exec`, a prompt of `-` is read from stdin, as a model turn sends it.
 from=argv
 if [ "$last" = "-" ]; then
   last=$(cat)
@@ -79,8 +79,8 @@ if [ -n "$FAKE_CODEX_LOG" ]; then
     printf 'prompt-from=%s\n' "$from"
   } >>"$FAKE_CODEX_LOG"
 
-# Like `codex exec`, it refuses to run outside a git repository unless told `--skip-git-repo-check` (seen live, proposal
-# 0023 check C7). An agent call runs in a worktree; a model turn runs in an empty directory and must pass the flag.
+# Like `codex exec`, it refuses to run outside a git repository unless told `--skip-git-repo-check` (seen live). An
+# agent call runs in a worktree; a model turn runs in an empty directory and must pass the flag.
 case " $* " in
 *" --skip-git-repo-check "*) ;;
 *)
@@ -113,7 +113,7 @@ filler() {
   done
 }
 
-# The shipped evals' turns (proposal P-165): a turn with no `@turn:` marker is answered by the wording of its transcript, as a
+# The shipped evals' turns: a turn with no `@turn:` marker is answered by the wording of its transcript, as a
 # real model would answer it (the phrases of lua/turn_eval.lua).
 if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *) true ;; esac; then
   case "$last" in
@@ -136,7 +136,7 @@ if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *) true ;; esac; 
   esac
 fi
 
-# The diff-summary example's check (proposal P-165): a turn about a unified diff with no `@turn:` marker answers {"missed":[...]}.
+# The diff-summary example's check: a turn about a unified diff with no `@turn:` marker answers {"missed":[...]}.
 # With two or more changed files the summary missed the last one, which is named by its `diff --git a/<path> b/<path>` line;
 # with one it missed nothing. Paths must hold no space or quote.
 if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *"diff --git "*) true ;; *) false ;; esac; then

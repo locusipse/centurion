@@ -1,4 +1,4 @@
-// The `centurion` CLI's `--daemon` default is `auto` (ADR-0100 section 4, ADR-0102 section 6): a command that acts goes through
+// The `centurion` CLI's `--daemon` default is `auto`: a command that acts goes through
 // the `centuriond` that serves the database, or one it starts on demand, and `--daemon never` or `--local` acts in this
 // process, refused while a daemon serves. These cases run the built `centuriond` as the daemon a command starts.
 #include <catch2/catch_test_macros.hpp>
@@ -252,15 +252,17 @@ private:
 
 TEST_CASE("the CLI's --daemon default is auto; everything else is centuriond's", "[centurion][daemon-mode]") {
   CHECK(app::defaults.daemon_mode_ == engine::commands::daemon_mode::automatic);
-  auto const joined = app::cli_defaults(engine::commands::daemon_mode::join);
-  CHECK(joined.daemon_mode_ == engine::commands::daemon_mode::join);
   auto const shared = centurion::daemon::global_defaults();
-  CHECK(joined.database_variable_ == shared.database_variable_);
-  CHECK(joined.database_file_ == shared.database_file_);
-  CHECK(joined.principal_ == shared.principal_);
-  CHECK(joined.daemon_command_ == shared.daemon_command_);
-  CHECK(joined.daemon_idle_exit_ == shared.daemon_idle_exit_);
-  CHECK(joined.server_ == shared.server_);
+  CHECK(app::defaults.database_variable_.view() == shared.database_variable_);
+  // The database's own default is read when the command line runs (`daemon::environment`), so the tree declares none.
+  CHECK(app::defaults.database_file_.view().empty());
+  CHECK(app::defaults.principal_.view() == centurion::daemon::command_defaults.principal_.view());
+  CHECK(app::defaults.database_variable_.view() == centurion::daemon::command_defaults.database_variable_.view());
+  CHECK(centurion::daemon::command_defaults.daemon_mode_ == engine::commands::daemon_mode::join);
+  auto const started = centurion::daemon::daemon_defaults();
+  CHECK(started.command_ == shared.daemon_command_);
+  CHECK(started.idle_exit_ == shared.daemon_idle_exit_);
+  CHECK(started.server_ == shared.server_);
 }
 
 TEST_CASE("with no daemon, an actor command starts centuriond and acts through it; in-process routes are refused while it "
@@ -332,9 +334,12 @@ TEST_CASE("concurrent actor commands with no daemon start exactly one centuriond
 
   // Once the first centuriond runs, keep the race going for a second and a half. A centuriond that loses the start race
   // exits at once, but under load or a sanitizer "at once" can take a second, and the clients start more every half
-  // second, so how many run at one instant says nothing; the log, below, says which got past the start lock.
+  // second, so how many run at one instant says nothing; the log, below, says which got past the start lock. The wait for
+  // the first one is long, up to 30 s, because before any centuriond appears the client binaries must start, four of them,
+  // and under a full suite's load or a sanitizer the start of a binary that large (the debug `centurion` is over a
+  // gigabyte) can take several seconds.
   auto seen = std::set<::pid_t>{};
-  for (auto tries = 0; tries < 100 && seen.empty(); ++tries) {
+  for (auto tries = 0; tries < 600 && seen.empty(); ++tries) {
     std::this_thread::sleep_for(std::chrono::milliseconds{50});
     seen = here.daemons();
   }

@@ -1,5 +1,5 @@
 /// @file
-/// @brief Bounded capture of one output stream: scrubbing, truncation and UTF-8 encoding (ADR-0087 sections 2, 4).
+/// @brief Bounded capture of one output stream: scrubbing, truncation and UTF-8 encoding.
 ///
 /// The order is fixed: secrets are replaced in the raw bytes, then the result is cut at a character boundary
 /// so that the encoded text fits the ceiling, and the cut text is encoded. A secret that straddles a read or the
@@ -63,7 +63,7 @@ public:
   /// @param chunk The bytes of one read.
   auto feed(std::string_view chunk) -> void;
 
-  /// The scrubbed raw bytes kept since the last call, in order, before encoding (ADR-0123 section 1). Together the
+  /// The scrubbed raw bytes kept since the last call, in order, before encoding. Together the
   /// calls give every byte the result keeps; a tail that may start a secret is held back until the stream ends.
   /// @param final Whether the stream has ended: the held tail is scrubbed and given too.
   /// @return The new bytes; empty when there are none. The view lasts until the next call on the collector.

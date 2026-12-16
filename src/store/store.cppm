@@ -1,8 +1,8 @@
 /// @file
-/// @brief Centurion's own SQLite store (ADR-0084, ADR-0093, ADR-0094, ADR-0092): the file, its migration series, the
+/// @brief Centurion's own SQLite store: the file, its migration series, the
 /// identity that ties it to one engine database, the records of the plan, the gates, the steering notes and the spec
-/// (versions, comment batches, comments and answers), the actors and their action grants (ADR-0101), and the action
-/// records that name who acted on a run under which grant, and the ready verdicts (ADR-0102).
+/// (versions, comment batches, comments and answers), the actors and their action grants, and the action
+/// records that name who acted on a run under which grant, and the ready verdicts.
 ///
 /// The store is a file of its own beside the engine's database. It has its own version table, `_centurion_migrations`,
 /// and its own connection. Its rows name engine objects by identifier only: nothing here reads an engine table,
@@ -31,11 +31,11 @@ export enum class error_code {
   version_skew,        ///< The file records a migration this binary does not know, or one it changed.
   migration_failed,    ///< A migration could not be applied.
   storage,             ///< SQLite rejected an operation, or a stored record is not what its writer made.
-  store_mismatch,      ///< The store belongs to another engine database than the one the caller serves (ADR-0094 section 0).
+  store_mismatch,      ///< The store belongs to another engine database than the one the caller serves.
   migration_required,  ///< The store is not at this binary's version and this caller may not migrate it.
-  actor_not_found,     ///< No actor maps from the principal or bundle, or none has the name (ADR-0101 section 3).
-  not_granted,         ///< The actor does not hold the action it asked to take (ADR-0101 section 2).
-  daemon_serves,       ///< A daemon serves the engine database, and only its operations write this record (ADR-0102 section 6).
+  actor_not_found,     ///< No actor maps from the principal or bundle, or none has the name.
+  not_granted,         ///< The actor does not hold the action it asked to take.
+  daemon_serves,       ///< A daemon serves the engine database, and only its operations write this record.
 };
 
 /// The store's classified error.
@@ -71,7 +71,7 @@ export [[nodiscard]] auto migration_files() -> std::span<engine::store::sqlite::
 /// @return Success, or `version_skew` or `migration_failed`.
 export auto migrate(database& target) -> std::expected<void, error>;
 
-/// What a writer does about the store's schema when it opens the store (ADR-0094 section 0).
+/// What a writer does about the store's schema when it opens the store.
 export enum class migration_mode {
   apply,   ///< Migrate to this binary's version. The host, and a command when no daemon serves the database.
   require, ///< Never migrate: the store must be at this binary's version already, else `migration_required`.
@@ -208,7 +208,7 @@ export inline constexpr std::size_t max_reason_bytes = 8192;
 /// The most bytes of a steering note.
 export inline constexpr std::size_t max_note_bytes = 8192;
 
-/// A gate a workflow opens (ADR-0094 section 3).
+/// A gate a workflow opens.
 export struct gate {
   std::string              name_;    ///< 1 to 64 characters of a-z, 0-9, `.`, `_` and `-`.
   std::string              summary_; ///< 1 to 16384 bytes of UTF-8, with newlines and tabs allowed.
@@ -225,7 +225,7 @@ export struct stored_gate {
   gate         content_;      ///< The name, summary and answers.
 };
 
-/// One attempt to answer a gate (ADR-0094 section 4).
+/// One attempt to answer a gate.
 export struct gate_answer {
   std::string answer_id_;      ///< 1 to 128 bytes; unique among the gate's answers.
   std::string interaction_id_; ///< The engine interaction the answer was given to, 1 to 128 bytes.
@@ -244,7 +244,7 @@ export struct stored_gate_answer {
   gate_answer  content_;        ///< The answer.
 };
 
-/// The recorded outcome of a gate (ADR-0094 section 5).
+/// The recorded outcome of a gate.
 export struct gate_settlement {
   std::optional<std::string> answer_id_; ///< The answer attempt the engine's answer named, 1 to 128 bytes, or none.
   std::string                decision_;  ///< 1 to 32 characters of a-z, 0-9, `_`, `-`.
@@ -260,7 +260,7 @@ export struct stored_gate_settlement {
   gate_settlement content_;       ///< The outcome.
 };
 
-/// A steering note (ADR-0094 section 6).
+/// A steering note.
 export struct steering_note {
   std::string note_id_;       ///< The identifier a new note gets, 1 to 128 bytes; ignored when the request already has a note.
   std::string target_run_id_; ///< The run the note is for, 1 to 128 bytes.
@@ -454,10 +454,10 @@ export struct snapshot_file {
   std::uint64_t added_{0};              ///< Lines added.
   std::uint64_t removed_{0};            ///< Lines removed.
   bool          path_truncated_{false}; ///< The path was cut at its bound.
-  bool          uncommitted_{false};    ///< No commit holds this change yet: it is only in the worktree (ADR-0118).
+  bool          uncommitted_{false};    ///< No commit holds this change yet: it is only in the worktree.
 };
 
-/// A snapshot of a run's worktree (ADR-0095 section 1): what differs from where the worktree began.
+/// A snapshot of a run's worktree: what differs from where the worktree began.
 export struct workspace_snapshot {
   std::string                label_;            ///< At most 128 bytes of UTF-8 without control characters; empty allowed.
   std::string                base_commit_;      ///< 40 lowercase hex digits.
@@ -525,7 +525,7 @@ export [[nodiscard]] auto list_workspace_snapshots(database& source, std::string
                                                    std::optional<std::string_view> writer_run_id)
     -> std::expected<std::vector<stored_workspace_snapshot>, error>;
 
-/// The identity of one Codex call (ADR-0106 section 6): the root run, the run that made it, its activity and its attempt.
+/// The identity of one Codex call: the root run, the run that made it, its activity and its attempt.
 /// Each is 1 to 128 bytes of UTF-8 without control characters.
 export struct codex_call_key {
   std::string_view run_id_;        ///< The root run of the tree.
@@ -561,21 +561,21 @@ export [[nodiscard]] auto codex_tokens(database& source, std::string_view run_id
 /// The identity of a running turn: its root run, calling run, activity and attempt, the same four ids as a Codex call's.
 export using turn_progress_key = codex_call_key;
 
-/// The most bytes of a running turn's text its row keeps (ADR-0123 section 4).
+/// The most bytes of a running turn's text its row keeps.
 export inline constexpr std::size_t max_turn_text_bytes = 4096;
 /// The most tool uses a running turn's row lists.
 export inline constexpr std::size_t max_turn_tools = 64;
 /// The most bytes of a tool use's target.
 export inline constexpr std::size_t max_turn_target_bytes = 512;
 
-/// One tool use a running turn asked for, as its progress row shows it (ADR-0123 section 4).
+/// One tool use a running turn asked for, as its progress row shows it.
 export struct turn_progress_tool {
   std::string                tool_;   ///< The tool's name, 1 to 64 bytes.
   std::optional<std::string> target_; ///< A path, a pattern or a command's program, at most 512 bytes; never content.
   std::string                status_; ///< `asked`, `ran`, `failed` or `denied`.
 };
 
-/// One running model turn, of any vendor, as its progress row shows it (ADR-0116 section 10, ADR-0123 section 4).
+/// One running model turn, of any vendor, as its progress row shows it.
 export struct turn_progress_row {
   std::string   run_id_;              ///< The root run of the tree.
   std::string   caller_run_id_;       ///< The run that made the turn.
@@ -615,7 +615,7 @@ export [[nodiscard]] auto end_turn_progress(database& target, turn_progress_key 
 export [[nodiscard]] auto turn_progress(database& source, std::string_view run_id)
     -> std::expected<std::vector<turn_progress_row>, error>;
 
-/// One finished model turn or agent call, as its `model_calls` row records it (ADR-0126 section 1). The key is the same four
+/// One finished model turn or agent call, as its `model_calls` row records it. The key is the same four
 /// ids as a Codex call's: the root run, the run that made the call, its activity and its attempt.
 export struct model_call_row {
   std::string                  run_id_;               ///< The root run of the tree.
@@ -652,7 +652,7 @@ export [[nodiscard]] auto put_model_call(database& target, model_call_row const&
 export [[nodiscard]] auto model_calls(database& source, std::string_view run_id)
     -> std::expected<std::vector<model_call_row>, error>;
 
-/// What the real calls of one group came to (ADR-0126 section 2).
+/// What the real calls of one group came to.
 export struct model_call_totals {
   std::uint64_t calls_{}; ///< Calls to a vendor.
   /// Calls by outcome, in name order.
@@ -686,14 +686,14 @@ export struct model_call_metrics {
 /// @return The groups and the totals.
 export [[nodiscard]] auto summarize_model_calls(std::span<model_call_row const> rows) -> model_call_metrics;
 
-/// The most cases of one eval: the engine's ceiling on the children of one run tree (ADR-0125 section 3).
+/// The most cases of one eval: the engine's ceiling on the children of one run tree.
 export inline constexpr std::size_t max_eval_cases = 64;
 /// The most scorers one case records.
 export inline constexpr std::size_t max_eval_scores = 32;
 /// The most bytes of a scorer's note, and of a case's.
 export inline constexpr std::size_t max_eval_note_bytes = 512;
 
-/// One scorer's outcome for a case (ADR-0125 section 2): a pass (`kind` `pass`, with `passed_`) or a score (`kind` `score`,
+/// One scorer's outcome for a case: a pass (`kind` `pass`, with `passed_`) or a score (`kind` `score`,
 /// with `score_` from 0 to 1 and, when the eval names one, its `threshold_`).
 export struct eval_score {
   std::string                name_;        ///< The scorer's name, 1 to 64 bytes.
@@ -705,7 +705,7 @@ export struct eval_score {
   std::optional<std::string> note_{};      ///< What the scorer said, at most `max_eval_note_bytes`.
 };
 
-/// One case of an eval run, as the eval workflow records it (ADR-0125 section 6).
+/// One case of an eval run, as the eval workflow records it.
 export struct eval_case {
   std::string                name_;    ///< The case's name, 1 to 128 bytes.
   std::string                verdict_; ///< `pass`, `fail`, `error` or `skipped`.
@@ -725,7 +725,7 @@ export struct stored_eval_case {
   eval_case    content_;        ///< The case.
 };
 
-/// What an eval run came to as a whole (ADR-0125 section 6).
+/// What an eval run came to as a whole.
 export struct eval_summary {
   std::string                                     mode_;          ///< `replay` or `live`.
   std::map<std::string, std::string, std::less<>> models_;        ///< The vendor's model that replaced the grant's (`--model`).
@@ -835,7 +835,7 @@ export inline constexpr std::int64_t max_request_budget_micro_usd = 100'000'000;
 /// The most micro-USD a delivery request's per-call ceiling names (20 USD).
 export inline constexpr std::int64_t max_request_call_micro_usd = 20'000'000;
 
-/// What a person asked a delivery run to do, and the limits it was started with (ADR-0096 section 4).
+/// What a person asked a delivery run to do, and the limits it was started with.
 export struct delivery_request {
   std::string              prompt_;                ///< The task, 1 to 40960 bytes of UTF-8, with newlines and tabs allowed.
   std::string              spec_path_;             ///< Where the specification is written, 1 to 256 bytes.
@@ -843,7 +843,7 @@ export struct delivery_request {
   std::string              shape_name_;            ///< The name of the specification shape, one line of 1 to 64 bytes.
   std::int64_t             max_rounds_{0};         ///< 1 to 5.
   std::int64_t             fix_rounds_{0};         ///< 0 to 3.
-  std::int64_t             max_revisions_{3};      ///< The most spec revisions the spec gate allows, 0 to 8 (ADR-0092).
+  std::int64_t             max_revisions_{3};      ///< The most spec revisions the spec gate allows, 0 to 8.
   std::int64_t             attempt_budget_{0};     ///< 1 to 4096.
   std::int64_t             budget_micro_usd_{0};   ///< The run's budget in millionths of a US dollar, 1 to 100000000.
   std::int64_t             max_call_micro_usd_{0}; ///< The per-call ceiling in millionths of a dollar, 1 to 20000000.
@@ -860,7 +860,7 @@ export struct stored_delivery_request {
   delivery_request content_;        ///< The request.
 };
 
-/// The pull request text a delivery run presents at its last gate (ADR-0096 section 1).
+/// The pull request text a delivery run presents at its last gate.
 export struct pull_request {
   std::string                verdict_; ///< `done` or `escalated`.
   std::string                reason_;  ///< At most 2048 bytes of UTF-8, empty allowed.
@@ -879,7 +879,7 @@ export struct stored_pull_request {
   pull_request content_;        ///< The text.
 };
 
-/// One finding of a review, or of a rework (ADR-0091 section 5).
+/// One finding of a review, or of a rework.
 export struct review_finding {
   std::string                 severity_; ///< `blocking`, `major`, `minor` or `nit`.
   std::string                 scope_;    ///< `build` or `plan`.
@@ -890,7 +890,7 @@ export struct review_finding {
   std::optional<std::string>  lens_;     ///< The review lens that raised it, 1 to 32 bytes.
 };
 
-/// A round's review: the verdict the review stage gave, or the one the conductor synthesized (ADR-0096 section 1).
+/// A round's review: the verdict the review stage gave, or the one the conductor synthesized.
 export struct review {
   std::string                 actor_;            ///< The bundle that gave it, `name@version`, 3 to 96 bytes.
   std::string                 summary_;          ///< 1 to 2000 bytes of UTF-8, with newlines and tabs allowed.
@@ -930,7 +930,7 @@ export struct rework {
   std::vector<review_finding> findings_; ///< 1 to 64.
 };
 
-/// A round's decision: what the chain does next and the outcomes it rests on (ADR-0096 section 1).
+/// A round's decision: what the chain does next and the outcomes it rests on.
 export struct decision {
   std::string                action_;      ///< `done`, `rework_build`, `rework_plan` or `escalate`.
   std::string                reason_;      ///< 1 to 2048 bytes of UTF-8, with newlines and tabs allowed.
@@ -1083,7 +1083,7 @@ export [[nodiscard]] auto list_delivery_writers(database& source, std::string_vi
     -> std::expected<std::vector<std::string>, error>;
 
 // ---------------------------------------------------------------------------
-// The spec record (ADR-0092): versions, comment batches, comments and answers.
+// The spec record: versions, comment batches, comments and answers.
 
 /// The most bytes of a spec version's text.
 export inline constexpr std::size_t max_spec_bytes = 65536;
@@ -1116,7 +1116,7 @@ export struct spec_comment {
   std::optional<std::string> replacement_;    ///< 1 byte to 4 KiB, present exactly for `insert` and `replace`.
 };
 
-/// A comment batch, version 1 of ADR-0092 section 2.
+/// A comment batch, version 1.
 export struct spec_batch {
   std::string               batch_id_;    ///< The SHA-256 of `canonical_without_id`, lowercase hexadecimal.
   std::string               gate_run_id_; ///< The run that opened the gate the batch answers: the conductor, 1 to 128 bytes.
@@ -1286,7 +1286,7 @@ export struct spec_record {
 /// @return The record (empty when nothing is recorded, also when the spec tables do not exist yet), or `storage`.
 export [[nodiscard]] auto spec_history(database& source, std::string_view run_id) -> std::expected<spec_record, error>;
 
-/// The actions an actor may be granted (ADR-0101 section 2), in the order readers list them: `comment` (send a batch of
+/// The actions an actor may be granted, in the order readers list them: `comment` (send a batch of
 /// comments on a spec version), `ready` (mark a spec version ready), `begin` (answer the spec gate `approve` or `reject`),
 /// `gate.answer` (answer every other gate), `steer` (send a steering note) and `manage` (add actors, grant and revoke).
 export inline constexpr std::array<std::string_view, 6> actions{"comment", "ready", "begin", "gate.answer", "steer", "manage"};
@@ -1296,7 +1296,7 @@ export inline constexpr std::array<std::string_view, 6> actions{"comment", "read
 /// @return Whether it is.
 export [[nodiscard]] auto valid_action(std::string_view action) -> bool;
 
-/// What an actor is (ADR-0101 section 1).
+/// What an actor is.
 export enum class actor_kind : std::uint8_t {
   person,   ///< Mapped from one principal: the scope a socket caller sent in `hello`.
   workflow, ///< Mapped from one bundle name: the calling run's bundle, from the capability call context.
@@ -1312,7 +1312,7 @@ export [[nodiscard]] auto to_string(actor_kind kind) -> std::string_view;
 /// @return The kind, or none for another name.
 export [[nodiscard]] auto parse_actor_kind(std::string_view name) -> std::optional<actor_kind>;
 
-/// An actor as stored, with its grants (ADR-0101 section 1). These are Centurion's action grants, about what an actor may do
+/// An actor as stored, with its grants. These are Centurion's action grants, about what an actor may do
 /// to a run, distinct from the engine's capability grants, which say what a run may do to the world.
 export struct actor {
   std::string                actor_id_;        ///< A UUID.
@@ -1358,14 +1358,14 @@ export [[nodiscard]] auto list_actors(database& source) -> std::expected<std::ve
 export [[nodiscard]] auto find_actor(database& source, actor_kind kind, std::string_view name)
     -> std::expected<std::optional<actor>, error>;
 
-/// Finds the person a principal maps to (ADR-0101 section 3). Never a fallback: a principal with no person row has no actor.
+/// Finds the person a principal maps to. Never a fallback: a principal with no person row has no actor.
 /// @param source An open connection to the store.
 /// @param principal The caller's principal.
 /// @return The person, none when the principal maps to no actor, or `storage`.
 export [[nodiscard]] auto actor_for_principal(database& source, std::string_view principal)
     -> std::expected<std::optional<actor>, error>;
 
-/// Finds the workflow a bundle name maps to (ADR-0101 section 3).
+/// Finds the workflow a bundle name maps to.
 /// @param source An open connection to the store.
 /// @param bundle The calling run's bundle name, from the capability call context.
 /// @return The workflow, none when the bundle maps to no actor, or `storage`.
@@ -1373,7 +1373,7 @@ export [[nodiscard]] auto actor_for_bundle(database& source, std::string_view bu
     -> std::expected<std::optional<actor>, error>;
 
 /// Resolves the person @p principal maps to and checks that it holds @p action: the check every action on a run takes
-/// before it writes anything (ADR-0101 section 3).
+/// before it writes anything.
 /// @param source An open connection to the store.
 /// @param principal The caller's principal.
 /// @param action One of `actions`.
@@ -1402,7 +1402,7 @@ export [[nodiscard]] auto grant_actions(database& target, std::string_view actor
 export [[nodiscard]] auto revoke_actions(database& target, std::string_view actor_id, std::span<std::string const> revoked)
     -> std::expected<std::vector<std::string>, error>;
 
-/// The state of an action record (ADR-0102 section 2).
+/// The state of an action record.
 export enum class action_state : std::uint8_t {
   pending,   ///< Written; the engine call that carries the row's ids has not returned.
   delivered, ///< The engine call went through (or replayed one that did).
@@ -1415,11 +1415,11 @@ export enum class action_state : std::uint8_t {
 /// @return `pending`, `delivered`, `failed` or `recorded`.
 export [[nodiscard]] auto to_string(action_state state) -> std::string_view;
 
-/// The kinds of row an action record describes (ADR-0102 section 2).
+/// The kinds of row an action record describes.
 export inline constexpr std::array<std::string_view, 5> action_records{"gate_answer", "steering_note", "spec_batch", "spec_ready",
                                                                        "spec_version"};
 
-/// Who acts and under which grant, as a write operation records it beside the row it writes (ADR-0102 sections 1 and 2).
+/// Who acts and under which grant, as a write operation records it beside the row it writes.
 export struct action_attempt {
   std::string                actor_id_;    ///< The resolved actor.
   std::string                action_;      ///< The grant the operation checked, or `revise_loop` for the conductor's writes.
@@ -1427,7 +1427,7 @@ export struct action_attempt {
   std::optional<std::string> request_key_; ///< The operation's request key, 1 to 128 bytes, when it has one.
 };
 
-/// An action record as stored (ADR-0102 section 2).
+/// An action record as stored.
 export struct action_record {
   std::string                run_id_;      ///< The root run.
   std::string                record_;      ///< One of `action_records`.
@@ -1449,8 +1449,8 @@ export struct action_record {
 export [[nodiscard]] auto gate_answer_record_key(std::string_view gate_run_id, std::string_view gate_key,
                                                  std::string_view answer_id) -> std::string;
 
-/// Records an answer attempt as `put_gate_answer` does and, in the same transaction, its action record in state `pending`
-/// (ADR-0102 section 2), keyed `gate_answer_record_key`. A retry that finds the same answer writes no answer and adds the
+/// Records an answer attempt as `put_gate_answer` does and, in the same transaction, its action record in state `pending`,
+/// keyed `gate_answer_record_key`. A retry that finds the same answer writes no answer and adds the
 /// record if it is missing; a record that names another actor or action is `record_conflict`.
 /// @param target A connection from `open_writer`.
 /// @param run_id The root run.
@@ -1506,7 +1506,7 @@ export [[nodiscard]] auto find_action_by_request(database& source, std::string_v
     -> std::expected<std::optional<action_record>, error>;
 
 /// Finds the action record an actor's request wrote for one kind of row: the lookup `find_action_by_request` makes for a
-/// person, for a workflow, whose records carry no principal (ADR-0102 section 2).
+/// person, for a workflow, whose records carry no principal.
 /// @param source An open connection.
 /// @param actor_id The actor.
 /// @param record The kind of row.
@@ -1516,7 +1516,7 @@ export [[nodiscard]] auto find_action_by_actor_request(database& source, std::st
                                                        std::string_view request_key)
     -> std::expected<std::optional<action_record>, error>;
 
-/// Records what `centurion.spec.send` writes (ADR-0102 section 1), in one transaction: the batch as `put_spec_batch` does, its
+/// Records what `centurion.spec.send` writes, in one transaction: the batch as `put_spec_batch` does, its
 /// `revise` answer attempt as `put_gate_answer` does (the gate is the batch's), and the batch's action record (`spec_batch`,
 /// keyed by the batch's identifier) in state `pending`. A retry that finds the same batch and answer writes no rows and adds the
 /// record if it is missing.
@@ -1538,8 +1538,8 @@ export [[nodiscard]] auto put_spec_send(database& target, std::string_view run_i
 /// @return The key.
 export [[nodiscard]] auto spec_version_record_key(std::string_view conductor_run_id, std::int64_t revision) -> std::string;
 
-/// Records a spec version as `put_spec_version` does and, in the same transaction, the action record that names who wrote it
-/// (ADR-0102 section 5): `spec_version`, keyed `spec_version_record_key`, in state `recorded`. The revision loop's answers are
+/// Records a spec version as `put_spec_version` does and, in the same transaction, the action record that names who wrote it:
+/// `spec_version`, keyed `spec_version_record_key`, in state `recorded`. The revision loop's answers are
 /// part of the version, so this record names their actor too.
 /// @param target A connection from `open_writer`.
 /// @param run_id The root run.
@@ -1554,7 +1554,7 @@ export [[nodiscard]] auto put_spec_version(database& target, std::string_view ru
                                            std::optional<spec_answered> const& answered, action_attempt const& acted)
     -> std::expected<put_version_result, error>;
 
-/// A ready verdict on one spec version of a conductor (ADR-0102 section 3).
+/// A ready verdict on one spec version of a conductor.
 export struct spec_ready_verdict {
   std::string  verdict_id_;       ///< The verdict, 1 to 128 bytes.
   std::string  conductor_run_id_; ///< The conductor whose version it is.
@@ -1579,7 +1579,7 @@ export struct put_ready_result {
   bool created_; ///< `false` when the identical verdict was already stored.
 };
 
-/// Records a ready verdict and its action record (`spec_ready`, keyed by the verdict) in one transaction (ADR-0102 section 3).
+/// Records a ready verdict and its action record (`spec_ready`, keyed by the verdict) in one transaction.
 /// The verdict must name a version the conductor recorded under @p run_id. The same verdict again writes nothing and adds the
 /// record if it is missing; other content under its identifier is `record_conflict`.
 /// @param target A connection from `open_writer`.
@@ -1600,7 +1600,7 @@ export [[nodiscard]] auto list_spec_ready(database& source, std::string_view run
     -> std::expected<std::vector<stored_spec_ready>, error>;
 
 /// The first ready verdict on a version that reached the run (its action record is `delivered`): while one stands, the version
-/// takes no more comments (ADR-0102 section 3).
+/// takes no more comments.
 /// @param source An open connection.
 /// @param run_id The root run.
 /// @param conductor_run_id The conductor.

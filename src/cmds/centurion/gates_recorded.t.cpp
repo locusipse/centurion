@@ -1,4 +1,4 @@
-// `centurion gate list ROOT --recorded` (ADR-0094): the gates a root run recorded, read from Centurion's store alone. A store
+// `centurion gate list ROOT --recorded`: the gates a root run recorded, read from Centurion's store alone. A store
 // written under the test's feet stands for the host's: no run is started, no daemon runs and the engine's database is never
 // created or opened. A reader opens the store without migrating it, so a store that is behind lists nothing and one that is
 // ahead is `version_skew`, and neither is changed.

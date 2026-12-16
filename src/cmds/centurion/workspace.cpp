@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion workspace history` (ADR-0095 section 3): lists the workspace snapshots recorded in Centurion's store.
+/// @brief `centurion workspace history`: lists the workspace snapshots recorded in Centurion's store.
 ///
 /// The command reads the store. When an engine is reachable (a daemon serves the database, or the engine database file
 /// exists) it asks that engine one thing, whether the invocation's principal owns the run, and answers as if the run did not
@@ -7,7 +7,6 @@
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.store;
@@ -103,9 +102,10 @@ auto write_text(engine::commands::context& invocation, std::string_view root,
 
 } // namespace
 
-auto workspace_history(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const root   = std::string{*args.value("root")};
-  auto const writer = args.value("run");
+auto workspace_history(engine::commands::context& invocation, workspace_history_arguments const& args)
+    -> engine::commands::exit_code {
+  auto const root   = std::string{args.root_};
+  auto const writer = args.run_;
   if (writer && writer->empty()) {
     invocation.err_ << "error: --run is a run identifier\n";
     return exit_code::usage;

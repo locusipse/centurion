@@ -1,4 +1,4 @@
--- centurion.delivery (ADR-0091 section 4): the data of the delivery chain and the rules that read it.
+-- centurion.delivery: the data of the delivery chain and the rules that read it.
 --
 --   local delivery = require("centurion.delivery")
 --   local plan, why = delivery.validate_plan(candidate, { check_programs = { "sh" }, attempts_left = 400, fix_rounds = 1 })
@@ -28,7 +28,7 @@ local MAX_FINDINGS = 64
 local MAX_REWORK_CHECKS = 8
 local MAX_PLAN_BYTES = 49152
 local RENDER_PLAN_BYTES = 12288
--- A commit that did not land the first time is tried once more (ADR-0091 section 3).
+-- A commit that did not land the first time is tried once more.
 local COMMIT_ATTEMPTS = 2
 
 delivery.MAX_STEPS = MAX_STEPS
@@ -42,7 +42,7 @@ local SEVERITIES = { blocking = true, major = true, minor = true, nit = true }
 local SCOPES = { build = true, plan = true }
 local EFFORTS = { low = true, medium = true, high = true, xhigh = true, max = true }
 
--- The lenses a review may use, in the order the review lists them (ADR-0091 section 5).
+-- The lenses a review may use, in the order the review lists them.
 local LENSES = {
   { name = "correctness", focus = "Does the change do what the specification says, and is it correct? Look for defects, requirements that were missed and edge cases that are wrong." },
   { name = "coverage", focus = "Do the checks and tests cover the specified behaviour? Look for paths nothing exercises and checks that cannot fail." },
@@ -173,7 +173,7 @@ end
 
 -- The first @p head and the last @p tail bytes of @p text, on character boundaries, joined by a line that says how many bytes
 -- were left out between them; a text of at most @p head + @p tail bytes is kept whole. A failing check's output, for a fix pass:
--- a compiler's first error is at the start and a test runner's summary at the end (ADR-0118 section 1).
+-- a compiler's first error is at the start and a test runner's summary at the end.
 function delivery.ends(text, head, tail)
   if #text <= head + tail then
     return text
@@ -563,7 +563,7 @@ function delivery.validate_plan(plan, opts)
   return normalized
 end
 
--- The plan as the rows Centurion's store keeps (ADR-0093): `{summary, steps}` with the closed keys of centurion.store@1's
+-- The plan as the rows Centurion's store keeps: `{summary, steps}` with the closed keys of centurion.store@1's
 -- `plan` value, the steps in plan order. It is a pure copy of a validated plan, so a key the plan stage added never reaches
 -- the store.
 function delivery.store_plan(plan)
@@ -593,7 +593,7 @@ function delivery.store_plan(plan)
   return { summary = plan.summary, steps = array(steps) }
 end
 
--- The command that reads a recorded plan revision, for a gate or a cut marker (ADR-0093 section 7).
+-- The command that reads a recorded plan revision, for a gate or a cut marker.
 function delivery.plan_show_command(run_id, revision)
   return "centurion plan show " .. run_id .. " --revision " .. revision
 end
@@ -627,7 +627,7 @@ function delivery.render_plan(plan, limit, ref)
   return delivery.cut(text, limit - #marker) .. marker
 end
 
--- The step a rework round runs (ADR-0091 section 5): one step that addresses the findings and the failing checks, and runs
+-- The step a rework round runs: one step that addresses the findings and the failing checks, and runs
 -- the plan's checks once more (the same argv once, at most 8). It is shaped like a plan step.
 function delivery.rework_step(plan, findings)
   local checks = {}
@@ -1038,7 +1038,7 @@ FIELDS.effort = effort_field
 FIELDS.review_model = model_field
 FIELDS.review_effort = effort_field
 -- The per-call limit of every delivery bundle's agent.run grant (`max_budget_usd` in plugins/centurion/delivery/*/bundle.json):
--- a call above it is refused at the grant, so an input above it is refused here, before any stage runs (ADR-0118 section 3). A
+-- a call above it is refused at the grant, so an input above it is refused here, before any stage runs. A
 -- test holds this number and the bundles' grants together.
 delivery.MAX_CALL_USD = 0.5
 
@@ -1248,15 +1248,15 @@ function delivery.lens_focus(name)
   return LENS_FOCUS[name]
 end
 
--- What a gate names (ADR-0091 section 3): every changed path, by name, in the text the person answers. At most LISTED_PATHS paths
+-- What a gate names: every changed path, by name, in the text the person answers. At most LISTED_PATHS paths
 -- of at most LISTED_PATH_BYTES bytes each: the numbers of centurion.commit@1 (lua/commit.lua), which refuses to stage more, and a
 -- test holds the two together. A snapshot with more, or with a longer path, is not shown at a gate: the run ends instead.
 delivery.LISTED_PATHS = 64
 delivery.LISTED_PATH_BYTES = 100
 
 -- The lines that name the files of @p snapshot, the first @p most of them.
--- When the worktree holds work no commit has (a file marked `uncommitted`), the committed paths and that work are listed apart
--- (ADR-0118 section 4); `most` bounds the two lists together.
+-- When the worktree holds work no commit has (a file marked `uncommitted`), the committed paths and that work are listed apart;
+-- `most` bounds the two lists together.
 local function path_lines(snapshot, most)
   local committed, pending = {}, {}
   for _, file in ipairs(snapshot.files) do
@@ -1354,7 +1354,7 @@ function delivery.render_gate(state, limit)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- What the conductor records in Centurion's store (ADR-0096)
+-- What the conductor records in Centurion's store
 ---------------------------------------------------------------------------------------------------------------------
 
 -- The findings as the closed rows of the store: a copy of the keys the store knows, in list order. @p lens says whether the
@@ -1429,7 +1429,7 @@ function delivery.store_decision(state)
   return value
 end
 
--- What a person asked the run to do, as the value of the `delivery_request` record (ADR-0096 section 4). @p input is the
+-- What a person asked the run to do, as the value of the `delivery_request` record. @p input is the
 -- conductor's validated input (delivery.conductor_input), defaults included. The two sums of money are whole micro-USD, so the
 -- record holds no fraction.
 function delivery.store_request(input)
@@ -1469,7 +1469,7 @@ function delivery.store_pull_request(state)
   }
 end
 
--- The commands that read a recorded pull request and a round's review and decision, for a gate (ADR-0096 section 3).
+-- The commands that read a recorded pull request and a round's review and decision, for a gate.
 function delivery.pr_show_command(run_id)
   return "centurion pr show " .. run_id
 end
@@ -1479,10 +1479,10 @@ function delivery.review_show_command(run_id, round)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- The conductor (ADR-0091 section 5)
+-- The conductor
 ---------------------------------------------------------------------------------------------------------------------
 
--- The most owned child runs a tree may start over its life: the engine's fixed ceiling (engine ADR-0015), which no start
+-- The most owned child runs a tree may start over its life: the engine's fixed ceiling, which no start
 -- profile changes. The conductor counts its stages and lenses against it.
 delivery.CHILD_CEILING = 64
 -- What the conductor itself uses around a stage: a snapshot before a gate, a commit with one retry. The spec stage's fourth is
@@ -1497,16 +1497,16 @@ delivery.PATH_READ_ATTEMPTS = 2
 -- The attempts of one write of a plan revision to Centurion's store (`centurion.store@1`, one attempt: the conductor ends the
 -- run by name when it fails). Every revision reserves it in the plan stage's bounds.
 delivery.STORE_ATTEMPTS = 1
--- The attempts one gate reserves (ADR-0094 section 8): the store calls of `wf.gate`, which are one to record the gate, up to two to
+-- The attempts one gate reserves: the store calls of `wf.gate`, which are one to record the gate, up to two to
 -- read the answer attempt and one to record the outcome, and one more for safety. A stage that ends in a gate (spec, plan) reserves
 -- them in its own bounds; the escalate and pr gates, which come at the end of a run, are held back from every stage's bound with the
 -- path reads.
 delivery.GATE_ATTEMPTS = 4
--- The attempts one steering drain reserves (ADR-0094 section 8): the one `store.read` of the notes that arrived, which takes up to two.
+-- The attempts one steering drain reserves: the one `store.read` of the notes that arrived, which takes up to two.
 -- The conductor drains before the spec, plan, build, review and decide stages, so each of them includes it in its bound, whether or
 -- not a note came.
 delivery.STEER_ATTEMPTS = 2
--- The attempts of one write of a delivery record to Centurion's store (`centurion.store@1`, ADR-0096): a review, a decision or the
+-- The attempts of one write of a delivery record to Centurion's store (`centurion.store@1`): a review, a decision or the
 -- pull request. The conductor ends the run by name when it fails, so each is one attempt. The review stage's bound includes the
 -- review's, the decide stage's the decision's; the last stretch of a run (an escalation's decision, the pull request) is held back.
 delivery.RECORD_ATTEMPTS = 1
@@ -1517,7 +1517,7 @@ delivery.HELD_ATTEMPTS = delivery.PATH_READ_ATTEMPTS + 2 * delivery.GATE_ATTEMPT
 -- @p text cut to @p max bytes (on a character boundary) and then without control characters (a line feed and a tab stay).
 -- Text that is not UTF-8 keeps only its ASCII. Blank text becomes @p fallback (default "(none)"), so the result always passes a
 -- one-line or multiline text rule that wants at least one character.
--- The engine charges every library call by the size of its string arguments (engine ADR-0007), so a loop over the bytes costs the
+-- The engine charges every library call by the size of its string arguments, so a loop over the bytes costs the
 -- square of the length. The text is cut first, so no byte past @p max is read, and cleaned in one pass of RE2: linear in @p max.
 function delivery.clean_text(text, max, fallback)
   if type(text) ~= "string" then
@@ -1567,8 +1567,8 @@ end
 
 -- The input of the conductor (the root run of the chain): {prompt, shape, spec_path, branch, acceptance_checks,
 -- check_programs, budget_usd, max_call_usd} and optionally repository_note, max_rounds (1 to 5, default 2), fix_rounds (0
--- to 3, default 1), max_revisions (0 to 8, default 3: the most spec revisions a person may ask for at the spec gate, ADR-0092
--- section 7), attempt_budget (at most 4096, default 4096), lenses (default all three), block_on_major, model, effort,
+-- to 3, default 1), max_revisions (0 to 8, default 3: the most spec revisions a person may ask for at the spec
+-- gate), attempt_budget (at most 4096, default 4096), lenses (default all three), block_on_major, model, effort,
 -- review_model, review_effort and deadline_ms. The acceptance checks are the person's: each is {name, argv} with the argv
 -- of a plan check (a bare program from check_programs, never git). The prompt and the shape together are at most 40 KiB.
 -- It returns the normalized input with its defaults, or nil and a message.
@@ -1636,7 +1636,7 @@ end
 -- made with one attempt) and the owned child runs, the stage's own and its lenses'. `stage` is spec, plan, build, review,
 -- decide or acceptance. `opts`: `steps` (the steps a build runs), `fix_rounds` (default 1), `lenses` (a count) and
 -- `acceptance` (a count) and, for the spec stage, `version` (true when the conductor records the spec's first version, one more
--- read). Two more names are stages of the spec gate's revision loop (ADR-0092 section 7): `comments` (the read of one stored
+-- read). Two more names are stages of the spec gate's revision loop: `comments` (the read of one stored
 -- comment batch, one attempt, and the spec gate asked after it) and `revise` (the steering drain, one agent call, then the
 -- snapshot and the version read that follow it). It returns nil and a message for a stage it does not know.
 function delivery.stage_bounds(stage, opts)
@@ -1646,9 +1646,9 @@ function delivery.stage_bounds(stage, opts)
     fix_rounds = 1
   end
   if stage == "spec" then
-    -- The stage's own attempt and the conductor's, the record of the request that opens the run (ADR-0096 section 4), the
-    -- steering drain before the stage, the read that records the spec's first version when revisions are allowed (ADR-0092)
-    -- and the spec gate that follows it (ADR-0094 section 8).
+    -- The stage's own attempt and the conductor's, the record of the request that opens the run, the
+    -- steering drain before the stage, the read that records the spec's first version when revisions are allowed
+    -- and the spec gate that follows it.
     return {
       calls = 1,
       attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.RECORD_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.GATE_ATTEMPTS +
@@ -1657,7 +1657,7 @@ function delivery.stage_bounds(stage, opts)
     }
   elseif stage == "plan" then
     -- The stage's own attempt and the conductor's, the steering drain before it, the one that records the plan revision in the
-    -- store (ADR-0093), and the plan gate that follows it.
+    -- store, and the plan gate that follows it.
     return {
       calls = 1,
       attempts = 1 + CONDUCTOR_ATTEMPTS + delivery.STEER_ATTEMPTS + delivery.STORE_ATTEMPTS + delivery.GATE_ATTEMPTS,
@@ -1685,7 +1685,7 @@ function delivery.stage_bounds(stage, opts)
     return { calls = 0, attempts = opts.acceptance or 0, children = 0 }
   elseif stage == "comments" then
     -- The read of the batch, and the spec gate asked again after it, whether the batch was refused or a revision follows: every
-    -- later ask of the gate comes after one read (ADR-0094 section 8).
+    -- later ask of the gate comes after one read.
     return { calls = 0, attempts = 1 + delivery.GATE_ATTEMPTS, children = 0 }
   elseif stage == "revise" then
     -- The stage's own attempt, the steering drain before it, the snapshot after it and the record of the new version.
@@ -1800,7 +1800,7 @@ function delivery.render_pr(state)
     end
     add("- " .. path)
   end
-  -- Work the branch does not hold: a step that failed is not committed (ADR-0118 section 4).
+  -- Work the branch does not hold: a step that failed is not committed.
   if state.uncommitted ~= nil and #state.uncommitted > 0 then
     add("")
     add("## In the worktree, not committed")
@@ -1842,7 +1842,7 @@ function delivery.render_pr(state)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- Spec comments (ADR-0092 section 2)
+-- Spec comments
 ---------------------------------------------------------------------------------------------------------------------
 
 -- What a comment batch holds: at most 64 comments in at most 60 KiB, a bound that the store's canonical form of a batch repeats.
@@ -1973,7 +1973,7 @@ local function comment_problem(comment, seen)
   return nil
 end
 
--- Validates a comment batch (ADR-0092 section 2) against the version it was written on and the gate it answers. It returns the
+-- Validates a comment batch against the version it was written on and the gate it answers. It returns the
 -- batch when every rule holds, and otherwise `nil, code, message`:
 --   `invalid_batch`  the shape is wrong: a key it does not know, a kind, an id, a text or a size out of bounds, a replacement
 --                    where it is required or refused, more than 64 comments or more than 60 KiB encoded;
@@ -2068,7 +2068,7 @@ function delivery.validate_batch(batch, version, gate_key)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- The spec revision (ADR-0092 section 7)
+-- The spec revision
 ---------------------------------------------------------------------------------------------------------------------
 
 -- The revise stage's bundle, the revisions a conductor allows by default and at most, and how many times in a row the spec gate is
@@ -2175,7 +2175,7 @@ function delivery.render_comments(comments)
   return table.concat(out, "\n")
 end
 
--- Reads the revise agent's answer against the comments it was asked about (ADR-0092 section 7 step 4). Exactly one answer for each
+-- Reads the revise agent's answer against the comments it was asked about. Exactly one answer for each
 -- comment id: a missing, duplicate or unknown id, a verdict that is not applied, declined or answered, or an answer with no text
 -- is refused. An answer's text is cut to 1,024 bytes and cleaned of control characters (it is untrusted text
 -- that a gate and a terminal will show); the summary likewise to 2,048. It returns `{summary, answers}` with the answers in the
@@ -2305,7 +2305,7 @@ function delivery.render_spec_change(before_text, after_text, limit)
   return bounded(table.concat(lines, "\n"), limit)
 end
 
--- Whether a revision changed @p spec_path and nothing else (ADR-0092 section 7 step 5): @p before and @p after are the workspace
+-- Whether a revision changed @p spec_path and nothing else: @p before and @p after are the workspace
 -- snapshots (wf.changes) taken either side of the revise agent. It returns true, or false and a message. A snapshot that is nil or
 -- was cut (its diff passed 32 KiB, or a path was cut) cannot show that nothing else changed, so it fails. Every file but the spec
 -- must be listed the same, with the same status and counts, and the diff must be the same once the spec's own section is gone, so

@@ -1,5 +1,5 @@
 /// @file
-/// @brief The replay backend (ADR-0124): a substitute `turn.call` that answers each model turn from a recordings file, and
+/// @brief The replay backend: a substitute `turn.call` that answers each model turn from a recordings file, and
 /// the substitutes that refuse the calls replay cannot make.
 ///
 /// A replayed run is a new run: its workflow and its Lua activities run in full, and only the model is substituted. The

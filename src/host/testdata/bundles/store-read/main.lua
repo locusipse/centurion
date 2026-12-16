@@ -1,4 +1,4 @@
--- A test workflow for the `centurion.store-read@1` activity (ADR-0094 section 2). The input is {calls = {JSON text, ...}}:
+-- A test workflow for the `centurion.store-read@1` activity. The input is {calls = {JSON text, ...}}:
 -- each entry is the exact JSON text of one activity input. The run waits for the signal "go", so a test can write the rows it
 -- reads under this run's own identifier first. It then runs the calls in order, each under its own key, and waits for the
 -- signal "done", so a test can reopen the runtime between the reads and the end. It completes with one reply per call: the

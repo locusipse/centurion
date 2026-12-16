@@ -1,5 +1,5 @@
-# `centuriond`'s composition (ADR-0100): the engine's daemon over Centurion's activities, with Centurion's store migrated
-# before the daemon lock and `interaction.answer` and `run.signal` withheld from socket callers (engine ADR-0099). The
+# `centuriond`'s composition: the engine's daemon over Centurion's activities, with Centurion's store migrated
+# before the daemon lock and `interaction.answer` and `run.signal` withheld from socket callers. The
 # `centuriond` binary and the `centurion` binary's `serve` alias both serve through it.
 centurion_add_module(daemon
   LAYER domain
@@ -7,8 +7,9 @@ centurion_add_module(daemon
   INTERFACES daemon.cppm
   SOURCES daemon.cpp actors.cpp actions.cpp review.cpp telemetry.cpp workspace.cpp
   DEPS
+    etcli::etcli
+    etcli::run
     centurion_engine::async
-    centurion_engine::cli
     centurion_engine::commands
     centurion_engine::extension
     centurion_engine::runtime

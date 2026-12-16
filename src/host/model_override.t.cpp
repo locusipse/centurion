@@ -1,4 +1,4 @@
-// The model override of a live eval (ADR-0125 section 4): a turn of a vendor with an override is made with the override's model
+// The model override of a live eval: a turn of a vendor with an override is made with the override's model
 // and nothing else changed; any other turn is passed on as it is.
 #include <catch2/catch_test_macros.hpp>
 

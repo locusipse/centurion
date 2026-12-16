@@ -7,7 +7,7 @@ module;
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
+import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.host.live_terminal_discovery;
 import centurion.host.live_terminal_socket;
@@ -42,9 +42,9 @@ auto field(json::value value, std::string_view key) -> std::string_view {
   return value.at_key(key).and_then([](json::value item) { return item.get<std::string_view>(); }).value_or("");
 }
 
-auto error(engine::cli::streams& io, std::string_view message) -> int {
+auto error(engine::commands::context& io, std::string_view message) -> engine::commands::exit_code {
   io.err_ << "terminal: " << message << '\n';
-  return 1;
+  return engine::commands::exit_code::failure;
 }
 
 auto default_target() -> std::string {
@@ -55,8 +55,9 @@ auto default_target() -> std::string {
 } // namespace
 
 /// @cond implementation
-auto terminal_list(engine::cli::arguments const& args, engine::cli::streams& io) -> int {
-  auto const target = args.value("target").value_or(default_target());
+auto terminal_list(engine::commands::context& io, terminal_list_arguments const& args) -> engine::commands::exit_code {
+  using engine::commands::exit_code;
+  auto const target = std::string{args.target_.value_or(default_target())};
   if (target.empty()) {
     return error(io, "supply a socket or set CENTURION_TERMINALS_DIR");
   }
@@ -64,7 +65,7 @@ auto terminal_list(engine::cli::arguments const& args, engine::cli::streams& io)
   if (!terminals) {
     return error(io, terminals.error());
   }
-  if (args.flag("json")) {
+  if (io.json_) {
     auto writer = json::writer{};
     writer.begin_object().key("terminals").begin_array();
     for (auto const& item : *terminals) {
@@ -85,27 +86,28 @@ auto terminal_list(engine::cli::arguments const& args, engine::cli::streams& io)
       return error(io, "could not encode the terminal list");
     }
     io.out_ << *encoded << '\n';
-    return 0;
+    return exit_code::ok;
   }
   if (terminals->empty()) {
     io.out_ << "No active terminals\n";
-    return 0;
+    return exit_code::ok;
   }
   io.out_ << "SESSION  RUN  ACTIVITY  ATTEMPT\n";
   for (auto const& item : *terminals) {
     auto const& row = item.terminal_;
     io.out_ << std::format("{:?}  {:?}  {:?}  {:?}\n", row.session_, row.owner_.run_, row.owner_.activity_, row.owner_.attempt_);
   }
-  return 0;
+  return exit_code::ok;
 }
 
-auto terminal_attach(engine::cli::arguments const& args, engine::cli::streams& io) -> int {
-  if (args.flag("json")) {
+auto terminal_attach(engine::commands::context& io, terminal_attach_arguments const& args) -> engine::commands::exit_code {
+  using engine::commands::exit_code;
+  if (io.json_) {
     return error(io, "attach displays a terminal screen");
   }
-  auto const first  = args.value("target").value();
-  auto const second = args.value("session");
-  auto const target = second ? first : default_target();
+  auto const first  = args.target_;
+  auto const second = args.session_;
+  auto const target = second ? std::string{first} : default_target();
   auto const id     = second.value_or(first);
   if (target.empty()) {
     return error(io, "supply a socket and session or set CENTURION_TERMINALS_DIR");
@@ -140,7 +142,7 @@ auto terminal_attach(engine::cli::arguments const& args, engine::cli::streams& i
           io.out_ << "\x1b[H\x1b[2J";
         }
         io.out_ << "Terminal ended or became unavailable\n";
-        return 0;
+        return exit_code::ok;
       }
       return error(io, "session is unavailable");
     }

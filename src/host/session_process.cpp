@@ -25,7 +25,7 @@ namespace session = impulsor::session;
 using namespace std::chrono_literals;
 
 constexpr std::size_t evidence_ceiling = 2U * 1024U * 1024U;
-// A vendor event stream may reach 8 MiB (ADR-0107 section 6); the cast keeps the evidence ceiling.
+// A vendor event stream may reach 8 MiB; the cast keeps the evidence ceiling.
 constexpr std::size_t stdout_ceiling = 8U * 1024U * 1024U;
 
 auto cast_digest(std::filesystem::path const& path, std::size_t limit) -> std::optional<std::string> {

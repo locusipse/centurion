@@ -19,7 +19,7 @@ namespace {
 
 namespace json = centurion::engine::json;
 
-// ADR-0092 section 4. The input is one object whose `op` selects the fields; the validator below holds the exact rules.
+// The input is one object whose `op` selects the fields; the validator below holds the exact rules.
 constexpr auto input_schema = std::string_view{
     R"({"type":"object","required":["op"],"additionalProperties":false,"properties":{"op":{"enum":["version","batch"]},"path":{"type":"string","minLength":1,"maxLength":256},"revision":{"type":"integer","minimum":1,"maximum":1000},"answered":{"type":"object","required":["batch_id","answers"],"additionalProperties":false,"properties":{"batch_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"answers":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","required":["id","verdict","text"],"additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^[a-z0-9._-]{1,32}$"},"verdict":{"enum":["applied","declined","answered"]},"text":{"type":"string","minLength":1,"maxLength":1024}}}}}},"batch_id":{"type":"string","pattern":"^[0-9a-f]{64}$"}},"oneOf":[{"properties":{"op":{"const":"version"}},"required":["path","revision"]},{"properties":{"op":{"const":"batch"}},"required":["batch_id"]}]})"};
 constexpr auto result_schema = std::string_view{

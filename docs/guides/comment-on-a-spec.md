@@ -3,8 +3,7 @@
 A delivery run that waits at a `spec` gate that takes `revise` takes comments
 on the spec's lines. Centurion's store records which gate does: `centurion gate
 list` shows the gate's answers, and `revise` is among them. No text of the
-summary or the prompt marks one
-([ADR-0092](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0092-spec-annotations-and-the-revision-loop.md)).
+summary or the prompt marks one.
 `centurion gate list ROOT --recorded` gives the same list from the store alone,
 with no engine database or daemon, for a root run id. The commands:
 
@@ -19,8 +18,7 @@ centurion spec ready RUN                          # mark the latest version read
 ```
 
 `send` and `spec ready` are `centuriond`'s write operations `centurion.spec.send`
-and `centurion.spec.ready`
-([ADR-0102](https://github.com/locusipse/products/blob/798410609693612edf66abf0a277c8e0b8b51a49/centurion/adrs/0102-centurion-write-operations.md)):
+and `centurion.spec.ready`:
 through the `centuriond` that serves the database, or one the command starts on
 demand (`--daemon auto`, the default), and with `--local` (or `--daemon never`)
 the same handler in this process, which is refused while a daemon serves. Your actor needs `comment` to send and `ready` to mark

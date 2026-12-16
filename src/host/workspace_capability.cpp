@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `workspace.changes` capability (ADR-0089 section 7, ADR-0095).
+/// @brief The `workspace.changes` capability.
 module centurion.host.workspace_capability;
 
 import std;

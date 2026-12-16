@@ -1,4 +1,4 @@
-// The `store.put` capability and `centurion.store@1` (ADR-0093 section 5): an installed bundle records a plan revision in
+// The `store.put` capability and `centurion.store@1`: an installed bundle records a plan revision in
 // Centurion's own store through a granted, engine-neutral capability. The write commits before the call completes, a
 // retry or a replay leaves one row set, and the store sits where `runtime_options` says.
 #include <catch2/catch_test_macros.hpp>

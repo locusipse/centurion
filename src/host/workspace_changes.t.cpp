@@ -1,4 +1,4 @@
-// Exercises the workspace snapshot of centurion.workspace@1 (ADR-0089 section 7): its contract, its caps and its hardened
+// Exercises the workspace snapshot of centurion.workspace@1: its contract, its caps and its hardened
 // git read, against real temporary repositories. No model is called.
 #include <catch2/catch_test_macros.hpp>
 

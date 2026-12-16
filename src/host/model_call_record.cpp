@@ -1,5 +1,5 @@
 /// @file
-/// @brief The `model_calls` row of a finished turn or agent call (ADR-0126).
+/// @brief The `model_calls` row of a finished turn or agent call.
 module centurion.host.model_call_record;
 
 import std;

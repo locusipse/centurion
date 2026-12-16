@@ -1,4 +1,4 @@
-// Centurion's write operations (ADR-0102 section 1), `centurion.gate.answer` and `centurion.steer`, over a store on disk and
+// Centurion's write operations, `centurion.gate.answer` and `centurion.steer`, over a store on disk and
 // an engine that records what reaches it: the actor and grant check, the store row and its action record, the decision and
 // ids the engine receives, retries, and engine refusals.
 #include <catch2/catch_test_macros.hpp>
@@ -686,7 +686,7 @@ TEST_CASE("a ready verdict whose signal failed is recorded failed and closes not
 }
 
 // ---------------------------------------------------------------------------
-// Workflow actors (ADR-0102 section 4): the same handlers, with the actor the calling run's bundle maps to.
+// Workflow actors: the same handlers, with the actor the calling run's bundle maps to.
 
 namespace {
 

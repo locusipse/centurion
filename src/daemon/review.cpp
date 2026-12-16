@@ -1,10 +1,10 @@
 /// @file
-/// @brief The capability `spec.review` and the activity `centurion.review@1` (ADR-0102 section 4): a reviewer workflow sends
+/// @brief The capability `spec.review` and the activity `centurion.review@1`: a reviewer workflow sends
 /// a batch, marks a version ready or answers a gate through the same handlers as `centuriond`'s write operations, as the
 /// workflow actor its bundle maps to.
 ///
-/// The actor is the calling run's bundle, from the capability call context (engine ADR-0036), never an input or a scope.
-/// What the actor may do is the action grants a person gave it (ADR-0101 section 5), read from Centurion's store at each
+/// The actor is the calling run's bundle, from the capability call context, never an input or a scope.
+/// What the actor may do is the action grants a person gave it, read from Centurion's store at each
 /// call; the capability's own grant has no limits. The engine is reached as the principal that owns the calling run's root,
 /// through the runtime `bind_review` bound, on that runtime's store executor, so the engine's ownership check applies.
 module centurion.daemon;
@@ -156,7 +156,7 @@ class review_capability final : public cap::capability {
   // Runs the operation for the call on the bound runtime's store executor, where the engine's repositories are used.
   auto act(engine::runtime::runtime& host, cap::capability_context const& context, checked_call const& call)
       -> cap::call_outcome {
-    // The engine is reached as the principal that owns the calling run's root (ADR-0102 section 4): its first owner.
+    // The engine is reached as the principal that owns the calling run's root: its first owner.
     auto owners = host.workflows().run_principals(context.root_run_id_);
     if (!owners) {
       return refuse("review_unavailable", std::string{owners.error().message()}, true);
@@ -206,7 +206,7 @@ public:
   }
 
   auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
-    // Admission (ADR-0101 section 3): a workflow actor is an installed bundle, and its grants were fixed by one. A script
+    // Admission: a workflow actor is an installed bundle, and its grants were fixed by one. A script
     // run, or a run whose grants a script fixed, is no workflow actor.
     if (context.caller_.origin_ != engine::store::workflow_origin::file ||
         context.granted_by_.origin_ != engine::store::workflow_origin::file) {
@@ -261,11 +261,11 @@ auto add_review(engine::extension::registry& registry, engine::runtime::runtime_
   if (auto authorized = registry.authorize(descriptor.qualified_name(), {std::string{review_capability_name}}); !authorized) {
     return std::unexpected(std::string{authorized.error().message()});
   }
-  // The store beside the database, as the host's capabilities name it (ADR-0093 section 3).
+  // The store beside the database, as the host's capabilities name it.
   auto const database = std::filesystem::path{options.database_.path_};
   options.capabilities_.push_back(
       std::make_shared<review_capability>(store::environment_location(database), store::identity_of(database)));
-  // The grant takes no limits: what a reviewer workflow may do is its action grants in the store (ADR-0101 section 5),
+  // The grant takes no limits: what a reviewer workflow may do is its action grants in the store,
   // never a run's grant, which whoever starts the run writes.
   options.grant_policy_ = [inner = std::move(options.grant_policy_)](
                               std::string_view                                 principal,

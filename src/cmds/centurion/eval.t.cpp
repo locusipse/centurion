@@ -1,4 +1,4 @@
-// `centurion eval` (ADR-0125), through the command tree as the binary composes it. The evals run against the fake claude or
+// `centurion eval`, through the command tree as the binary composes it. The evals run against the fake claude or
 // against recordings that a first live run wrote from the fake's replies, so no login, key or network is needed. Each eval gets
 // a runtime, a database and a store of its own in `--out`: the tests show that the database named by `--database` and the
 // store named by `CENTURION_STORE` are never created, that one root run has one child run for each case, that the exit status
@@ -154,7 +154,7 @@ public:
     REQUIRE(file.good());
   }
 
-  /// Runs `centurion eval` in the scratch tree, through `run_command_line` as `main` does. The database named is the daemon's:
+  /// Runs `centurion eval` in the scratch tree, through the application as `main` does. The database named is the daemon's:
   /// the command must never create it.
   [[nodiscard]] auto eval(std::vector<std::string> words, bool json_output = false) const -> outcome {
     auto const here = in_directory{_root};
@@ -172,7 +172,7 @@ public:
     REQUIRE(application.has_value());
     auto out  = std::ostringstream{};
     auto err  = std::ostringstream{};
-    auto code = app::run_command_line(*application, pointers, out, err);
+    auto code = application->run(pointers, out, err);
     return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
   }
 
@@ -925,7 +925,7 @@ return {
   }
 }
 
-// Acceptance check 10 of P-165: the three evals that ship with the repository pass replayed, with no login, no key and no model
+// The three evals that ship with the repository pass replayed, with no login, no key and no model
 // CLI. Each is copied to a scratch tree as it is checked in, with its recordings (the turn eval's from a live run on the real
 // models, the examples' from the fake claude and codex); only the read-and-answer fixture needs a `.git` made, as its header
 // says.

@@ -2,13 +2,10 @@
 
 `centurion.agent@1` runs one headless Claude Code call on a prompt, in a git
 worktree of a repository you name, and returns a bounded result: the outcome,
-the answer, the cost and a recording. Its contract, bounds and refusals are in
-the [spec](https://github.com/locusipse/products/blob/main/centurion/specs/spec.md#the-agent-activity) and
-[ADR-0085](https://github.com/locusipse/products/blob/main/centurion/adrs/centurion-0085-the-agent-activity.md).
+the answer, the cost and a recording. The sections below give its bounds and refusals.
 `centurion.agent@2`, beside it over the same `agent.run` capability, runs
 Claude Code or Codex and may run commands under the grant
-([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md);
-see *Commands* and *Two vendors in one run* below). Everything below uses a
+(see *Commands* and *Two vendors in one run* below). Everything below uses a
 real Claude Code or Codex login and spends money or tokens, so run it on
 purpose. The test suite never does: it runs a
 fake `claude` (`src/host/testdata/fake-claude`) and a fake `codex`
@@ -66,8 +63,7 @@ SHA-256 in the result) is at `evidence/<run id>/<activity id>.cast` beside the
 worktrees root.
 
 **Commands (version 2).** `centurion.agent@2` with `commands = true` lets a
-Claude call run the commands its grant's `commands.claude.prefixes` name
-([ADR-0107](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0107-commands-under-an-agent-grant.md)).
+Claude call run the commands its grant's `commands.claude.prefixes` name.
 The call runs as `agent.run/claude-headless@2`: Bash in `--tools`, one
 `Bash(<prefix>:*)` rule per prefix, Claude Code's sandbox on with no network
 and no Unix sockets (`--settings`), `--output-format stream-json`, and
@@ -76,16 +72,14 @@ and no Unix sockets (`--settings`), `--output-format stream-json`, and
 with the common cache variables under it, removed when it ends. The sandbox
 lets commands write there and in the worktree, and denies the directories
 under Claude Code's temporary tree, `/tmp/claude-<uid>`, which hold other
-Claude Code sessions' files
-([ADR-0108](https://github.com/locusipse/products/blob/df88707d1f3d95e0624a764d24b5366403bd6320/centurion/adrs/0108-agent-call-isolation-after-the-live-check.md)
-section 1). The result's
+Claude Code sessions' files. The result's
 `commands` lists each Bash command Claude reported (at most 64) as `ran` with
 its exit code, `denied` or `failed`; a denied command does not end the call.
 The whole stream is kept at `evidence/<run id>/<activity id>.jsonl` (mode
 0600), named by `stream` and `stream_sha256`. It holds every command's output
 and every file the agent read, so treat it as you treat the worktree.
 
-**Every version 2 Claude call keeps its stream** ([ADR-0120](https://github.com/locusipse/products/blob/a227e7dd299747b873449e2d4c887530864314b8/centurion/adrs/0120-an-agent-call-is-diagnosable-from-its-logs-and-trace.md)). A call
+**Every version 2 Claude call keeps its stream**. A call
 without commands also runs with `--output-format stream-json --verbose`, with
 no Bash, no sandbox settings and no `TMPDIR` of its own, and its stream is kept
 the same way. Its result's `tools` lists each tool use other than Bash (at most
@@ -104,15 +98,13 @@ to the system prompt, after your `system` text: it names the prefixes and tells
 Claude to run each command on its own, because a chained command is refused
 whole when any part is refused. A Codex call in the read-only sandbox gets a
 note too: a command that writes, such as a test run, fails there because of
-the sandbox, not because of the code
-([ADR-0109](https://github.com/locusipse/products/blob/debb911ee263dfd44e2648d28b83e60f366d2ef9/centurion/adrs/0109-what-an-agent-call-may-run.md)). Every
+the sandbox, not because of the code. Every
 call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules
 Claude Code matches; `Write` is covered by the `Edit` rule.
 
 **Two vendors in one run.** `centurion.agent@2` runs a call on the vendor it
 names, so one run can build with Claude Code and review with Codex in the
-same worktree
-([ADR-0106](https://github.com/locusipse/products/blob/b6167a64f5e33f9143ae4bd5c3041bfdb013a027/centurion/adrs/0106-codex-as-an-agent-vendor.md)). The workflow library
+same worktree. The workflow library
 makes every call through it: `wf.agent(prompt, {vendor = "codex", model =
 ...})`, as the [Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands)
 says.
@@ -121,16 +113,14 @@ says.
 on `PATH` as an absolute executable or named by `CENTURION_CODEX` (an
 absolute path). Below that version a call is `launch_failure` with reason
 `codex_version`; with no `codex`, `codex_not_found`. Each call runs
-`codex exec --json` with your configuration ignored, the features ADR-0106
-section 5 lists turned off by name, web search disabled, project instruction
+`codex exec --json` with your configuration ignored, the features listed in
+`codex_disabled_features` (`src/host/agent_contract.cppm`) turned off by name, web search disabled, project instruction
 files not loaded, the skill catalog off, and `--ephemeral`, in Codex's
 `read-only` sandbox, or `workspace-write` for a call that may write or run
 commands. Its `CODEX_HOME` is a private directory of the call that holds only
 links to your `auth.json` and `auth.lock`, so your global `AGENTS.md`, skills,
 configuration and hooks never reach it, and a login Codex refreshes during the
-call is written to your own file
-([ADR-0108](https://github.com/locusipse/products/blob/df88707d1f3d95e0624a764d24b5366403bd6320/centurion/adrs/0108-agent-call-isolation-after-the-live-check.md)
-section 2).
+call is written to your own file.
 
 **After a Claude Code upgrade.** What a call with commands can reach depends
 on Claude Code's own sandbox and permission rules, which a release can
@@ -138,7 +128,7 @@ change. `make test` runs a companion check with no model call: it fails when
 the installed `claude --help` no longer lists a flag the runner passes, and
 warns when `claude --version` is not `claude_live_checked_version` (in
 `src/host/agent_contract.cppm`), the version that last passed the live check.
-On that warning, and only on the owner's go-ahead because it calls the model
+On that warning, and only deliberately, because it calls the model
 (two `sonnet` calls at low effort, about $0.10), run
 `make live-check-claude OUT=<dir outside the checkout>`. It runs two calls
 through this runner on a scratch repository and checks seven rows: a call
@@ -148,8 +138,7 @@ write in `$HOME`, a write into an existing directory under
 the call's cache; `ls` and `cat` run; a redirect runs; `touch` and `curl` are
 denied. It writes `report.md`, the run's history and Claude's stream to
 `OUT`. On a pass, bump `claude_live_checked_version` in a commit that cites
-the report; on a failure, the failing row names what changed
-([proposal 0020](https://github.com/locusipse/products/blob/561f1fd80451f948e634cd523a18addeab0eaa06/proposals/0020-claude-code-upgrade-live-check.md)).
+the report; on a failure, the failing row names what changed.
 
 **Grant both vendors.** A version 2 grant names `vendors`, keys `models` and
 `efforts` by vendor, and may set `max_run_tokens.codex`, the tokens all of a
@@ -161,7 +150,7 @@ ceiling bound it. The rules are in the
 
 **The example.** The
 [build-then-review example](../../plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua)
-is proposal 0017's worked example: Claude (`sonnet`, `medium`) implements
+is the worked example of a two-vendor run: Claude (`sonnet`, `medium`) implements
 `TASK.md` and runs `make test` under the grant's one prefix, then Codex
 (`gpt-6.2-astra`, `high`) reviews the uncommitted change in its read-only
 sandbox and returns findings in a strict schema. Replace the repository
@@ -219,7 +208,7 @@ worktree is under `$work/worktrees`.
 
 ## Model calls and tools
 
-`centurion.turn@1` is the other way to call a model ([ADR-0110](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0110-the-model-call.md), [ADR-0112](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0112-the-model-calls-registered-names.md)): one
+`centurion.turn@1` is the other way to call a model: one
 turn with no tool of the vendor's own, in an empty private directory, over
 the `turn.call` capability. Claude Code runs as `claude -p` with `--tools ""`
 and a forced reply schema; Codex as `codex exec` in a read-only sandbox with a
@@ -228,7 +217,7 @@ private `CODEX_HOME`, and a turn in which Codex ran a command is
 on the CLI's stdin, so it never appears in the process list. The turn runs
 under Centurion's supervisor, not in a terminal, and so has no cast. Centurion's tools, starting with
 `centurion.read_file@1` over `workspace.read`, are activities the workflow
-runs when the model asks ([ADR-0111](https://github.com/locusipse/products/blob/e32e172e30eab658bbb06f5a6b708dbdbceb5bf9/centurion/adrs/0111-centurions-tools-and-the-tool-loop.md)). Use the workflow library's `wf.model` and
+runs when the model asks. Use the workflow library's `wf.model` and
 `wf.tool_loop`, as the
 [Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools)
 says, and the

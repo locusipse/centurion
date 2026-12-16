@@ -1,4 +1,4 @@
-// Centurion's telemetry (ADR-0105) against a fake OTLP collector on loopback: nothing is sent without an endpoint; a
+// Centurion's telemetry against a fake OTLP collector on loopback: nothing is sent without an endpoint; a
 // refused endpoint installs nothing; a write operation's log record reaches the collector with its run and its trace and
 // span ids; a refused operation logs its actor, grant and code; a capability call gets its span and the agent's usage
 // metrics; and a planted prompt, gate reason and steering note appear nowhere in what was posted.
@@ -293,7 +293,7 @@ public:
 };
 
 /// An `agent.run` that echoes the prompt it was given in its answer, with a receipt: Claude's, with a cost, or Codex's,
-/// which reports tokens and no cost (ADR-0106 section 3).
+/// which reports tokens and no cost.
 class echo_agent final : public cap::capability {
   std::string                _vendor;
   cap::capability_descriptor _descriptor{.name_                 = "agent.run",
@@ -335,7 +335,7 @@ public:
   }
 };
 
-/// An agent call blocked by a refused Write, with three tool uses, every target carrying the planted text (ADR-0120).
+/// An agent call blocked by a refused Write, with three tool uses, every target carrying the planted text.
 class refused_agent final : public cap::capability {
   cap::capability_descriptor _descriptor{.name_                 = "agent.run",
                                          .version_              = 2,
@@ -365,8 +365,7 @@ public:
   }
 };
 
-/// A `process.exec` stand-in that answers with the given exit status, timeout and signal, its output carrying the planted text
-/// (ADR-0121).
+/// A `process.exec` stand-in that answers with the given exit status, timeout and signal, its output carrying the planted text.
 class ended_exec final : public cap::capability {
   cap::capability_descriptor _descriptor{.name_                 = "process.exec",
                                          .version_              = 1,
@@ -574,7 +573,7 @@ TEST_CASE("a capability call gets its span and the agent's usage, and no planted
   CHECK(metrics.contains("centurion.operation.duration"));
 }
 
-// A refused tool use is found from the logs and the trace alone (ADR-0120 sections 3 and 4): a record per refusal with
+// A refused tool use is found from the logs and the trace alone: a record per refusal with
 // the tool's name, the call's tool counts, a refusal counter by vendor and tool, and the call's position on its span, so
 // the span leads to its effect row. No target, path or content is exported.
 TEST_CASE("a refused tool use is logged and counted by tool name, the span carries its position, and no target is exported",
@@ -621,7 +620,7 @@ TEST_CASE("a refused tool use is logged and counted by tool name, the span carri
   CHECK(metrics.contains("centurion.agent.tool_denials"));
 }
 
-// A failed check (ADR-0121): the span names its activity and carries how the command ended, a failed check logs its ids and
+// A failed check: the span names its activity and carries how the command ended, a failed check logs its ids and
 // status and is counted by reason, and the check's name, argv and output never leave the process.
 TEST_CASE("a failed check is on its span and in the logs, counted by reason, and no name, argv or output is exported",
           "[daemon][telemetry]") {
@@ -692,7 +691,7 @@ TEST_CASE("a failed check is on its span and in the logs, counted by reason, and
   CHECK(metrics.contains(R"("stringValue":"timeout")"));
 }
 
-// A Codex call (ADR-0106 section 9; proposal 0017, C10): its span and token metric carry `vendor = codex`, and no cost is
+// A Codex call: its span and token metric carry `vendor = codex`, and no cost is
 // emitted, since Codex reports none.
 TEST_CASE("a Codex agent call is observed with its vendor and no cost measurement", "[daemon][telemetry]") {
   fake_collector collector;
@@ -812,8 +811,7 @@ auto watch_turn(std::string_view scenario, std::string const& say,
 }
 #endif
 
-TEST_CASE("a model turn's streamed text reaches its progress row and never the export (ADR-0123 section 6)",
-          "[daemon][telemetry]") {
+TEST_CASE("a model turn's streamed text reaches its progress row and never the export", "[daemon][telemetry]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   fake_collector collector;
   auto           seen = false;
@@ -832,8 +830,7 @@ TEST_CASE("a model turn's streamed text reaches its progress row and never the e
 #endif
 }
 
-TEST_CASE("a Claude turn's row shows the tool calls its reply asks for, not StructuredOutput (ADR-0123 section 4)",
-          "[daemon][turn]") {
+TEST_CASE("a Claude turn's row shows the tool calls its reply asks for, not StructuredOutput", "[daemon][turn]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto asked    = false;
   auto plumbing = false;

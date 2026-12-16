@@ -1,5 +1,5 @@
 /// @file
-/// @brief The gate and steering commands (ADR-0089, ADR-0094, ADR-0102): `gate list`, `gate approve`, `gate reject` and
+/// @brief The gate and steering commands: `gate list`, `gate approve`, `gate reject` and
 /// `steer`.
 ///
 /// A gate is recorded in Centurion's store by the workflow that opens it (its name, summary and the decisions it accepts)
@@ -8,16 +8,15 @@
 /// parses a prompt. `gate list` reads the store, and asks the engine only which gates are pending and which runs the
 /// principal owns, through the daemon when one serves the database (`engine::client`) and in-process otherwise.
 ///
-/// `gate approve|reject` and `steer` are `centuriond`'s write operations `centurion.gate.answer` and `centurion.steer`
-/// (ADR-0102): through the daemon when one serves the database (the actor and grant check, the store row with its action
-/// record, then the answer or the signal as the caller, with a decision and ids only), and with `--local`, or when no
-/// daemon serves, the same handler in this process over the runtime. The CLI writes the store itself only on that
-/// in-process route, which is R75's named gap.
+/// `gate approve|reject` and `steer` are `centuriond`'s write operations `centurion.gate.answer` and `centurion.steer`:
+/// through the daemon when one serves the database (the actor and grant check, the store row with its action record, then
+/// the answer or the signal as the caller, with a decision and ids only), and with `--local`, or when no daemon serves, the
+/// same handler in this process over the runtime. The CLI writes the store itself only on that in-process route, a known
+/// gap the daemon's checks do not cover.
 module centurion.cmd.centurion.application;
 
 import std;
 import centurion.daemon;
-import centurion.engine.cli;
 import centurion.engine.client;
 import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
@@ -454,11 +453,10 @@ public:
   }
 };
 
-// Runs one of `centuriond`'s write operations (ADR-0102): through the daemon when one serves the database, else, or with
+// Runs one of `centuriond`'s write operations: through the daemon when one serves the database, else, or with
 // `--local`, the same handler in this process over the runtime, after the store's identity check.
-auto run_write(engine::cli::arguments const& args, engine::commands::context& invocation, std::string_view operation,
-               std::string const& args_json) -> std::expected<std::string, exit_code> {
-  auto const local = args.flag("local");
+auto run_write(engine::commands::context& invocation, bool local, std::string_view operation, std::string const& args_json)
+    -> std::expected<std::string, exit_code> {
   if (auto refused = handlers::refuse_local(invocation, local)) {
     return std::unexpected(*refused);
   }
@@ -493,10 +491,10 @@ auto run_write(engine::cli::arguments const& args, engine::commands::context& in
   return std::move(*result);
 }
 
-auto settle_gate(engine::cli::arguments const& args, engine::commands::context& invocation, bool approve) -> exit_code {
-  auto const target = *args.value("target");
-  auto const name   = args.value("gate");
-  auto       reason = args.value(approve ? "note" : "reason");
+auto settle_gate(engine::commands::context& invocation, gate_answer_arguments const& args, bool approve) -> exit_code {
+  auto const target = args.target_;
+  auto const name   = args.gate_;
+  auto       reason = args.reason_;
   if (name && !valid_gate_name(*name)) {
     return usage(invocation, "--gate takes 1 to 64 of a-z, 0-9, '.', '_' and '-'");
   }
@@ -519,12 +517,12 @@ auto settle_gate(engine::cli::arguments const& args, engine::commands::context& 
   if (reason) {
     request.key("reason").value(*reason);
   }
-  request.key("request_key").value(args.value("key").value_or(new_key())).end_object();
+  request.key("request_key").value(args.key_ ? std::string{*args.key_} : new_key()).end_object();
   auto const args_json = request.finish();
   if (!args_json) {
     return usage(invocation, std::format("the answer cannot be encoded: {}", args_json.error().message()));
   }
-  auto done = run_write(args, invocation, daemon::gate_answer_operation, *args_json);
+  auto done = run_write(invocation, args.local_, daemon::gate_answer_operation, *args_json);
   if (!done) {
     return done.error();
   }
@@ -812,9 +810,9 @@ auto gate_list_recorded(std::string_view root, engine::commands::context& invoca
 
 } // namespace
 
-auto gate_list(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto const target = *args.value("run");
-  if (args.flag("recorded")) {
+auto gate_list(engine::commands::context& invocation, gate_list_arguments const& args) -> exit_code {
+  auto const target = args.run_;
+  if (args.recorded_) {
     if (target.empty()) {
       return usage(invocation, "gate list --recorded takes a root run id");
     }
@@ -928,12 +926,12 @@ auto gate_list(engine::cli::arguments const& args, engine::commands::context& in
   return exit_code::ok;
 }
 
-auto gate_approve(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  return settle_gate(args, invocation, true);
+auto gate_approve(engine::commands::context& invocation, gate_answer_arguments const& args) -> exit_code {
+  return settle_gate(invocation, args, true);
 }
 
-auto gate_reject(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  return settle_gate(args, invocation, false);
+auto gate_reject(engine::commands::context& invocation, gate_answer_arguments const& args) -> exit_code {
+  return settle_gate(invocation, args, false);
 }
 
 auto open_run_access(engine::commands::context& invocation) -> std::expected<std::unique_ptr<run_access>, std::string> {
@@ -961,8 +959,8 @@ auto set_run_access_wrapper(run_access_wrapper wrapper) -> void {
   run_access_wrap = std::move(wrapper);
 }
 
-auto steer(engine::cli::arguments const& args, engine::commands::context& invocation) -> exit_code {
-  auto const note = *args.value("note");
+auto steer(engine::commands::context& invocation, steer_arguments const& args) -> exit_code {
+  auto const note = args.note_;
   if (note.empty()) {
     return usage(invocation, "the note is empty");
   }
@@ -970,13 +968,13 @@ auto steer(engine::cli::arguments const& args, engine::commands::context& invoca
     return usage(invocation, std::format("the note is longer than {} bytes", note_max));
   }
   auto request = engine::json::writer{};
-  request.begin_object().key("run_id").value(*args.value("run")).key("note").value(note);
-  request.key("request_key").value(args.value("key").value_or(new_key())).end_object();
+  request.begin_object().key("run_id").value(args.run_).key("note").value(note);
+  request.key("request_key").value(args.key_ ? std::string{*args.key_} : new_key()).end_object();
   auto const args_json = request.finish();
   if (!args_json) {
     return usage(invocation, std::format("the note cannot be encoded: {}", args_json.error().message()));
   }
-  auto done = run_write(args, invocation, daemon::steer_operation, *args_json);
+  auto done = run_write(invocation, args.local_, daemon::steer_operation, *args_json);
   if (!done) {
     return done.error();
   }

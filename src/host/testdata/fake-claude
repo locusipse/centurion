@@ -1,13 +1,13 @@
 #!/bin/sh
-# A stand-in for `claude` in offline tests (ADR-0085). A prompt that holds `@fake:<scenario>` is read first, before every
-# marker below (ADR-0091): the delivery chain's stage bundles put `[stage:<name>]` in their prompts, and the pair selects
+# A stand-in for `claude` in offline tests. A prompt that holds `@fake:<scenario>` is read first, before every
+# marker below: the delivery chain's stage bundles put `[stage:<name>]` in their prompts, and the pair selects
 # the answer (see the scenario block). FAKE_CLAUDE_STATE names a directory, outside the worktree, for the counters a
 # scenario keeps between calls. Without the token, the last argument is the prompt, and a marker in it selects the
 # stdout shape: ok-text, ok-schema, ok-findings (a findings object), ok-verdict (a verdict object; it wins over ok-findings), ok-summary (a schema answer {summary}), ok-big (a 65000-byte answer), edit-files (it appends a line to NOTES.md, creates NEW.txt and an ignored build.log in the working directory, and answers like ok-text), schema-unmet, answer-limit, error, budget, denial, nonzero, sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
 # file, each call appends its working directory, its HOME, its argument vector and its environment to it. FAKE_CLAUDE_VERSION replaces the
 # version `--version` prints.
 #
-# The `stream-json` scenarios of a call with commands (ADR-0107 section 6; proposal 0017, C6) print a `system` init line,
+# The `stream-json` scenarios of a call with commands print a `system` init line,
 # assistant and user messages with Bash tool calls and their results, then one `result` line:
 #   stream-commands     `make test` runs twice (exit 0, then `Exit code 2`) and `curl` is denied; the answer is text
 #   stream-build        it writes BUILT.txt in the working directory, runs `make test` (exit 0) and answers "built"
@@ -21,20 +21,20 @@
 #   stream-big          an assistant text block of 2 MiB, then as stream-commands
 #   stream-huge         over 8 MiB of assistant text
 #
-# The model-turn scenarios of `centurion.turn@1` (ADR-0110; proposal 0023, C1 and C4) are `@turn:<name>` in the transcript,
+# The model-turn scenarios of `centurion.turn@1` are `@turn:<name>` in the transcript,
 # which is the prompt:
 #   turn-text           a plain text answer "hello"
 #   turn-answer         a structured reply whose answer is {"colour":"teal"}
 #   turn-read           a structured reply asking for read_file README.md
 #   turn-loop           by the tool results in the transcript: none, one read; one, two reads (README.md, src/main.c);
 #                       three, the answer {"answer":"teal","files":[...]}
-#   turn-slow           as turn-text, two seconds after the stream's first lines (ADR-0123: progress while it runs)
+#   turn-slow           as turn-text, two seconds after the stream's first lines (progress while it runs)
 #   turn-reply          two seconds, then turn-read's reply through StructuredOutput, streamed, as Claude Code gives it
 #   turn-empty          a structured reply with neither an answer nor tool calls
 #   turn-unknown-tool   a structured reply asking for write_file, which the turn did not list
 #   turn-loop-unknown   with no tool result in the transcript, asks for write_file; then answers {"answer":"told","files":[]}
 #
-# A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's (proposal P-165): the
+# A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's: the
 # answer follows the diff's `diff --git` lines, as the block before `stream_init` says. The shipped evals' other turns have no
 # marker either: they are answered by the wording of the transcript (the same block).
 
@@ -44,8 +44,8 @@ if [ "$1" = "--version" ]; then
 fi
 
 for last in "$@"; do :; done
-# Like `claude -p`, with no `--` and no prompt argument it reads the prompt from stdin, as a model turn sends it (ADR-0110
-# section 4). An agent call always ends with `-- <prompt>`, and its stdin is a terminal that must not be read.
+# Like `claude -p`, with no `--` and no prompt argument it reads the prompt from stdin, as a model turn sends it. An
+# agent call always ends with `-- <prompt>`, and its stdin is a terminal that must not be read.
 from=argv
 case " $* " in
 *" -- "*) ;;
@@ -76,7 +76,7 @@ stream_event() {
 }
 
 # An agent call (its prompt after `--`) asked for `stream-json` by a scenario that answers with one result line (every
-# version 2 Claude call reads the stream, ADR-0120): the answer is that line after a `system` init line, as Claude's
+# version 2 Claude call reads the stream): the answer is that line after a `system` init line, as Claude's
 # stream ends with its result.
 case " $* " in
 *" stream-json "*)
@@ -90,7 +90,7 @@ case " $* " in
   if [ "$from" = stdin ]; then
     printf '{"type":"system","subtype":"init","session_id":"6f1b2c3d-0000-4000-8000-000000000001","tools":[],"model":"claude-haiku-5-5"}\n'
     # FAKE_CLAUDE_SAY, when set, is the text instead (a plain word: it is not escaped). With --include-partial-messages
-    # the text comes first as stream events, as Claude streams it (ADR-0123).
+    # the text comes first as stream events, as Claude streams it.
     say=${FAKE_CLAUDE_SAY:-Working on the turn.}
     case " $* " in
     *" --include-partial-messages "*)
@@ -107,7 +107,7 @@ esac
 
 common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"duration_ms":1015,"total_cost_usd":0.0055,"usage":{"input_tokens":3,"cache_creation_input_tokens":19187,"cache_read_input_tokens":11990,"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":3}},"credential_expires_at":"2026-12-13T21:47:19.876Z"'
 
-# --- The delivery chain's scenarios (ADR-0091): `@fake:<scenario>` and `[stage:<name>]` in the prompt. ---------------------
+# --- The delivery chain's scenarios: `@fake:<scenario>` and `[stage:<name>]` in the prompt. ---------------------
 # Stages: spec, plan, build, build-fix, build-review and review (with `[lens:<name>]`). Scenarios:
 #   happy               the spec is written, a plan of two steps, each step's file is written, every review is clean
 #   long-spec           as happy, with a specification of about 15,000 bytes
@@ -132,7 +132,7 @@ common='"session_id":"6f1b2c3d-0000-4000-8000-000000000001","num_turns":2,"durat
 #   spec-other          as happy, with the spec stage also writing extra.txt (a file besides the spec that is in the diff)
 #   check-writes        as happy, with each step's check also writing cache/<id>.out (untracked) and ignored.log (which
 #                       the test's repository ignores)
-#   revise              as happy; the revise stage (ADR-0092) appends a line to the spec and answers every comment `applied`
+#   revise              as happy; the revise stage appends a line to the spec and answers every comment `applied`
 #   revise-decline      as revise, without the edit: every comment is answered `declined`
 #   revise-missing      as revise, with no answer for the last comment
 #   revise-twice        as revise, with two answers for the first comment
@@ -387,7 +387,7 @@ case "$last" in
   ;;
 esac
 
-# The shipped evals' turns (proposal P-165): a turn with no `@turn:` marker is answered by the wording of its transcript, as a
+# The shipped evals' turns: a turn with no `@turn:` marker is answered by the wording of its transcript, as a
 # real model would answer it, so the evals carry no marker a real model would see. The phrases are the ones in lua/turn_eval.lua
 # and the read-and-answer example's main_eval.lua; a loop's later turn is known by the tool results in the transcript.
 if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *) true ;; esac; then
@@ -424,7 +424,7 @@ if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *) true ;; esac; 
   esac
 fi
 
-# The diff-summary example (proposal P-165; a turn about a unified diff, with no `@turn:` marker): the changed files are the
+# The diff-summary example (a turn about a unified diff, with no `@turn:` marker): the changed files are the
 # `diff --git a/<path> b/<path>` lines of the transcript, so each case's answer follows its diff. The first summary names
 # every file but the last when the diff changes two or more; a transcript that asks to "Revise the summary" is answered with
 # every file. Paths must hold no space or quote.

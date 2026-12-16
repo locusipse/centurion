@@ -1,7 +1,7 @@
--- The eval of the diff-summary example (ADR-0125): three small diffs, checked in as cases under testdata/main_eval/cases/
+-- The eval of the diff-summary example: three small diffs, checked in as cases under testdata/main_eval/cases/
 -- (`input.diff` is the unified diff; `files` lists what it changes; `mentions` lists facts of the diff, each a group of
--- alternative words, one of which a summary of that change would hold). The scorers check what needs no model, as the
--- construction plan's piece l says, and what a real model would also satisfy: every changed file is covered, no file is
+-- alternative words, one of which a summary of that change would hold). The scorers check what needs no model,
+-- and what a real model would also satisfy: every changed file is covered, no file is
 -- invented, the summary states the facts of the change, it stays short, and the workflow revised the summary when, and only
 -- when, Codex found something missed. None of them compares wording.
 --
@@ -12,12 +12,12 @@
 -- repository's fake `claude` and `codex` (src/host/testdata/fake-claude and fake-codex), never against a model. The fakes
 -- read the diff's `diff --git` lines and the first line it adds to each file: their first summary leaves out the last changed
 -- file, their Codex check reports that file as missed when the diff changes two or more, and their revision names every file.
--- The real recordings come from an observed live run on the owner's go-ahead (`centurion eval --live --update --max-usd N`,
--- proposal P-165 acceptance check 14), which rewrites the file from the models' own turns.
+-- The real recordings come from an observed live run on the owner's go-ahead (`centurion eval --live --update --max-usd N`),
+-- which rewrites the file from the models' own turns.
 --
 -- LIVE RESULT, 2026-12-15: two of three cases passed on Claude Code and Codex. In `sine-model` the first summary left out
 -- README.md and Codex did not report it missed, so the workflow did not revise. The recordings stay the fakes' until the
--- owner decides what that case should show (an item in Centurion's inbox).
+-- owner decides what that case should show (the maintainers track it).
 
 -- True when @p needle is in @p text. The sandbox has no string patterns, so this compares slices.
 local function contains(text, needle)

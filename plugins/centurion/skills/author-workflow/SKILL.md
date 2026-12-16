@@ -74,9 +74,9 @@ do ([`main_eval.lua`](examples/diff-summary/main_eval.lua) and the [Lua referenc
 [`library/agent-call`](library/agent-call/bundle.json), beside the workflow.
 A Claude Code workflow script (JavaScript) becomes a bundle with the translator,
 [`translate/js2lua.py`](translate/js2lua.py) (Python, standard library only: it needs `python3` and nothing else); its [translation reference](references/translation.md)
-lists what translates, what must be ported by hand and what changes meaning (ADR-0090). A call runs on Codex
+lists what translates, what must be ported by hand and what changes meaning. A call runs on Codex
 through a literal `vendor: "codex"` option or `--default-vendor codex`, and `Bash` becomes commands under the grant
-only with `--command-prefix` (ADR-0106 section 8, ADR-0107). Review the translator's `meaning_changes` with the
+only with `--command-prefix`. Review the translator's `meaning_changes` with the
 grant before you install the bundle, and never give `Edit`, `Write` or commands to a call that reads another agent's
 output.
 
