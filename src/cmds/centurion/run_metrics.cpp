@@ -8,7 +8,6 @@
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.store;
@@ -102,8 +101,8 @@ void write_model_call_totals(engine::json::writer& out, store::model_call_totals
   out.end_object();
 }
 
-auto run_metrics(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const root  = std::string{*args.value("run")};
+auto run_metrics(engine::commands::context& invocation, run_argument const& args) -> engine::commands::exit_code {
+  auto const root  = std::string{args.run_};
   auto const where = store::environment_location(invocation.options_.database_.path_);
   if (!where) {
     invocation.err_ << "error: no store configured: the database is in memory and CENTURION_STORE is not set\n";

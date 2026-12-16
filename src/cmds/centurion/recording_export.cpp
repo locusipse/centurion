@@ -253,8 +253,9 @@ auto local_turns(engine::runtime::runtime& host, std::string_view principal, std
   return collect_turns(from, root);
 }
 
-auto recording_export(engine::cli::arguments const& args, engine::commands::context& invocation) -> engine::commands::exit_code {
-  auto const root = std::string{*args.value("run")};
+auto recording_export(engine::commands::context& invocation, recording_export_arguments const& args)
+    -> engine::commands::exit_code {
+  auto const root = std::string{args.run_};
   auto       from = open_reader(invocation);
   if (!from) {
     invocation.err_ << "error: " << display(from.error()) << '\n';
@@ -290,7 +291,7 @@ auto recording_export(engine::cli::arguments const& args, engine::commands::cont
         done->repeated_ == 1 ? "" : "s",
         done->contradicting_ > 0 ? std::format(", and {} of them got a different result", done->contradicting_) : std::string{});
   }
-  if (auto const out = args.value("out")) {
+  if (auto const out = args.out_) {
     auto const path = std::filesystem::path{*out};
     if (auto saved = host::recording::save(path, done->recordings_); !saved) {
       invocation.err_ << "error: " << display(saved.error()) << '\n';

@@ -15,7 +15,6 @@
 
 import std;
 import centurion.daemon;
-import centurion.engine.cli;
 import centurion.engine.client;
 import centurion.engine.commands;
 import centurion.engine.json;
@@ -200,7 +199,7 @@ TEST_CASE("centurion and centuriond share defaults that start centuriond on dema
     CHECK(defaults.server_ == daemon::server_name());
     CHECK(defaults.database_variable_ == "CENTURION_DATABASE");
     CHECK(defaults.database_file_ == (home.path() / "data" / "centurion.db").string());
-    CHECK(defaults.principal_ == "local");
+    CHECK(daemon::command_defaults.principal_.view() == "local");
   }
   SECTION("$CENTURIOND names another") {
     environment const named{std::string{daemon::program_variable}, "/opt/centurion/bin/centuriond"};

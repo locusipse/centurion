@@ -10,10 +10,81 @@
 extern char** environ;
 
 import std;
+import etcli;
 import centurion.daemon;
 import centurion.engine.client;
 import centurion.engine.transport;
 import centurion.engine.wire;
+
+namespace {
+
+// The command surface a tree declares, one line for each command path, positional and option, in the format of
+// command-surface.txt.
+template <auto& Tree> auto surface_of_tree() -> std::vector<std::string> {
+  auto lines   = std::vector<std::string>{};
+  auto path_of = [](std::size_t node) {
+    auto words = std::vector<std::string_view>{};
+    for (auto current = node; current != etcli::npos && current != 0; current = Tree.nodes_[current].parent_) {
+      words.push_back(Tree.nodes_[current].name_.view());
+    }
+    std::ranges::reverse(words);
+    auto path = std::string{};
+    for (auto const word : words) {
+      path += (path.empty() ? "" : " ");
+      path += word;
+    }
+    return path;
+  };
+  for (std::size_t node = 0; node < Tree.size(); ++node) {
+    auto const& command = Tree.nodes_[node];
+    auto const  path    = node == 0 ? std::string{"(global)"} : path_of(node);
+    if (node != 0) {
+      lines.push_back("command " + path);
+    }
+    for (std::size_t index = 0; index < command.option_count_; ++index) {
+      auto const& option = command.options_[index];
+      auto        line   = std::format("option {} {}", path, option.long_name_.view());
+      if (!option.environment_.empty()) {
+        line += std::format(" env {}", option.environment_.view());
+      }
+      lines.push_back(std::move(line));
+    }
+    for (std::size_t index = 0; index < command.positional_count_; ++index) {
+      lines.push_back(std::format("positional {} <{}>", path, command.positionals_[index].name_.view()));
+    }
+  }
+  std::ranges::sort(lines);
+  return lines;
+}
+
+// The lines of a surface file: comments and blank lines dropped, a `[session]` line kept only when @p session is true, and a
+// `[retired]` line never (the tree must not have it).
+auto surface_of_file(std::string const& path, bool session, std::vector<std::string>* retired = nullptr)
+    -> std::vector<std::string> {
+  auto lines = std::vector<std::string>{};
+  auto input = std::ifstream{path};
+  REQUIRE(input.good());
+  for (auto line = std::string{}; std::getline(input, line);) {
+    if (line.empty() || line.front() == '#') {
+      continue;
+    }
+    if (line.starts_with("[session] ")) {
+      if (session) {
+        lines.push_back(line.substr(10));
+      }
+    } else if (line.starts_with("[retired] ")) {
+      if (retired != nullptr) {
+        retired->push_back(line.substr(10));
+      }
+    } else {
+      lines.push_back(line);
+    }
+  }
+  std::ranges::sort(lines);
+  return lines;
+}
+
+} // namespace
 
 namespace {
 
@@ -125,4 +196,27 @@ TEST_CASE("a client with Centurion's defaults starts centuriond on demand and jo
   CHECK_FALSE(served(joined->welcome(), "run.signal"));
   joined = std::unexpected(engine::client::error{engine::client::error_code::closed, "done"});
   CHECK(wait_retired(here.database()));
+}
+
+TEST_CASE("centuriond's tree declares the command surface it had before the move to etcli-cpp, and no other (P-195)",
+          "[centuriond][surface]") {
+  constexpr auto& tree   = daemon::command_tree;
+  auto const      before = surface_of_file(CENTURIOND_SURFACE, false);
+  auto const      after  = surface_of_tree<tree>();
+  REQUIRE_FALSE(before.empty());
+  auto missing = std::vector<std::string>{};
+  auto added   = std::vector<std::string>{};
+  std::ranges::set_difference(before, after, std::back_inserter(missing));
+  std::ranges::set_difference(after, before, std::back_inserter(added));
+  for (auto const& line : missing) {
+    UNSCOPED_INFO("missing: " << line);
+  }
+  for (auto const& line : added) {
+    UNSCOPED_INFO("added: " << line);
+  }
+  CHECK(missing.empty());
+  CHECK(added.empty());
+  CHECK(before == after);
+  // The capacity profile is sized to the tree: the root, `serve`, `serve status` and `serve stop`.
+  CHECK(tree.size() == daemon::command_capacities.max_nodes_);
 }

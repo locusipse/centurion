@@ -9,7 +9,7 @@ module;
 module centurion.cmd.centurion.application;
 
 import std;
-import centurion.engine.cli;
+import centurion.engine.commands;
 import centurion.engine.runtime;
 import centurion.engine.transport;
 import centurion.host;
@@ -33,30 +33,31 @@ auto private_entry(std::filesystem::path const& path, bool directory) -> bool {
 } // namespace
 
 /// @cond implementation
-auto colours_inspect(engine::cli::arguments const& args, engine::cli::streams& io) -> int {
-  auto path = std::filesystem::path{args.value("evidence").value()};
+auto colours_inspect(engine::commands::context& io, colours_inspect_arguments const& args) -> engine::commands::exit_code {
+  using engine::commands::exit_code;
+  auto path = std::filesystem::path{args.evidence_};
   if (!path.has_filename()) {
     path = path.parent_path();
   }
   auto const database = path / "run.db";
   if (!path.is_absolute() || !private_entry(path, true) || !private_entry(database, false)) {
     io.err_ << "Colours inspection requires a private absolute evidence directory with an existing run.db\n";
-    return 1;
+    return exit_code::failure;
   }
   auto lock = engine::transport::daemon_lock::acquire(database);
   if (!lock) {
     io.err_ << lock.error().message() << '\n';
-    return 1;
+    return exit_code::failure;
   }
   auto runtime = engine::runtime::runtime::open(host::runtime_options(database, nullptr));
   if (!runtime) {
     io.err_ << runtime.error().message() << '\n';
-    return 1;
+    return exit_code::failure;
   }
   auto listening = engine::transport::server::start(*runtime, *lock, {.socket_ = path / "run.sock", .read_only_ = true});
   if (!listening) {
     io.err_ << listening.error().message() << '\n';
-    return 1;
+    return exit_code::failure;
   }
   stopped              = 0;
   auto const interrupt = std::signal(SIGINT, stop_inspection);
@@ -68,7 +69,7 @@ auto colours_inspect(engine::cli::arguments const& args, engine::cli::streams& i
   listening->stop();
   std::signal(SIGINT, interrupt);
   std::signal(SIGTERM, terminate);
-  return 0;
+  return exit_code::ok;
 }
 /// @endcond
 

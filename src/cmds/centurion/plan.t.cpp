@@ -241,12 +241,21 @@ TEST_CASE("plan show says what is missing", "[plan][cli]") {
     CHECK(shown.err_ == "error: no plan recorded for run-1\n");
   }
   SECTION("a revision must be a whole number from 1") {
-    for (auto const* bad : {"0", "-1", "x", "1.5", "01", ""}) {
+    // Zero is refused by the command; a value that is no unsigned integer is a parse error before the command runs.
+    auto const zero = space.cli({"plan", "show", "run-1", "--revision", "0"});
+    CHECK(zero.code_ == 2);
+    CHECK(zero.err_ == "error: --revision is a whole number from 1\n");
+    for (auto const* bad : {"-1", "x", "1.5", ""}) {
       auto const shown = space.cli({"plan", "show", "run-1", "--revision", bad});
       INFO(bad);
       CHECK(shown.code_ == 2);
-      CHECK(shown.err_ == "error: --revision is a whole number from 1\n");
+      CHECK(shown.err_ == "error: invalid value for '--revision'\n");
+      CHECK(shown.out_.empty());
     }
+    // A leading zero is a number like any other now: revision 1, which this run has no plan at.
+    auto const padded = space.cli({"plan", "show", "run-1", "--revision", "01"});
+    CHECK(padded.code_ == 1);
+    CHECK(padded.err_ == "error: no plan recorded for run-1 at revision 1\n");
   }
 }
 

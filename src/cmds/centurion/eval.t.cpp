@@ -154,7 +154,7 @@ public:
     REQUIRE(file.good());
   }
 
-  /// Runs `centurion eval` in the scratch tree, through `run_command_line` as `main` does. The database named is the daemon's:
+  /// Runs `centurion eval` in the scratch tree, through the application as `main` does. The database named is the daemon's:
   /// the command must never create it.
   [[nodiscard]] auto eval(std::vector<std::string> words, bool json_output = false) const -> outcome {
     auto const here = in_directory{_root};
@@ -172,7 +172,7 @@ public:
     REQUIRE(application.has_value());
     auto out  = std::ostringstream{};
     auto err  = std::ostringstream{};
-    auto code = app::run_command_line(*application, pointers, out, err);
+    auto code = application->run(pointers, out, err);
     return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
   }
 

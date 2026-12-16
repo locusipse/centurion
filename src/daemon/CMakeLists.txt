@@ -7,8 +7,9 @@ centurion_add_module(daemon
   INTERFACES daemon.cppm
   SOURCES daemon.cpp actors.cpp actions.cpp review.cpp telemetry.cpp workspace.cpp
   DEPS
+    etcli::etcli
+    etcli::run
     centurion_engine::async
-    centurion_engine::cli
     centurion_engine::commands
     centurion_engine::extension
     centurion_engine::runtime

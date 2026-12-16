@@ -8,7 +8,6 @@
 import std;
 import centurion.cmd.centurion.application;
 import centurion.daemon;
-import centurion.engine.cli;
 import centurion.engine.commands;
 
 namespace {
@@ -97,7 +96,7 @@ public:
     }
     auto out  = std::ostringstream{};
     auto err  = std::ostringstream{};
-    auto code = app::run_command_line(*application, pointers, out, err);
+    auto code = application->run(pointers, out, err);
     return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
   }
 
